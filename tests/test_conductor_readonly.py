@@ -1,21 +1,216 @@
-"""Stage 1 of the conductor only watches and plans: no code path from it may
-write to PVE or PBS, and its model, planner and resolver stay pure (AST rule)."""
+"""The conductor package never writes through the API by itself, and its pure
+modules do no I/O and read no clock (AST scan of whatever modules exist).
+
+The scan is name-based: a tripwire against the obvious ways in (imports,
+names, attributes, string constants), not a sandbox. Code determined to hide
+a call (e.g. building the name at runtime) gets past it."""
 
 import ast
+import unittest
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent / "app" / "services"
-WRITERS = {"api_send", "api_upload", "_send_body"}
-# What the observer and the dry run read through: GET helpers only.
+PACKAGE = Path(__file__).resolve().parent.parent / "app" / "services" / "conductor"
+PURE = {"model.py", "planner.py", "settings.py", "prefill.py", "simulator.py", "validate.py"}
+WRITE_NAMES = {"api_send", "api_upload"}
+# The observer reads; from the API client a non-pure module may take only these
+# two: the error type and the context that quietens read logging. Never the
+# module itself, never a function that sends.
+API_CLIENT_READ_ONLY = {"app.services.api_client.APIError", "app.services.api_client.quiet_reads"}
+IO_MODULES = (
+    "app.db",
+    "app.services.api_client",
+    "app.services.proxmox",
+    "app.services.pbs",
+    "psycopg",
+    "socket",
+    "http",
+    "urllib",
+    "requests",
+    "httpx",
+    "subprocess",
+)
+CLOCKS = {
+    "datetime.datetime.now",
+    "datetime.datetime.utcnow",
+    "datetime.datetime.today",
+    "datetime.date.today",
+    "time.time",
+    "time.time_ns",
+    "time.monotonic",
+    "time.monotonic_ns",
+    "time.perf_counter",
+    "time.perf_counter_ns",
+}
+CLOCK_NAMES = {c.rsplit(".", 1)[1] for c in CLOCKS if c.startswith("time.")}  # from time import ...
+DYNAMIC = {"__import__", "exec", "eval", "compile", "resolve_name"}  # code from strings
+DYNAMIC_ATTRS = {"__import__", "resolve_name"}  # `re.compile` is fine; `builtins.compile` is not
+PURE_IO_NAMES = {"open"}
+PURE_IO_ATTRS = {("os", "system"), ("os", "popen")}
+# Without alias information (e.g. a parameter named `datetime`), the last two parts.
+CLOCK_TAILS = {tuple(c.split(".")[-2:]) for c in CLOCKS}
+
+
+def _imports(tree):
+    """(module, name, bound name) per import; `import a.b` gives ("a.b", None, "a")."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                yield alias.name, None, alias.asname or alias.name.split(".")[0], alias
+        elif isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                yield node.module or "", alias.name, alias.asname or alias.name, alias
+
+
+def _is_under(module, banned):
+    return module == banned or module.startswith(banned + ".") or module.startswith(banned + "_")
+
+
+def _dotted(node):
+    parts = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    if isinstance(node, ast.Name):
+        parts.append(node.id)
+        return list(reversed(parts))
+    return []
+
+
+def problems(source, name):
+    """What the scan finds in `source` of the module file `name`."""
+    pure = name in PURE
+    tree = ast.parse(source, filename=name)
+    out = []
+    bound = {}  # local name -> what it refers to
+    for module, imported, local, alias in _imports(tree):
+        full = f"{module}.{imported}" if imported else module
+        if imported is None:
+            bound[local] = module if alias.asname else local
+        else:
+            bound[local] = full
+        if imported == "*":
+            out.append(f"import * from {module}")
+        if {imported, alias.asname, module.split(".")[-1]} & WRITE_NAMES or (
+            _is_under(full, "app.services.api_client") and (pure or full not in API_CLIENT_READ_ONLY)
+        ):
+            out.append(f"imports {full}")
+        if _is_under(module, "importlib") or imported == "importlib" or imported in DYNAMIC:
+            out.append(f"imports {full}")
+        if pure and module == "time" and imported in CLOCK_NAMES:
+            out.append(f"pure module imports clock {full}")
+        if pure and any(_is_under(module, m) or _is_under(full, m) for m in IO_MODULES):
+            out.append(f"pure module imports {full}")
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and (
+            node.attr in WRITE_NAMES | DYNAMIC_ATTRS
+            or (node.attr in DYNAMIC and _dotted(node.value) in (["builtins"], ["__builtins__"]))
+        ):
+            out.append(f"uses .{node.attr}")
+        if isinstance(node, ast.Name) and node.id in WRITE_NAMES | DYNAMIC:
+            out.append(f"uses {node.id}")
+        if isinstance(node, ast.Constant) and node.value in WRITE_NAMES:
+            out.append(f"names {node.value!r}")
+        if not pure:
+            continue
+        if isinstance(node, ast.Name) and node.id in PURE_IO_NAMES:
+            out.append(f"pure module uses {node.id}")
+        if isinstance(node, ast.Attribute) and node.attr.startswith("create_subprocess_"):
+            out.append(f"pure module uses .{node.attr}")
+        # Any reference to a clock, called or not (default_factory=datetime.now, f = time.time).
+        if isinstance(node, ast.Attribute | ast.Name):
+            dotted = _dotted(node)
+            if not dotted:
+                continue
+            resolved = ".".join([bound.get(dotted[0], dotted[0]), *dotted[1:]])
+            if resolved in CLOCKS or (len(dotted) >= 2 and tuple(dotted[-2:]) in CLOCK_TAILS):
+                out.append(f"pure module references {'.'.join(dotted)} ({resolved})")
+            if len(dotted) >= 2 and tuple(dotted[-2:]) in PURE_IO_ATTRS:
+                out.append(f"pure module uses {'.'.join(dotted)}")
+    return out
+
+
+class ReadOnly(unittest.TestCase):
+    def test_conductor_package_never_imports_api_send(self):
+        modules = sorted(PACKAGE.glob("*.py"))
+        self.assertTrue({p.name for p in modules} >= PURE, "the pure modules exist")
+        found = {p.name: problems(p.read_text(), p.name) for p in modules}
+        self.assertEqual({k: v for k, v in found.items() if v}, {})
+
+    def test_the_scan_catches_what_it_bans(self):
+        everywhere = {
+            "from app.services.api_client import api_send": "imports",
+            "from app.services import api_client": "imports",
+            "import app.services.api_client as c": "imports",
+            "from x import y as api_send": "imports",
+            "x.api_upload(1)": "uses .api_upload",
+            "api_send(1)": "uses api_send",
+            "getattr(client, 'api_send')": "names 'api_send'",
+            "from app.services.api_client import *": "import *",
+            "import importlib": "imports importlib",
+            "from importlib import import_module": "imports importlib",
+            "m = __import__('app.services.api_client')": "uses __import__",
+            "import builtins\nbuiltins.__import__('x')": "uses .__import__",
+            "__builtins__.__import__('x')": "uses .__import__",
+            "exec('x')": "uses exec",
+            "eval('1')": "uses eval",
+            "import builtins\nbuiltins.exec('x')": "uses .exec",
+            "compile('1', 'f', 'eval')": "uses compile",
+            "import pkgutil\npkgutil.resolve_name('app.services.api_client:api_send')": "uses .resolve_name",
+            "from pkgutil import resolve_name": "imports pkgutil.resolve_name",
+        }
+        pure_only = {
+            "from app import db": "pure module imports",
+            "import app.db_conductor": "pure module imports",
+            "from app.services.proxmox import classify_schedule": "pure module imports",
+            "from app.services import pbs": "pure module imports",
+            "import urllib.request": "pure module imports",
+            "from http import client": "pure module imports",
+            "import subprocess": "pure module imports",
+            "from datetime import datetime\ndatetime.now()": "pure module references",
+            "from datetime import datetime as dt\ndt.now()": "pure module references",
+            "import datetime as d\nd.datetime.utcnow()": "pure module references",
+            "import datetime\ndatetime.datetime.now()": "pure module references",
+            "from datetime import date\ndate.today()": "pure module references",
+            "import time\ntime.time()": "pure module references",
+            "import time as t\nt.monotonic()": "pure module references",
+            "from time import perf_counter as pc\npc()": "pure module references",
+            "from time import time\ntime()": "pure module",
+            "from time import monotonic": "pure module imports clock",
+            "from dataclasses import field\nfrom datetime import datetime\nx = field(default_factory=datetime.now)": (
+                "pure module references"
+            ),
+            "import time\nf = time.time": "pure module references",
+            "import time\nf = time.perf_counter": "pure module references",
+            "open('f')": "pure module uses open",
+            "import os\nos.system('ls')": "pure module uses os.system",
+            "import asyncio\nasyncio.create_subprocess_exec('ls')": "pure module uses .create_subprocess_exec",
+        }
+        for source, expected in {**everywhere, **pure_only}.items():
+            with self.subTest(source=source):
+                found = problems(source, "planner.py")
+                self.assertTrue(any(expected in p for p in found), found)
+        for source, expected in everywhere.items():
+            with self.subTest(source=source, module="page.py"):
+                self.assertTrue(any(expected in p for p in problems(source, "page.py")))
+        fine = (
+            "from datetime import UTC, datetime\nx = datetime(2026, 1, 1)\nimport app.dbx_none\nimport time\ntime.sleep"
+            "\nimport re\nre.compile('x')\ny = datetime.min"
+        )
+        self.assertEqual(problems(fine, "planner.py"), [])
+        # Modules outside the pure set may use the DB and clocks, never the write API.
+        self.assertEqual(
+            problems("from app import db\nimport socket\nfrom datetime import datetime\ndatetime.now()", "page.py"), []
+        )
+
+
+# What the observer and the dry run read through: GET helpers only. These read
+# paths live partly outside the conductor package, so they get their own check.
+SERVICES = PACKAGE.parent
 READ_PATHS = ["conductor/observer.py", "conductor/dryrun.py", "pbs.py", "proxmox.py", "proxmox_progress.py"]
-PURE = ["conductor/model.py", "conductor/planner.py", "conductor/settings.py"]
+READ_PATH_WRITERS = WRITE_NAMES | {"_send_body"}
 
 
-def _tree(relative: str) -> ast.Module:
-    return ast.parse((ROOT / relative).read_text(encoding="utf-8"))
-
-
-def _names(tree: ast.Module) -> set[str]:
+def _all_names(tree):
     found = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Name):
@@ -30,23 +225,12 @@ def _names(tree: ast.Module) -> set[str]:
     return found
 
 
-def test_observer_and_its_read_paths_never_write():
-    for relative in READ_PATHS:
-        names = _names(_tree(relative))
-        assert not names & WRITERS, f"{relative} uses {sorted(names & WRITERS)}"
-        assert not any("restore_server" in n or "restore_orchestrator" in n for n in names), relative
-
-
-def test_model_planner_and_settings_are_pure():
-    for relative in PURE:
-        modules = set()
-        for node in ast.walk(_tree(relative)):
-            if isinstance(node, ast.ImportFrom):
-                modules.add(node.module or "")
-            elif isinstance(node, ast.Import):
-                modules |= {alias.name for alias in node.names}
-        app_modules = {m for m in modules if m.startswith("app")}
-        assert app_modules <= {"app.services.conductor.model", "app.services.conductor.settings"}, (
-            relative,
-            app_modules,
-        )
+class ReadPaths(unittest.TestCase):
+    def test_observer_and_its_read_paths_never_write(self):
+        for relative in READ_PATHS:
+            names = _all_names(ast.parse((SERVICES / relative).read_text(encoding="utf-8")))
+            self.assertFalse(names & READ_PATH_WRITERS, f"{relative} uses {sorted(names & READ_PATH_WRITERS)}")
+            self.assertFalse(
+                any("restore_server" in n or "restore_orchestrator" in n for n in names),
+                f"{relative} reaches the restore host code",
+            )

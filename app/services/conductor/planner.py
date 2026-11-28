@@ -17,6 +17,10 @@ free for it (nothing heavy running or chosen): then no new verify starts and
 the GC takes the next idle cycle. While other heavy work blocks the GC anyway,
 a fast datastore keeps verifying, so neither starves.
 
+A group being written (a backup into it, or a pull into it, running or
+chosen) is not verified. A snapshot with `ended None` is in progress and
+counts for nothing: not as a backup of the day, not for verify, prune or a pull.
+
 Back-off: a sync, verify or prune candidate whose `State.not_before` entry lies
 in the future is skipped, so a failing task does not block the line or slot.
 
@@ -77,20 +81,22 @@ def expected_backup_s(g: Guest) -> int:
     return estimate if estimate and estimate > 0 else UNKNOWN_ESTIMATE_S
 
 
-def _snap_end(s: Snap) -> datetime:
-    """When a snapshot counts as done: its end, or its start if the end is unknown."""
-    return s.ended if s.ended is not None else s.time
+def finished(snaps: Iterable[Snap] | None) -> tuple[Snap, ...]:
+    """The finished snapshots. `ended None` means in progress (model.Snap): it
+    counts for nothing - not as a backup, not for verify, prune or a pull."""
+    return tuple(s for s in snaps or () if s.ended is not None)
 
 
 def is_due(g: Guest, snaps: Iterable[Snap] | None, cluster: Cluster) -> bool:
     """Daily: no backup that ended within the current backup day. Weekly: none
-    that ended within the current backup week. (Running tasks: see `_Occupancy`.)"""
+    that ended within the current backup week. A running backup of the group
+    (see `_Occupancy`), not its unfinished snapshot, keeps it from starting twice."""
     since = cluster.week_start if g.plan.cadence == "weekly" else cluster.day_start
-    return not any(_snap_end(s) >= since for s in snaps or ())
+    return not any(s.ended >= since for s in finished(snaps))
 
 
 def _last_backup(snaps: Iterable[Snap] | None) -> datetime:
-    return max((_snap_end(s) for s in snaps or ()), default=_NEVER)
+    return max((s.ended for s in finished(snaps)), default=_NEVER)
 
 
 def _active(until: datetime | None, now: datetime) -> bool:
@@ -391,8 +397,8 @@ def _abort_syncs_at_window_end(ctx: _Ctx) -> None:
 
 
 def _pullable(snaps: Iterable[Snap] | None) -> bool:
-    """A pull copies the newest snapshot that is verified and encrypted."""
-    return any(s.verified is not None and s.encrypted for s in snaps or ())
+    """A pull copies the newest finished snapshot that is verified and encrypted."""
+    return any(s.verified is not None and s.encrypted for s in finished(snaps))
 
 
 def _sync_due(ctx: _Ctx, g: Guest, r: Route) -> bool:
@@ -502,16 +508,25 @@ def _needs_verify(s: Snap, d: Datastore, now: datetime) -> bool:
     return s.verified is None or now - s.verified >= timedelta(days=d.verify_recheck_days)
 
 
+def _being_written(ctx: _Ctx, key: GroupKey) -> bool:
+    """A backup into the group, or a pull into it, runs or is chosen in this plan."""
+    return ctx.occ.has_group("backup", key) or ctx.occ.has_group("sync", key)
+
+
 def _verify_order(ctx: _Ctx, d: Datastore) -> list[GroupKey]:
     """First the newest snapshot of guests with an offsite route (newest first),
     so something fresh is verified for the pull; then the group with the oldest
-    unverified or outdated snapshot. Ties by group key."""
+    unverified or outdated snapshot. Ties by group key. A group being written
+    (backup or pull into it, running or chosen) is not verified now."""
     now = ctx.state.now
     offsite_sources = {g.target for g in ctx.state.guests if g.route_id is not None and g.offsite is not None}
     first: list[tuple[float, GroupKey]] = []
     rest: list[tuple[datetime, GroupKey]] = []
-    for key, snaps in ctx.state.snaps.items():
-        if (key[0], key[1]) != d.key or not snaps or _held_back(ctx, "verify", key):
+    for key, all_snaps in ctx.state.snaps.items():
+        if (key[0], key[1]) != d.key or _held_back(ctx, "verify", key) or _being_written(ctx, key):
+            continue
+        snaps = finished(all_snaps)
+        if not snaps:
             continue
         newest = max(snaps, key=lambda s: s.time)
         if key in offsite_sources and _needs_verify(newest, d, now):
@@ -548,8 +563,8 @@ def _plan_verifies(ctx: _Ctx) -> None:
 
 
 def _prune_due(ctx: _Ctx, key: GroupKey) -> bool:
-    """A group has a snapshot newer than its last prune, whoever wrote it."""
-    snaps = ctx.state.snaps.get(key)
+    """A group has a finished snapshot newer than its last prune, whoever wrote it."""
+    snaps = finished(ctx.state.snaps.get(key))
     if not snaps:
         return False
     last = ctx.state.last_prune.get(key)
