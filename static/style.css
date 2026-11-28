@@ -4620,11 +4620,41 @@ button.topo-gear svg { width: 13px; height: 13px; }
   #vm-table .select-cell { display: none; }
 }
 
-/* The table auto-sizer (tables.js) hides optional columns when the table would
-   otherwise have to shorten the 30-day trend. Not on phones: there the table
-   is a stack of cards and every value has its own line. */
+/* The table auto-sizer (tables.js) gives optional columns way when the table
+   would otherwise have to shorten the 30-day trend: first they shrink to a small
+   icon (the full content and the icon sit in the same cell, one of them
+   hidden), then they disappear. Not on phones: there the table is a stack of
+   cards and every value has its own line. */
+.conductor-mini,
+.conductor-th-mini { display: none; }
 @media (min-width: 641px) {
+  .optional-compact .conductor-full,
+  .optional-compact .conductor-th-full { display: none; }
+  .optional-compact .conductor-mini,
+  .optional-compact .conductor-th-mini { display: inline-flex; }
+  #vm-table.optional-compact th.col-optional,
+  #vm-table.optional-compact td.conductor-cell {
+    width: 32px;
+    min-width: 0;
+    padding-left: 0;
+    padding-right: 0;
+    text-align: center;
+  }
   .optional-hidden .col-optional {
     display: none;
   }
 }
+.conductor-mini,
+.conductor-th-mini {
+  position: relative;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  color: var(--muted);
+  vertical-align: middle;
+}
+.conductor-mini svg.conductor-icon,
+.conductor-th-mini svg { width: 16px; height: 16px; }
+.conductor-mini .conductor-warn { position: absolute; top: -3px; right: -5px; margin: 0; }
+.conductor-mini .conductor-warn svg { width: 12px; height: 12px; }

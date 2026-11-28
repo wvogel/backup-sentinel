@@ -220,7 +220,10 @@ function setSparkDays(table, days) {
   }
 }
 
-// Set on a table whose optional columns (th/td.col-optional) are hidden to make room.
+// Set on a table whose optional columns (th/td.col-optional) give way to make
+// room: first they shrink to an icon (COMPACT: CSS swaps their content), only
+// when even that does not fit they are hidden.
+const OPTIONAL_COMPACT = "optional-compact";
 const OPTIONAL_HIDDEN = "optional-hidden";
 
 function autosizeTable(table) {
@@ -261,7 +264,7 @@ function autosizeTable(table) {
 
   // Start with everything on a single line so the browser sizes each column to
   // its natural width.
-  table.classList.remove(OPTIONAL_HIDDEN);
+  table.classList.remove(OPTIONAL_COMPACT, OPTIONAL_HIDDEN);
   setColumnWrap(table, () => false);
   setSparkDays(table, null);
   if (fits()) {
@@ -269,13 +272,19 @@ function autosizeTable(table) {
   }
 
   // Too wide. The 30-day trend is the last thing to give way: a wrapped name
-  // costs a line, a hidden extra column can be had elsewhere, a shorter trend
-  // costs the picture of the month. So: wrap; then drop the optional columns
-  // (CSS hides them on the table's class) and start over; only then fewer days.
+  // costs a line, an extra column can be had elsewhere, a shorter trend costs
+  // the picture of the month. So: wrap; then shrink the optional columns to an
+  // icon (CSS, on the table's class) and start over; then hide them; only then
+  // fewer days.
   if (wrapUntilFits()) {
     return;
   }
   if (table.querySelector(".col-optional")) {
+    table.classList.add(OPTIONAL_COMPACT);
+    setColumnWrap(table, () => false);
+    if (fits() || wrapUntilFits()) {
+      return;
+    }
     table.classList.add(OPTIONAL_HIDDEN);
     setColumnWrap(table, () => false);
     if (fits() || wrapUntilFits()) {

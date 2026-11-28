@@ -1,7 +1,7 @@
 -- Sample data for local browser testing. Idempotent: wipes and re-seeds.
 -- Covers: long node names (wrap testing), a yearly restore policy in WARNING,
 -- a quarterly restore policy in WARNING, and several "never tested" criticals,
--- plus 14 days of backup events so the sparkline renders.
+-- plus 31 days of backup events so the sparkline shows its whole 30 days.
 TRUNCATE clusters, conductor_route, conductor_datastore, conductor_namespace, conductor_pbs RESTART IDENTITY CASCADE;
 
 INSERT INTO clusters (name, slug, api_url, enrollment_secret, registered_at, created_at,
@@ -36,11 +36,11 @@ SELECT id, current_date - 340, 'passed', 'full', 2, now() FROM vms WHERE vmid = 
 INSERT INTO restore_tests (vm_id, tested_at, result, recovery_type, duration_minutes, created_at)
 SELECT id, current_date - 80, 'passed', 'full', 5, now() FROM vms WHERE vmid = 1104;
 
--- 14 days of OK backup events per VM for the sparkline
+-- 31 days of OK backup events per VM for the sparkline
 INSERT INTO backup_events (vm_id, started_at, finished_at, duration_seconds, size_bytes, encrypted, status, source)
 SELECT v.id, now() - (g || ' days')::interval, now() - (g || ' days')::interval + interval '20 min',
        1200, 5000000000, true, 'ok', 'pbs'
-FROM vms v, generate_series(0, 13) g;
+FROM vms v, generate_series(0, 30) g;
 
 -- Containers next to VMs (guest type icons).
 UPDATE vms SET guest_type = 'lxc' WHERE vmid IN (1105, 1102);

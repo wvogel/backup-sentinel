@@ -157,7 +157,7 @@
           <th class="js-spark-head">{{ t('cluster.th_30days') }}</th>
           <th aria-sort="none" class="sortable" data-sort-type="text" role="button" tabindex="0">{{ t('cluster.th_protection') }}</th>
           {%- if conductor %}
-          <th aria-sort="none" class="sortable col-conductor col-optional" data-sort-type="text" data-wrappable="0.5" role="button" tabindex="0">{{ t('conductor.th_backup') }}</th>
+          <th aria-sort="none" class="sortable col-conductor col-optional" data-sort-type="text" data-wrappable="0.5" role="button" tabindex="0" aria-label="{{ t('conductor.th_backup') }}"><span class="conductor-th-full">{{ t('conductor.th_backup') }}</span><span class="conductor-th-mini" data-tooltip="{{ t('conductor.th_backup') }}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h9M9 8l4 4-4 4"/><circle cx="18" cy="12" r="3.5"/></svg></span></th>
           {%- endif %}
           <th aria-sort="none" class="sortable" data-sort-type="number" role="button" tabindex="0">{{ t('cluster.th_restore_test') }}</th>
         </tr>
@@ -223,13 +223,21 @@
           </td>
           {%- if conductor %}
           {%- set plan = conductor.plans[row.vmid] %}
-          <td class="conductor-cell col-optional" data-label="{{ t('conductor.th_backup') }}" data-sort-value="{{ plan.storage or '' if plan.backup else '~' }}">
-            {%- set warn %}{%- if plan.conflict or plan.problem %}
-            {%- set warn_tip = t('conductor.conflict_tip', storages=plan.conflict|join(', ')) if plan.conflict else t('conductor.problem_' ~ plan.problem) %}
-            <span class="conductor-warn" role="img" aria-label="{{ warn_tip }}" data-tooltip="{{ warn_tip }}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5 22 20.5H2z" fill="currentColor"/><path d="M12 9.5v5" stroke="var(--panel-alt)" stroke-width="2.2" stroke-linecap="round"/><circle cx="12" cy="17.6" r="1.25" fill="var(--panel-alt)"/></svg></span>
-            {%- endif %}{% endset %}
-            {%- if not plan.backup %}{{ warn }}<span class="muted">{{ t('conductor.no_backup') }}</span>
-            {%- else %}<span class="conductor-plan{% if plan.muted %} muted{% endif %}"><span class="conductor-line">{{ warn }}{{ plan.storage or '–' }}{% if plan.weekly %}&nbsp;·&nbsp;{{ t('conductor.weekly') }}{% endif %}</span>{% if plan.offsite %}<span class="conductor-line">→&nbsp;{{ plan.offsite[0] }}/{{ plan.offsite[1] }}</span>{% endif %}</span>{% endif -%}
+          {%- set warn %}{%- if plan.conflict or plan.problem %}
+          {%- set warn_tip = t('conductor.conflict_tip', storages=plan.conflict|join(', ')) if plan.conflict else t('conductor.problem_' ~ plan.problem) %}
+          <span class="conductor-warn" role="img" aria-label="{{ warn_tip }}" data-tooltip="{{ warn_tip }}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5 22 20.5H2z" fill="currentColor"/><path d="M12 9.5v5" stroke="var(--panel-alt)" stroke-width="2.2" stroke-linecap="round"/><circle cx="12" cy="17.6" r="1.25" fill="var(--panel-alt)"/></svg></span>
+          {%- endif %}{% endset %}
+          {#- The whole plan as text, for the compact (icon only) form of the cell. #}
+          {%- if plan.conflict %}{% set plan_tip = t('conductor.conflict_tip', storages=plan.conflict|join(', ')) %}
+          {%- elif not plan.backup %}{% set plan_tip = t('conductor.no_backup') %}
+          {%- else %}{% set plan_tip = (plan.storage or '–') ~ (' · ' ~ t('conductor.weekly') if plan.weekly else '') ~ (' → ' ~ plan.offsite[0] ~ '/' ~ plan.offsite[1] if plan.offsite else '') ~ (' · ' ~ t('conductor.problem_' ~ plan.problem) if plan.problem else '') %}{% endif %}
+          <td class="conductor-cell col-optional{% if conductor.admin %} is-editable{% endif %}" data-label="{{ t('conductor.th_backup') }}" data-sort-value="{{ plan.storage or '' if plan.backup else '~' }}"
+              {%- if conductor.admin %} role="button" tabindex="0" data-conductor-edit="{{ row.id }}" aria-label="{{ t('conductor.edit_guest', name=row.vm_name) }}: {{ plan_tip }}"{% endif %}>
+            <span class="conductor-full">
+              {%- if not plan.backup %}{{ warn }}<span class="muted">{{ t('conductor.no_backup') }}</span>
+              {%- else %}<span class="conductor-plan{% if plan.muted %} muted{% endif %}"><span class="conductor-line">{{ warn }}{{ plan.storage or '–' }}{% if plan.weekly %}&nbsp;·&nbsp;{{ t('conductor.weekly') }}{% endif %}</span>{% if plan.offsite %}<span class="conductor-line">→&nbsp;{{ plan.offsite[0] }}/{{ plan.offsite[1] }}</span>{% endif %}</span>{% endif -%}
+            </span>
+            <span class="conductor-mini" data-tooltip="{{ plan_tip }}"><svg class="conductor-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h9M9 8l4 4-4 4"/><circle cx="18" cy="12" r="3.5"/></svg>{{ warn }}</span>
           </td>
           {%- endif %}
           {%- set _res = row.last_restore_run_result %}
