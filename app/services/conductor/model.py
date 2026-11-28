@@ -99,8 +99,9 @@ class Route:
     src: tuple[str, str, str]  # (pbs_host, store, ns)
     dst: tuple[str, str, str]
     window_open: bool
-    window_end: datetime | None
+    window_end: datetime | None  # None with window_open: open, end unknown
     cycle_start: datetime
+    longest_window_s: int | None = None  # longest window of the route; None = unknown
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,9 +117,18 @@ class State:
     tasks: tuple[Task, ...] = ()
     pbs_maintenance: Mapping[str, datetime] = field(default_factory=dict)  # pbs_host -> until
     pulls_per_direction: Mapping[str, int] = field(default_factory=dict)  # pbs_host -> limit
-    sync_est_s: Mapping[GroupKey, int] = field(default_factory=dict)
+    sync_est_s: Mapping[GroupKey, int] = field(default_factory=dict)  # offsite group -> seconds
     global_pause_until: datetime | None = None
     global_stopped: bool = False
+    # offsite group -> end of its last successful pull. "Pulled this cycle"
+    # cannot be read from the snapshot: the copy is usually older than the cycle.
+    last_sync: Mapping[GroupKey, datetime] = field(default_factory=dict)
+    # Back-off contract: (kind, group key) -> do not start before. kind is
+    # "sync" (key = the OFFSITE group), "verify" or "prune". The observer writes
+    # it after a failure with a growing delay; the planner skips such a
+    # candidate while the entry lies in the future (an entry <= now has no
+    # effect), so the next candidate takes the line or slot.
+    not_before: Mapping[tuple[str, GroupKey], datetime] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,3 +142,4 @@ class Action:
     route_id: int | None = None
     upid: str = ""  # for abort
     reason: str = ""  # i18n key suffix, e.g. "due_daily"
+    src: DsKey | None = None  # start_sync: the datastore pulled from

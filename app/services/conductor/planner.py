@@ -4,26 +4,66 @@ Level-triggered: it gets the complete observed state every cycle and returns
 what to start now; it keeps no memory between calls, reads no clock (time is
 `state.now`) and does no I/O. The same state always yields the same actions.
 
-This module holds the backup rules (spec "Backups", "Resources and limits",
-"Priorities"). Later rules (prune, GC, verify, sync) are composed into `plan()`
-after the backups and see what was chosen in the same plan via `_Occupancy`.
-The planner never emits `abort` for a backup or a GC.
+Rules (spec "Backups", "Prune", "Offsite sync", "Verify", "Garbage
+collection", "Resources and limits", "Priorities") are composed in `plan()` in
+this order: backups, abort of slow-datastore verifies for those backups, abort
+of pulls whose window closed, sync, verify, prune, GC. Each step sees what runs
+and what this plan already chose through one `_Occupancy`. An aborted task
+keeps its line/slot for the rest of the plan (deliberate: what it frees is used
+one cycle later, when the observer no longer sees it running).
+
+A due GC outranks starting a new verify only while the datastore is otherwise
+free for it (nothing heavy running or chosen): then no new verify starts and
+the GC takes the next idle cycle. While other heavy work blocks the GC anyway,
+a fast datastore keeps verifying, so neither starves.
+
+Back-off: a sync, verify or prune candidate whose `State.not_before` entry lies
+in the future is skipped, so a failing task does not block the line or slot.
+
+Aborts are emitted only for tasks Sentinel started (`ours`): a sync whose route
+window closed (or whose guest's route no longer exists), and a verify on a slow datastore where a backup starts in the
+same plan. Never for a backup, GC, prune or restore, and never because of a
+pause or stop (that is the executor's business).
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
-from app.services.conductor.model import Action, Cluster, Datastore, DsKey, Guest, Node, Snap, State
+from app.services.conductor.model import (
+    Action,
+    Cluster,
+    Datastore,
+    DsKey,
+    GroupKey,
+    Guest,
+    Node,
+    Route,
+    Snap,
+    State,
+    Task,
+)
 
 # A guest without a usable duration estimate (no vzdump history) sorts as if it
 # took a whole day: "no history -> treat as long", and it must not jump ahead
 # of guests known to be long.
 UNKNOWN_ESTIMATE_S = 24 * 3600
 
+MAX_PRUNES_PER_DATASTORE = 20
+
 _ACTIVE_MODES = ("active", "dry_run")  # the dry run plans exactly like active
+# What makes a datastore busy ("heavy"): a sync counts on its source and target.
+_HEAVY = ("backup", "sync", "verify", "gc", "restore")
+# Planned action kind -> the task kind it starts.
+_TASK_KIND = {
+    "start_backup": "backup",
+    "start_sync": "sync",
+    "start_verify": "verify",
+    "start_gc": "gc",
+    "prune": "prune",
+}
 _NEVER = datetime.min.replace(tzinfo=UTC)
 
 
@@ -60,38 +100,86 @@ def _active(until: datetime | None, now: datetime) -> bool:
 
 @dataclass
 class _Occupancy:
-    """What runs now plus what this plan has chosen so far (one plan only)."""
+    """What runs now plus what this plan has chosen so far (one plan only).
 
-    backups_on_ds: dict[DsKey, int] = field(default_factory=dict)
+    Running tasks of any owner and cluster count, so two clusters sharing a
+    datastore share its limits."""
+
+    kinds_on_ds: dict[DsKey, dict[str, int]] = field(default_factory=dict)
+    groups: dict[str, set[GroupKey]] = field(default_factory=dict)  # task kind -> groups
     busy_nodes: set[tuple[int | None, str]] = field(default_factory=set)
-    running_groups: set[tuple[str, str, str, str]] = field(default_factory=set)
+    pulls_into: dict[str, int] = field(default_factory=dict)  # pbs_host -> syncs it pulls
+    pulls_out_of: dict[str, int] = field(default_factory=dict)  # pbs_host -> syncs reading it
+    chosen_on_ds: dict[DsKey, set[str]] = field(default_factory=dict)  # task kinds chosen in this plan
 
     @classmethod
     def observe(cls, state: State) -> _Occupancy:
         occ = cls()
         for t in state.tasks:
-            if t.kind == "backup":
-                occ._add_backup(t.ds, t.ns, t.group, t.node, t.cluster_id)
+            occ._add(t.kind, t.ds, t.ns, t.group, src=t.src, node=t.node, cluster_id=t.cluster_id)
         return occ
 
-    def _add_backup(self, ds: DsKey, ns: str, group: str, node: str, cluster_id: int | None) -> None:
-        # Slots count every backup on the datastore: any namespace, cluster, owner.
-        self.backups_on_ds[ds] = self.backups_on_ds.get(ds, 0) + 1
-        self.running_groups.add((ds[0], ds[1], ns, group))
-        if node:
+    def _add(
+        self,
+        kind: str,
+        ds: DsKey,
+        ns: str,
+        group: str,
+        *,
+        src: DsKey | None = None,
+        node: str = "",
+        cluster_id: int | None = None,
+    ) -> None:
+        # Counts cover every task on the datastore: any namespace, cluster, owner.
+        self._count(ds, kind)
+        if group:
+            self.groups.setdefault(kind, set()).add((ds[0], ds[1], ns, group))
+        if kind == "backup" and node:
             self.busy_nodes.add((cluster_id, node))
+        if kind == "sync":
+            self.pulls_into[ds[0]] = self.pulls_into.get(ds[0], 0) + 1
+            if src is not None:
+                self._count(src, kind)
+                self.pulls_out_of[src[0]] = self.pulls_out_of.get(src[0], 0) + 1
+
+    def _count(self, ds: DsKey, kind: str) -> None:
+        on_ds = self.kinds_on_ds.setdefault(ds, {})
+        on_ds[kind] = on_ds.get(kind, 0) + 1
 
     def choose(self, action: Action) -> None:
-        if action.kind == "start_backup" and action.ds is not None:
-            self._add_backup(action.ds, action.ns, action.group, action.node, action.cluster_id)
+        kind = _TASK_KIND.get(action.kind)
+        if kind is not None and action.ds is not None:
+            self.chosen_on_ds.setdefault(action.ds, set()).add(kind)
+            self._add(
+                kind,
+                action.ds,
+                action.ns,
+                action.group,
+                src=action.src,
+                node=action.node,
+                cluster_id=action.cluster_id,
+            )
 
     def node_busy(self, cluster_id: int, node: str) -> bool:
         # A backup task whose cluster is unknown blocks every node of that name:
         # PVE runs one vzdump per node, and a wrong wait is cheaper than two.
         return (cluster_id, node) in self.busy_nodes or (None, node) in self.busy_nodes
 
+    def count(self, ds: DsKey, kind: str) -> int:
+        return self.kinds_on_ds.get(ds, {}).get(kind, 0)
+
     def ds_backups(self, ds: DsKey) -> int:
-        return self.backups_on_ds.get(ds, 0)
+        return self.count(ds, "backup")
+
+    def heavy(self, ds: DsKey) -> bool:
+        return any(self.count(ds, kind) for kind in _HEAVY)
+
+    def has_group(self, kind: str, key: GroupKey) -> bool:
+        return key in self.groups.get(kind, ())
+
+    def chosen(self, kind: str, ds: DsKey) -> bool:
+        """Whether this plan already chose a task of `kind` (task kind) on `ds`."""
+        return kind in self.chosen_on_ds.get(ds, ())
 
 
 @dataclass
@@ -121,22 +209,54 @@ class _Ctx:
         self.actions.append(action)
         self.occ.choose(action)
 
+    def maintained(self) -> list[Datastore]:
+        """Datastores whose duties (prune, GC, verify) Sentinel may start now."""
+        return [d for d in sorted(self.datastores.values(), key=lambda d: d.key) if _duties_allowed(self, d)]
+
 
 def plan(state: State) -> list[Action]:
     ctx = _Ctx.build(state)
     _plan_backups(ctx)
+    _abort_slow_verifies_for_backups(ctx)
+    _abort_syncs_at_window_end(ctx)
+    _plan_syncs(ctx)
+    _plan_verifies(ctx)  # a due GC outranks starting a new verify
+    # Per datastore the order is backup -> sync -> (verify) -> prune -> GC: a
+    # prune takes seconds, a due GC must not hold pending prunes for days. GC
+    # then waits for the cycle after the prunes.
+    _plan_prunes(ctx)
+    _plan_gcs(ctx)
     return list(ctx.actions)
 
 
-def _cluster_runs_backups(c: Cluster | None, state: State) -> bool:
+def _held_back(ctx: _Ctx, kind: str, key: GroupKey) -> bool:
+    """Back-off after failures (written by the observer): skip while in the future."""
+    return _active(ctx.state.not_before.get((kind, key)), ctx.state.now)
+
+
+def _globally_held(state: State) -> bool:
+    return state.global_stopped or _active(state.global_pause_until, state.now)
+
+
+def _pbs_held(ctx: _Ctx, pbs_host: str) -> bool:
+    return _active(ctx.state.pbs_maintenance.get(pbs_host), ctx.state.now)
+
+
+def _cluster_may_start(c: Cluster | None, state: State) -> bool:
+    """A cluster's switches gate its backups and the pulls of its guests."""
     return (
         c is not None
         and c.mode in _ACTIVE_MODES
         and not c.stopped
         and not _active(c.pause_until, state.now)
-        and not state.global_stopped
-        and not _active(state.global_pause_until, state.now)
+        and not _globally_held(state)
     )
+
+
+def _duties_allowed(ctx: _Ctx, d: Datastore) -> bool:
+    """Datastore duties are held by the datastore's own switch, an unknown
+    datastore, PBS maintenance and the global switch, never by a cluster's."""
+    return d.mode in _ACTIVE_MODES and d.known and not _pbs_held(ctx, d.key[0]) and not _globally_held(ctx.state)
 
 
 def _backup_candidates(ctx: _Ctx) -> list[Guest]:
@@ -146,9 +266,9 @@ def _backup_candidates(ctx: _Ctx) -> list[Guest]:
         cluster = ctx.clusters.get(g.cluster_id)
         if not g.plan.backup or g.target is None or g.needs_attention:
             continue
-        if not _cluster_runs_backups(cluster, ctx.state):
+        if not _cluster_may_start(cluster, ctx.state):
             continue
-        if g.target in ctx.occ.running_groups:  # its backup is running right now
+        if ctx.occ.has_group("backup", g.target):  # its backup is running right now
             continue
         if is_due(g, ctx.state.snaps.get(g.target), cluster):
             out.append(g)
@@ -176,7 +296,7 @@ def _can_start(ctx: _Ctx, g: Guest) -> bool:
     ds = ctx.datastores.get((pbs_host, store))
     if ds is None or not ds.known:
         return False
-    if _active(ctx.state.pbs_maintenance.get(pbs_host), now):
+    if _pbs_held(ctx, pbs_host):
         return False
     return ctx.occ.ds_backups(ds.key) < backup_slots(ds)
 
@@ -216,3 +336,263 @@ def _plan_backups(ctx: _Ctx) -> None:
                 reason=reason,
             )
         )
+
+
+# --- aborts (only these two, only for Sentinel's own tasks) ---
+
+
+def _abort(ctx: _Ctx, t: Task, reason: str) -> None:
+    if not t.upid:  # nothing the executor could abort
+        return
+    ctx.emit(Action(kind="abort", ds=t.ds, ns=t.ns, group=t.group, upid=t.upid, reason=reason))
+
+
+def _abort_slow_verifies_for_backups(ctx: _Ctx) -> None:
+    """A verify on a slow datastore yields to a backup starting there; on a fast
+    datastore it keeps running alongside."""
+    for t in ctx.state.tasks:
+        if t.kind != "verify" or not t.ours:
+            continue
+        d = ctx.datastores.get(t.ds)
+        if d is not None and d.slow and ctx.occ.chosen("backup", t.ds):
+            _abort(ctx, t, "backup_due")
+
+
+def _window_open(r: Route, now: datetime) -> bool:
+    """Only `window_open=False` or an end that has passed closes a window; an
+    open window with an unknown end stays open (an observer hiccup must not
+    abort a pull of many hours)."""
+    return r.window_open and (r.window_end is None or r.window_end > now)
+
+
+def _pull_window_closed(ctx: _Ctx, t: Task) -> bool:
+    """Whether a running pull has no open window. Its routes are found through
+    the guests whose offsite group it pulls (their namespace may differ from
+    the route's); a guest's route that no longer exists has no window. Without
+    a matching guest, by the route's target namespace and source datastore; a
+    pull matching no route at all is left alone."""
+    now = ctx.state.now
+    key = (t.ds[0], t.ds[1], t.ns, t.group)
+    ids = {g.route_id for g in ctx.state.guests if g.offsite == key and g.route_id is not None}
+    if ids:
+        return not any(_window_open(r, now) for r in ctx.state.routes if r.id in ids)
+    dst = (t.ds[0], t.ds[1], t.ns)
+    routes = [r for r in ctx.state.routes if r.dst == dst and (t.src is None or (r.src[0], r.src[1]) == t.src)]
+    return bool(routes) and not any(_window_open(r, now) for r in routes)
+
+
+def _abort_syncs_at_window_end(ctx: _Ctx) -> None:
+    for t in ctx.state.tasks:
+        if t.kind == "sync" and t.ours and _pull_window_closed(ctx, t):
+            _abort(ctx, t, "window_end")
+
+
+# --- offsite sync ---
+
+
+def _pullable(snaps: Iterable[Snap] | None) -> bool:
+    """A pull copies the newest snapshot that is verified and encrypted."""
+    return any(s.verified is not None and s.encrypted for s in snaps or ())
+
+
+def _sync_due(ctx: _Ctx, g: Guest, r: Route) -> bool:
+    """One pull per guest per route cycle."""
+    last = ctx.state.last_sync.get(g.offsite)
+    return last is None or last < r.cycle_start
+
+
+def _sync_candidates(ctx: _Ctx) -> list[tuple[Guest, Route]]:
+    routes = {r.id: r for r in ctx.state.routes}
+    out = []
+    for g in ctx.state.guests:
+        if g.route_id is None or g.offsite is None or g.target is None:
+            continue
+        r = routes.get(g.route_id)
+        if r is None or not _window_open(r, ctx.state.now):
+            continue
+        if not _cluster_may_start(ctx.clusters.get(g.cluster_id), ctx.state):
+            continue
+        if ctx.occ.has_group("sync", g.offsite):  # its pull is running right now
+            continue
+        if _held_back(ctx, "sync", g.offsite):
+            continue
+        if _sync_due(ctx, g, r) and _pullable(ctx.state.snaps.get(g.target)):
+            out.append((g, r))
+    return out
+
+
+def _sync_estimate(ctx: _Ctx, g: Guest) -> int | None:
+    estimate = ctx.state.sync_est_s.get(g.offsite)
+    return estimate if estimate and estimate > 0 else None
+
+
+def _sync_sort_key(ctx: _Ctx, g: Guest) -> tuple:
+    estimate = _sync_estimate(ctx, g)
+    return (estimate is None, estimate or 0, g.offsite)  # shortest first, unknown last
+
+
+def _sync_end_ok(ctx: _Ctx, d: DsKey) -> bool:
+    """One end of a pull: known, PBS not in maintenance, and on a slow datastore
+    no backup or verify (a GC does not hold a pull back)."""
+    store = ctx.datastores.get(d)
+    if store is None or not store.known or _pbs_held(ctx, d[0]):
+        return False
+    return not store.slow or not (ctx.occ.count(d, "backup") or ctx.occ.count(d, "verify"))
+
+
+def _line_free(ctx: _Ctx, src: DsKey, dst: DsKey) -> bool:
+    """Per PBS at most N pulls into it and N out of it; directions are independent."""
+    limits = ctx.state.pulls_per_direction
+    return ctx.occ.pulls_into.get(dst[0], 0) < limits.get(dst[0], 1) and ctx.occ.pulls_out_of.get(
+        src[0], 0
+    ) < limits.get(src[0], 1)
+
+
+def _too_long_for_any_window(ctx: _Ctx, g: Guest, r: Route) -> bool:
+    estimate = _sync_estimate(ctx, g)
+    return estimate is not None and r.longest_window_s is not None and estimate > r.longest_window_s
+
+
+def _may_start_in_window(ctx: _Ctx, g: Guest, r: Route) -> bool:
+    """A pull with a known estimate that does not fit the rest of this window
+    waits for a window with enough room. One that fits no window at all is
+    started anyway (aborted at window end, resumed next time), and so is one
+    without an estimate or in a window whose end is unknown."""
+    estimate = _sync_estimate(ctx, g)
+    if estimate is None or r.window_end is None or _too_long_for_any_window(ctx, g, r):
+        return True
+    return estimate <= (r.window_end - ctx.state.now).total_seconds()
+
+
+def _sync_reason(ctx: _Ctx, g: Guest, r: Route) -> str:
+    """Pulls the UI should warn about: no estimate, or longer than any window."""
+    if _sync_estimate(ctx, g) is None:
+        return "unknown_estimate"
+    return "too_long_for_any_window" if _too_long_for_any_window(ctx, g, r) else ""
+
+
+def _plan_syncs(ctx: _Ctx) -> None:
+    candidates = sorted(_sync_candidates(ctx), key=lambda gr: _sync_sort_key(ctx, gr[0]))
+    for g, r in candidates:
+        if ctx.occ.has_group("sync", g.offsite):  # another guest with the same offsite group won
+            continue
+        src, dst = (g.target[0], g.target[1]), (g.offsite[0], g.offsite[1])
+        if not (_sync_end_ok(ctx, src) and _sync_end_ok(ctx, dst)):
+            continue
+        if not _line_free(ctx, src, dst) or not _may_start_in_window(ctx, g, r):
+            continue
+        ctx.emit(
+            Action(
+                kind="start_sync",
+                ds=dst,
+                ns=g.offsite[2],
+                group=g.offsite[3],
+                cluster_id=g.cluster_id,
+                route_id=r.id,
+                reason=_sync_reason(ctx, g, r),
+                src=src,
+            )
+        )
+
+
+# --- verify ---
+
+
+def _needs_verify(s: Snap, d: Datastore, now: datetime) -> bool:
+    return s.verified is None or now - s.verified >= timedelta(days=d.verify_recheck_days)
+
+
+def _verify_order(ctx: _Ctx, d: Datastore) -> list[GroupKey]:
+    """First the newest snapshot of guests with an offsite route (newest first),
+    so something fresh is verified for the pull; then the group with the oldest
+    unverified or outdated snapshot. Ties by group key."""
+    now = ctx.state.now
+    offsite_sources = {g.target for g in ctx.state.guests if g.route_id is not None and g.offsite is not None}
+    first: list[tuple[float, GroupKey]] = []
+    rest: list[tuple[datetime, GroupKey]] = []
+    for key, snaps in ctx.state.snaps.items():
+        if (key[0], key[1]) != d.key or not snaps or _held_back(ctx, "verify", key):
+            continue
+        newest = max(snaps, key=lambda s: s.time)
+        if key in offsite_sources and _needs_verify(newest, d, now):
+            first.append((-newest.time.timestamp(), key))
+            continue
+        pending = [s.time for s in snaps if _needs_verify(s, d, now)]
+        if pending:
+            rest.append((min(pending), key))
+    return [k for _, k in sorted(first)] + [k for _, k in sorted(rest)]
+
+
+def _verify_may_start(ctx: _Ctx, d: Datastore) -> bool:
+    """One verify or GC at a time; on a slow datastore nothing else heavy. A due
+    GC holds a new verify back only while the datastore is otherwise free for
+    the GC; while other heavy work blocks the GC anyway, verifying goes on."""
+    if ctx.occ.count(d.key, "verify") or ctx.occ.count(d.key, "gc"):
+        return False
+    if _gc_due(d, ctx.state.now) and not ctx.occ.heavy(d.key):
+        return False
+    return not d.slow or not ctx.occ.heavy(d.key)
+
+
+def _plan_verifies(ctx: _Ctx) -> None:
+    for d in ctx.maintained():
+        if not _verify_may_start(ctx, d):
+            continue
+        order = _verify_order(ctx, d)
+        if order:
+            key = order[0]
+            ctx.emit(Action(kind="start_verify", ds=d.key, ns=key[2], group=key[3]))
+
+
+# --- prune ---
+
+
+def _prune_due(ctx: _Ctx, key: GroupKey) -> bool:
+    """A group has a snapshot newer than its last prune, whoever wrote it."""
+    snaps = ctx.state.snaps.get(key)
+    if not snaps:
+        return False
+    last = ctx.state.last_prune.get(key)
+    return last is None or max(s.time for s in snaps) > last
+
+
+def _group_busy(ctx: _Ctx, key: GroupKey) -> bool:
+    """A restore, backup, sync, verify or prune of the group runs or is chosen."""
+    return any(ctx.occ.has_group(kind, key) for kind in ("restore", "backup", "sync", "verify", "prune"))
+
+
+def _prune_order(ctx: _Ctx, key: GroupKey) -> tuple:
+    last = ctx.state.last_prune.get(key)
+    return (last is not None, last or _NEVER, key)  # never pruned first, then oldest
+
+
+def _plan_prunes(ctx: _Ctx) -> None:
+    for d in ctx.maintained():
+        if ctx.occ.count(d.key, "gc"):  # deferred while GC runs
+            continue
+        due = [
+            k
+            for k in ctx.state.snaps
+            if (k[0], k[1]) == d.key
+            and _prune_due(ctx, k)
+            and not _group_busy(ctx, k)
+            and not _held_back(ctx, "prune", k)
+        ]
+        for key in sorted(due, key=lambda k: _prune_order(ctx, k))[:MAX_PRUNES_PER_DATASTORE]:
+            ctx.emit(Action(kind="prune", ds=d.key, ns=key[2], group=key[3]))
+
+
+# --- garbage collection ---
+
+
+def _gc_due(d: Datastore, now: datetime) -> bool:
+    return d.last_gc_end is None or now - d.last_gc_end >= timedelta(days=d.gc_interval_days)
+
+
+def _plan_gcs(ctx: _Ctx) -> None:
+    """GC starts only when due and the datastore is idle: nothing heavy running
+    or chosen (a GC included) and no prune chosen in this plan (a prune held
+    back by `not_before` is not chosen, so it does not block). Never aborted."""
+    for d in ctx.maintained():
+        if _gc_due(d, ctx.state.now) and not ctx.occ.heavy(d.key) and not ctx.occ.chosen("prune", d.key):
+            ctx.emit(Action(kind="start_gc", ds=d.key))
