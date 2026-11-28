@@ -4575,3 +4575,11 @@ button.topo-gear svg { width: 13px; height: 13px; }
 @media (max-width: 640px) {
   #vm-table td.conductor-cell { min-width: 0; max-width: none; }
 }
+
+/* Change log: old and new values are tokens, URLs or CSS without a space to
+   break at. Left alone the longest one sets the table's least width and the
+   table runs out of its box in a narrow window; in these two columns any
+   character may break. Time, user and key keep their words whole. */
+#audit td:nth-child(n+4) {
+  overflow-wrap: anywhere;
+}

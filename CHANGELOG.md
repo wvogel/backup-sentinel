@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - **Cluster page: backup conductor settings (admins).** A box *Run* sets the mode (off or dry run), the daily start (18:30), the night end (7:00), the weekday of weekly guests, the default target, the default offsite route and the default fleecing; *Take over from jobs* fills in targets, cadence, offsite, routes and the namespaces' retention from the existing PVE backup jobs and PBS prune and sync jobs, skipping guests with a conflict or settings of their own. The guest table gets one column *Backup → Offsite* with what applies to each guest (muted while it only follows the default, a warning sign for a conflict or a missing target), a checkbox per row and a bar to set target, offsite, cadence, fleecing or retention, or no backup, for exactly the selected guests. A gear at each datastore of a registered PBS in the diagram opens a window for the slow flag, the GC interval, the verify re-check, the mode, the namespaces' retention and the offsite routes (windows, weekly cycle start, rate limit). Nothing is started yet; only `off` and `dry_run` are accepted, the settings routes are admin-only and audit-logged.
+## [v3.33.1] - 2026-11-28
+
+### Fixed
+- **Settings: the change log no longer runs out of its box.** Old and new values such as token names have no space to break at, so the longest one set the table's least width and in a narrower window the table stuck out to the right. In these two columns a value may now break anywhere; time, user and key keep their words whole.
 
 ## [v3.33.0] - 2026-11-28
 
