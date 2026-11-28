@@ -17,7 +17,7 @@ Adding a migration:
 Example:
 
     MIGRATIONS: list[tuple[int, str, list[str]]] = [
-        (20, "drop a column", ["ALTER TABLE clusters DROP COLUMN IF EXISTS obsolete"]),
+        (21, "drop a column", ["ALTER TABLE clusters DROP COLUMN IF EXISTS obsolete"]),
     ]
 """
 
@@ -227,6 +227,13 @@ MIGRATIONS: list[tuple[int, str, list[str]]] = [
             # total to hold against what the datastore has in use.
             "ALTER TABLE pbs_store_space ADD COLUMN IF NOT EXISTS counted_chunks BIGINT",
         ],
+    ),
+    (
+        20,
+        "Chunks per guest: no count of the chunks that are a guest's alone",
+        # It was shown as "shared" next to what a guest takes; the list no
+        # longer has that column, so nothing reads it.
+        ["ALTER TABLE pbs_group_chunks DROP COLUMN IF EXISTS exclusive"],
     ),
 ]
 

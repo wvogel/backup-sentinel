@@ -52,14 +52,12 @@ class PbsSpaceDbTestCase(unittest.TestCase):
         self.assertEqual(db.pbs_indexed_snapshots(self.pbs), {(*GROUP, 100), (*GROUP, 200), (*OTHER, 100)})
         self.assertEqual(db.load_pbs_group_chunks(self.pbs, GROUP), (b"\x01" * 16, {100: b"\x01", 200: b"\x03"}))
         self.assertEqual(db.pbs_store_digests(self.pbs, "nas-b1"), {GROUP: b"\x01" * 16, OTHER: b"\x02" * 8})
-        db.save_pbs_exclusive_chunks(self.pbs, {GROUP: 2, OTHER: 0})
 
         rows = {row["backup_id"]: row for row in db.pbs_space_groups(self.pbs, "nas-b1")}
         self.assertEqual(
             (rows["104"]["snapshots"], rows["104"]["known"], rows["104"]["name"], rows["104"]["chunks"]),
             (2, 2, "web", 2),
         )
-        self.assertEqual((rows["104"]["exclusive"], rows["105"]["exclusive"]), (2, 0))
 
         # One snapshot pruned, one guest gone: both are named for a recount.
         db.replace_pbs_snapshots(self.pbs, {("nas-b1", "berlin"): [_snap("104", 200)]})
@@ -68,10 +66,9 @@ class PbsSpaceDbTestCase(unittest.TestCase):
         self.assertEqual(db.load_pbs_group_chunks(self.pbs, OTHER), (b"", {}))
         self.assertEqual(db.forget_pbs_chunks(self.pbs), set())
 
-        # Saved anew, what is the guest's own alone is open again.
         db.save_pbs_group_chunks(self.pbs, GROUP, b"\x01" * 8, 1, {200: b"\x01"})
         (row,) = db.pbs_space_groups(self.pbs, "nas-b1")
-        self.assertEqual((row["chunks"], row["exclusive"], row["known"]), (1, None, 1))
+        self.assertEqual((row["chunks"], row["known"]), (1, 1))
 
     def test_what_the_garbage_collection_counted_is_kept(self) -> None:
         self.assertIsNone(db.get_pbs_store_space(self.pbs, "nas-b1"))

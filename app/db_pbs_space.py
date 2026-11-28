@@ -84,8 +84,7 @@ def load_pbs_group_chunks(pbs_id: int, group: Group) -> tuple[bytes, dict[int, b
 
 
 def save_pbs_group_chunks(pbs_id: int, group: Group, digests: bytes, chunks: int, bitmaps: dict[int, bytes]) -> None:
-    """A guest's chunks after its snapshots changed. How many of them are
-    its own alone is open again (exclusive NULL) until counted."""
+    """A guest's chunks after its snapshots changed."""
     key = (pbs_id, *group)
     where = "pbs_id = %s AND store = %s AND ns = %s AND backup_type = %s AND backup_id = %s"
     with connect() as conn, conn.cursor() as cur:
@@ -117,18 +116,6 @@ def pbs_store_digests(pbs_id: int, store: str) -> dict[Group, bytes]:
             (pbs_id, store),
         )
         return {(store, r["ns"], r["backup_type"], r["backup_id"]): bytes(r["digests"]) for r in cur.fetchall()}
-
-
-def save_pbs_exclusive_chunks(pbs_id: int, counts: dict[Group, int]) -> None:
-    with connect() as conn, conn.cursor() as cur:
-        cur.executemany(
-            """
-            UPDATE pbs_group_chunks SET exclusive = %s
-            WHERE pbs_id = %s AND store = %s AND ns = %s AND backup_type = %s AND backup_id = %s
-            """,
-            [(count, pbs_id, *group) for group, count in counts.items()],
-        )
-        conn.commit()
 
 
 def save_pbs_counted_chunks(pbs_id: int, store: str, chunks: int) -> None:
@@ -198,8 +185,7 @@ def pbs_space_groups(pbs_id: int, store: str) -> list[dict[str, Any]]:
                    (SELECT COUNT(*) FROM pbs_snapshot_chunks WHERE {_SAME_GROUP}) AS known,
                    (ARRAY_AGG(s.guest_name ORDER BY s.backup_time DESC)
                         FILTER (WHERE s.guest_name IS NOT NULL AND s.guest_name <> ''))[1] AS name,
-                   (SELECT chunks FROM pbs_group_chunks WHERE {_SAME_GROUP}) AS chunks,
-                   (SELECT exclusive FROM pbs_group_chunks WHERE {_SAME_GROUP}) AS exclusive
+                   (SELECT chunks FROM pbs_group_chunks WHERE {_SAME_GROUP}) AS chunks
             FROM pbs_snapshots s
             WHERE s.pbs_id = %s AND s.store = %s
             GROUP BY s.pbs_id, s.store, s.ns, s.backup_type, s.backup_id

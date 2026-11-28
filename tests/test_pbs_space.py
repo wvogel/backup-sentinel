@@ -73,7 +73,7 @@ def test_a_pruned_snapshot_takes_its_own_chunks_with_it():
     assert sorted(again.digests) == [3, 4, 5]
 
 
-def test_chunks_no_other_guest_has_are_a_guests_own(monkeypatch):
+def test_a_chunk_several_guests_share_counts_once(monkeypatch):
     from array import array
 
     def raw(*values):
@@ -82,11 +82,11 @@ def test_chunks_no_other_guest_has_are_a_guests_own(monkeypatch):
     top = 2**64 - 1
     groups = {"a": raw(1, 2, 3, top), "b": raw(3, 4, 2**63), "c": raw(3, 2**63)}
     # Six different chunks in all: 1, 2, 3, top, 4 and 2**63.
-    assert pbs_space.exclusive_counts(groups) == ({"a": 3, "b": 1, "c": 0}, 6)
+    assert pbs_space.different_chunks(groups) == 6
     # The same when counted in slices of the digest range.
     monkeypatch.setattr(pbs_space, "_COUNT_AT_ONCE", 2)
-    assert pbs_space.exclusive_counts(groups) == ({"a": 3, "b": 1, "c": 0}, 6)
-    assert pbs_space.exclusive_counts({}) == ({}, 0)
+    assert pbs_space.different_chunks(groups) == 6
+    assert pbs_space.different_chunks({}) == 0
 
 
 @pytest.fixture
@@ -123,12 +123,8 @@ def tables(monkeypatch):
             del bitmaps[old]
         groups.pop(key, None)
         if maps:
-            groups[key] = {"digests": digests, "chunks": chunks, "exclusive": None}
+            groups[key] = {"digests": digests, "chunks": chunks}
             bitmaps.update({(*key, time): raw for time, raw in maps.items()})
-
-    def exclusive(pbs_id, counts):
-        for group, count in counts.items():
-            groups[(pbs_id, *group)]["exclusive"] = count
 
     def store_space(pbs_id, store, disk_bytes, disk_chunks, denied):
         row = state["space"].setdefault(
@@ -151,7 +147,6 @@ def tables(monkeypatch):
             group["known"] += key in bitmaps
             group["name"] = row.get("guest_name") or group["name"]
             group["chunks"] = groups.get(key[:5], {}).get("chunks")
-            group["exclusive"] = groups.get(key[:5], {}).get("exclusive")
         return list(found.values())
 
     db = pbs_space.db
@@ -166,7 +161,6 @@ def tables(monkeypatch):
         "pbs_store_digests",
         lambda pbs_id, store: {k[1:]: v["digests"] for k, v in groups.items() if k[:2] == (pbs_id, store)},
     )
-    monkeypatch.setattr(db, "save_pbs_exclusive_chunks", exclusive)
     monkeypatch.setattr(db, "save_pbs_store_space", store_space)
     monkeypatch.setattr(db, "get_pbs_store_space", lambda pbs_id, store: state["space"].get((pbs_id, store)))
     monkeypatch.setattr(db, "pbs_space_groups", space_groups)
@@ -237,8 +231,8 @@ def test_each_index_is_read_once_and_guests_are_counted(tables):
     result = pbs_space.usage(1, "nas-b1")
     web, db_guest = result["groups"]
     # web needs the chunks 1 2 3 4 9; 3 and 4 it shares with db.
-    assert (web["name"], web["chunks"], web["bytes"], web["exclusive_bytes"]) == ("web", 5, 5000, 3000)
-    assert (db_guest["chunks"], db_guest["exclusive_bytes"]) == (4, 2000)
+    assert (web["name"], web["chunks"], web["bytes"]) == ("web", 5, 5000)
+    assert (db_guest["chunks"], db_guest["bytes"]) == (4, 4000)
     assert (result["snapshots"], result["known"], result["chunk_bytes"], result["denied"]) == (3, 3, 1000, False)
     # Together they need 1 2 3 4 5 6 9: each chunk once.
     assert result["counted_bytes"] == 7000 and result["used_bytes"] is None
@@ -261,8 +255,7 @@ def test_a_pruned_snapshot_no_longer_counts(tables):
     pbs_space.collect(CONN, {("nas-b1", ""): [snap(104, 200), snap(105, 100)]})
     first, second = pbs_space.usage(1, "nas-b1")["groups"]
     assert (first["chunks"], first["snapshots"], first["known"]) == (2, 1, 1)
-    # Chunk 1 is now the other guest's alone.
-    assert second["exclusive_bytes"] == pbs_space._FIXED_CHUNK
+    assert second["bytes"] == pbs_space._FIXED_CHUNK
 
     # A guest whose backups are all gone leaves the list.
     pbs_space.collect(CONN, {("nas-b1", ""): [snap(105, 100)]})
@@ -349,9 +342,9 @@ def test_the_api_adds_sizes_and_bars_from_zero(monkeypatch):
 
     gib = 1024**3
     groups = [
-        {"bytes": 200 * gib, "exclusive_bytes": 150 * gib, "known": 3, "snapshots": 3},
-        {"bytes": 50 * gib, "exclusive_bytes": 50 * gib, "known": 1, "snapshots": 2},
-        {"bytes": None, "exclusive_bytes": None, "known": 0, "snapshots": 4},
+        {"bytes": 200 * gib, "known": 3, "snapshots": 3},
+        {"bytes": 50 * gib, "known": 1, "snapshots": 2},
+        {"bytes": None, "known": 0, "snapshots": 4},
     ]
     result = {
         "groups": groups,
@@ -387,7 +380,7 @@ def test_the_api_adds_sizes_and_bars_from_zero(monkeypatch):
 def test_small_guests_share_one_slice_and_no_size_means_no_free_part(monkeypatch):
     from app.web import routes_dashboard
 
-    groups = [{"bytes": 10 * n, "exclusive_bytes": 10 * n, "known": 1, "snapshots": 1} for n in range(9, 0, -1)]
+    groups = [{"bytes": 10 * n, "known": 1, "snapshots": 1} for n in range(9, 0, -1)]
     result = {"groups": groups, "snapshots": 9, "known": 9, "chunk_bytes": None, "denied": False}
     result |= {"counted_bytes": 450, "used_bytes": None, "avail_bytes": None}
     monkeypatch.setattr(routes_dashboard.pbs_space, "usage", lambda pbs, store: result)

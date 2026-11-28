@@ -23,7 +23,6 @@ from __future__ import annotations
 import logging
 from array import array
 from bisect import bisect_left
-from collections import Counter
 from itertools import compress
 from typing import Any
 from urllib import parse
@@ -116,34 +115,27 @@ class GroupChunks:
         )
 
 
-def exclusive_counts(groups: dict[Any, bytes]) -> tuple[dict[Any, int], int]:
-    """Per guest how many of its chunks no other guest has, and how many
-    different chunks all guests use together. Counted in slices of the digest
-    range, so memory stays bounded on a large datastore."""
-    digests: dict[Any, array] = {}
-    for key, raw in groups.items():
+def different_chunks(groups: dict[Any, bytes]) -> int:
+    """How many different chunks all guests use together, a chunk several
+    guests share counted once. Counted in slices of the digest range, so
+    memory stays bounded on a large datastore."""
+    digests: list[array] = []
+    for raw in groups.values():
         values = array("Q")
         values.frombytes(raw)
-        digests[key] = array("Q", sorted(values))
-    slices = max(1, sum(len(values) for values in digests.values()) // _COUNT_AT_ONCE)
-    start = dict.fromkeys(digests, 0)
-    result = dict.fromkeys(digests, 0)
+        digests.append(array("Q", sorted(values)))
+    slices = max(1, sum(len(values) for values in digests) // _COUNT_AT_ONCE)
+    start = [0] * len(digests)
     different = 0
     for number in range(1, slices + 1):
         bound = (number << 64) // slices
-        part: dict[Any, array] = {}
-        for key, values in digests.items():
-            end = len(values) if number == slices else bisect_left(values, bound, start[key])
-            part[key] = values[start[key] : end]
-            start[key] = end
-        seen: Counter[int] = Counter()
-        for values in part.values():
-            seen.update(values)
+        seen: set[int] = set()
+        for index, values in enumerate(digests):
+            end = len(values) if number == slices else bisect_left(values, bound, start[index])
+            seen.update(values[start[index] : end])
+            start[index] = end
         different += len(seen)
-        once = {digest for digest, count in seen.items() if count == 1}
-        for key, values in part.items():
-            result[key] += sum(map(once.__contains__, values))
-    return result, different
+    return different
 
 
 def canonical_ids(conns: list[dict[str, Any]]) -> dict[int, int]:
@@ -251,16 +243,13 @@ def collect(conn: dict[str, Any], listed: dict[tuple[str, str], list[dict[str, A
         db.save_pbs_store_space(pbs_id, store, *_gc_counts(conn, store), state)
         # Counted again when a guest's chunks changed — or never were in full.
         if store in changed or (db.get_pbs_store_space(pbs_id, store) or {}).get("counted_chunks") is None:
-            own, different = exclusive_counts(db.pbs_store_digests(pbs_id, store))
-            db.save_pbs_exclusive_chunks(pbs_id, own)
-            db.save_pbs_counted_chunks(pbs_id, store, different)
+            db.save_pbs_counted_chunks(pbs_id, store, different_chunks(db.pbs_store_digests(pbs_id, store)))
     return read
 
 
 def usage(pbs_id: int, store: str) -> dict[str, Any]:
     """The guests with backups on this datastore and what they take, largest
-    first: `bytes` for all chunks their snapshots need, `exclusive_bytes` for
-    those no other guest shares (None while not counted)."""
+    first: `bytes` for all chunks their snapshots need (None while not read)."""
     canon = canonical_ids(db.list_pbs_connections())
     pbs_id = canon.get(pbs_id, pbs_id)
     space = db.get_pbs_store_space(pbs_id, store) or {}
@@ -281,7 +270,7 @@ def usage(pbs_id: int, store: str) -> dict[str, Any]:
         chunk_source = "used"
     groups: list[dict[str, Any]] = []
     for row in db.pbs_space_groups(pbs_id, store):
-        chunks, exclusive = row["chunks"], row["exclusive"]
+        chunks = row["chunks"]
         groups.append(
             {
                 "ns": row["ns"],
@@ -292,7 +281,6 @@ def usage(pbs_id: int, store: str) -> dict[str, Any]:
                 "known": row["known"],
                 "chunks": chunks,
                 "bytes": int(chunks * per_chunk) if chunks is not None else None,
-                "exclusive_bytes": int(exclusive * per_chunk) if exclusive is not None else None,
             }
         )
     groups.sort(key=lambda g: (-(g["bytes"] or 0), g["ns"], g["backup_id"]))

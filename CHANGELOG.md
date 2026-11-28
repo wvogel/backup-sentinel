@@ -5,6 +5,11 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v3.30.9] - 2026-11-28
+
+### Removed
+- **Space per guest: the count of the chunks that are a guest's alone.** Nothing has shown it since the "shared" column went (v3.30.3); a sync now only counts how many different chunks the guests of a datastore use together.
+
 ## [v3.30.8] - 2026-11-28
 
 ### Fixed
