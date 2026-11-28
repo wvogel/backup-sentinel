@@ -18,7 +18,14 @@ GroupKey = tuple[str, str, str, str]  # (pbs_host, store, ns, "vm/100")
 
 @dataclass(frozen=True, slots=True)
 class Task:
-    """A task running on a PBS or PVE node, started by us or anyone else."""
+    """A task running on a PBS or PVE node, started by us or anyone else.
+
+    Observer contract: a vzdump task seen on a PVE node always carries its
+    `cluster_id` and `node`; a task seen only on a PBS carries `node=""` (it
+    then occupies a datastore slot but no node). A backup task with a node name
+    and `cluster_id None` blocks that node name in every cluster.
+    `ours` is required so that a foreign task is never taken for Sentinel's.
+    """
 
     kind: str  # backup | sync | verify | gc | prune | restore
     ds: DsKey
@@ -27,7 +34,7 @@ class Task:
     node: str  # PVE node; "" unless backup
     src: DsKey | None  # sync source
     started: datetime
-    ours: bool = True
+    ours: bool
     cluster_id: int | None = None
     upid: str = ""
 

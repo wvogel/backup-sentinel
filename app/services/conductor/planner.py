@@ -19,8 +19,9 @@ from datetime import UTC, datetime
 from app.services.conductor.model import Action, Cluster, Datastore, DsKey, Guest, Node, Snap, State
 
 # A guest without a usable duration estimate (no vzdump history) sorts as if it
-# took this long, so it sorts late ("no history -> treat as long").
-UNKNOWN_ESTIMATE_S = 6 * 3600
+# took a whole day: "no history -> treat as long", and it must not jump ahead
+# of guests known to be long.
+UNKNOWN_ESTIMATE_S = 24 * 3600
 
 _ACTIVE_MODES = ("active", "dry_run")  # the dry run plans exactly like active
 _NEVER = datetime.min.replace(tzinfo=UTC)
@@ -101,6 +102,7 @@ class _Ctx:
     nodes: dict[tuple[int, str], Node]
     datastores: dict[DsKey, Datastore]
     actions: list[Action] = field(default_factory=list)
+    _emitted: set[Action] = field(default_factory=set)
 
     @classmethod
     def build(cls, state: State) -> _Ctx:
@@ -113,8 +115,9 @@ class _Ctx:
         )
 
     def emit(self, action: Action) -> None:
-        if action in self.actions:
+        if action in self._emitted:
             return
+        self._emitted.add(action)
         self.actions.append(action)
         self.occ.choose(action)
 
@@ -178,13 +181,23 @@ def _can_start(ctx: _Ctx, g: Guest) -> bool:
     return ctx.occ.ds_backups(ds.key) < backup_slots(ds)
 
 
+def _fresh_can_start(ctx: _Ctx, fresh: Iterable[Guest]) -> bool:
+    """A guest that failed once this backup day goes to the end of its node's
+    queue: it waits while a due guest of that node without a failure could start
+    now. A fresh guest that cannot start (target datastore unknown, missing,
+    full, PBS in maintenance) does not hold the retry back; a start makes the
+    node busy, so "fresh first when it can run, otherwise the retry" follows."""
+    return any(_can_start(ctx, f) for f in fresh)
+
+
 def _plan_backups(ctx: _Ctx) -> None:
     candidates = sorted(_backup_candidates(ctx), key=lambda g: _sort_key(ctx, g))
-    # A guest that failed once this backup day goes to the end of its node's
-    # queue: it waits while the node has a due guest without a failure.
-    fresh_nodes = {(g.cluster_id, g.node) for g in candidates if g.attempts == 0}
+    fresh_by_node: dict[tuple[int, str], list[Guest]] = {}
     for g in candidates:
-        if g.attempts >= 1 and (g.cluster_id, g.node) in fresh_nodes:
+        if g.attempts == 0:
+            fresh_by_node.setdefault((g.cluster_id, g.node), []).append(g)
+    for g in candidates:
+        if g.attempts >= 1 and _fresh_can_start(ctx, fresh_by_node.get((g.cluster_id, g.node), ())):
             continue
         if not _can_start(ctx, g):
             continue

@@ -1,6 +1,9 @@
 """Backup rules of the conductor planner (pure: state in, actions out)."""
 
+import copy
 from datetime import UTC, datetime, timedelta
+
+import pytest
 
 from app.services.conductor.model import Action, Cluster, Datastore, Guest, Node, Snap, State, Task
 from app.services.conductor.planner import (
@@ -174,8 +177,8 @@ def test_weekly_after_dailies():
 
 def test_weekly_not_due_midweek():
     g = guest(100, cadence="weekly")
-    two_days_ago = WEEK_START + timedelta(hours=2)  # after the weekly start, before today's day start
-    assert not is_due(g, (snap(two_days_ago),), cluster())
+    after_week_start = WEEK_START + timedelta(hours=2)  # this week, before today's day start
+    assert not is_due(g, (snap(after_week_start),), cluster())
     assert is_due(g, (snap(WEEK_START - timedelta(seconds=1)),), cluster())
     weekly = plan(state([g]))
     assert started(weekly) == [("pve-node-1", "vm/100")] and weekly[0].reason == "due_weekly"
@@ -370,6 +373,61 @@ def test_deterministic_and_no_duplicates():
 def test_inputs_not_mutated():
     g = guest(100)
     snaps = {g.target: (snap(DAY_START - timedelta(days=1)),)}
-    st = state([g], snaps=snaps)
+    st = state([g, guest(101, "pve-node-2")], snaps=snaps, tasks=[backup_task(900, "pve-node-9")])
+    before = copy.deepcopy(st)
     plan(st)
-    assert st.snaps == {g.target: (snap(DAY_START - timedelta(days=1)),)}
+    assert st == before
+
+
+def test_switch_ending_exactly_now_no_longer_holds():
+    g = guest(100)
+    assert started(plan(state([g], clusters=[cluster(pause_until=NOW)])))
+    assert started(plan(state([g], nodes=[node(maintenance_until=NOW)])))
+    assert started(plan(state([g], pbs_maintenance={"pbs-a": NOW})))
+    assert started(plan(state([g], global_pause_until=NOW)))
+
+
+def test_task_ours_is_required():
+    with pytest.raises(TypeError):
+        Task(kind="backup", ds=DS_A, ns="", group="vm/1", node="", src=None, started=NOW)
+
+
+def test_unknown_estimate_sorts_after_known_long_guest():
+    unknown = guest(100, "pve-node-1", inc=0, full=0)
+    known_long = guest(101, "pve-node-2", inc=8 * 3600)
+    assert UNKNOWN_ESTIMATE_S >= 24 * 3600
+    assert started(plan(state([unknown, known_long], datastores=[ds(slow=True)]))) == [("pve-node-2", "vm/101")]
+
+
+def _retry_with_blocked_fresh(fresh_ds, **kw):
+    retry = guest(100, "pve-node-1", ds=DS_A, attempts=1)
+    fresh = guest(101, "pve-node-1", ds=fresh_ds)
+    return plan(state([retry, fresh], **kw))
+
+
+def test_retry_runs_when_fresh_guest_datastore_unknown():
+    actions = _retry_with_blocked_fresh(DS_B, datastores=[ds(), ds(DS_B, known=False)])
+    assert [(a.group, a.reason) for a in actions] == [("vm/100", "retry")]
+
+
+def test_retry_runs_when_fresh_guest_datastore_missing():
+    actions = _retry_with_blocked_fresh(DS_B, datastores=[ds()])
+    assert [(a.group, a.reason) for a in actions] == [("vm/100", "retry")]
+
+
+def test_retry_runs_when_fresh_guest_datastore_full():
+    full = [backup_task(900, "pve-node-9", ds_key=DS_B, cluster_id=2)]
+    actions = _retry_with_blocked_fresh(DS_B, datastores=[ds(), ds(DS_B, slow=True)], tasks=full)
+    assert [(a.group, a.reason) for a in actions] == [("vm/100", "retry")]
+
+
+def test_retry_runs_when_fresh_guest_pbs_in_maintenance():
+    actions = _retry_with_blocked_fresh(
+        DS_B, datastores=[ds(), ds(DS_B)], pbs_maintenance={"pbs-b": NOW + timedelta(hours=1)}
+    )
+    assert [(a.group, a.reason) for a in actions] == [("vm/100", "retry")]
+
+
+def test_retry_still_waits_for_startable_fresh_guest_on_other_datastore():
+    actions = _retry_with_blocked_fresh(DS_B, datastores=[ds(), ds(DS_B)])
+    assert [(a.group, a.reason) for a in actions] == [("vm/101", "due_daily")]
