@@ -17,6 +17,7 @@ from conductor_factories import (
     snap,
     started,
     state,
+    sync_task,
     task,
     vsnap,
 )
@@ -503,3 +504,57 @@ def test_due_gc_holds_verify_only_while_datastore_is_free():
     assert [a.kind for a in plan(maint(snaps, datastores=dss, last_prune=lp, tasks=[sync]))] == ["start_verify"]
     slow = [ds(slow=True, last_gc_end=None)]
     assert plan(maint(snaps, datastores=slow, last_prune=lp, tasks=[foreign])) == []
+
+
+# --- a group being written ---
+
+
+def in_progress(start):
+    """The unfinished snapshot PBS lists while a backup writes it."""
+    return snap(None, time=start)
+
+
+def test_no_verify_of_a_group_whose_backup_runs():
+    old = NOW - timedelta(days=3)
+    snaps = {key(100): (unverified(old), in_progress(NOW - timedelta(minutes=5))), key(200): (unverified(old),)}
+    actions = plan(maint(snaps, last_prune=pruned_now(snaps), tasks=[backup_task(100)]))
+    assert [(a.kind, a.group) for a in actions] == [("start_verify", "vm/200")]
+    only = {key(100): snaps[key(100)]}
+    assert plan(maint(only, last_prune=pruned_now(only), tasks=[backup_task(100)])) == []
+
+
+def test_no_verify_of_a_group_whose_backup_is_chosen_in_this_plan():
+    g = guest(100)
+    snaps = {key(100): (unverified(NOW - timedelta(days=3)),)}
+    actions = plan(maint(snaps, guests=[g], last_prune=pruned_now(snaps)))
+    assert [(a.kind, a.group) for a in actions] == [("start_backup", "vm/100")]
+
+
+def test_no_verify_of_a_group_a_pull_writes_into():
+    off = (DS_B[0], DS_B[1], "", "vm/100")
+    snaps = {off: (unverified(NOW - timedelta(days=3)),)}
+    dss = [ds(last_gc_end=RECENT_GC), ds(DS_B, last_gc_end=RECENT_GC)]
+    pulling = sync_task(100, upid="UPID:pbs-b:sync")
+    assert plan(maint(snaps, datastores=dss, last_prune=pruned_now(snaps), tasks=[pulling])) == []
+    # The source group of that pull is not being written: it may be verified.
+    src = {key(100): (unverified(NOW - timedelta(days=3)),)}
+    actions = plan(maint(src, datastores=dss, last_prune=pruned_now(src), tasks=[pulling]))
+    assert [(a.kind, a.ds, a.group) for a in actions] == [("start_verify", DS_A, "vm/100")]
+
+
+def test_unfinished_snapshot_counts_for_nothing():
+    done = vsnap(NOW - timedelta(days=1))
+    writing = in_progress(NOW - timedelta(minutes=5))
+    snaps = {key(100): (done, writing)}
+    last_prune = {key(100): done.time}
+    # Neither "needs verification" nor "newer than last prune": with its backup
+    # running, and as a stale leftover of a dead backup (no task) alike.
+    assert plan(maint(snaps, last_prune=last_prune, tasks=[backup_task(100, "pve-node-9")])) == []
+    assert plan(maint(snaps, last_prune=last_prune)) == []
+    only = {key(100): (writing,)}
+    assert plan(maint(only)) == [], "a group with only an unfinished snapshot is no candidate"
+    # A newer finished snapshot is pruned and verified as usual.
+    newer = {key(100): (done, unverified(NOW - timedelta(hours=1)), writing)}
+    assert [a.kind for a in plan(maint(newer, last_prune=last_prune))] == ["start_verify"]
+    held = {("verify", key(100)): NOW + timedelta(hours=1)}
+    assert [a.kind for a in plan(maint(newer, last_prune=last_prune, not_before=held))] == ["prune"]

@@ -1,6 +1,7 @@
 """Offsite sync rules of the conductor planner (pure)."""
 
 import copy
+from dataclasses import replace
 from datetime import timedelta
 
 from conductor_factories import (
@@ -22,7 +23,7 @@ from conductor_factories import (
     vsnap,
 )
 
-from app.services.conductor.model import Action
+from app.services.conductor.model import Action, Snap
 from app.services.conductor.planner import plan
 
 DS_C = ("pbs-c", "store-c")
@@ -385,3 +386,11 @@ def test_pull_whose_guest_route_was_deleted_is_aborted():
     assert kinds(plan(sstate([g], routes=[route(1)], tasks=[running], snaps={})), "abort") == [
         Action(kind="abort", ds=DS_B, ns="", group="vm/100", upid="UPID:s", reason="window_end")
     ]
+
+
+def test_unfinished_snapshot_is_never_pulled():
+    g = sguest(100)
+    marked = Snap(time=DONE_TODAY, ended=None, verified=NOW - timedelta(hours=1), encrypted=True)
+    assert syncs(plan(sstate([g], snaps={g.target: (marked,)}))) == []
+    finished = {g.target: (replace(marked, ended=marked.time),)}
+    assert syncs(plan(sstate([g], snaps=finished))) == ["vm/100"]

@@ -221,12 +221,24 @@ def test_same_node_name_in_other_cluster_is_independent():
     assert [(x.cluster_id, x.group) for x in plan(st)] == [(2, "vm/200")]
 
 
-def test_snapshot_without_end_counts_by_its_time():
+def test_unfinished_snapshot_never_counts_as_a_backup():
     g = guest(100)
     late = Snap(time=DAY_START + timedelta(minutes=1), ended=None, verified=None, encrypted=True)
     early = Snap(time=DAY_START - timedelta(minutes=1), ended=None, verified=None, encrypted=True)
-    assert not is_due(g, (late,), cluster())
+    assert is_due(g, (late,), cluster())
     assert is_due(g, (early,), cluster())
+    # Finished with an unknown end: the observer reports ended = time.
+    known = Snap(time=late.time, ended=late.time, verified=None, encrypted=True)
+    assert not is_due(g, (known,), cluster())
+
+
+def test_stale_unfinished_snapshot_without_task_is_due_again():
+    g = guest(100)
+    stale = Snap(time=DAY_START + timedelta(minutes=5), ended=None, verified=None, encrypted=True)
+    assert started(plan(state([g], snaps={g.target: (stale,)}))) == [("pve-node-1", "vm/100")]
+    # While its backup task runs, the guest is not started twice.
+    running = backup_task(100)
+    assert plan(state([g], snaps={g.target: (stale,)}, tasks=[running])) == []
 
 
 def test_ties_by_oldest_last_backup_then_never_backed_up_first():

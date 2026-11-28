@@ -41,6 +41,18 @@ class Task:
 
 @dataclass(frozen=True, slots=True)
 class Snap:
+    """One snapshot of a group as listed on its datastore.
+
+    `ended` None means IN PROGRESS and nothing else: PBS lists the unfinished
+    snapshot of a running backup (or a stale one a dead backup left behind);
+    the planner ignores it entirely. The observer reports a finished snapshot
+    whose end it does not know as `ended = time`. `verified` means verified ON THIS
+    datastore: the observer reports only a verification whose verify task ran
+    on this snapshot's PBS. A pull copies the source manifest's verify state,
+    so an offsite copy carries the source's mark although it was never
+    verified there; that mark is not reported (provenance, not a heuristic).
+    """
+
     time: datetime
     ended: datetime | None  # None = end unknown
     verified: datetime | None
