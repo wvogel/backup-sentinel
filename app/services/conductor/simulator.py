@@ -10,11 +10,23 @@ nights and weeks. The later dry run builds on the same world.
 
 Time is timezone-aware UTC throughout; wall-clock settings (cluster start,
 route windows and cycle start) are local to `World.tz`.
+
+Observer contract it plays (model.Snap): a running backup shows its unfinished
+snapshot (no end, unverified); `Snap.verified` is reported only for a
+verification that ran on the snapshot's own PBS. A pull copies the source's
+verify state, as PBS does, so a copy carries the source's mark internally
+(`SimSnap.verified_on`) but appears unverified until it is verified there.
+
+Executor contract it plays: a verify of a group covers the snapshots not
+verified on this PBS or outdated (PBS's own `ignore-verified` would also skip a
+copy whose copied mark is fresh, so the executor must not rely on it there).
+A stop aborts what Sentinel started, never a GC.
 """
 
 from __future__ import annotations
 
 import copy
+import random
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, time, timedelta
@@ -78,6 +90,7 @@ class SimGuest:
     est_inc_s: int | None = None
     est_full_s: int | None = None
     est_sync_s: int | None = None  # 0 = no history (unknown)
+    jitter: float = 0.0  # a backup takes its duration * (1 +- jitter), drawn per run
 
     @property
     def group(self) -> str:
@@ -122,7 +135,8 @@ class RunningTask:
     upid: str
     fail: bool = False
     vmid: int | None = None
-    pull_snap: Snap | None = None  # sync: what it copies (fixed at start)
+    encrypted: bool = True  # backup: what it writes
+    pull_snap: SimSnap | None = None  # sync: what it copies (fixed at start)
     verify_scope: tuple[datetime, ...] = ()  # verify: snapshot times, in verify order
     verify_snap_s: int = 0
     route_id: int | None = None
@@ -130,6 +144,32 @@ class RunningTask:
     @property
     def key(self) -> GroupKey | None:
         return (self.ds[0], self.ds[1], self.ns, self.group) if self.group else None
+
+
+@dataclass(frozen=True)
+class SimSnap:
+    """A snapshot as the PBS stores it. `verified_on`: the PBS whose verify task
+    set `verified` (a pulled copy keeps its source's)."""
+
+    time: datetime
+    ended: datetime | None
+    verified: datetime | None
+    encrypted: bool
+    verified_on: str | None = None
+
+
+@dataclass
+class Hold:
+    """An operator switch or maintenance, for invariants: kind pause | stop
+    (target cluster id, None = global), pbs (host), node ((cluster id, name))."""
+
+    kind: str
+    target: object
+    start: datetime
+    end: datetime | None  # None: until continue / off
+
+    def holds(self, at: datetime) -> bool:
+        return self.start <= at and (self.end is None or at < self.end)
 
 
 @dataclass(frozen=True)
@@ -180,16 +220,17 @@ def longest_window_s(windows: list[dict]) -> int | None:
 
 
 class World:
-    def __init__(self, now: datetime, *, tz: ZoneInfo = BERLIN):
+    def __init__(self, now: datetime, *, tz: ZoneInfo = BERLIN, seed: int = 0):
         self.now = now
         self.tz = tz
+        self.rng = random.Random(seed)  # backup duration jitter only
         self.clusters: dict[int, SimCluster] = {}
         self.nodes: dict[tuple[int, str], SimNode] = {}
         self.guests: dict[tuple[int, int], SimGuest] = {}
         self.datastores: dict[DsKey, SimDatastore] = {}
         self.routes: dict[int, SimRoute] = {}
         self.pulls_per_direction: dict[str, int] = {}
-        self.snaps: dict[GroupKey, list[Snap]] = {}
+        self.snaps: dict[GroupKey, list[SimSnap]] = {}  # finished snapshots as stored
         self.last_prune: dict[GroupKey, datetime] = {}
         self.last_sync: dict[GroupKey, datetime] = {}
         self.not_before: dict[tuple[str, GroupKey], datetime] = {}
@@ -199,6 +240,7 @@ class World:
         self.global_pause_until: datetime | None = None
         self.global_stopped = False
         self.tasks: list[RunningTask] = []
+        self.holds: list[Hold] = []
         self.history: list[Interval] = []
         self.prunes: list[tuple[datetime, GroupKey]] = []
         self.rejected: list[tuple[datetime, Action, str]] = []  # what a real API would refuse
@@ -243,21 +285,28 @@ class World:
     def guest(self, vmid: int, cluster_id: int = 1) -> SimGuest:
         return self.guests[(cluster_id, vmid)]
 
-    def add_snapshot(self, key: GroupKey, start: datetime, ended: datetime | None, *, verified=None, encrypted=True):
-        self.snaps.setdefault(key, []).append(Snap(start, ended, verified, encrypted))
+    def add_snapshot(
+        self, key: GroupKey, start: datetime, ended: datetime | None, *, verified=None, encrypted=True, verified_on=None
+    ) -> None:
+        """`verified_on` defaults to the group's own PBS when `verified` is set."""
+        if verified is not None and verified_on is None:
+            verified_on = key[0]
+        self.snaps.setdefault(key, []).append(SimSnap(start, ended, verified, encrypted, verified_on))
         self.snaps[key].sort(key=lambda s: s.time)
 
     def seed(self, days: int = 2, *, synced: bool = False) -> None:
         """Give every backup-enabled guest a verified snapshot in each of the
-        last `days` backup days (weeks) that began before now - an hour after
-        their start - an offsite copy of the newest, prune stamps, and a last
+        last `days` backup days (weeks) - an hour after their start, never
+        after now - an offsite copy of the oldest, prune stamps, and a last
         pull before the current route cycle (in it, with `synced`)."""
-        before = self.now - timedelta(seconds=1)
         for g in self.guests.values():
             if not g.backup or g.target is None:
                 continue
             weekly = g.cadence == "weekly"
-            day = self.week_start(g.cluster_id, before) if weekly else self.day_start(g.cluster_id, before)
+            begin = self.week_start if weekly else self.day_start
+            day = begin(g.cluster_id, self.now)
+            if day + timedelta(hours=1) > self.now:  # that snapshot would not have ended yet
+                day = begin(g.cluster_id, day - timedelta(seconds=1))
             step = timedelta(days=7 if weekly else 1)
             for k in range(days - 1, -1, -1):
                 ended = day - k * step + timedelta(hours=1)
@@ -265,8 +314,8 @@ class World:
                 self.add_snapshot(g.target, start, ended, verified=ended + timedelta(minutes=30), encrypted=g.encrypted)
             self.last_prune[g.target] = self.now
             if g.offsite is not None and g.route_id is not None:
-                newest = self.snaps[g.target][-1]
-                self.add_snapshot(g.offsite, newest.time, newest.ended, verified=None, encrypted=g.encrypted)
+                oldest = self.snaps[g.target][0]  # the last pull's copy, verified on the offsite PBS since
+                self.add_snapshot(g.offsite, oldest.time, oldest.ended, verified=oldest.verified, encrypted=g.encrypted)
                 self.last_prune[g.offsite] = self.now
                 cycle = self.cycle_start(g.route_id)
                 self.last_sync[g.offsite] = cycle if synced else cycle - timedelta(days=6)
@@ -291,6 +340,22 @@ class World:
     def _attempts(self, g: SimGuest) -> int:
         day, count = self.failures.get((g.cluster_id, g.vmid), (None, 0))
         return count if day == self.day_start(g.cluster_id) else 0
+
+    def snapshots(self, key: GroupKey) -> tuple[Snap, ...]:
+        """The group as the observer reports it: verified only where verified
+        on its own PBS, plus the unfinished snapshot of a running backup."""
+        out = [
+            Snap(s.time, s.ended, s.verified if s.verified_on == key[0] else None, s.encrypted)
+            for s in self.snaps.get(key, ())
+        ]
+        for t in self.tasks:
+            if t.kind == "backup" and t.key == key:
+                out.append(Snap(t.started, None, None, t.encrypted))
+        return tuple(sorted(out, key=lambda s: s.time))
+
+    def observed_snaps(self) -> dict[GroupKey, tuple[Snap, ...]]:
+        keys = {k for k, v in self.snaps.items() if v} | {t.key for t in self.tasks if t.kind == "backup"}
+        return {k: self.snapshots(k) for k in sorted(keys)}
 
     def state(self) -> State:
         """A complete, fresh observation of the world (nothing cached)."""
@@ -389,7 +454,7 @@ class World:
             nodes=nodes,
             guests=tuple(guests),
             datastores=datastores,
-            snaps={k: tuple(v) for k, v in self.snaps.items() if v},
+            snaps=self.observed_snaps(),
             last_prune=dict(self.last_prune),
             routes=tuple(routes),
             tasks=tasks,
@@ -457,25 +522,37 @@ class World:
         if a.node != g.node or node is None or not node.online:
             return self._reject(a, "guest not on that node or node offline")
         seconds = g.inc_s if g.bitmap_intact else g.full_s
-        self._start(a, "backup", seconds, vmid=g.vmid, fail=self._take_failure("backup", g.vmid))
+        if g.jitter:
+            seconds = round(seconds * (1 + self.rng.uniform(-g.jitter, g.jitter)))
+        self._start(a, "backup", seconds, vmid=g.vmid, encrypted=g.encrypted, fail=self._take_failure("backup", g.vmid))
 
     def _do_start_sync(self, a: Action) -> None:
         key = (a.ds[0], a.ds[1], a.ns, a.group)
         g = self._guest_by(a.cluster_id, "offsite", key)
         if g is None:
             return self._reject(a, "no such offsite group")
-        source = [s for s in self.snaps.get(g.target, ()) if s.verified is not None and s.encrypted]
-        pull = max(source, key=lambda s: s.time) if source else None
+        # transfer-last=1, verified-only, encrypted-only: the source PBS reads its
+        # manifests, so a verify mark of any origin counts there.
+        source = [
+            s for s in self.snaps.get(g.target, ()) if s.ended is not None and s.verified is not None and s.encrypted
+        ]
+        if not source:
+            return self._reject(a, "no verified and encrypted snapshot to pull")
+        pull = max(source, key=lambda s: s.time)
         self._start(a, "sync", g.sync_s, vmid=g.vmid, pull_snap=pull, fail=self._take_failure("sync", g.vmid))
 
-    def _needs_verify(self, s: Snap, d: SimDatastore) -> bool:
-        return s.verified is None or self.now - s.verified >= timedelta(days=d.verify_recheck_days)
+    def _needs_verify(self, s: SimSnap, key: GroupKey, d: SimDatastore) -> bool:
+        if s.ended is None:  # unfinished: nothing to verify
+            return False
+        if s.verified is None or s.verified_on != key[0]:
+            return True
+        return self.now - s.verified >= timedelta(days=d.verify_recheck_days)
 
     def _do_start_verify(self, a: Action) -> None:
         d = self.datastores[a.ds]
         key = (a.ds[0], a.ds[1], a.ns, a.group)
         # ignore-verified + outdated-after; PBS walks a group newest first.
-        scope = tuple(sorted((s.time for s in self.snaps.get(key, ()) if self._needs_verify(s, d)), reverse=True))
+        scope = tuple(sorted((s.time for s in self.snaps.get(key, ()) if self._needs_verify(s, key, d)), reverse=True))
         g = self._guest_by(None, "target", key) or self._guest_by(None, "offsite", key)
         vmid = g.vmid if g else None
         self._start(
@@ -492,11 +569,13 @@ class World:
         self._start(a, "gc", self.datastores[a.ds].gc_s)
 
     def _do_prune(self, a: Action) -> None:
-        """Synchronous: stamps the prune and keeps the newest N (never the newest)."""
+        """Synchronous: stamps the prune and keeps the newest N finished
+        snapshots (never the newest); an unfinished one is left alone."""
         key = (a.ds[0], a.ds[1], a.ns, a.group)
         keep = max(1, self.datastores[a.ds].keep)
         snaps = sorted(self.snaps.get(key, ()), key=lambda s: s.time)
-        self.snaps[key] = snaps[-keep:]
+        done = [s for s in snaps if s.ended is not None]
+        self.snaps[key] = sorted([s for s in snaps if s.ended is None] + done[-keep:], key=lambda s: s.time)
         self.last_prune[key] = self.now
         self.prunes.append((self.now, key))
 
@@ -553,7 +632,7 @@ class World:
             prev_day, count = self.failures.get((cid, vmid), (None, 0))
             self.failures[(cid, vmid)] = (day, count + 1 if prev_day == day else 1)
             return  # the bitmap survives a failed backup
-        self.add_snapshot(t.key, t.started, at, encrypted=g.encrypted if g else True)
+        self.add_snapshot(t.key, t.started, at, encrypted=t.encrypted)
         if g is not None:
             g.bitmap_intact = True
 
@@ -563,8 +642,9 @@ class World:
             return
         s = t.pull_snap
         if s is not None and not any(x.time == s.time for x in self.snaps.get(t.key, ())):
-            # A pulled snapshot is verified on the offsite side by its own duty.
-            self.add_snapshot(t.key, s.time, s.ended, verified=None, encrypted=s.encrypted)
+            # The manifest is copied with its verify state (and where it was set).
+            self.snaps.setdefault(t.key, []).append(s)
+            self.snaps[t.key].sort(key=lambda x: x.time)
         self.last_sync[t.key] = at
 
     def _verify_done(self, t: RunningTask, at: datetime, *, complete: bool) -> None:
@@ -579,17 +659,15 @@ class World:
             for i, s_time in enumerate(t.verify_scope[:done])
         }
         self.snaps[t.key] = [
-            replace(s, verified=min(marks[s.time], at)) if s.time in marks else s for s in self.snaps.get(t.key, ())
+            replace(s, verified=min(marks[s.time], at), verified_on=t.ds[0]) if s.time in marks else s
+            for s in self.snaps.get(t.key, ())
         ]
 
     def _finish_gc(self, t: RunningTask, at: datetime) -> None:
         self.datastores[t.ds].last_gc_end = at
 
     def _finish_restore(self, t: RunningTask, at: datetime) -> None:
-        pass
-
-    def _finish_prune(self, t: RunningTask, at: datetime) -> None:
-        self.last_prune[t.key] = at
+        """A (foreign) restore or restore test leaves nothing on the datastore."""
 
     # --- events ---
 
@@ -634,8 +712,11 @@ class World:
         cluster_id: int | None = None,
         src: DsKey | None = None,
     ) -> RunningTask:
-        """A task Sentinel did not start (emergency job, manual, other cluster).
-        A foreign backup leaves its snapshot like ours does."""
+        """A task Sentinel did not start (emergency job, manual, other cluster):
+        backup, sync, verify, gc or restore. A foreign backup leaves its
+        snapshot like ours does, a foreign sync its copy."""
+        if kind not in ("backup", "sync", "verify", "gc", "restore"):
+            raise ValueError(f"no foreign {kind} task (prune is synchronous)")
         t = RunningTask(
             kind=kind,
             ds=ds,
@@ -650,23 +731,44 @@ class World:
             upid=self._upid(kind),
             vmid=vmid,
         )
+        if kind == "backup" and vmid is not None:
+            g = self._guest_by(cluster_id, "target", t.key)
+            t.encrypted = g.encrypted if g else True
         if kind == "sync" and vmid is not None:
             g = self._guest_by(cluster_id, "offsite", t.key)
-            source = [s for s in self.snaps.get(g.target, ()) if s.encrypted] if g else []
+            source = [s for s in self.snaps.get(g.target, ()) if s.encrypted and s.ended is not None] if g else []
             t.pull_snap = max(source, key=lambda s: s.time) if source else None
         self.tasks.append(t)
         return t
 
+    def _close(self, kinds: tuple[str, ...], target: object) -> None:
+        for h in self.holds:
+            if h.kind in kinds and h.target == target and (h.end is None or h.end > self.now):
+                h.end = self.now
+
+    def _hold(self, kind: str, target: object, until: datetime | None) -> None:
+        self._close((kind,), target)
+        self.holds.append(Hold(kind, target, self.now, until))
+
+    def held(self, kind: str, target: object, at: datetime) -> bool:
+        return any(h.kind == kind and h.target == target and h.holds(at) for h in self.holds)
+
     def pbs_maintenance_on(self, host: str, hours: float = 2) -> None:
         self.pbs_maintenance[host] = self.now + timedelta(hours=hours)
+        self._hold("pbs", host, self.pbs_maintenance[host])
 
     def pbs_maintenance_off(self, host: str) -> None:
         self.pbs_maintenance.pop(host, None)
+        self._close(("pbs",), host)
 
     def node_maintenance(self, name: str, hours: float | None = 2, cluster_id: int = 1) -> None:
         """`hours` None ends it."""
         n = self.nodes[(cluster_id, name)]
         n.maintenance_until = None if hours is None else self.now + timedelta(hours=hours)
+        if hours is None:
+            self._close(("node",), (cluster_id, name))
+        else:
+            self._hold("node", (cluster_id, name), n.maintenance_until)
 
     def pause(self, hours: float, cluster_id: int | None = None) -> None:
         until = self.now + timedelta(hours=hours)
@@ -674,6 +776,7 @@ class World:
             self.global_pause_until = until
         else:
             self.clusters[cluster_id].pause_until = until
+        self._hold("pause", cluster_id, until)
 
     def stop(self, cluster_id: int | None = None) -> None:
         """What the executor does on stop: start nothing, abort what Sentinel
@@ -684,6 +787,7 @@ class World:
         else:
             self.clusters[cluster_id].stopped = True
             kinds = ("backup", "sync")
+        self._hold("stop", cluster_id, None)
         for t in list(self.tasks):
             if t.ours and t.kind in kinds and (cluster_id is None or t.cluster_id == cluster_id):
                 self._end(t, self.now, aborted_by="stop")
@@ -695,9 +799,11 @@ class World:
         else:
             self.clusters[cluster_id].stopped = False
             self.clusters[cluster_id].pause_until = None
+        self._close(("pause", "stop"), cluster_id)
 
     def verify_externally(self, key: GroupKey) -> None:
-        self.snaps[key] = [replace(s, verified=self.now) for s in self.snaps.get(key, ())]
+        """Someone else's verify job on the group's own PBS verified it just now."""
+        self.snaps[key] = [replace(s, verified=self.now, verified_on=key[0]) for s in self.snaps.get(key, ())]
 
     # --- the loop ---
 
@@ -717,20 +823,36 @@ class World:
         finally:
             self._events, self.history, self.log = events, history, log
 
-    def run(self, until: datetime, step_s: int = 60, restart_every: int | None = None) -> list[tuple[datetime, Action]]:
-        """state -> plan -> apply -> advance(step) until `until`; returns this run's log."""
+    def run(
+        self,
+        until: datetime,
+        step_s: int = 60,
+        restart_every: int | None = None,
+        on_restart: Callable[[], Callable[[State], list[Action]]] | None = None,
+    ) -> list[tuple[datetime, Action]]:
+        """state -> plan -> apply -> advance(step) until `until`; returns this run's log.
+
+        With `restart_every=n`, every n-th cycle is a restart: the state comes
+        from a world rebuilt from the facts alone, and `on_restart()` (if given)
+        returns the plan function to use from then on (a test reloads the
+        planner module there). In that mode every state is also planned twice
+        and both answers must be equal."""
         self.step_s = step_s
         if self.run_started is None:
             self.run_started = self.now
         first = len(self.log)
+        plan_fn: Callable[[State], list[Action]] = planner.plan
         cycle = 0
         while self.now < until:
             self._fire_events()
-            if restart_every and cycle % restart_every == 0:
-                observed = self._reborn().state()
-            else:
-                observed = self.state()
-            self.apply(planner.plan(observed))
+            restart = bool(restart_every) and cycle % restart_every == 0
+            if restart and on_restart is not None:
+                plan_fn = on_restart()
+            observed = self._reborn().state() if restart else self.state()
+            actions = plan_fn(observed)
+            if restart_every and plan_fn(observed) != actions:
+                raise RuntimeError(f"the planner answered one state twice differently at {self.now}")
+            self.apply(actions)
             self.advance(step_s)
             cycle += 1
         return self.log[first:]

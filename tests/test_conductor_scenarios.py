@@ -4,11 +4,15 @@ Each scenario runs `World.run` and checks the invariants over the whole run
 plus its own point. Neutral names only.
 """
 
+import importlib
 import random
 import unittest
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from itertools import pairwise
+from zoneinfo import ZoneInfo
 
+from app.services.conductor import planner as planner_module
 from app.services.conductor.simulator import World
 
 SAT = datetime(2026, 11, 28, 17, 30, tzinfo=UTC)  # Saturday 18:30 Berlin: a backup day starts
@@ -103,14 +107,65 @@ def assert_invariants(world, *, coverage=True, exempt=()):
             if b.start < _end(world, a):
                 problems.append(f"two {kind} tasks for {group} at {b.start}")
 
+    for v in (i for i in iv if i.kind == "verify" and i.ours):
+        for w_ in iv:
+            if w_.kind in ("backup", "sync") and w_.group == v.group and _overlap_s(world, v, w_) > 0:
+                problems.append(f"verify of {v.group} while a {w_.kind} writes it at {max(v.start, w_.start)}")
+
     for v in (i for i in iv if i.kind == "verify" and world.datastores[i.ds].slow):
         for b in iv:
             if b.kind == "backup" and b.ds == v.ds and _overlap_s(world, v, b) > step.total_seconds():
                 problems.append(f"verify {v.group} overlapped backup {b.group} on slow {v.ds}")
 
+    problems += held_starts(world)
+    problems += repeated_backups(world)
     if coverage:
         problems += missing_backups(world, exempt=exempt)
     assert not problems, "\n".join(problems[:20])
+
+
+def held_starts(world):
+    """Starts (and prune stamps) that an operator switch or maintenance forbade."""
+    out = []
+    for t, a in world.log:
+        if a.kind == "abort":
+            continue
+        if a.kind in ("start_backup", "start_sync"):
+            for kind in ("pause", "stop"):
+                for target in (a.cluster_id, None):
+                    if world.held(kind, target, t):
+                        out.append(f"{a.kind} {a.group} at {t} under {kind} of {target or 'all'}")
+        else:  # datastore duties: only the global switch holds them
+            for kind in ("pause", "stop"):
+                if world.held(kind, None, t):
+                    out.append(f"{a.kind} {a.group} on {a.ds} at {t} under global {kind}")
+        for host in {a.ds[0], *([a.src[0]] if a.src else [])}:
+            if world.held("pbs", host, t):
+                out.append(f"{a.kind} {a.group} at {t} on {host} in maintenance")
+        if a.kind == "start_backup" and world.held("node", (a.cluster_id, a.node), t):
+            out.append(f"backup {a.group} started at {t} on {a.node} in maintenance")
+    return out
+
+
+def repeated_backups(world):
+    """A daily guest is backed up at most once per backup day, a weekly one at
+    most once per backup week (successful backups, counted by their end)."""
+    out = []
+    for g in world.guests.values():
+        begin = world.week_start if g.cadence == "weekly" else world.day_start
+        ends = [
+            i.end
+            for i in world.history
+            if i.kind == "backup" and i.group == g.target and not i.failed and not i.aborted
+        ]
+        seen = {}
+        for e in ends:
+            day = begin(g.cluster_id, e)
+            seen[day] = seen.get(day, 0) + 1
+        out += [
+            f"vm/{g.vmid} backed up {n} times in the backup {g.cadence} period {d}" for d, n in seen.items() if n > 1
+        ]
+    return out
 
 
 def backup_days(world, cluster_id, start, until, weekly=False):
@@ -241,14 +296,16 @@ class Scenarios(unittest.TestCase):
 
     def test_restart_every_cycle_gives_same_log(self):
         def build():
-            w = world_at(SAT, ("pve-node-1", "pve-node-2"), last_gc_days=8)
+            w = world_at(SAT, ("pve-node-1", "pve-node-2", "pve-node-3"), last_gc_days=8)
             w.add_datastore(DS_OFF, last_gc_end=SAT)
             w.add_route(1, (*DS_A, ""), (*DS_OFF, ""))
             for vmid, node, inc in ((101, "pve-node-1", 20), (102, "pve-node-1", 50), (201, "pve-node-2", 30)):
                 w.add_guest(vmid, node, DS_A, inc_s=inc * M, full_s=4 * H, route=1, sync_s=2 * H)
-            w.add_guest(202, "pve-node-2", DS_A, inc_s=2 * H, full_s=5 * H)
+            w.add_guest(202, "pve-node-2", DS_A, inc_s=2 * H, full_s=5 * H, jitter=0.3)
+            w.add_guest(301, "pve-node-3", DS_A, inc_s=5 * M, full_s=H)  # fails, retried minutes later
             w.seed()
             w.fail_next("backup", 102)
+            w.fail_next("backup", 301)
             w.fail_next("sync", 201)
             w.at(SAT + timedelta(hours=1), lambda w: w.restart_guest(202))
             w.at(
@@ -257,13 +314,23 @@ class Scenarios(unittest.TestCase):
             )
             return w
 
-        plain, restarted = build(), build()
-        log = plain.run(SAT + timedelta(days=1), step_s=300)
-        log_restarted = restarted.run(SAT + timedelta(days=1), step_s=300, restart_every=1)
-        self.assertGreater(len(log), 20)
-        self.assertEqual(log, log_restarted)
-        self.assertEqual(plain.history, restarted.history)
-        assert_invariants(restarted)
+        until = SAT + timedelta(days=1)
+        plain = build()
+        log = plain.run(until, step_s=300)
+        self.assertGreater(len(log), 15)
+        for every in (1, 7):
+            with self.subTest(restart_every=every):
+                reloads = []
+
+                def reload():
+                    reloads.append(1)
+                    return importlib.reload(planner_module).plan  # a fresh process: module state is gone
+
+                restarted = build()
+                self.assertEqual(restarted.run(until, step_s=300, restart_every=every, on_restart=reload), log)
+                self.assertEqual(plain.history, restarted.history)
+                self.assertEqual(len(reloads), -(-288 // every))
+                assert_invariants(restarted)
 
     def test_weekend_sync_runs_out_of_window_and_resumes_monday_night(self):
         w = world_at(FRI, ("pve-node-1", "pve-node-2"))
@@ -298,7 +365,7 @@ class Scenarios(unittest.TestCase):
             self.assertTrue(w.snaps[g.offsite], f"vm/{g.vmid} copy exists")
 
     def test_emergency_job_tasks_appear(self):
-        w = world_at(SAT, ("pve-node-1", "pve-node-2", "pve-node-3"))
+        w = world_at(SAT - timedelta(minutes=30), ("pve-node-1", "pve-node-2", "pve-node-3"))
         for vmid, node, minutes in (
             (101, "pve-node-1", 30),
             (102, "pve-node-1", 30),
@@ -311,6 +378,8 @@ class Scenarios(unittest.TestCase):
         ):
             w.add_guest(vmid, node, DS_A, inc_s=minutes * M, full_s=6 * H)
         w.seed()
+        # Before the backup day begins, an emergency job seen only on the PBS starts vm/103.
+        w.foreign_task("backup", DS_A, 8 * H, vmid=103)
         t30 = SAT + timedelta(minutes=30)
 
         def emergency(w):
@@ -320,12 +389,13 @@ class Scenarios(unittest.TestCase):
 
         w.at(t30, emergency)
         # vm/203's emergency backup, seen only on the PBS (no node: PVE not observed).
-        w.at(SAT + timedelta(minutes=160), lambda w: w.foreign_task("backup", DS_A, 5 * H, vmid=203))
+        w.at(SAT + timedelta(minutes=160), lambda w: w.foreign_task("backup", DS_A, 2 * H, vmid=203))
         log = w.run(SAT + timedelta(days=1), step_s=60)
         assert_invariants(w)
 
         self.assertEqual(starts(log, group="vm/302"), [], "the emergency job's snapshot counts")
         self.assertEqual(starts(log, group="vm/203"), [], "no second backup beside a running one")
+        self.assertEqual(starts(log, group="vm/103"), [], "not even when it began the day before")
         self.assertFalse([t for t, a in starts(log) if t30 <= t < t30 + 2 * timedelta(hours=1)], "slots occupied")
         node3 = [i for i in intervals(w, "backup", ours=True) if i.node == "pve-node-3"]
         self.assertTrue(node3 and all(i.start >= t30 + timedelta(hours=3) for i in node3), "node busy")
@@ -333,9 +403,12 @@ class Scenarios(unittest.TestCase):
 
     def test_pbs_maintenance_two_hours_then_continue(self):
         w = world_at(SAT, ("pve-node-1", "pve-node-2", "pve-node-3"))
+        w.add_datastore(DS_OFF, last_gc_end=SAT)
+        w.add_route(1, (*DS_A, ""), (*DS_OFF, ""))
         for n, node in enumerate(("pve-node-1", "pve-node-2", "pve-node-3")):
             for k in range(3):
-                w.add_guest(101 + n * 100 + k, node, DS_A, inc_s=H, full_s=4 * H)
+                route = 1 if n < 2 and k < 2 else None  # four pulls of 40 minutes queue on the line
+                w.add_guest(101 + n * 100 + k, node, DS_A, inc_s=H, full_s=4 * H, route=route, sync_s=40 * M)
         w.seed()
         begin = SAT + timedelta(minutes=90)
         w.at(begin, lambda w: w.pbs_maintenance_on("pbs-a", hours=2))
@@ -377,7 +450,9 @@ class Scenarios(unittest.TestCase):
             heavy = [i for i in heavy if i.kind in ("backup", "sync", "verify", "gc")]
             self.assertEqual(heavy, [], "GC started only while nothing heavy ran")
         old = [
-            s for s in (x for k, v in w.snaps.items() if k[:2] == DS_S for x in v) if s.ended < end - timedelta(days=2)
+            s
+            for s in (x for k, v in w.snaps.items() if k[:2] == DS_S for x in v)
+            if s.ended is not None and s.ended < end - timedelta(days=2)
         ]
         self.assertTrue(old and all(s.verified is not None for s in old), "verify keeps up")
         yielded = [v for v in intervals(w, "verify") if v.aborted_by == "planner"]
@@ -385,6 +460,8 @@ class Scenarios(unittest.TestCase):
         for v in yielded:
             again = [x for x in intervals(w, "verify") if x.group == v.group and x.start > v.end and not x.aborted]
             self.assertTrue(again, f"{v.group} verified later")
+        weekly = [i for i in intervals(w, "backup", "vm/203") if not i.aborted and not i.failed]
+        self.assertEqual(len([i for i in weekly if i.end < FRI + timedelta(days=7, minutes=30)]), 1, "once a week")
         cycle_end = FRI + timedelta(days=7)
         for g in w.guests.values():
             if g.offsite is None:
@@ -488,8 +565,213 @@ class Scenarios(unittest.TestCase):
         self.assertTrue(done_during)
         pruned = {key for t, key in w.prunes if t >= gc.end}
         self.assertTrue(done_during <= pruned, "their prunes waited for the GC")
-        old = [s for v in w.snaps.values() for s in v if s.ended < w.now - timedelta(hours=4)]
+        old = [s for v in w.snaps.values() for s in v if s.ended is not None and s.ended < w.now - timedelta(hours=4)]
         self.assertTrue(all(s.verified is not None for s in old), "verify catches up")
+
+    def test_offsite_copies_get_their_own_verify(self):
+        w = world_at(FRI)
+        w.add_datastore(DS_OFF, last_gc_end=FRI)
+        w.add_route(1, (*DS_A, ""), (*DS_OFF, ""))
+        for vmid, minutes in ((101, 60), (102, 90), (103, 120)):
+            w.add_guest(vmid, "pve-node-1", DS_A, inc_s=20 * M, full_s=2 * H, route=1, sync_s=minutes * M)
+        w.seed()
+        off = {vmid: w.guest(vmid).offsite for vmid in (101, 102, 103)}
+        # An operator's own verify job on the offsite PBS checks vm/101's copy as it arrives.
+        w.at(FRI + timedelta(hours=1), lambda w: w.verify_externally(off[101]))
+        seen = []
+
+        def look(w):  # vm/102's pull just ended: its copy is the group's newest snapshot
+            stored = max(w.snaps[off[102]], key=lambda s: s.time)
+            observed = max(w.snapshots(off[102]), key=lambda s: s.time)
+            seen.append((stored.verified_on, stored.verified is not None, observed.verified))
+
+        w.at(FRI + timedelta(hours=2, minutes=30), look)
+        w.run(FRI + timedelta(days=3), step_s=60)
+        assert_invariants(w)
+
+        self.assertEqual(seen, [("pbs-a", True, None)], "the copied mark is there but does not count")
+        for vmid, key in off.items():
+            pull = next(i for i in intervals(w, "sync", f"vm/{vmid}") if not i.aborted)
+            local = [v for v in intervals(w, "verify", f"vm/{vmid}") if v.ds == DS_OFF]
+            if vmid == 101:
+                self.assertEqual(local, [], "verified on the offsite PBS already: no second verify")
+            else:
+                self.assertTrue(local and local[0].start >= pull.end, "verified on the offsite PBS itself")
+            copy = max(w.snaps[key], key=lambda s: s.time)
+            self.assertGreaterEqual(copy.time, FRI - timedelta(days=1), "this cycle's copy")
+            self.assertEqual(copy.verified_on, "pbs-b")
+            self.assertIsNotNone(next(s for s in w.snapshots(key) if s.time == copy.time).verified)
+
+    def test_no_verify_of_a_group_being_written(self):
+        w = world_at(SAT, ("pve-node-1", "pve-node-2"))
+        w.add_datastore(DS_OFF, last_gc_end=SAT)
+        w.add_route(1, (*DS_A, ""), (*DS_OFF, ""))
+        w.add_guest(101, "pve-node-1", DS_A, inc_s=H, full_s=3 * H)
+        w.add_guest(201, "pve-node-2", DS_A, inc_s=10 * M, full_s=H, route=1, sync_s=2 * H)
+        w.seed()
+        unverify = [w.guest(101).target, w.guest(201).offsite]  # old snapshots still to verify
+        for key in unverify:
+            w.snaps[key] = [replace(s, verified=None, verified_on=None) for s in w.snaps[key]]
+        w.run(SAT + timedelta(hours=6), step_s=60)
+        assert_invariants(w)  # includes: no verify of a group while a backup or pull writes it
+
+        writes = {"vm/101": intervals(w, "backup", "vm/101")[0], "vm/201": intervals(w, "sync", "vm/201")[0]}
+        for key in unverify:
+            verify = [v for v in intervals(w, "verify", key[3]) if v.ds == key[:2]]
+            self.assertTrue(verify and verify[0].start >= writes[key[3]].end, f"{key} verified after the write")
+
+    def test_stale_unfinished_snapshot_does_not_count_as_done(self):
+        start = SAT + timedelta(minutes=10)
+        w = world_at(start)
+        w.add_guest(101, "pve-node-1", DS_A, inc_s=30 * M, full_s=2 * H)
+        w.seed()
+        # A backup died after it began (before this run): PBS still lists its unfinished snapshot.
+        w.add_snapshot(w.guest(101).target, SAT + timedelta(minutes=2), None)
+        self.assertIsNone(max(w.snapshots(w.guest(101).target), key=lambda s: s.time).ended)
+        log = w.run(SAT + timedelta(days=1), step_s=60)
+        assert_invariants(w)
+        self.assertEqual([t for t, a in starts(log)], [start], "due again at once")
+
+    def test_pull_needs_a_verified_encrypted_source(self):
+        w = world_at(FRI)
+        w.add_datastore(DS_OFF, last_gc_end=FRI)
+        w.add_route(1, (*DS_A, ""), (*DS_OFF, ""))
+        w.add_guest(101, "pve-node-1", DS_A, inc_s=20 * M, full_s=2 * H, route=1, encrypted=False)
+        w.add_guest(102, "pve-node-1", DS_A, inc_s=20 * M, full_s=2 * H, route=1, sync_s=H)
+        w.seed()
+        target = w.guest(102).target
+        w.snaps[target] = [replace(s, verified=None, verified_on=None) for s in w.snaps[target]]
+        log = w.run(FRI + timedelta(hours=12), step_s=60)
+        assert_invariants(w)
+
+        self.assertEqual(starts(log, "start_sync", "vm/101"), [], "unencrypted: never pulled")
+        verifies = [v for v in intervals(w, "verify", "vm/102") if v.ds == DS_A and not v.aborted]
+        pulls = intervals(w, "sync", "vm/102")
+        self.assertEqual(len(pulls), 1)
+        self.assertGreaterEqual(pulls[0].start, verifies[0].end, "pulled once a snapshot is verified")
+
+    def test_failing_verify_lets_the_next_group_verify(self):
+        w = world_at(SAT)
+        for vmid in (100, 101, 102):
+            w.add_guest(vmid, "pve-node-1", DS_A, inc_s=H, full_s=H, backup=False)
+            for k in range(3):
+                start = SAT - timedelta(days=10 - vmid % 100, hours=k)
+                w.add_snapshot(w.guest(vmid).target, start, start + timedelta(minutes=30))
+                w.last_prune[w.guest(vmid).target] = SAT
+        w.fail_next("verify", 100)
+        w.run(SAT + timedelta(hours=3), step_s=60)
+        assert_invariants(w)
+
+        order = [(v.group[3], v.failed) for v in intervals(w, "verify")]
+        self.assertEqual(order, [("vm/100", True), ("vm/101", False), ("vm/102", False), ("vm/100", False)])
+        failed, nxt, *_, retry = intervals(w, "verify")
+        self.assertLess(nxt.start, failed.end + timedelta(hours=1), "the next group goes during the back-off")
+        self.assertGreaterEqual(retry.start, failed.end + timedelta(hours=1))
+        self.assertTrue(all(s.verified for v in w.snaps.values() for s in v))
+
+    def test_node_dies_during_a_backup_and_comes_back(self):
+        w = world_at(SAT, ("pve-node-1", "pve-node-2"))
+        w.add_guest(101, "pve-node-1", DS_A, inc_s=2 * H, full_s=4 * H)
+        w.add_guest(102, "pve-node-1", DS_A, inc_s=30 * M, full_s=H)
+        w.add_guest(103, "pve-node-1", DS_A, inc_s=5 * H, full_s=6 * H)
+        w.add_guest(201, "pve-node-2", DS_A, inc_s=30 * M, full_s=H)
+        w.seed()
+        dies, back = SAT + timedelta(hours=1), SAT + timedelta(hours=3)
+        seen = []
+        w.at(dies, lambda w: w.node_offline("pve-node-1"))
+        w.at(dies, lambda w: seen.append(w.snapshots(w.guest(101).target)))
+        # HA recovers vm/103 on node-2: restarted there, its bitmap is gone.
+        w.at(dies + timedelta(minutes=30), lambda w: (w.restart_guest(103), w.migrate(103, "pve-node-2")))
+        w.at(back, lambda w: w.node_online("pve-node-1"))
+        log = w.run(SAT + timedelta(days=1), step_s=60)
+        assert_invariants(w)
+
+        dead = [i for i in intervals(w, "backup", "vm/101") if i.aborted_by == "node_offline"]
+        self.assertEqual(len(dead), 1)
+        self.assertTrue(all(s.ended is not None for s in seen[0]), "no unfinished snapshot left")
+        self.assertFalse([s for s in w.snaps[w.guest(101).target] if dead[0].start <= s.time < back])
+        again = [i for i in intervals(w, "backup", "vm/101") if not i.aborted]
+        self.assertEqual([(i.node, i.end - i.start) for i in again], [("pve-node-1", timedelta(hours=4))])
+        self.assertGreaterEqual(again[0].start, back, "after node_online, a full read (bitmap lost)")
+        moved = intervals(w, "backup", "vm/103")
+        self.assertEqual([(i.node, i.end - i.start) for i in moved], [("pve-node-2", timedelta(hours=6))])
+        self.assertFalse([a for t, a in log if a.node == "pve-node-1" and dies <= t < back])
+
+    def test_global_stop_starts_nothing_until_continue(self):
+        w = world_at(SAT, ("pve-node-1", "pve-node-2"))
+        w.add_datastore(("pbs-c", "store-c"), last_gc_end=SAT - timedelta(days=8), gc_s=6 * H)  # GC at once
+        for vmid, node in ((101, "pve-node-1"), (102, "pve-node-1"), (201, "pve-node-2"), (202, "pve-node-2")):
+            w.add_guest(vmid, node, DS_A, inc_s=H, full_s=3 * H)
+        w.seed()
+        stop, go = SAT + timedelta(minutes=90), SAT + timedelta(hours=4)
+        w.at(stop, lambda w: w.stop())
+        w.at(go, lambda w: w.continue_())
+        log = w.run(SAT + timedelta(days=1), step_s=60)
+        assert_invariants(w)
+
+        self.assertEqual([a for t, a in log if stop <= t < go], [], "nothing at all starts")
+        self.assertTrue([i for i in intervals(w, "backup") if i.aborted_by == "stop"])
+        gc = intervals(w, "gc")
+        self.assertTrue(gc and gc[0].start < stop < gc[0].end and not gc[0].aborted, "the GC runs on")
+        self.assertTrue([t for t, a in starts(log) if t >= go], "continue resumes")
+        self.assertTrue(all(i.end <= SUN_MORNING for i in intervals(w, "backup")))
+
+    def test_node_maintenance_starts_nothing_on_that_node(self):
+        w = world_at(SAT, ("pve-node-1", "pve-node-2"))
+        for vmid in (101, 102, 103):
+            w.add_guest(vmid, "pve-node-1", DS_A, inc_s=30 * M, full_s=2 * H)
+        for vmid in (201, 202, 203):
+            w.add_guest(vmid, "pve-node-2", DS_A, inc_s=H, full_s=3 * H)
+        w.seed()
+        begin = SAT + timedelta(minutes=30)
+        w.at(begin, lambda w: w.node_maintenance("pve-node-2", hours=2))
+        log = w.run(SAT + timedelta(days=1), step_s=60)
+        assert_invariants(w)
+
+        on_node2 = [t for t, a in starts(log) if a.node == "pve-node-2"]
+        self.assertFalse([t for t in on_node2 if begin <= t < begin + timedelta(hours=2)])
+        running = [i for i in intervals(w, "backup") if i.node == "pve-node-2" and i.start < begin < i.end]
+        self.assertTrue(running and not running[0].aborted, "the running backup finishes")
+        self.assertTrue(
+            [t for t, a in starts(log) if a.node == "pve-node-1" and begin <= t < begin + timedelta(hours=1)]
+        )
+        self.assertTrue([t for t in on_node2 if t >= begin + timedelta(hours=2)], "it ends by itself")
+
+    def test_paused_cluster_resumes_after_pause_expires(self):
+        w = world_at(SAT, ("pve-node-1", "pve-node-2"))
+        for vmid, node in ((101, "pve-node-1"), (102, "pve-node-1"), (201, "pve-node-2"), (202, "pve-node-2")):
+            w.add_guest(vmid, node, DS_A, inc_s=H, full_s=3 * H)
+        w.seed()
+        begin = SAT + timedelta(minutes=30)
+        w.at(begin, lambda w: w.pause(2, cluster_id=1))
+        log = w.run(SAT + timedelta(days=1), step_s=60)
+        assert_invariants(w)
+
+        self.assertFalse([t for t, a in starts(log) if begin <= t < begin + timedelta(hours=2)])
+        running = [i for i in intervals(w, "backup") if i.start < begin < i.end]
+        self.assertTrue(running and not any(i.aborted for i in running), "a pause lets running tasks finish")
+        self.assertEqual(min(t for t, a in starts(log) if t >= begin), begin + timedelta(hours=2))
+
+    def test_backup_day_follows_local_start_across_dst(self):
+        berlin = ZoneInfo("Europe/Berlin")
+        sat = datetime(2026, 10, 24, 16, 30, tzinfo=UTC)  # 18:30 CEST; clocks go back on Sunday 25 October
+        w = world_at(sat, ("pve-node-1",))
+        for vmid in (101, 102):
+            w.add_guest(vmid, "pve-node-1", DS_A, inc_s=30 * M, full_s=2 * H)
+        w.seed()
+        log = w.run(sat + timedelta(days=2, hours=2), step_s=300)
+        assert_invariants(w)
+
+        days = backup_days(w, 1, sat, w.now)
+        self.assertEqual(
+            [(d.astimezone(berlin).strftime("%a %H:%M"), n - d) for d, n in days][:2],
+            [
+                ("Sat 18:30", timedelta(hours=25)),
+                ("Sun 18:30", timedelta(hours=24)),
+            ],
+        )
+        first = sorted({d: min(t for t, a in starts(log) if d <= t < n) for d, n in days}.values())
+        self.assertEqual([t.astimezone(berlin).strftime("%H:%M") for t in first], ["18:30", "18:30"])
 
 
 def random_world(seed):
@@ -516,6 +798,8 @@ def random_world(seed):
     for v in range(r.randint(4, 12)):
         store = r.randrange(3)
         inc = r.randint(5, 300) * M
+        sync = r.randint(10, 900) * M
+        off = r.uniform(0.5, 1.5)  # estimates from history are off by up to 50 %
         w.add_guest(
             100 + v,
             r.choice(nodes),
@@ -523,15 +807,19 @@ def random_world(seed):
             inc_s=inc,
             full_s=inc * 3,
             route={0: 1, 1: 2}.get(store) if r.random() < 0.6 else None,
-            sync_s=r.randint(10, 900) * M,
-            est_sync_s=r.choice([None, None, 0, r.randint(10, 900) * M]),
+            sync_s=sync,
+            est_inc_s=round(inc * off),
+            est_full_s=round(inc * 3 * off),
+            est_sync_s=r.choice([round(sync * r.uniform(0.5, 1.5)), 0]),
             cadence=r.choice(["daily", "daily", "daily", "weekly"]),
+            encrypted=r.random() < 0.9,
+            jitter=0.3,
         )
     w.seed()
     t0 = w.now
     for _ in range(r.randint(0, 6)):
         at, vmid, node = t0 + timedelta(minutes=r.randint(0, 3 * 1440)), 100 + r.randrange(4), r.choice(nodes)
-        event = r.randrange(9)
+        event = r.randrange(11)
         if event == 0:
             w.at(at, lambda w, n=node: w.node_offline(n))
         elif event == 1:
@@ -549,9 +837,13 @@ def random_world(seed):
             w.at(at, lambda w, n=node, v=vmid: w.migrate(v, n))
         elif event == 7:
             w.at(at, lambda w, v=vmid: w.restart_guest(v))
-        else:
+        elif event == 8:
             w.at(at, lambda w: w.stop())
             w.at(at + timedelta(hours=1), lambda w: w.continue_())
+        elif event == 9:
+            w.at(at, lambda w, n=node: w.node_maintenance(n, 3))
+        else:  # a restore test reads from the datastore for a while
+            w.at(at, lambda w, d=r.choice(stores): w.foreign_task("restore", d, 2 * H))
     return w, t0
 
 
