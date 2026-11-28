@@ -116,9 +116,12 @@ class State:
     tasks: tuple[Task, ...] = ()
     pbs_maintenance: Mapping[str, datetime] = field(default_factory=dict)  # pbs_host -> until
     pulls_per_direction: Mapping[str, int] = field(default_factory=dict)  # pbs_host -> limit
-    sync_est_s: Mapping[GroupKey, int] = field(default_factory=dict)
+    sync_est_s: Mapping[GroupKey, int] = field(default_factory=dict)  # offsite group -> seconds
     global_pause_until: datetime | None = None
     global_stopped: bool = False
+    # offsite group -> end of its last successful pull. "Pulled this cycle"
+    # cannot be read from the snapshot: the copy is usually older than the cycle.
+    last_sync: Mapping[GroupKey, datetime] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,3 +135,4 @@ class Action:
     route_id: int | None = None
     upid: str = ""  # for abort
     reason: str = ""  # i18n key suffix, e.g. "due_daily"
+    src: DsKey | None = None  # start_sync: the datastore pulled from

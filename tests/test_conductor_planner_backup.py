@@ -1,11 +1,13 @@
 """Backup rules of the conductor planner (pure: state in, actions out)."""
 
 import copy
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 
+import conductor_factories as f
 import pytest
+from conductor_factories import DAY_START, DS_A, DS_B, NOW, WEEK_START, backup_task, cluster, guest, node, snap, started
 
-from app.services.conductor.model import Action, Cluster, Datastore, Guest, Node, Snap, State, Task
+from app.services.conductor.model import Action, Snap, Task
 from app.services.conductor.planner import (
     UNKNOWN_ESTIMATE_S,
     backup_slots,
@@ -13,113 +15,17 @@ from app.services.conductor.planner import (
     is_due,
     plan,
 )
-from app.services.conductor.settings import GuestPlan
-
-NOW = datetime(2026, 11, 28, 20, 0, tzinfo=UTC)  # a Saturday evening
-DAY_START = datetime(2026, 11, 28, 17, 30, tzinfo=UTC)
-WEEK_START = datetime(2026, 11, 27, 17, 30, tzinfo=UTC)  # Friday evening
-DS_A = ("pbs-a", "store-a")
-DS_B = ("pbs-b", "store-b")
 
 
-def guest(
-    vmid,
-    node="pve-node-1",
-    *,
-    cluster_id=1,
-    ds=DS_A,
-    ns="",
-    cadence="daily",
-    inc=600,
-    full=3600,
-    bitmap=True,
-    attempts=0,
-    needs_attention=False,
-    backup=True,
-    target=True,
-):
-    group = f"vm/{vmid}"
-    key = (ds[0], ds[1], ns, group) if target else None
-    gplan = GuestPlan(backup, "pbs-a", cadence, None, "", None, None if target else "unknown_storage")
-    return Guest(
-        cluster_id=cluster_id,
-        vmid=vmid,
-        group=group,
-        node=node,
-        plan=gplan,
-        target=key,
-        offsite=None,
-        route_id=None,
-        est_incremental_s=inc,
-        est_full_s=full,
-        bitmap_intact=bitmap,
-        attempts=attempts,
-        needs_attention=needs_attention,
-    )
+# These tests are about backups: datastore duties (prune, GC, verify) are off
+# unless a test says otherwise.
+def ds(key=DS_A, **kw):
+    kw.setdefault("mode", "off")
+    return f.ds(key, **kw)
 
 
-def ds(key=DS_A, *, slow=False, known=True, mode="active"):
-    return Datastore(
-        key=key,
-        mode=mode,
-        slow=slow,
-        gc_interval_days=7,
-        verify_recheck_days=30,
-        last_gc_end=None,
-        known=known,
-    )
-
-
-def cluster(cid=1, *, mode="active", pause_until=None, stopped=False):
-    return Cluster(
-        id=cid,
-        mode=mode,
-        day_start=DAY_START,
-        week_start=WEEK_START,
-        pause_until=pause_until,
-        stopped=stopped,
-    )
-
-
-def node(name="pve-node-1", *, cluster_id=1, online=True, maintenance_until=None):
-    return Node(cluster_id=cluster_id, name=name, online=online, maintenance_until=maintenance_until)
-
-
-def backup_task(vmid, node_name="pve-node-1", *, ds_key=DS_A, ns="", ours=True, cluster_id=1):
-    return Task(
-        kind="backup",
-        ds=ds_key,
-        ns=ns,
-        group=f"vm/{vmid}",
-        node=node_name,
-        src=None,
-        started=NOW - timedelta(minutes=5),
-        ours=ours,
-        cluster_id=cluster_id,
-    )
-
-
-def snap(ended, *, time=None):
-    return Snap(time=time or (ended - timedelta(minutes=10)), ended=ended, verified=None, encrypted=True)
-
-
-def state(guests, *, nodes=None, datastores=None, clusters=None, tasks=(), snaps=None, **kw):
-    if nodes is None:
-        nodes = tuple({(g.cluster_id, g.node): node(g.node, cluster_id=g.cluster_id) for g in guests}.values())
-    return State(
-        now=NOW,
-        clusters=tuple(clusters or (cluster(),)),
-        nodes=tuple(nodes),
-        guests=tuple(guests),
-        datastores=tuple(datastores or (ds(),)),
-        snaps=snaps or {},
-        tasks=tuple(tasks),
-        **kw,
-    )
-
-
-def started(actions):
-    return [(a.node, a.group) for a in actions if a.kind == "start_backup"]
+def state(guests, *, datastores=None, **kw):
+    return f.state(guests, datastores=datastores or (ds(),), **kw)
 
 
 # --- the brief's cases ---
@@ -273,6 +179,7 @@ def test_missing_datastore_plans_nothing():
 
 def test_datastore_mode_does_not_gate_backups():
     assert started(plan(state([guest(100)], datastores=[ds(mode="off")])))
+    assert started(plan(state([guest(100)], datastores=[ds(mode="dry_run")])))
 
 
 def test_offline_or_unknown_node_waits():

@@ -1,0 +1,415 @@
+"""Datastore duties of the conductor planner: prune, GC, verify (pure)."""
+
+import copy
+from datetime import timedelta
+
+from conductor_factories import (
+    DAY_START,
+    DS_A,
+    DS_B,
+    NOW,
+    backup_task,
+    cluster,
+    ds,
+    guest,
+    kinds,
+    route,
+    snap,
+    started,
+    state,
+    task,
+    vsnap,
+)
+
+from app.services.conductor.model import Action
+from app.services.conductor.planner import MAX_PRUNES_PER_DATASTORE, plan
+
+RECENT_GC = NOW - timedelta(days=1)
+DONE_TODAY = DAY_START + timedelta(minutes=30)  # a backup that ended today: not due
+
+
+def key(vmid, ds_key=DS_A, ns=""):
+    return (ds_key[0], ds_key[1], ns, f"vm/{vmid}")
+
+
+def unverified(time):
+    return vsnap(time, verified=None)
+
+
+def maint(snaps=None, *, guests=(), datastores=None, last_prune=None, **kw):
+    """A state for datastore duties: by default GC is not due on DS_A."""
+    return state(
+        list(guests),
+        datastores=datastores or [ds(last_gc_end=RECENT_GC)],
+        snaps=snaps or {},
+        last_prune=last_prune or {},
+        **kw,
+    )
+
+
+def pruned_now(snaps):
+    """last_prune that makes every group in `snaps` already pruned."""
+    return {k: max(s.time for s in v) for k, v in snaps.items()}
+
+
+# --- GC ---
+
+
+def test_gc_due_and_idle_starts():
+    st = maint(datastores=[ds(last_gc_end=NOW - timedelta(days=8))])
+    assert plan(st) == [Action(kind="start_gc", ds=DS_A)]
+
+
+def test_gc_due_exactly_at_interval_and_never_run():
+    assert kinds(plan(maint(datastores=[ds(last_gc_end=NOW - timedelta(days=7))])), "start_gc")
+    assert not plan(maint(datastores=[ds(last_gc_end=NOW - timedelta(days=7) + timedelta(seconds=1))]))
+    assert kinds(plan(maint(datastores=[ds(last_gc_end=None)])), "start_gc")
+    assert kinds(plan(maint(datastores=[ds(last_gc_end=NOW - timedelta(days=2), gc_interval_days=2)])), "start_gc")
+
+
+def test_gc_not_started_while_backup_runs():
+    due_gc = [ds(last_gc_end=None)]
+    assert plan(maint(datastores=due_gc, tasks=[backup_task(900, "pve-node-9", ours=False, cluster_id=None)])) == []
+    chosen = plan(maint(guests=[guest(100)], datastores=due_gc))  # a backup chosen in this plan
+    assert started(chosen) and not kinds(chosen, "start_gc")
+
+
+def test_gc_waits_for_verify():
+    due_gc = [ds(last_gc_end=None)]
+    assert plan(maint(datastores=due_gc, tasks=[task("verify", 100, ours=False)])) == []
+    snaps = {key(100): (unverified(NOW - timedelta(days=1)),)}
+    chosen = plan(maint(snaps, datastores=due_gc, last_prune=pruned_now(snaps)))
+    assert [a.kind for a in chosen] == ["start_verify"]
+
+
+def test_gc_waits_for_sync_restore_and_other_gc():
+    due_gc = [ds(last_gc_end=None)]
+    for running in (
+        task("sync", 100, ds_key=DS_A, src=DS_B),  # DS_A is the target
+        task("sync", 100, ds_key=DS_B, src=DS_A),  # DS_A is the source
+        task("restore", 100),
+        task("gc", ours=False),
+    ):
+        assert plan(maint(datastores=due_gc, tasks=[running])) == [], running
+
+
+def test_gc_not_started_when_prune_emitted_in_this_plan():
+    snaps = {key(100): (vsnap(NOW - timedelta(hours=1)),)}
+    due_gc = [ds(last_gc_end=None)]
+    assert [a.kind for a in plan(maint(snaps, datastores=due_gc))] == ["prune"]
+    assert [a.kind for a in plan(maint(snaps, datastores=due_gc, last_prune=pruned_now(snaps)))] == ["start_gc"]
+
+
+def test_gc_never_aborted_when_backup_due():
+    gc = task("gc", upid="UPID:gc")
+    actions = plan(maint(guests=[guest(100)], datastores=[ds(slow=True, last_gc_end=None)], tasks=[gc]))
+    assert started(actions) == [("pve-node-1", "vm/100")]
+    assert [a.kind for a in actions] == ["start_backup"]  # no abort, no second GC
+
+
+def test_only_one_gc_or_verify_per_datastore():
+    snaps = {key(100): (unverified(NOW - timedelta(days=1)),), key(101): (unverified(NOW - timedelta(days=2)),)}
+    lp = pruned_now(snaps)
+    due_gc = [ds(last_gc_end=None)]
+    # Both due, nothing running: one verify, the GC waits for it.
+    assert [a.kind for a in plan(maint(snaps, datastores=due_gc, last_prune=lp))] == ["start_verify"]
+    # A GC runs: no verify, no second GC.
+    assert plan(maint(snaps, datastores=due_gc, last_prune=lp, tasks=[task("gc")])) == []
+    # A verify runs: no second verify, no GC.
+    assert plan(maint(snaps, datastores=due_gc, last_prune=lp, tasks=[task("verify", 100)])) == []
+
+
+def test_datastore_duties_need_active_known_and_reachable_pbs():
+    snaps = {key(100): (unverified(NOW - timedelta(days=1)),)}
+    full = {"snaps": snaps}
+    assert {a.kind for a in plan(maint(**full, datastores=[ds(last_gc_end=None)]))} == {"prune", "start_verify"}
+    for blocked in (
+        maint(**full, datastores=[ds(mode="off", last_gc_end=None)]),
+        maint(**full, datastores=[ds(known=False, last_gc_end=None)]),
+        maint(**full, datastores=[ds(last_gc_end=None)], pbs_maintenance={"pbs-a": NOW + timedelta(hours=1)}),
+        maint(**full, datastores=[ds(last_gc_end=None)], global_stopped=True),
+        maint(**full, datastores=[ds(last_gc_end=None)], global_pause_until=NOW + timedelta(minutes=5)),
+        maint(**full, datastores=[ds(DS_B, last_gc_end=RECENT_GC)]),  # DS_A not in the state
+    ):
+        assert plan(blocked) == []
+    dry = maint(**full, datastores=[ds(mode="dry_run", last_gc_end=None)])
+    assert plan(dry) == plan(maint(**full, datastores=[ds(last_gc_end=None)]))
+
+
+def test_cluster_switches_do_not_hold_datastore_duties():
+    st = maint(
+        datastores=[ds(last_gc_end=None)],
+        clusters=[cluster(stopped=True, pause_until=NOW + timedelta(hours=1))],
+    )
+    assert plan(st) == [Action(kind="start_gc", ds=DS_A)]
+
+
+# --- prune ---
+
+
+def test_prune_after_new_snapshot_whoever_wrote_it():
+    k = key(777, ns="tenant")  # a group of no known guest
+    newest = NOW - timedelta(hours=2)
+    snaps = {k: (vsnap(NOW - timedelta(days=3)), vsnap(newest))}
+    assert plan(maint(snaps)) == [Action(kind="prune", ds=DS_A, ns="tenant", group="vm/777")]  # never pruned
+    assert plan(maint(snaps, last_prune={k: newest - timedelta(seconds=1)})) == [
+        Action(kind="prune", ds=DS_A, ns="tenant", group="vm/777")
+    ]
+    assert plan(maint(snaps, last_prune={k: newest})) == []
+    assert plan(maint({k: ()})) == []  # a group without snapshots
+
+
+def test_prune_deferred_during_gc():
+    snaps = {key(100): (vsnap(NOW - timedelta(hours=1)),)}
+    assert plan(maint(snaps, tasks=[task("gc", ours=False)])) == []
+
+
+def test_prune_skipped_while_restore_of_group():
+    snaps = {key(100): (vsnap(NOW - timedelta(hours=1)),), key(101): (vsnap(NOW - timedelta(hours=1)),)}
+    actions = plan(maint(snaps, tasks=[task("restore", 100)]))
+    assert [(a.kind, a.group) for a in actions] == [("prune", "vm/101")]
+
+
+def test_prune_skipped_while_backup_or_sync_of_group():
+    snaps = {
+        key(100): (vsnap(NOW - timedelta(hours=1)),),
+        key(101): (vsnap(NOW - timedelta(hours=1)),),
+        key(102): (vsnap(NOW - timedelta(hours=1)),),
+    }
+    running = [backup_task(100, "pve-node-9", ours=False, cluster_id=None), task("sync", 101, ds_key=DS_A, src=DS_B)]
+    actions = plan(maint(snaps, tasks=running, datastores=[ds(last_gc_end=RECENT_GC), ds(DS_B)]))
+    assert [(a.kind, a.group) for a in actions if a.kind == "prune"] == [("prune", "vm/102")]
+
+
+def test_prune_skipped_for_group_whose_backup_is_chosen_in_this_plan():
+    g = guest(100)
+    snaps = {g.target: (vsnap(DAY_START - timedelta(days=1)),)}
+    actions = plan(maint(snaps, guests=[g]))
+    assert started(actions) and not kinds(actions, "prune")
+
+
+def test_prune_max_20_oldest_last_prune_first():
+    assert MAX_PRUNES_PER_DATASTORE == 20
+    snaps = {key(v): (vsnap(NOW - timedelta(minutes=1)),) for v in range(100, 125)}
+    # 100..104 never pruned; 105..124 pruned, 124 longest ago.
+    last = {key(v): NOW - timedelta(days=v - 100) for v in range(105, 125)}
+    actions = kinds(plan(maint(snaps, last_prune=last)), "prune")
+    assert len(actions) == 20
+    expected = [f"vm/{v}" for v in range(100, 105)] + [f"vm/{v}" for v in range(124, 109, -1)]
+    assert [a.group for a in actions] == expected
+
+
+def test_prune_limit_is_per_datastore():
+    snaps = {key(v, d): (vsnap(NOW - timedelta(minutes=1)),) for v in range(100, 125) for d in (DS_A, DS_B)}
+    actions = plan(maint(snaps, datastores=[ds(last_gc_end=RECENT_GC), ds(DS_B, last_gc_end=RECENT_GC)]))
+    prunes = kinds(actions, "prune")
+    assert sum(a.ds == DS_A for a in prunes) == 20
+    assert sum(a.ds == DS_B for a in prunes) == 20
+
+
+def test_running_prune_of_group_is_not_doubled():
+    snaps = {key(100): (vsnap(NOW - timedelta(hours=1)),)}
+    assert plan(maint(snaps, tasks=[task("prune", 100)])) == []
+
+
+# --- verify ---
+
+
+def test_offsite_guests_newest_snapshot_first():
+    off = guest(100, offsite=DS_B, route_id=1)
+    snaps = {
+        off.target: (unverified(NOW - timedelta(days=2)), unverified(DONE_TODAY)),  # ended today: not due
+        key(200): (unverified(NOW - timedelta(days=40)),),  # the oldest unverified snapshot overall
+    }
+    actions = plan(maint(snaps, guests=[off], last_prune=pruned_now(snaps)))
+    assert actions == [Action(kind="start_verify", ds=DS_A, ns="", group="vm/100")]
+
+
+def test_offsite_guests_ordered_by_newest_snapshot():
+    a = guest(100, "pve-node-1", offsite=DS_B, route_id=1)
+    b = guest(101, "pve-node-2", offsite=DS_B, route_id=1)
+    snaps = {a.target: (unverified(DONE_TODAY),), b.target: (unverified(DONE_TODAY + timedelta(minutes=5)),)}
+    actions = plan(maint(snaps, guests=[a, b], last_prune=pruned_now(snaps)))
+    assert [(x.kind, x.group) for x in actions] == [("start_verify", "vm/101")]
+
+
+def test_offsite_guest_with_verified_newest_falls_into_oldest_first_class():
+    off = guest(100, offsite=DS_B, route_id=1)
+    snaps = {
+        off.target: (unverified(NOW - timedelta(days=10)), vsnap(DONE_TODAY)),
+        key(200): (unverified(NOW - timedelta(days=5)),),
+    }
+    actions = plan(maint(snaps, guests=[off], last_prune=pruned_now(snaps)))
+    assert [(x.kind, x.group) for x in actions] == [("start_verify", "vm/100")]  # 10 days beats 5 days
+    snaps[key(200)] = (unverified(NOW - timedelta(days=11)),)
+    actions = plan(maint(snaps, guests=[off], last_prune=pruned_now(snaps)))
+    assert [(x.kind, x.group) for x in actions] == [("start_verify", "vm/200")]
+
+
+def test_other_groups_oldest_unverified_first_ties_by_group_key():
+    t = NOW - timedelta(days=3)
+    snaps = {key(300): (unverified(t),), key(200): (unverified(t),), key(400): (unverified(t + timedelta(hours=1)),)}
+    actions = plan(maint(snaps, last_prune=pruned_now(snaps)))
+    assert [(x.kind, x.group) for x in actions] == [("start_verify", "vm/200")]
+
+
+def test_outdated_after_recheck_days():
+    t = NOW - timedelta(days=40)
+    at_limit = {key(100): (vsnap(t, verified=NOW - timedelta(days=30)),)}
+    assert kinds(plan(maint(at_limit, last_prune=pruned_now(at_limit))), "start_verify")
+    fresh = {key(100): (vsnap(t, verified=NOW - timedelta(days=30) + timedelta(seconds=1)),)}
+    assert plan(maint(fresh, last_prune=pruned_now(fresh))) == []
+    short = [ds(last_gc_end=RECENT_GC, recheck_days=7)]
+    week = {key(100): (vsnap(t, verified=NOW - timedelta(days=7)),)}
+    assert kinds(plan(maint(week, datastores=short, last_prune=pruned_now(week))), "start_verify")
+
+
+def test_one_verify_per_datastore_per_plan():
+    snaps = {key(v, d): (unverified(NOW - timedelta(days=1)),) for v in (100, 101) for d in (DS_A, DS_B)}
+    dss = [ds(last_gc_end=RECENT_GC), ds(DS_B, last_gc_end=RECENT_GC)]
+    actions = plan(maint(snaps, datastores=dss, last_prune=pruned_now(snaps)))
+    assert sorted((a.ds, a.group) for a in actions) == [(DS_A, "vm/100"), (DS_B, "vm/100")]
+    assert all(a.kind == "start_verify" for a in actions)
+
+
+def test_fast_store_verify_alongside_backup():
+    g = guest(100)
+    snaps = {key(200): (unverified(NOW - timedelta(days=1)),)}
+    actions = plan(maint(snaps, guests=[g], last_prune=pruned_now(snaps)))
+    assert [a.kind for a in actions] == ["start_backup", "start_verify"]
+    running = plan(maint(snaps, last_prune=pruned_now(snaps), tasks=[backup_task(900, "pve-node-9")]))
+    assert [a.kind for a in running] == ["start_verify"]
+
+
+def test_slow_store_verify_aborted_when_backup_due():
+    g = guest(100)
+    verify = task("verify", 200, ns="tenant", upid="UPID:pbs-a:verify")
+    slow = [ds(slow=True, last_gc_end=RECENT_GC)]
+    actions = plan(maint(guests=[g], datastores=slow, tasks=[verify]))
+    assert actions == [
+        Action(
+            kind="start_backup", ds=DS_A, ns="", group="vm/100", node="pve-node-1", cluster_id=1, reason="due_daily"
+        ),
+        Action(kind="abort", ds=DS_A, ns="tenant", group="vm/200", upid="UPID:pbs-a:verify", reason="backup_due"),
+    ]
+
+
+def test_slow_store_verify_abort_only_for_ours_and_only_when_backup_starts():
+    g = guest(100)
+    slow = [ds(slow=True, last_gc_end=RECENT_GC)]
+    foreign = task("verify", 200, upid="UPID:foreign", ours=False)
+    assert [a.kind for a in plan(maint(guests=[g], datastores=slow, tasks=[foreign]))] == ["start_backup"]
+    ours = task("verify", 200, upid="UPID:ours")
+    assert plan(maint(datastores=slow, tasks=[ours])) == []  # no backup starts: verify keeps running
+    fast = [ds(last_gc_end=RECENT_GC)]
+    assert [a.kind for a in plan(maint(guests=[g], datastores=fast, tasks=[ours]))] == ["start_backup"]
+    other_ds = [ds(slow=True, last_gc_end=RECENT_GC), ds(DS_B, slow=True, last_gc_end=RECENT_GC)]
+    on_b = guest(101, ds=DS_B)
+    assert [a.kind for a in plan(maint(guests=[on_b], datastores=other_ds, tasks=[ours]))] == ["start_backup"]
+
+
+def test_planner_never_aborts_backup_gc_prune_restore():
+    g = guest(100, "pve-node-1")
+    slow = [ds(slow=True, last_gc_end=None)]
+    running = [
+        backup_task(900, "pve-node-9", cluster_id=2),
+        task("gc", upid="UPID:gc"),
+        task("prune", 300, upid="UPID:prune"),
+        task("restore", 400, upid="UPID:restore"),
+    ]
+    actions = plan(
+        maint(
+            guests=[g],
+            datastores=slow,
+            tasks=running,
+            clusters=[cluster(stopped=False), cluster(2, stopped=True)],
+            global_pause_until=None,
+        )
+    )
+    assert not kinds(actions, "abort")
+
+
+def test_stop_and_pause_never_cause_an_abort():
+    verify = task("verify", 200, upid="UPID:v")
+    sync = task("sync", 300, ds_key=DS_B, src=DS_A, upid="UPID:s")
+    st = maint(
+        datastores=[ds(slow=True, last_gc_end=RECENT_GC), ds(DS_B)],
+        tasks=[verify, sync],
+        clusters=[cluster(stopped=True)],
+        global_stopped=True,
+        routes=(route(),),
+    )
+    assert plan(st) == []
+
+
+def test_slow_store_verify_not_started_while_sync():
+    snaps = {key(200): (unverified(NOW - timedelta(days=1)),)}
+    lp = pruned_now(snaps)
+    slow = [ds(slow=True, last_gc_end=RECENT_GC), ds(DS_B, last_gc_end=RECENT_GC)]
+    for running in (
+        task("sync", 300, ds_key=DS_B, src=DS_A),  # reading from the slow datastore
+        task("sync", 300, ds_key=DS_A, src=DS_B),  # writing into it
+        backup_task(900, "pve-node-9"),
+        task("restore", 300),
+    ):
+        assert plan(maint(snaps, datastores=slow, last_prune=lp, tasks=[running])) == [], running
+    assert kinds(plan(maint(snaps, datastores=slow, last_prune=lp)), "start_verify")
+    fast = [ds(last_gc_end=RECENT_GC), ds(DS_B, last_gc_end=RECENT_GC)]
+    sync = task("sync", 300, ds_key=DS_B, src=DS_A)
+    assert kinds(plan(maint(snaps, datastores=fast, last_prune=lp, tasks=[sync])), "start_verify")
+
+
+# --- shared datastores ---
+
+
+def test_two_clusters_one_datastore_counted_once():
+    running = backup_task(900, "pve-node-9", cluster_id=1)
+    a = guest(100, "pve-node-1", cluster_id=1, inc=60)
+    b = guest(200, "pve-node-1", cluster_id=2, inc=120)
+    c = guest(201, "pve-node-2", cluster_id=2, inc=180)
+    st = maint(
+        guests=[a, b, c],
+        clusters=[cluster(1), cluster(2)],
+        tasks=[running],
+        datastores=[ds(last_gc_end=None)],
+    )
+    actions = plan(st)
+    assert [(x.cluster_id, x.group) for x in actions] == [(1, "vm/100")]  # 1 running + 1 = both slots
+    # The datastore exists once: one GC for both clusters when idle.
+    idle = maint(clusters=[cluster(1), cluster(2)], datastores=[ds(last_gc_end=None)])
+    assert plan(idle) == [Action(kind="start_gc", ds=DS_A)]
+
+
+# --- purity ---
+
+
+def _rich_state():
+    g = guest(100, "pve-node-1", offsite=DS_B, route_id=1)
+    snaps = {
+        g.target: (snap(DAY_START - timedelta(days=1), verified=NOW - timedelta(days=2)),),
+        key(200): (unverified(NOW - timedelta(days=3)),),
+        key(300, DS_B): (vsnap(NOW - timedelta(hours=1)),),
+    }
+    return state(
+        [g, guest(101, "pve-node-2")],
+        datastores=[ds(slow=True, last_gc_end=None), ds(DS_B, last_gc_end=None)],
+        snaps=snaps,
+        tasks=[task("verify", 200, upid="UPID:v"), task("sync", 400, ds_key=DS_B, src=DS_A, upid="UPID:s")],
+        routes=(route(window_open=False),),
+        last_prune={key(200): NOW - timedelta(days=5)},
+    )
+
+
+def test_deterministic_and_no_duplicates():
+    st = _rich_state()
+    first, second = plan(st), plan(st)
+    assert first == second
+    assert len(first) == len(set(first))
+    assert {a.kind for a in first} >= {"start_backup", "abort", "prune"}
+
+
+def test_inputs_not_mutated():
+    st = _rich_state()
+    before = copy.deepcopy(st)
+    plan(st)
+    assert st == before
