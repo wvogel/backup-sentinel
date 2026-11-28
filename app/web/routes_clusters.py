@@ -16,6 +16,7 @@ from app.services import job_view, report_archive, sync_progress, topology_store
 from app.services.backup_status import RESTORE_CLASSES, assess_slow_backup, format_duration
 from app.services.bootstrap import slugify_cluster
 from app.services.conductor import page as conductor_page
+from app.services.conductor import timeline_view
 from app.services.human_format import format_rate, format_size, format_size_coarse
 from app.services.proxmox_progress import running_backup_progress_cached, running_backup_progress_peek
 from app.services.reporting import build_compliance_summary
@@ -242,6 +243,30 @@ def _proposal_notice(request: Request) -> dict[str, int] | None:
     return values if all(0 <= v < 100_000 for v in values.values()) else None
 
 
+def _dry_run_box(cluster: dict) -> dict | None:
+    """The Run tab's dry-run box (None: no dry run on, or it could not be read)."""
+    try:
+        return timeline_view.load(cluster)
+    except Exception:
+        logger.exception("The dry run of cluster %s could not be read", cluster["slug"])
+        return None
+
+
+@router.get("/clusters/{cluster_slug}/conductor/run-fragment", response_class=HTMLResponse)
+def dry_run_fragment(request: Request, cluster_slug: str) -> HTMLResponse:
+    """The dry-run box on its own (read-only, any role): the Run tab asks for it
+    once a minute while it is open."""
+    cluster = db.get_cluster_by_slug(cluster_slug)
+    if not cluster:
+        raise HTTPException(status_code=404, detail="Cluster not found")
+    run = _dry_run_box(cluster)
+    if run is None:
+        return HTMLResponse("", status_code=204)
+    return templates.TemplateResponse(
+        request, "_conductor_run.html", common_context(request) | {"run": run, "cluster": cluster}
+    )
+
+
 @router.get("/clusters/{cluster_slug}", response_class=HTMLResponse)
 def cluster_detail(request: Request, cluster_slug: str) -> HTMLResponse:
     cluster = db.get_cluster_by_slug(cluster_slug)
@@ -277,6 +302,7 @@ def cluster_detail(request: Request, cluster_slug: str) -> HTMLResponse:
         conductor = None
     context = {
         "cluster": cluster,
+        "run": _dry_run_box(cluster),
         "nodes": nodes,
         "vm_rows": vm_rows,
         "running_backups": running_backups,

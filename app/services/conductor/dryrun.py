@@ -339,6 +339,7 @@ def timeline(cluster_id: int, since: datetime, until: datetime, now: datetime | 
             "end": row["virtual_end"],
             "reason": row["reason"],
             "aborted": row["aborted_at"] is not None,
+            "aborted_at": row["aborted_at"],
             "abort_reason": abort_reasons.get(row["id"], ""),
         }
         targets = [ds_lane(row["pbs_host"], row["store"])]
@@ -353,7 +354,6 @@ def timeline(cluster_id: int, since: datetime, until: datetime, now: datetime | 
             {
                 **bar,
                 "decided_at": row["decided_at"],
-                "aborted_at": row["aborted_at"],
                 "host": row["pbs_host"],
                 "store": row["store"],
                 "ns": row["ns"],

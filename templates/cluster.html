@@ -365,8 +365,10 @@
 <div class="settings-tab-panel" id="panel-run" role="tabpanel" aria-labelledby="tab-run">
 {% if conductor and conductor.admin %}{% include "_conductor_settings.html" %}
 {% elif conductor and conductor.settings.mode != 'off' %}<p class="muted conductor-mode-line">{{ t('conductor.mode_line', mode=t('conductor.mode_' ~ conductor.settings.mode)) }}</p>{% endif %}
+{#- The dry run (read-only, every role): refreshed by static/js/run-box.js while the tab is open. -#}
+{% if run %}<div class="rt-host" data-run-fragment="/clusters/{{ cluster.slug }}/conductor/run-fragment">{% include "_conductor_run.html" %}</div>{% endif %}
 {% include "_scheduled_jobs.html" %}
-{% if not jobs_view and not (conductor and conductor.admin) %}<p class="muted">{{ t('cluster.run_empty') }}</p>{% endif %}
+{% if not jobs_view and not run and not (conductor and conductor.admin) %}<p class="muted">{{ t('cluster.run_empty') }}</p>{% endif %}
 </div>
 
 {% if conductor and conductor.admin %}{% include "_conductor_guest_dialog.html" %}{% endif %}

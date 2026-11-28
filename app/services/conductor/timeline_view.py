@@ -150,10 +150,18 @@ def _duration(start: datetime, end: datetime) -> str:
     return format_duration(max(0, int((end - start).total_seconds())))
 
 
+def _ends(src: Mapping[str, Any]) -> datetime | None:
+    """Where a virtual task stops: an aborted one at its abort."""
+    end = src["end"]
+    stopped = src.get("aborted_at") if src.get("aborted") else None
+    return min(end, stopped) if end is not None and stopped is not None else end
+
+
 def _decision(d: Mapping[str, Any], now: datetime, tz: tzinfo, words: _Names) -> dict[str, Any]:
     """One row of the decisions table, and the texts of its bars."""
     kind = d["kind"]
     aborted = d["aborted"]
+    d = {**d, "end": _ends(d)}
     reason = reason_text(kind, d["reason"])
     what = t(f"conductor.rt_kind_{kind}")
     guest = _guest(d["group"], d["guest"])
@@ -248,7 +256,7 @@ def _bar(
     src: Mapping[str, Any], virtual: bool, since: datetime, until: datetime, now: datetime, order: int
 ) -> dict[str, Any] | None:
     start = src["start"]
-    end = src["end"] if src["end"] is not None else now
+    end = _ends(src) if src["end"] is not None else now
     if end < since or start > until:
         return None
     kind = src["kind"]
@@ -272,6 +280,7 @@ def _bar(
         "cut": _num(min(100.0, x + w)) if aborted else None,
         "cls": " ".join(classes),
         "order": order,
+        "tick": kind == "prune",
         "kind": kind,
         "virtual": virtual,
     }

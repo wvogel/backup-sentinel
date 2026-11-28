@@ -158,7 +158,7 @@ class PositionTests(ViewTestCase):
                         1,
                         "verify",
                         NOW - timedelta(hours=3),
-                        stopped,
+                        NOW + timedelta(hours=2),  # the estimate; the abort ended it
                         aborted=True,
                         aborted_at=stopped,
                         abort_reason="backup_due",
@@ -169,6 +169,7 @@ class PositionTests(ViewTestCase):
         )
         (bar,) = row_bars(view, DS, True)
         self.assertIn("is-aborted", bar["cls"])
+        self.assertIn("28.11. 16:00 – 18:00 (aborted)", bar["tip"])  # it ends where it was aborted
         self.assertAlmostEqual(float(bar["cut"]), float(bar["x"]) + float(bar["w"]), places=2)
         self.assertIn("Aborted at 18:00: A backup takes precedence on a slow datastore.", bar["tip"])
         self.assertEqual(

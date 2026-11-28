@@ -1,0 +1,97 @@
+{#- The dry-run box of the Run tab (read-only, all roles). `run` is the view model of
+    app/services/conductor/timeline_view.py: positions in percent, texts and tooltips
+    are done there. The chart is inline SVG (ADR 0004): x is time, linear; a row of
+    bars is "Jobs heute" (filled) or "Sentinel" (hatched). The same fragment is
+    served on its own for the refresh (static/js/run-box.js). -#}
+<fieldset class="dash-section rt-box" id="dryrun">
+  <legend>{{ t('conductor.rt_title') }}</legend>
+  <p class="rt-headline"><strong>{{ run.headline }}</strong>{% if run.since %} <span class="muted">{{ run.since }}</span>{% endif %}</p>
+  <p class="muted rt-intro">{{ t('conductor.rt_intro') }}</p>
+  {% if run.notes %}
+  <ul class="rt-notes">
+    {% for note in run.notes %}<li class="is-{{ note.cls }}">{{ note.text }}</li>{% endfor %}
+  </ul>
+  {% endif %}
+
+  <svg class="rt-defs" width="0" height="0" aria-hidden="true" focusable="false">
+    <defs>
+      {% for kind in ['backup', 'sync', 'verify', 'gc', 'prune', 'restore', 'ink'] %}
+      <pattern id="rt-hatch-{{ kind }}" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line class="rt-hatch-line is-{{ kind }}" x1="0" y1="0" x2="0" y2="6"/></pattern>
+      {% endfor %}
+    </defs>
+  </svg>
+
+  <div class="rt-scroll">
+    <div class="rt-chart" role="group" aria-label="{{ t('conductor.rt_chart_label') }} · {{ run.span }}">
+      <div class="rt-axis" aria-hidden="true">
+        <svg class="rt-svg" width="100%" height="46">
+          {%- for tick in run.ticks %}
+          <text class="rt-tick-label" x="{{ tick.x }}%" y="11" text-anchor="middle">{{ tick.label }}</text>
+          {%- if tick.date %}<text class="rt-tick-date" x="{{ tick.x }}%" y="25" text-anchor="middle">{{ tick.date }}</text>{% endif %}
+          {%- endfor %}
+          <line class="rt-now" x1="{{ run.now.x }}%" x2="{{ run.now.x }}%" y1="31" y2="46"/>
+          <text class="rt-now-label" x="{{ run.now.x }}%" y="42" text-anchor="end" dx="-4">{{ run.now.label }}</text>
+        </svg>
+      </div>
+      {% for lane in run.lanes %}
+      <div class="rt-lane is-{{ lane.kind }}" data-lane="{{ lane.id }}">
+        <div class="rt-name">
+          <span class="rt-name-text">{% for part in lane.parts %}<span class="nb">{{ part }}</span>{% if not loop.last %} / {% endif %}{% endfor %}</span>
+          {% if lane.slow %}<span class="rt-chip">{{ t('conductor.rt_slow') }}</span>{% endif %}
+          {% if lane.ds_off %}<span class="rt-chip is-muted">{{ t('conductor.rt_ds_off') }}</span>{% endif %}
+        </div>
+        {% for row in lane.rows %}
+        <div class="rt-caption{% if loop.first %} is-first{% endif %}">{{ row.caption }}</div>
+        <div class="rt-track{% if loop.first %} is-first{% endif %}">
+          <svg class="rt-svg" width="100%" height="{{ row.height }}" role="presentation">
+            {%- for tick in run.ticks %}
+            <line class="rt-grid{% if tick.midnight %} is-midnight{% endif %}" x1="{{ tick.x }}%" x2="{{ tick.x }}%" y1="0" y2="{{ row.height }}"/>
+            {%- endfor %}
+            <line class="rt-now" x1="{{ run.now.x }}%" x2="{{ run.now.x }}%" y1="0" y2="{{ row.height }}"/>
+            {%- for bar in row.bars %}
+            {%- if bar.tick %}
+            <line class="{{ bar.cls }}" x1="{{ bar.x }}%" x2="{{ bar.x }}%" y1="{{ bar.y }}" y2="{{ bar.y + bar.h }}" tabindex="0" role="img" aria-label="{{ bar.label }}" data-tooltip="{{ bar.tip }}"/>
+            {%- else %}
+            <rect class="{{ bar.cls }}" x="{{ bar.x }}%" y="{{ bar.y }}" width="{{ bar.w }}%" height="{{ bar.h }}" rx="2" tabindex="0" role="img" aria-label="{{ bar.label }}" data-tooltip="{{ bar.tip }}"/>
+            {%- endif %}
+            {%- if bar.cut %}<line class="rt-cut" x1="{{ bar.cut }}%" x2="{{ bar.cut }}%" y1="{{ bar.y - 2 }}" y2="{{ bar.y + bar.h + 2 }}"/>{% endif %}
+            {%- endfor %}
+          </svg>
+        </div>
+        {% endfor %}
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+
+  <ul class="rt-legend" aria-label="{{ t('conductor.rt_chart_label') }}">
+    {% for item in run.legend %}
+    <li><svg width="16" height="10" aria-hidden="true"><rect class="rt-bar is-real is-{{ item.kind }}" x="1" y="1" width="14" height="8" rx="2"/></svg>{{ item.label }}</li>
+    {% endfor %}
+    <li><svg width="16" height="10" aria-hidden="true"><rect class="rt-bar is-real is-ink" x="1" y="1" width="14" height="8" rx="2"/></svg>{{ t('conductor.rt_legend_real') }}</li>
+    <li><svg width="16" height="10" aria-hidden="true"><rect class="rt-bar is-virtual is-ink" x="1" y="1" width="14" height="8" rx="2"/></svg>{{ t('conductor.rt_legend_virtual') }}</li>
+    <li><svg width="16" height="12" aria-hidden="true"><rect class="rt-bar is-virtual is-ink" x="1" y="2" width="8" height="8" rx="2"/><line class="rt-cut" x1="9.5" x2="9.5" y1="0" y2="12"/></svg>{{ t('conductor.rt_legend_cut') }}</li>
+    <li><svg width="16" height="10" aria-hidden="true"><rect class="rt-bar is-real is-ink is-failed" x="1" y="1" width="14" height="8" rx="2"/></svg>{{ t('conductor.rt_legend_failed') }}</li>
+  </ul>
+
+  {% if run.decisions %}
+  <h4 class="conductor-sub">{{ t('conductor.rt_decisions') }}</h4>
+  <div class="table-scroll">
+    <table class="rt-table">
+      <thead><tr>
+        <th>{{ t('conductor.rt_th_when') }}</th><th>{{ t('conductor.rt_th_what') }}</th><th>{{ t('conductor.rt_th_where') }}</th><th>{{ t('conductor.rt_th_reason') }}</th>
+      </tr></thead>
+      <tbody>
+        {% for row in run.decisions %}
+        <tr data-decision="{{ row.id }}"{% if row.aborted %} class="is-aborted"{% endif %}>
+          <td class="rt-when">{{ row.when }}</td>
+          <td><span class="rt-kind is-{{ row.kind }}">{{ row.what }}</span>{% if row.guest %} <span class="nb">{{ row.guest }}</span>{% endif %}{% if row.group %} <span class="muted nb">{{ row.group }}</span>{% endif %}</td>
+          <td>{% for place in row.where %}<span class="nb">{{ place }}</span>{% if not loop.last %} → {% endif %}{% endfor %}</td>
+          <td>{{ row.reason }}{% if row.note %}<span class="rt-note">{{ row.note }}</span>{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+</fieldset>
