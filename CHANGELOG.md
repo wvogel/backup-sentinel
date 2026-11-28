@@ -5,6 +5,11 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v3.30.4] - 2026-11-28
+
+### Fixed
+- **Space per guest: a guest with a huge disk no longer keeps the others waiting.** Its index files (hundreds of MB per snapshot) used up the budget of every sync with a single snapshot, so the guests behind it were never read and the note "only n of m backups read" hardly moved. The guests with the smallest index files are now read first, and a sync reads about 1 GB of index files per PBS instead of 256 MB.
+
 ## [v3.30.3] - 2026-11-28
 
 ### Changed

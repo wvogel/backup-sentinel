@@ -152,17 +152,19 @@ def _guest_snapshots(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     result: list[dict[str, Any]] = []
     for snap in rows:
         try:
+            indexes = [
+                f
+                for f in snap.get("files") or []
+                if isinstance(f, dict) and str(f.get("filename") or "").endswith((".fidx", ".didx"))
+            ]
             row = {
                 "backup_type": str(snap["backup-type"]),
                 "backup_id": str(snap["backup-id"]),
                 "backup_time": int(snap["backup-time"]),
                 "guest_name": guest_name_from_notes(snap.get("comment")),
                 # The index files: which chunks the snapshot consists of.
-                "archives": [
-                    name
-                    for name in (str(f.get("filename") or "") for f in snap.get("files") or [] if isinstance(f, dict))
-                    if name.endswith((".fidx", ".didx"))
-                ],
+                "archives": [str(f["filename"]) for f in indexes],
+                "index_bytes": sum(int(f.get("size") or 0) for f in indexes),
             }
         except (KeyError, TypeError, ValueError):
             continue

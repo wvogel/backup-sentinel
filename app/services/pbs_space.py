@@ -37,7 +37,7 @@ Group = tuple[str, str, str, str]  # store, namespace, backup type, backup id
 
 # Index bytes downloaded per PBS and sync: the snapshots of a newly registered
 # PBS are worked off over several syncs instead of in one burst.
-INDEX_BYTES_PER_SYNC = 256 * 1024 * 1024
+INDEX_BYTES_PER_SYNC = 1024 * 1024 * 1024
 # Digests counted at a time when looking for shared chunks (bounds memory).
 _COUNT_AT_ONCE = 400_000
 
@@ -202,7 +202,14 @@ def collect(conn: dict[str, Any], listed: dict[tuple[str, str], list[dict[str, A
     denied: set[str] = set()
     readable: set[str] = set()
     changed = {group[0] for group in recount}
-    for group in sorted(set(pending) | recount):
+
+    # Guests with small index files first: a guest with a huge disk (hundreds
+    # of MB of index per snapshot) uses up the budget of many syncs and must
+    # not keep the others waiting behind it.
+    def effort(group: Group) -> tuple[int, Group]:
+        return max((int(row.get("index_bytes") or 0) for row in pending.get(group, [])), default=0), group
+
+    for group in sorted(set(pending) | recount, key=effort):
         store = group[0]
         if group not in recount and (budget <= 0 or store in denied):
             continue

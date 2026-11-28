@@ -335,7 +335,7 @@ class SyncTargetNamespaceTests(unittest.TestCase):
 class IsEncryptedTests(unittest.TestCase):
     def test_running_backup_without_crypt_mode_is_unknown(self) -> None:
         # While a backup runs, PBS has no manifest yet and lists the files without crypt-mode.
-        files = [{"filename": "drive-scsi0.img.fidx"}, {"filename": "qemu-server.conf.blob"}]
+        files = [{"filename": "drive-scsi0.img.fidx", "size": 8192}, {"filename": "qemu-server.conf.blob", "size": 400}]
         self.assertIsNone(pbs._is_encrypted(files))
 
     def test_encrypted_and_plain_snapshots(self) -> None:

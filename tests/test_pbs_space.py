@@ -405,3 +405,26 @@ def test_the_guests_never_take_more_than_the_datastore_has_in_use(tables):
     # Room for the estimate: it stays.
     tables["capacity"]["used_bytes"] = 10**9
     assert pbs_space.usage(1, "nas-b1")["chunk_source"] is None
+
+
+def test_a_guest_with_huge_index_files_does_not_keep_the_others_waiting(tables, monkeypatch):
+    """One snapshot of the large guest uses up a sync's budget: the small ones go first."""
+    tables["files"] = {
+        ("", "101", 100, "drive-scsi0.img.fidx"): fidx(*range(1, 40)),
+        ("", "101", 200, "drive-scsi0.img.fidx"): fidx(*range(1, 40)),
+        ("", "102", 100, "drive-scsi0.img.fidx"): fidx(50),
+        ("", "103", 100, "drive-scsi0.img.fidx"): fidx(60),
+    }
+    big, small = len(fidx(*range(1, 40))), len(fidx(50))
+    listed = {
+        ("nas-b1", ""): [
+            snap(101, 100) | {"index_bytes": big},
+            snap(101, 200) | {"index_bytes": big},
+            snap(102, 100) | {"index_bytes": small},
+            snap(103, 100) | {"index_bytes": small},
+        ]
+    }
+    monkeypatch.setattr(pbs_space, "INDEX_BYTES_PER_SYNC", 2 * small + 1)
+    assert pbs_space.collect(CONN, listed) == 3  # both small guests, then one snapshot of the large one
+    known = {g["backup_id"]: g["known"] for g in pbs_space.usage(1, "nas-b1")["groups"]}
+    assert known == {"101": 1, "102": 1, "103": 1}
