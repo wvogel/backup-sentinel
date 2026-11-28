@@ -257,8 +257,9 @@ def timeline(cluster_id: int, since: datetime, until: datetime, now: datetime | 
     `until`, per lane (one per node of the cluster, one per datastore of its
     diagram). Bars: {"lane", "kind", "group", "guest", "start", "end", ...};
     real ones carry "ok" (None: still running, `end` None), virtual ones
-    "reason", "aborted" and "id". A backup has a bar in its node's lane and
-    in its datastore's lane."""
+    "reason", "aborted", "abort_reason" and "id". A backup has a bar in its
+    node's lane and in its datastore's lane; "decisions" has one entry per
+    decision (all its bars' lanes in "lanes", where it ran, why)."""
     now = now or datetime.now(UTC)
     lanes, stores = _lanes(cluster_id)
     lane_ids = {lane["id"] for lane in lanes}
@@ -315,7 +316,14 @@ def timeline(cluster_id: int, since: datetime, until: datetime, now: datetime | 
         )
 
     virtual: list[dict[str, Any]] = []
-    for row in db.list_conductor_decisions(since):
+    decisions: list[dict[str, Any]] = []
+    rows = db.list_conductor_decisions(since)
+    abort_reasons = {  # an abort row names the virtual task it ended in its upid
+        int(r["upid"].removeprefix(VIRTUAL_PREFIX)): r["reason"]
+        for r in rows
+        if r["kind"] == "abort" and r["upid"].removeprefix(VIRTUAL_PREFIX).isdigit()
+    }
+    for row in rows:
         kind = TASK_KIND.get(row["kind"])
         if kind is None or row["virtual_start"] >= until:
             continue
@@ -331,11 +339,36 @@ def timeline(cluster_id: int, since: datetime, until: datetime, now: datetime | 
             "end": row["virtual_end"],
             "reason": row["reason"],
             "aborted": row["aborted_at"] is not None,
+            "abort_reason": abort_reasons.get(row["id"], ""),
         }
         targets = [ds_lane(row["pbs_host"], row["store"])]
         if kind == "backup":
             targets.append(f"node:{row['node']}" if f"node:{row['node']}" in lane_ids else None)
         if kind == "sync" and row["src_host"]:
             targets.append(ds_lane(row["src_host"], row["src_store"]))
-        virtual += [{**bar, "lane": lane} for lane in targets if lane]
-    return {"now": now, "since": since, "until": until, "lanes": lanes, "real": real, "virtual": virtual}
+        lanes_of = [lane for lane in targets if lane]
+        virtual += [{**bar, "lane": lane} for lane in lanes_of]
+        # One entry per decision (a bar per lane above): the table and the tooltips read this.
+        decisions.append(
+            {
+                **bar,
+                "decided_at": row["decided_at"],
+                "aborted_at": row["aborted_at"],
+                "host": row["pbs_host"],
+                "store": row["store"],
+                "ns": row["ns"],
+                "node": row["node"],
+                "src_host": row["src_host"],
+                "src_store": row["src_store"],
+                "lanes": lanes_of,
+            }
+        )
+    return {
+        "now": now,
+        "since": since,
+        "until": until,
+        "lanes": lanes,
+        "real": real,
+        "virtual": virtual,
+        "decisions": decisions,
+    }

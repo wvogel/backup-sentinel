@@ -228,6 +228,18 @@ def _upsert(table: str, key: dict[str, Any], fields: dict[str, Any]) -> None:
         conn.commit()
 
 
+def _stamp_dry_run(table: str, where: str, params: tuple[Any, ...]) -> None:
+    """`dry_run_since`: set when the switch went to dry run, kept while it stays
+    there, cleared when it leaves (the timeline says since when it records)."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            f"UPDATE {table} SET dry_run_since = CASE WHEN mode = 'dry_run' THEN COALESCE(dry_run_since, now()) END"
+            f" WHERE {where}",
+            params,
+        )
+        conn.commit()
+
+
 def list_cluster_guests(cluster_id: int) -> list[dict[str, Any]]:
     """The cluster's guests (id, vmid, name, node_name, guest_type, is_template), one query."""
     with connect() as conn, conn.cursor() as cur:
@@ -255,6 +267,8 @@ def has_conductor_cluster(cluster_id: int) -> bool:
 def set_conductor_cluster(cluster_id: int, **fields: Any) -> None:
     _checked(fields, _CLUSTER_FIELDS)
     _upsert("conductor_cluster", {"cluster_id": cluster_id}, fields)
+    if "mode" in fields:
+        _stamp_dry_run("conductor_cluster", "cluster_id = %s", (cluster_id,))
 
 
 def get_conductor_node_fleecing(cluster_id: int) -> dict[str, str | None]:
@@ -313,6 +327,8 @@ def get_conductor_datastore(pbs_host: str, store: str) -> dict[str, Any]:
 def set_conductor_datastore(pbs_host: str, store: str, **fields: Any) -> None:
     _checked(fields, _DATASTORE_FIELDS)
     _upsert("conductor_datastore", {"pbs_host": pbs_host, "store": store}, fields)
+    if "mode" in fields:
+        _stamp_dry_run("conductor_datastore", "pbs_host = %s AND store = %s", (pbs_host, store))
 
 
 def list_conductor_datastores() -> list[dict[str, Any]]:
@@ -579,3 +595,23 @@ def finish_conductor_decisions(now: datetime, older_than: datetime) -> None:
         )
         cur.execute("DELETE FROM conductor_decisions WHERE decided_at < %s", (older_than,))
         conn.commit()
+
+
+def dry_run_running_counts(now: datetime) -> dict[int, dict[str, int]]:
+    """cluster id → {decision kind: how many virtual tasks run at `now`} for every
+    cluster in dry run (one grouped query; a cluster with none maps to {})."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT cc.cluster_id, d.kind, count(d.id) AS n FROM conductor_cluster cc"
+            " LEFT JOIN conductor_decisions d ON d.cluster_id = cc.cluster_id AND d.aborted_at IS NULL"
+            " AND d.virtual_start <= %s AND d.virtual_end > %s"
+            " AND d.kind IN ('start_backup', 'start_sync', 'start_verify', 'start_gc')"
+            " WHERE cc.mode = 'dry_run' GROUP BY cc.cluster_id, d.kind",
+            (now, now),
+        )
+        result: dict[int, dict[str, int]] = {}
+        for row in cur.fetchall():
+            kinds = result.setdefault(row["cluster_id"], {})
+            if row["kind"]:
+                kinds[row["kind"]] = row["n"]
+        return result

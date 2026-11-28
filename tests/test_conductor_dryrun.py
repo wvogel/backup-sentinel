@@ -6,7 +6,7 @@ import json
 import os
 import unittest
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 from unittest import mock
 
 from app.services.conductor import dryrun
@@ -488,7 +488,7 @@ class TimelineTests(unittest.TestCase):
 
     def test_timeline_shape(self) -> None:
         data = dryrun.timeline(self.cid, NOW - timedelta(hours=24), NOW + timedelta(hours=12), now=NOW)
-        self.assertEqual(set(data), {"now", "since", "until", "lanes", "real", "virtual"})
+        self.assertEqual(set(data), {"now", "since", "until", "lanes", "real", "virtual", "decisions"})
         self.assertEqual(
             [(lane["id"], lane["kind"], lane["label"]) for lane in data["lanes"]],
             [
@@ -515,3 +515,53 @@ class TimelineTests(unittest.TestCase):
         self.assertEqual(
             (bar["start"], bar["end"], bar["group"]), (NOW - timedelta(hours=1), NOW + timedelta(hours=1), "vm/100")
         )
+
+    def test_decisions_are_one_entry_per_decision_with_the_abort_reason(self) -> None:
+        stopped = NOW - timedelta(hours=1)
+        db.insert_conductor_decisions(
+            [
+                {
+                    **row(0, "abort", stopped, stopped),
+                    "cluster_id": None,
+                    "node": "",
+                    "reason": "backup_due",
+                    "upid": "virtual:2",
+                }
+            ]
+        )
+        data = dryrun.timeline(self.cid, NOW - timedelta(hours=24), NOW + timedelta(hours=12), now=NOW)
+        by_id = {d["id"]: d for d in data["decisions"]}
+        self.assertEqual(sorted(by_id), [1, 2])  # the abort row is the end of decision 2, not a decision of its own
+        backup = by_id[1]
+        self.assertEqual(
+            sorted(backup["lanes"]), ["ds:pbs-a.example.de/store-a", "node:pve1"]
+        )  # two bars, one decision
+        self.assertEqual((backup["kind"], backup["host"], backup["store"], backup["node"]), ("backup", *DS, "pve1"))
+        self.assertEqual(backup["decided_at"], NOW - timedelta(hours=1))
+        self.assertEqual((by_id[2]["aborted"], by_id[2]["abort_reason"]), (True, "backup_due"))
+        self.assertEqual(by_id[1]["abort_reason"], "")
+
+    def test_dry_run_since_is_stamped_when_the_switch_goes_to_dry_run(self) -> None:
+        db.set_conductor_cluster(self.cid, mode="off")
+        self.assertIsNone(db.get_conductor_cluster(self.cid)["dry_run_since"])
+        db.set_conductor_cluster(self.cid, mode="dry_run")
+        first = db.get_conductor_cluster(self.cid)["dry_run_since"]
+        self.assertIsNotNone(first)
+        db.set_conductor_cluster(self.cid, mode="dry_run", start_time=time(19, 0))  # saved again: kept
+        self.assertEqual(db.get_conductor_cluster(self.cid)["dry_run_since"], first)
+        db.set_conductor_cluster(self.cid, mode="off")
+        self.assertIsNone(db.get_conductor_cluster(self.cid)["dry_run_since"])
+        db.set_conductor_datastore(*DS, mode="dry_run")
+        self.assertIsNotNone(db.get_conductor_datastore(*DS)["dry_run_since"])
+        db.set_conductor_datastore(*DS, slow=True)  # another field: no change of the stamp
+        stamp = db.get_conductor_datastore(*DS)["dry_run_since"]
+        db.set_conductor_datastore(*DS, mode="off")
+        self.assertIsNone(db.get_conductor_datastore(*DS)["dry_run_since"])
+        self.assertIsNotNone(stamp)
+
+    def test_running_counts_per_cluster_in_one_query(self) -> None:
+        db.set_conductor_cluster(self.cid, mode="dry_run")
+        counts = db.dry_run_running_counts(NOW)
+        self.assertEqual(counts, {self.cid: {"start_backup": 1}})  # the verify row is aborted, the old one over
+        db.set_conductor_cluster(self.cid, mode="off")
+        self.assertEqual(db.dry_run_running_counts(NOW), {})

@@ -571,6 +571,9 @@ def init_db() -> None:
                 );
                 """
             )
+            # When a switch went to dry run (set by db.set_conductor_cluster / _datastore).
+            cur.execute("ALTER TABLE conductor_cluster ADD COLUMN IF NOT EXISTS dry_run_since TIMESTAMPTZ")
+            cur.execute("ALTER TABLE conductor_datastore ADD COLUMN IF NOT EXISTS dry_run_since TIMESTAMPTZ")
             cur.execute("CREATE INDEX IF NOT EXISTS idx_conductor_decisions_end ON conductor_decisions (virtual_end)")
             cur.execute(
                 "CREATE INDEX IF NOT EXISTS idx_conductor_decisions_decided ON conductor_decisions (decided_at)"

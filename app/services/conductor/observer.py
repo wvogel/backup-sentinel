@@ -167,6 +167,10 @@ class _Health:
             self._down.clear()
             self._rights.clear()
 
+    def down_now(self) -> dict[Any, str]:
+        with self._lock:
+            return dict(self._down)
+
     def waiting(self, key: Any) -> bool:
         with self._lock:
             return _time.monotonic() < self._retry_at.get(key, 0.0)
@@ -199,6 +203,19 @@ class _Health:
 
 
 _health = _Health()
+# The datastores whose verification state was not listed yet, as of the last observation.
+_not_ready: frozenset[DsKey] = frozenset()
+
+
+def unreadable() -> dict[Any, str]:
+    """What the last observations could not read, for the cluster page (no API
+    call): ("pbs", host) / ("pve", cluster id) / ("node", cluster id, name) → why."""
+    return _health.down_now()
+
+
+def verify_not_ready() -> frozenset[DsKey]:
+    """Datastores with groups whose verification was not listed yet (last observation)."""
+    return _not_ready
 
 
 class _Once:
@@ -288,8 +305,10 @@ def invalidate() -> None:
 
 def reset() -> None:
     """Forget back-offs, cached rights, logged states and stored data (tests)."""
+    global _not_ready
     _health.reset()
     _once.reset()
+    _not_ready = frozenset()
     invalidate()
 
 
@@ -994,7 +1013,9 @@ def _observe(now: datetime) -> Observation:
         last_sync=last_sync,
         not_before=not_before,
     )
-    return Observation(state, verify_est, gc_est, found.verify_failed, frozenset(not_ready))
+    global _not_ready
+    _not_ready = frozenset(not_ready)
+    return Observation(state, verify_est, gc_est, found.verify_failed, _not_ready)
 
 
 def _route(r: Mapping[str, Any], now: datetime, tz: ZoneInfo) -> Route:

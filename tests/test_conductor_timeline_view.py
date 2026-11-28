@@ -1,0 +1,488 @@
+"""The dry-run box of the Run tab: the view model behind the chart and the table
+(pure: `timeline_view.build` from `timeline()`-shaped data), and the texts."""
+
+import ast
+import json
+import unittest
+from datetime import UTC, datetime, timedelta
+from itertools import pairwise
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from app.i18n import set_language
+from app.services.conductor import timeline_view as tv
+
+ROOT = Path(__file__).resolve().parents[1]
+BERLIN = ZoneInfo("Europe/Berlin")
+NOW = datetime(2026, 11, 28, 18, 0, tzinfo=UTC)  # 19:00 in Berlin
+SINCE, UNTIL = NOW - tv.BACK, NOW + tv.AHEAD
+HOST = "pbs-a.example.de"
+LANES = [
+    {"id": "node:pve1", "kind": "node", "label": "pve1"},
+    {"id": "node:pve2", "kind": "node", "label": "pve2"},
+    {"id": f"ds:{HOST}/store-a", "kind": "datastore", "label": f"{HOST}/store-a", "host": HOST, "store": "store-a"},
+]
+DS = f"ds:{HOST}/store-a"
+NAMES = {HOST: "pbs-main"}
+
+
+def decision(i: int, kind: str, start: datetime, end: datetime, **kw) -> dict:
+    return {
+        "id": i,
+        "kind": kind,
+        "group": "vm/100",
+        "guest": "vm100",
+        "start": start,
+        "end": end,
+        "reason": "due_daily",
+        "aborted": False,
+        "abort_reason": "",
+        "decided_at": start,
+        "aborted_at": None,
+        "host": HOST,
+        "store": "store-a",
+        "ns": "",
+        "node": "pve1",
+        "src_host": "",
+        "src_store": "",
+        "lanes": [DS],
+    } | kw
+
+
+def bars_of(decisions: list[dict]) -> list[dict]:
+    out = []
+    for d in decisions:
+        for lane in d["lanes"]:
+            out.append(
+                {k: d[k] for k in ("id", "kind", "group", "guest", "start", "end", "reason", "aborted", "abort_reason")}
+                | {"lane": lane}
+            )
+    return out
+
+
+def data(real=(), decisions=(), now=NOW, lanes=LANES) -> dict:
+    return {
+        "now": now,
+        "since": now - tv.BACK,
+        "until": now + tv.AHEAD,
+        "lanes": list(lanes),
+        "real": list(real),
+        "virtual": bars_of(decisions),
+        "decisions": list(decisions),
+    }
+
+
+def real(kind: str, start: datetime, end, lane: str = DS, ok=True, group="vm/100", guest="vm100") -> dict:
+    return {"lane": lane, "kind": kind, "group": group, "guest": guest, "start": start, "end": end, "ok": ok}
+
+
+def info(**kw) -> tv.Info:
+    return tv.Info(**({"cluster_id": 1, "cluster_mode": "dry_run"} | kw))
+
+
+def build(d: dict, **kw) -> dict:
+    return tv.build(d, info(**kw), NAMES, BERLIN)
+
+
+def row_bars(view: dict, lane: str, virtual: bool) -> list[dict]:
+    lane_view = next(lane_ for lane_ in view["lanes"] if lane_["id"] == lane)
+    return next(r for r in lane_view["rows"] if r["virtual"] is virtual)["bars"]
+
+
+class ViewTestCase(unittest.TestCase):
+    def setUp(self) -> None:
+        set_language("en")
+        self.addCleanup(set_language, "de")
+
+
+class PositionTests(ViewTestCase):
+    def test_a_bar_sits_at_its_share_of_the_window(self) -> None:
+        start = NOW - timedelta(hours=12)  # the window is 36 h: 12 h in
+        view = build(data(real=[real("backup", start, start + timedelta(hours=3), "node:pve1")]))
+        (bar,) = row_bars(view, "node:pve1", False)
+        self.assertEqual(float(bar["x"]), 33.333)
+        self.assertEqual(float(bar["w"]), 8.333)
+        self.assertEqual(view["now"]["x"], "66.667")
+
+    def test_start_and_end_are_clamped_to_the_window(self) -> None:
+        view = build(
+            data(
+                real=[
+                    real("backup", SINCE - timedelta(hours=5), SINCE + timedelta(hours=1), "node:pve1"),
+                    real("backup", UNTIL - timedelta(hours=1), None, "node:pve2"),
+                ],
+                decisions=[decision(1, "backup", UNTIL - timedelta(hours=1), UNTIL + timedelta(hours=4))],
+            )
+        )
+        (early,) = row_bars(view, "node:pve1", False)
+        self.assertEqual((float(early["x"]), float(early["w"])), (0.0, 2.778))
+        (running,) = row_bars(view, "node:pve2", False)  # no end: it runs until now
+        self.assertLess(float(running["x"]) + float(running["w"]), 100.0)
+        (late,) = row_bars(view, DS, True)  # starts inside, ends beyond the window
+        self.assertAlmostEqual(float(late["x"]) + float(late["w"]), 100.0, places=2)
+
+    def test_a_task_across_midnight_is_one_bar(self) -> None:
+        start = datetime(2026, 11, 27, 22, 30, tzinfo=BERLIN).astimezone(UTC)
+        view = build(data(real=[real("backup", start, start + timedelta(hours=4), "node:pve1")]))
+        (bar,) = row_bars(view, "node:pve1", False)
+        self.assertAlmostEqual(float(bar["w"]), 4 / 36 * 100, places=2)
+        self.assertIn("27.11. 22:30 – 28.11. 02:30", bar["tip"])
+
+    def test_a_running_task_ends_at_now_and_says_so(self) -> None:
+        start = NOW - timedelta(hours=2)
+        view = build(data(real=[real("backup", start, None, "node:pve1", ok=None)]))
+        (bar,) = row_bars(view, "node:pve1", False)
+        self.assertAlmostEqual(float(bar["x"]) + float(bar["w"]), float(view["now"]["x"]), places=2)
+        self.assertIn("is-running", bar["cls"])
+        self.assertIn("28.11. 17:00 – running", bar["tip"])
+
+    def test_a_task_of_a_few_minutes_keeps_a_minimum_width(self) -> None:
+        view = build(
+            data(real=[real("gc", NOW - timedelta(hours=3), NOW - timedelta(hours=3) + timedelta(seconds=40))])
+        )
+        (bar,) = row_bars(view, DS, False)
+        self.assertGreaterEqual(float(bar["w"]), tv.MIN_PCT)
+
+    def test_a_prune_is_a_tick(self) -> None:
+        view = build(data(real=[real("prune", NOW - timedelta(hours=3), NOW - timedelta(hours=3, minutes=-1))]))
+        (bar,) = row_bars(view, DS, False)
+        self.assertEqual(bar["w"], "0")
+        self.assertIn("is-tick", bar["cls"])
+
+    def test_an_aborted_virtual_task_ends_with_a_cut(self) -> None:
+        stopped = NOW - timedelta(hours=1)
+        view = build(
+            data(
+                decisions=[
+                    decision(
+                        1,
+                        "verify",
+                        NOW - timedelta(hours=3),
+                        stopped,
+                        aborted=True,
+                        aborted_at=stopped,
+                        abort_reason="backup_due",
+                        reason="",
+                    )
+                ]
+            )
+        )
+        (bar,) = row_bars(view, DS, True)
+        self.assertIn("is-aborted", bar["cls"])
+        self.assertAlmostEqual(float(bar["cut"]), float(bar["x"]) + float(bar["w"]), places=2)
+        self.assertIn("Aborted at 18:00: A backup takes precedence on a slow datastore.", bar["tip"])
+        self.assertEqual(
+            view["decisions"][0]["note"], "Aborted at 18:00: A backup takes precedence on a slow datastore."
+        )
+
+    def test_overlapping_bars_of_a_row_are_stacked_not_drawn_over_each_other(self) -> None:
+        a, b, c = (NOW - timedelta(hours=h) for h in (5, 4, 1))
+        view = build(
+            data(
+                real=[
+                    real("backup", a, a + timedelta(hours=2), group="vm/1", guest="one"),
+                    real("backup", b, b + timedelta(hours=2), group="vm/2", guest="two"),
+                    real("backup", c, c + timedelta(minutes=30), group="vm/3", guest="three"),
+                ]
+            )
+        )
+        ys = [bar["y"] for bar in row_bars(view, DS, False)]
+        self.assertEqual(ys, [tv.PAD, tv.PAD + tv.PITCH, tv.PAD])
+        row = next(r for r in view["lanes"][-1]["rows"] if not r["virtual"])
+        self.assertEqual(row["height"], tv.PAD * 2 + tv.PITCH + tv.BAR_H)
+
+
+class TickTests(ViewTestCase):
+    def labels(self, since: datetime) -> list[tuple[str, str]]:
+        return [(t["label"], t["date"]) for t in tv.ticks(since, since + tv.BACK + tv.AHEAD, BERLIN)]
+
+    def test_every_third_hour_with_the_date_at_midnight(self) -> None:
+        got = self.labels(SINCE)  # 28.11. 18:00 UTC - 24 h = 27.11. 19:00 Berlin
+        self.assertEqual([label for label, _ in got][:3], ["21:00", "00:00", "03:00"])
+        self.assertEqual([d for _, d in got if d], ["28.11.", "29.11."])
+        self.assertEqual(len(got), 12)
+
+    def test_positions_are_linear_in_real_time_across_the_end_of_summer_time(self) -> None:
+        since = datetime(2026, 10, 24, 12, 0, tzinfo=UTC)  # clocks go back on 25.10. 03:00 -> 02:00
+        until = since + timedelta(hours=36)
+        found = tv.ticks(since, until, BERLIN)
+        moments = [since + timedelta(hours=36 * float(t["x"]) / 100) for t in found]
+        for tick, moment in zip(found, moments, strict=True):
+            self.assertEqual((moment + timedelta(seconds=30)).astimezone(BERLIN).strftime("%H:%M"), tick["label"])
+        gaps = {round((b - a).total_seconds() / 3600) for a, b in pairwise(moments)}
+        self.assertEqual(gaps, {3, 4})  # 00:00 -> 03:00 CEST/CET is 4 real hours
+        self.assertEqual([t["date"] for t in found if t["midnight"]], ["25.10.", "26.10."])
+
+    def test_positions_are_linear_in_real_time_across_the_start_of_summer_time(self) -> None:
+        since = datetime(2026, 3, 28, 12, 0, tzinfo=UTC)  # clocks go forward on 29.03. 02:00 -> 03:00
+        found = tv.ticks(since, since + timedelta(hours=36), BERLIN)
+        moments = [since + timedelta(hours=36 * float(t["x"]) / 100) for t in found]
+        for tick, moment in zip(found, moments, strict=True):
+            self.assertEqual((moment + timedelta(seconds=30)).astimezone(BERLIN).strftime("%H:%M"), tick["label"])
+        gaps = {round((b - a).total_seconds() / 3600) for a, b in pairwise(moments)}
+        self.assertEqual(gaps, {2, 3})
+
+
+class WordsTests(ViewTestCase):
+    def test_tooltips_of_every_kind(self) -> None:
+        start = NOW - timedelta(hours=4)
+        end = start + timedelta(minutes=75)
+        decisions = [
+            decision(1, "backup", start, end),
+            decision(
+                2,
+                "sync",
+                start,
+                end,
+                group="vm/100",
+                reason="",
+                src_host=HOST,
+                src_store="store-b",
+                host=HOST,
+                store="store-a",
+                ns="berlin",
+            ),
+            decision(3, "verify", start, end, reason=""),
+            decision(4, "gc", start, end, reason="", group="", guest=None),
+            decision(5, "prune", start, start, reason="", ns="berlin"),
+        ]
+        view = build(data(decisions=decisions))
+        tips = {r["id"]: r["tip"] for r in view["decisions"]}
+        self.assertEqual(
+            tips[1].split("\n"),
+            [
+                "Backup: vm100 (vm/100)",
+                "28.11. 15:00 – 16:15 (estimated) · 1 h 15 min",
+                "pve1 → pbs-main/store-a",
+                "Dry run, nothing is started: The daily backup is due.",
+            ],
+        )
+        self.assertIn("pbs-main/store-b → pbs-main/store-a/berlin", tips[2])
+        self.assertIn("The sync is due in this cycle.", tips[2])
+        self.assertIn("Verify: vm100 (vm/100)", tips[3])
+        self.assertTrue(tips[4].startswith("GC\n"))
+        self.assertIn("The garbage collection is due.", tips[4])
+        self.assertIn("Prune after a new snapshot.", tips[5])
+        self.assertNotIn("(estimated)", tips[5])
+
+    def test_a_guest_of_no_known_name_shows_its_group(self) -> None:
+        view = build(data(decisions=[decision(1, "verify", NOW, NOW + timedelta(hours=1), guest=None, reason="")]))
+        self.assertTrue(view["decisions"][0]["tip"].startswith("Verify: vm/100\n"))
+        self.assertEqual((view["decisions"][0]["guest"], view["decisions"][0]["group"]), ("vm/100", ""))
+
+    def test_real_tooltips_say_when_a_task_failed(self) -> None:
+        start = NOW - timedelta(hours=2)
+        view = build(data(real=[real("verify", start, start + timedelta(minutes=10), ok=False)]))
+        (bar,) = row_bars(view, DS, False)
+        self.assertEqual(bar["tip"].split("\n"), ["Verify: vm100 (vm/100)", "28.11. 17:00 – 17:10 · 10 min", "failed"])
+        self.assertIn("is-failed", bar["cls"])
+
+    def test_the_headline_counts_what_would_run_now(self) -> None:
+        run = (NOW - timedelta(minutes=5), NOW + timedelta(hours=1))
+        view = build(
+            data(
+                decisions=[
+                    decision(1, "backup", *run),
+                    decision(2, "backup", *run, group="vm/101"),
+                    decision(3, "sync", *run),
+                    decision(4, "gc", NOW - timedelta(hours=3), NOW - timedelta(hours=2)),  # over
+                    decision(5, "prune", NOW, NOW),  # a tick runs for no time
+                ]
+            )
+        )
+        self.assertEqual(view["headline"], "Sentinel would now be running 2 backups and 1 sync.")
+        self.assertEqual(
+            tv.headline({"backup": 1, "sync": 1, "verify": 1}),
+            "Sentinel would now be running 1 backup, 1 sync and 1 verify run.",
+        )
+        self.assertEqual(build(data())["headline"], "At the moment Sentinel would not start anything.")
+        self.assertEqual(tv.dashboard_line({"backup": 3}), "Dry run: would now be running 3 backups")
+        self.assertEqual(tv.dashboard_line({}), "Dry run: would not start anything right now")
+
+    def test_since_is_told_in_local_time(self) -> None:
+        view = build(data(), since=datetime(2026, 11, 28, 17, 30, tzinfo=UTC))
+        self.assertEqual(view["since"], "Recording since 28.11. 18:30.")
+        self.assertEqual(build(data())["since"], "")
+
+    def test_german(self) -> None:
+        set_language("de")
+        run = (NOW - timedelta(minutes=5), NOW + timedelta(hours=1))
+        view = build(data(decisions=[decision(1, "backup", *run)]))
+        self.assertEqual(view["headline"], "Sentinel würde jetzt 1 Backup laufen lassen.")
+        self.assertIn("Das tägliche Backup ist fällig.", view["decisions"][0]["reason"])
+
+
+class LaneTests(ViewTestCase):
+    def test_nodes_first_then_datastores_named_like_the_diagram(self) -> None:
+        view = build(data(), ds_modes={(HOST, "store-a"): "dry_run"})
+        self.assertEqual([lane["label"] for lane in view["lanes"]], ["pve1", "pve2", "pbs-main / store-a"])
+        self.assertEqual(view["lanes"][2]["parts"], ["pbs-main", "store-a"])
+        for lane in view["lanes"]:
+            self.assertEqual([r["caption"] for r in lane["rows"]], ["Jobs today", "Sentinel"])
+
+    def test_a_slow_datastore_is_marked(self) -> None:
+        view = build(data(), slow={(HOST, "store-a")})
+        self.assertEqual([lane["slow"] for lane in view["lanes"]], [False, False, True])
+
+    def test_a_datastore_that_is_not_in_dry_run_says_so(self) -> None:
+        view = build(data(), ds_modes={(HOST, "store-a"): "off"})
+        self.assertTrue(view["lanes"][2]["ds_off"])
+        view = build(data(), ds_modes={(HOST, "store-a"): "dry_run"})
+        self.assertFalse(view["lanes"][2]["ds_off"])
+
+    def test_the_table_and_the_bars_share_their_rows(self) -> None:
+        d = decision(1, "backup", NOW - timedelta(hours=2), NOW - timedelta(hours=1), lanes=["node:pve1", DS])
+        view = build(data(decisions=[d]))
+        (table_row,) = view["decisions"]
+        for lane in ("node:pve1", DS):
+            (bar,) = row_bars(view, lane, True)
+            self.assertIs(bar["row"], table_row)
+        self.assertEqual(table_row["where"], ["pve1", "pbs-main/store-a"])
+
+    def test_the_table_lists_the_latest_30_newest_first(self) -> None:
+        decisions = [
+            decision(i, "backup", NOW - timedelta(hours=20) + timedelta(minutes=10 * i), NOW + timedelta(hours=1))
+            for i in range(1, 41)
+        ]
+        view = build(data(decisions=decisions))
+        self.assertEqual([r["id"] for r in view["decisions"]], list(range(40, 10, -1)))
+
+    def test_every_decision_has_a_bar_even_beyond_the_table(self) -> None:
+        decisions = [
+            decision(i, "backup", NOW - timedelta(hours=20) + timedelta(minutes=10 * i), NOW + timedelta(hours=1))
+            for i in range(1, 41)
+        ]
+        view = build(data(decisions=decisions))
+        self.assertEqual(len(row_bars(view, DS, True)), 40)
+
+
+class EmptyStateTests(ViewTestCase):
+    def test_no_box_without_a_dry_run(self) -> None:
+        self.assertIsNone(build(data(), cluster_mode="off"))
+        self.assertIsNone(build(data(), cluster_mode="off", ds_modes={(HOST, "store-a"): "off"}))
+
+    def test_just_switched_on(self) -> None:
+        view = build(data())
+        self.assertEqual(
+            view["notes"][0], {"cls": "info", "text": "No decisions yet – the first round runs within a minute."}
+        )
+        self.assertFalse(view["has_bars"])
+        self.assertEqual(len(view["lanes"]), 3)
+
+    def test_cluster_off_but_a_datastore_in_dry_run_shows_only_datastore_lanes(self) -> None:
+        view = build(data(), cluster_mode="off", ds_modes={(HOST, "store-a"): "dry_run"})
+        self.assertEqual([lane["kind"] for lane in view["lanes"]], ["datastore"])
+        self.assertIn(
+            "The cluster is off; only the datastores in dry run are planned.", [n["text"] for n in view["notes"]]
+        )
+
+    def test_an_unreadable_pbs_is_named_with_its_reason(self) -> None:
+        for why, text in (
+            ("pbs-main: no Sys.Audit on /system/tasks", "no right to list its tasks: Sys.Audit is missing"),
+            ("pbs-main: connection refused", "not reachable"),
+            ("no registration", "no token registered"),
+        ):
+            view = build(data(), unreadable={("pbs", HOST): why})
+            self.assertIn(
+                {
+                    "cls": "warn",
+                    "text": f"PBS pbs-main cannot be read ({text}): nothing is planned for its datastores.",
+                },
+                view["notes"],
+            )
+
+    def test_an_unreadable_pbs_that_the_diagram_does_not_show_is_left_out(self) -> None:
+        view = build(data(), unreadable={("pbs", "other.example.de"): "x", ("node", 2, "pve1"): "x"})
+        self.assertEqual([n["cls"] for n in view["notes"]], ["info"])  # only "no decisions yet"
+
+    def test_an_unreadable_node_and_cluster(self) -> None:
+        view = build(data(), unreadable={("node", 1, "pve2"): "x", ("pve", 1): "not registered"})
+        texts = [n["text"] for n in view["notes"]]
+        self.assertIn("Node pve2: its running backups cannot be read; nothing is planned there for now.", texts)
+        self.assertIn("The cluster has no API token: no backups are planned.", texts)
+
+    def test_verify_state_not_read_yet(self) -> None:
+        view = build(data(), not_ready={(HOST, "store-a"), ("other.example.de", "x")})
+        self.assertIn(
+            {"cls": "info", "text": "pbs-main / store-a: verify state not read yet – after the next sync."},
+            view["notes"],
+        )
+        self.assertEqual(len([n for n in view["notes"] if "verify state" in n["text"]]), 1)
+
+
+# --- the reasons ---
+
+
+def planner_reasons() -> set[str]:
+    """Every reason the planner can give: string literals passed as `reason=`,
+    assigned to a variable `reason`, the third argument of `_abort(...)`, and
+    what `_sync_reason` returns."""
+    tree = ast.parse((ROOT / "app/services/conductor/planner.py").read_text())
+
+    def literals(node: ast.AST) -> set[str]:
+        """The strings a value can be: a literal, or either branch of `a if cond else b`."""
+        if isinstance(node, ast.Constant):
+            return {node.value} if isinstance(node.value, str) else set()
+        if isinstance(node, ast.IfExp):
+            return literals(node.body) | literals(node.orelse)
+        return set()
+
+    found: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.keyword) and node.arg == "reason":
+            found |= literals(node.value)
+        elif isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "reason" for t in node.targets):
+            found |= literals(node.value)
+        elif isinstance(node, ast.Call) and getattr(node.func, "id", "") == "_abort" and len(node.args) >= 3:
+            found |= literals(node.args[2])
+        elif isinstance(node, ast.FunctionDef) and node.name == "_sync_reason":
+            for ret in ast.walk(node):
+                if isinstance(ret, ast.Return) and ret.value is not None:
+                    found |= literals(ret.value)
+    return {reason for reason in found if reason}
+
+
+class ReasonTests(unittest.TestCase):
+    def test_the_parser_finds_the_known_reasons(self) -> None:
+        self.assertTrue(
+            {
+                "due_daily",
+                "due_weekly",
+                "retry",
+                "window_end",
+                "backup_due",
+                "unknown_estimate",
+                "too_long_for_any_window",
+            }
+            <= planner_reasons()
+        )
+
+    def test_every_planner_reason_has_a_sentence_in_both_languages(self) -> None:
+        for lang in ("de", "en"):
+            strings = json.loads((ROOT / f"app/i18n/{lang}.json").read_text(encoding="utf-8"))
+            for reason in sorted(planner_reasons()):
+                sentence = strings.get(f"conductor.reason.{reason}")
+                self.assertTrue(sentence, f"{lang}: conductor.reason.{reason} is missing")
+                self.assertTrue(sentence.endswith("."), f"{lang}: {reason} is not a sentence")
+            for kind in ("backup", "sync", "verify", "gc", "prune"):
+                self.assertTrue(strings.get(f"conductor.reason_kind.{kind}"), f"{lang}: default for {kind}")
+
+    def test_a_start_without_a_reason_gets_the_sentence_of_its_kind(self) -> None:
+        set_language("en")
+        self.addCleanup(set_language, "de")
+        self.assertEqual(tv.reason_text("gc", ""), "The garbage collection is due.")
+        self.assertEqual(tv.reason_text("backup", "retry"), "Second attempt after a failed backup.")
+
+    def test_all_new_keys_exist_in_both_languages_with_the_same_placeholders(self) -> None:
+        de = json.loads((ROOT / "app/i18n/de.json").read_text(encoding="utf-8"))
+        en = json.loads((ROOT / "app/i18n/en.json").read_text(encoding="utf-8"))
+        keys = {k for k in de if k.startswith(("conductor.rt_", "conductor.reason"))}
+        self.assertEqual(keys, {k for k in en if k.startswith(("conductor.rt_", "conductor.reason"))})
+        import re
+
+        for key in keys:
+            self.assertEqual(sorted(re.findall(r"{(\w+)}", de[key])), sorted(re.findall(r"{(\w+)}", en[key])), key)
+
+
+if __name__ == "__main__":
+    unittest.main()
