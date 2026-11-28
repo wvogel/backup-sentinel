@@ -77,9 +77,7 @@ def test_gc_not_started_while_backup_runs():
 def test_gc_waits_for_verify():
     due_gc = [ds(last_gc_end=None)]
     assert plan(maint(datastores=due_gc, tasks=[task("verify", 100, ours=False)])) == []
-    snaps = {key(100): (unverified(NOW - timedelta(days=1)),)}
-    chosen = plan(maint(snaps, datastores=due_gc, last_prune=pruned_now(snaps)))
-    assert [a.kind for a in chosen] == ["start_verify"]
+    assert plan(maint(datastores=due_gc, tasks=[task("verify", 100)])) == []
 
 
 def test_gc_waits_for_sync_restore_and_other_gc():
@@ -111,8 +109,11 @@ def test_only_one_gc_or_verify_per_datastore():
     snaps = {key(100): (unverified(NOW - timedelta(days=1)),), key(101): (unverified(NOW - timedelta(days=2)),)}
     lp = pruned_now(snaps)
     due_gc = [ds(last_gc_end=None)]
-    # Both due, nothing running: one verify, the GC waits for it.
-    assert [a.kind for a in plan(maint(snaps, datastores=due_gc, last_prune=lp))] == ["start_verify"]
+    # Both due, nothing running: the due GC outranks a new verify.
+    assert [a.kind for a in plan(maint(snaps, datastores=due_gc, last_prune=lp))] == ["start_gc"]
+    # GC not due: one verify.
+    not_due = [ds(last_gc_end=RECENT_GC)]
+    assert [a.kind for a in plan(maint(snaps, datastores=not_due, last_prune=lp))] == ["start_verify"]
     # A GC runs: no verify, no second GC.
     assert plan(maint(snaps, datastores=due_gc, last_prune=lp, tasks=[task("gc")])) == []
     # A verify runs: no second verify, no GC.
@@ -122,7 +123,7 @@ def test_only_one_gc_or_verify_per_datastore():
 def test_datastore_duties_need_active_known_and_reachable_pbs():
     snaps = {key(100): (unverified(NOW - timedelta(days=1)),)}
     full = {"snaps": snaps}
-    assert {a.kind for a in plan(maint(**full, datastores=[ds(last_gc_end=None)]))} == {"prune", "start_verify"}
+    assert {a.kind for a in plan(maint(**full))} == {"start_verify"}  # its prune waits for the verify
     for blocked in (
         maint(**full, datastores=[ds(mode="off", last_gc_end=None)]),
         maint(**full, datastores=[ds(known=False, last_gc_end=None)]),
@@ -413,3 +414,74 @@ def test_inputs_not_mutated():
     before = copy.deepcopy(st)
     plan(st)
     assert st == before
+
+
+# --- fix round: overdue GC first, back-off, resume ---
+
+
+def test_due_gc_outranks_verify_backlog():
+    snaps = {key(v): (unverified(NOW - timedelta(days=v - 99)),) for v in range(100, 110)}
+    due_gc = [ds(last_gc_end=None)]
+    # Idle, everything pruned: GC instead of the next verify.
+    assert plan(maint(snaps, datastores=due_gc, last_prune=pruned_now(snaps))) == [Action(kind="start_gc", ds=DS_A)]
+    # Prunes pending: they go first, GC next cycle, still no verify.
+    assert {a.kind for a in plan(maint(snaps, datastores=due_gc))} == {"prune"}
+    # A running verify finishes on its own (no abort), nothing new starts.
+    assert (
+        plan(maint(snaps, datastores=due_gc, last_prune=pruned_now(snaps), tasks=[task("verify", 100, upid="U")])) == []
+    )
+    # GC running: no verify (unchanged).
+    assert plan(maint(snaps, datastores=due_gc, last_prune=pruned_now(snaps), tasks=[task("gc")])) == []
+
+
+def test_verify_held_back_is_skipped_for_the_next_group():
+    snaps = {key(100): (unverified(NOW - timedelta(days=5)),), key(101): (unverified(NOW - timedelta(days=1)),)}
+    lp = pruned_now(snaps)
+    held = {("verify", key(100)): NOW + timedelta(hours=1)}
+    assert [(a.kind, a.group) for a in plan(maint(snaps, last_prune=lp, not_before=held))] == [
+        ("start_verify", "vm/101")
+    ]
+    past = {("verify", key(100)): NOW}
+    assert [(a.kind, a.group) for a in plan(maint(snaps, last_prune=lp, not_before=past))] == [
+        ("start_verify", "vm/100")
+    ]
+
+
+def test_prune_held_back_is_skipped_and_does_not_block_gc():
+    snaps = {key(100): (vsnap(NOW - timedelta(hours=1)),), key(101): (vsnap(NOW - timedelta(hours=1)),)}
+    held = {("prune", key(100)): NOW + timedelta(minutes=10)}
+    assert [(a.kind, a.group) for a in plan(maint(snaps, not_before=held))] == [("prune", "vm/101")]
+    only = {key(100): snaps[key(100)]}
+    due_gc = [ds(last_gc_end=None)]
+    assert plan(maint(only, datastores=due_gc, not_before=held)) == [Action(kind="start_gc", ds=DS_A)]
+    expired = {("prune", key(100)): NOW - timedelta(seconds=1)}
+    assert [a.kind for a in plan(maint(only, datastores=due_gc, not_before=expired))] == ["prune"]
+
+
+def test_verify_and_prune_of_one_group_not_in_one_plan():
+    snaps = {key(100): (unverified(NOW - timedelta(days=1)),)}
+    actions = plan(maint(snaps))  # never pruned, unverified
+    assert [(a.kind, a.group) for a in actions] == [("start_verify", "vm/100")]
+    running = plan(maint(snaps, tasks=[task("verify", 100, ours=False)]))
+    assert running == []
+
+
+def test_abort_needs_an_upid():
+    g = guest(100)
+    no_upid = task("verify", 200, upid="")
+    slow = [ds(slow=True, last_gc_end=RECENT_GC)]
+    assert [a.kind for a in plan(maint(guests=[g], datastores=slow, tasks=[no_upid]))] == ["start_backup"]
+
+
+def test_verify_aborted_on_slow_store_is_planned_again_when_idle():
+    slow = [ds(slow=True, last_gc_end=RECENT_GC)]
+    snaps = {key(200): (unverified(NOW - timedelta(days=2)),)}
+    lp = pruned_now(snaps)
+    backup = backup_task(100, "pve-node-1")
+    # Cycle 1: the backup starts, the verify is aborted (see the abort test).
+    # Cycle 2: the backup still runs, the verify is gone: nothing new on the slow store.
+    assert plan(maint(snaps, datastores=slow, last_prune=lp, tasks=[backup])) == []
+    # Cycle 3: idle again: the same group's verify is planned again.
+    assert plan(maint(snaps, datastores=slow, last_prune=lp)) == [
+        Action(kind="start_verify", ds=DS_A, ns="", group="vm/200")
+    ]

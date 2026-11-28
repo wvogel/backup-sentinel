@@ -123,6 +123,12 @@ class State:
     # offsite group -> end of its last successful pull. "Pulled this cycle"
     # cannot be read from the snapshot: the copy is usually older than the cycle.
     last_sync: Mapping[GroupKey, datetime] = field(default_factory=dict)
+    # Back-off contract: (kind, group key) -> do not start before. kind is
+    # "sync" (key = the OFFSITE group), "verify" or "prune". The observer writes
+    # it after a failure with a growing delay; the planner skips such a
+    # candidate while the entry lies in the future (an entry <= now has no
+    # effect), so the next candidate takes the line or slot.
+    not_before: Mapping[tuple[str, GroupKey], datetime] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)

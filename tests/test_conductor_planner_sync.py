@@ -62,7 +62,16 @@ def syncs(actions):
 def test_sync_starts_with_action_shape():
     g = sguest(100)
     assert plan(sstate([g])) == [
-        Action(kind="start_sync", ds=DS_B, ns="", group="vm/100", cluster_id=1, route_id=1, src=DS_A)
+        Action(
+            kind="start_sync",
+            ds=DS_B,
+            ns="",
+            group="vm/100",
+            cluster_id=1,
+            route_id=1,
+            src=DS_A,
+            reason="unknown_estimate",
+        )
     ]
 
 
@@ -262,7 +271,10 @@ def test_chosen_sync_holds_verify_and_gc_on_slow_store():
     assert [a.kind for a in actions] == ["start_sync"]
     fast = [ds(DS_A, last_gc_end=None), ds(DS_B, mode="off")]
     actions = plan(sstate([g], datastores=fast, snaps=snaps, last_prune={src: DONE_TODAY}))
-    assert [a.kind for a in actions] == ["start_sync", "start_verify"]  # sync is heavy: no GC
+    assert [a.kind for a in actions] == ["start_sync"]  # sync is heavy: no GC; due GC: no new verify
+    fast_gc_done = [ds(DS_A, last_gc_end=RECENT_GC), ds(DS_B, mode="off")]
+    actions = plan(sstate([g], datastores=fast_gc_done, snaps=snaps, last_prune={src: DONE_TODAY}))
+    assert [a.kind for a in actions] == ["start_sync", "start_verify"]
 
 
 def test_deterministic_and_inputs_not_mutated():
@@ -309,9 +321,9 @@ def test_longer_than_any_window_starts_with_warning_reason():
     ]
 
 
-def test_fitting_and_unknown_pulls_carry_no_reason():
+def test_unknown_estimate_warns_fitting_pull_carries_no_reason():
     g = sguest(100)
-    assert [a.reason for a in plan(sstate([g], routes=[route(longest_window_s=61 * 3600)]))] == [""]
+    assert [a.reason for a in plan(sstate([g], routes=[route(longest_window_s=61 * 3600)]))] == ["unknown_estimate"]
     fits = sstate([g], sync_est_s={g.offsite: 3600}, routes=[route(longest_window_s=61 * 3600)])
     assert [a.reason for a in plan(fits)] == [""]
 
@@ -325,3 +337,43 @@ def test_open_window_with_unknown_end_starts_and_never_aborts():
     assert plan(sstate([], routes=[open_ended], tasks=[running])) == []
     closed = route(window_open=False, window_end=None)
     assert kinds(plan(sstate([], routes=[closed], tasks=[running])), "abort")
+
+
+# --- fix round: back-off, route matching, shared offsite group ---
+
+
+def test_sync_held_back_lets_the_next_pull_take_the_line():
+    a = sguest(100, "pve-node-1")
+    b = sguest(101, "pve-node-2")
+    est = {a.offsite: 600, b.offsite: 3600}
+    held = {("sync", a.offsite): NOW + timedelta(hours=1)}
+    assert syncs(plan(sstate([a, b], sync_est_s=est, not_before=held))) == ["vm/101"]
+    past = {("sync", a.offsite): NOW - timedelta(seconds=1)}
+    assert syncs(plan(sstate([a, b], sync_est_s=est, not_before=past))) == ["vm/100"]
+    by_source_key = {("sync", a.target): NOW + timedelta(hours=1)}  # the key is the OFFSITE group
+    assert syncs(plan(sstate([a, b], sync_est_s=est, not_before=by_source_key))) == ["vm/100"]
+
+
+def test_window_abort_finds_route_through_guest_with_nested_namespace():
+    g = guest(100, ds=DS_A, offsite=DS_B, offsite_ns="site/sub", route_id=1)
+    running = sync_task(100, ns="site/sub", upid="UPID:s")
+    closed = route(1, dst_ns="site", window_open=False)
+    actions = plan(sstate([g], routes=[closed], tasks=[running], snaps={}))
+    assert kinds(actions, "abort") == [
+        Action(kind="abort", ds=DS_B, ns="site/sub", group="vm/100", upid="UPID:s", reason="window_end")
+    ]
+
+
+def test_unrelated_closed_route_on_same_datastore_does_not_abort():
+    g = guest(100, ds=DS_A, offsite=DS_B, offsite_ns="site", route_id=1)
+    running = sync_task(100, ns="site", upid="UPID:s")
+    mine = route(1, dst_ns="site")
+    other = route(2, dst_ns="site", window_open=False)  # same target ns and source datastore
+    assert not kinds(plan(sstate([g], routes=[mine, other], tasks=[running], snaps={})), "abort")
+
+
+def test_two_guests_sharing_one_offsite_group_one_pull():
+    a = sguest(100, "pve-node-1", cluster_id=1)
+    b = sguest(100, "pve-node-1", cluster_id=2)  # the same vmid in another cluster, same groups
+    st = sstate([a, b], clusters=[cluster(1), cluster(2)], pulls_per_direction={"pbs-a": 2, "pbs-b": 2})
+    assert syncs(plan(st)) == ["vm/100"]
