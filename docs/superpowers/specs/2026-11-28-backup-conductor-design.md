@@ -99,6 +99,10 @@ The project is open source; everything site-specific must be a setting.
   `read-threads`, `verify-threads`. Already-verified chunks are remembered
   within one task (so across all snapshots of that group), not across tasks.
   Aborting keeps the snapshots already verified.
+- **A pull copies the verification state** with the manifest: an offsite copy
+  looks verified although no verify ran on that PBS. In the planner's model
+  `Snap.verified` means "verified on this PBS"; the observer takes the
+  provenance from the node in the verify task's UPID.
 - **Prune one group:** `POST /admin/datastore/{store}/prune`, synchronous,
   needs `Datastore.Modify` (the groups are not owned by Sentinel's token).
   Prune *jobs* can only filter by namespace, not by group.
@@ -308,7 +312,13 @@ a group whose restore test is running.
   **executed as one task per guest group**, one at a time per datastore, so it
   fills gaps and can stop at any group boundary.
 - Scope: snapshots never verified, plus those verified longer ago than the
-  re-check age (default 30 days) — `ignore-verified` + `outdated-after`.
+  re-check age (default 30 days) — `ignore-verified` + `outdated-after`. This
+  holds for backup targets only. On a datastore a sync writes into, the pulled
+  copy's manifest carries the *source's* verification state, so the executor
+  must not rely on `ignore-verified` there: it verifies the snapshots not
+  verified on this PBS explicitly, per snapshot, or runs the group verify with
+  `ignore-verified=false`. A successful verify that the observer still reports
+  as unverified gets a back-off (`not_before`) and logs a provenance mismatch.
 - Order: first the newest snapshot of guests with an offsite target (so
   something fresh and verified is ready at the cycle start), then the group
   with the oldest unverified/outdated snapshot.
