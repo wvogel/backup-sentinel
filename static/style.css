@@ -4609,3 +4609,12 @@ button.topo-gear svg { width: 13px; height: 13px; }
   #vm-table .col-select,
   #vm-table .select-cell { display: none; }
 }
+
+/* The table auto-sizer (tables.js) hides optional columns when the table would
+   otherwise have to shorten the 30-day trend. Not on phones: there the table
+   is a stack of cards and every value has its own line. */
+@media (min-width: 641px) {
+  .optional-hidden .col-optional {
+    display: none;
+  }
+}

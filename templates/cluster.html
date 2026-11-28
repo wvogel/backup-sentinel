@@ -142,7 +142,7 @@
           <th class="js-spark-head">{{ t('cluster.th_30days') }}</th>
           <th aria-sort="none" class="sortable" data-sort-type="text" role="button" tabindex="0">{{ t('cluster.th_protection') }}</th>
           {%- if conductor %}
-          <th aria-sort="none" class="sortable col-conductor" data-sort-type="text" data-wrappable="0.5" role="button" tabindex="0">{{ t('conductor.th_backup') }}</th>
+          <th aria-sort="none" class="sortable col-conductor col-optional" data-sort-type="text" data-wrappable="0.5" role="button" tabindex="0">{{ t('conductor.th_backup') }}</th>
           {%- endif %}
           <th aria-sort="none" class="sortable" data-sort-type="number" role="button" tabindex="0">{{ t('cluster.th_restore_test') }}</th>
         </tr>
@@ -208,7 +208,7 @@
           </td>
           {%- if conductor %}
           {%- set plan = conductor.plans[row.vmid] %}
-          <td class="conductor-cell" data-label="{{ t('conductor.th_backup') }}" data-sort-value="{{ plan.storage or '' if plan.backup else '~' }}">
+          <td class="conductor-cell col-optional" data-label="{{ t('conductor.th_backup') }}" data-sort-value="{{ plan.storage or '' if plan.backup else '~' }}">
             {%- set warn %}{%- if plan.conflict or plan.problem %}
             {%- set warn_tip = t('conductor.conflict_tip', storages=plan.conflict|join(', ')) if plan.conflict else t('conductor.problem_' ~ plan.problem) %}
             <span class="conductor-warn" role="img" aria-label="{{ warn_tip }}" data-tooltip="{{ warn_tip }}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5 22 20.5H2z" fill="currentColor"/><path d="M12 9.5v5" stroke="var(--panel-alt)" stroke-width="2.2" stroke-linecap="round"/><circle cx="12" cy="17.6" r="1.25" fill="var(--panel-alt)"/></svg></span>

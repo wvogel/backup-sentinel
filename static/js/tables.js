@@ -219,6 +219,9 @@ function setSparkDays(table, days) {
   }
 }
 
+// Set on a table whose optional columns (th/td.col-optional) are hidden to make room.
+const OPTIONAL_HIDDEN = "optional-hidden";
+
 function autosizeTable(table) {
   const wrapper = table.closest(".table-scroll") || table.parentElement;
   const head = table.tHead?.rows?.[0];
@@ -241,16 +244,46 @@ function autosizeTable(table) {
     .sort((a, b) => a.priority - b.priority)
     .map((entry) => entry.index);
 
+  const fits = () => table.scrollWidth <= wrapper.clientWidth + 1;
+  // Let columns wrap, one at a time, lowest priority first; true once it fits.
+  const wrapUntilFits = () => {
+    const wrapped = new Set();
+    for (const index of wrapOrder) {
+      wrapped.add(index);
+      setColumnWrap(table, (i) => wrapped.has(i));
+      if (fits()) {
+        return true;
+      }
+    }
+    return false;
+  };
+
   // Start with everything on a single line so the browser sizes each column to
   // its natural width.
+  table.classList.remove(OPTIONAL_HIDDEN);
   setColumnWrap(table, () => false);
   setSparkDays(table, null);
-  if (table.scrollWidth <= wrapper.clientWidth + 1) {
+  if (fits()) {
     return; // fits already — no wrapping needed
   }
 
-  // Too wide: first show fewer days in the bar chart (bars keep their width)
-  // — a shorter trend beats wrapped names or barcode-thin bars.
+  // Too wide. The 30-day trend is the last thing to give way: a wrapped name
+  // costs a line, a hidden extra column can be had elsewhere, a shorter trend
+  // costs the picture of the month. So: wrap; then drop the optional columns
+  // (CSS hides them on the table's class) and start over; only then fewer days.
+  if (wrapUntilFits()) {
+    return;
+  }
+  if (table.querySelector(".col-optional")) {
+    table.classList.add(OPTIONAL_HIDDEN);
+    setColumnWrap(table, () => false);
+    if (fits() || wrapUntilFits()) {
+      return;
+    }
+  }
+
+  // Still too wide with every wrappable column wrapped: only now show fewer
+  // days in the bar chart (bars keep their width).
   const spark = table.querySelector(".sparkline");
   if (spark) {
     const excess = table.scrollWidth - wrapper.clientWidth;
@@ -261,19 +294,9 @@ function autosizeTable(table) {
     }
   }
 
-  // Too wide: enable wrapping one column at a time until it fits.
-  const wrapped = new Set();
-  for (const index of wrapOrder) {
-    wrapped.add(index);
-    setColumnWrap(table, (i) => wrapped.has(i));
-    if (table.scrollWidth <= wrapper.clientWidth + 1) {
-      return;
-    }
-  }
-
-  // Even wrapping every wrappable column isn't enough (e.g. narrow phone): a
-  // clean single-line layout with horizontal scroll beats cells that break
-  // character-by-character, so revert to no wrapping and let the container scroll.
+  // Even that isn't enough (e.g. narrow phone): a clean single-line layout with
+  // horizontal scroll beats cells that break character-by-character, so revert
+  // to no wrapping and let the container scroll.
   setColumnWrap(table, () => false);
 }
 
