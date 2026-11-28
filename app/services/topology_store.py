@@ -85,7 +85,8 @@ def mark_full_soon(topology: dict[str, Any], now: datetime) -> None:
             for store in group["stores"]:
                 full_at = store.get("estimated_full_at")
                 days = (full_at - now).total_seconds() / 86400 if full_at else None
-                soon = days is not None and 0 < days <= FULL_SOON_DAYS
+                # No sign where the estimate does not count (status ok, see assess_datastore_usage).
+                soon = days is not None and 0 < days <= FULL_SOON_DAYS and store.get("status") != "ok"
                 store["full_in_days"] = max(1, round(days)) if soon and days is not None else None
                 store["full_soon"] = (
                     ("critical" if days <= FULL_CRITICAL_DAYS else "warning") if soon and days is not None else None

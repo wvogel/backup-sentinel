@@ -268,11 +268,12 @@ class TopologyStoreTests(unittest.TestCase):
             full = NOW + timedelta(days=days) if days is not None else None
             return {"store": "x", "estimated_full_at": full}
 
-        stores = [store(10), store(25), store(45), store(None)]
+        # The last one is under half full: its estimate does not count (status ok).
+        stores = [store(10), store(25), store(45), store(None), store(10) | {"status": "ok"}]
         topo = {"columns": [[{"stores": stores}]]}
         topology_store.mark_full_soon(topo, NOW)
-        self.assertEqual([s["full_soon"] for s in stores], ["critical", "warning", None, None])
-        self.assertEqual([s["full_in_days"] for s in stores], [10, 25, None, None])
+        self.assertEqual([s["full_soon"] for s in stores], ["critical", "warning", None, None, None])
+        self.assertEqual([s["full_in_days"] for s in stores], [10, 25, None, None, None])
 
     def test_stores_in_a_box_are_sorted_naturally(self) -> None:
         targets = [target("pbs-berlin", s) for s in ("nas-b0-volume2", "nas-b0-volume10", "nas-b0-volume1")]

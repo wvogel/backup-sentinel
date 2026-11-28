@@ -5,6 +5,11 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v3.31.0] - 2026-11-28
+
+### Changed
+- **No "full soon" warning for a datastore less than 50 % full.** The PBS extrapolates the last month linearly, so a datastore still mostly empty read as "full in a few days" after its first backups. Below 50 % in use its estimate no longer colours the ring, shows the date or the warning triangle, or sends a notification; the levels by usage (80 % / 90 %) are unchanged.
+
 ## [v3.30.10] - 2026-11-28
 
 ### Fixed

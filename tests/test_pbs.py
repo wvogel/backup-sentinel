@@ -136,9 +136,13 @@ class DatastoreAssessmentTests(unittest.TestCase):
         self.assertEqual(self.assess(50), "ok")
         self.assertEqual(self.assess(80), "warning")
         self.assertEqual(self.assess(90), "critical")
-        self.assertEqual(self.assess(30, full_in_days=40), "warning")
-        self.assertEqual(self.assess(30, full_in_days=10), "critical")
-        self.assertEqual(self.assess(30, full_in_days=400), "ok")
+        self.assertEqual(self.assess(60, full_in_days=40), "warning")
+        self.assertEqual(self.assess(60, full_in_days=10), "critical")
+        self.assertEqual(self.assess(60, full_in_days=400), "ok")
+
+    def test_estimate_does_not_count_below_half_full(self) -> None:
+        self.assertEqual(self.assess(49, full_in_days=10), "ok")
+        self.assertEqual(self.assess(50, full_in_days=10), "critical")
 
     def test_past_full_estimate_is_ignored(self) -> None:
         # PBS extrapolates shrinking usage backwards: a past date means "not filling up".

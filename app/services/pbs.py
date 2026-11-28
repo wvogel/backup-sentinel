@@ -638,15 +638,22 @@ def fetch_datastore_usage(conn: dict[str, Any]) -> list[dict[str, Any]]:
     return result
 
 
+# PBS extrapolates the last month linearly: on a datastore still mostly empty
+# a first burst of backups reads as "full soon". Below this share in use its
+# estimate is no reason for a warning.
+FULL_ESTIMATE_FROM_PCT = 50
+
+
 def assess_datastore_usage(
     used_bytes: int, total_bytes: int, estimated_full_at: datetime | None, now: datetime | None = None
 ) -> str:
-    """ok / warning (≥ 80 % or full within 60 days) / critical (≥ 90 % or within 14 days)."""
+    """ok / warning (≥ 80 % or full within 60 days) / critical (≥ 90 % or within 14 days).
+    Below FULL_ESTIMATE_FROM_PCT in use the estimate does not count."""
     if total_bytes <= 0:
         return "ok"
     pct = used_bytes / total_bytes * 100
     days_left = None
-    if estimated_full_at is not None:
+    if estimated_full_at is not None and pct >= FULL_ESTIMATE_FROM_PCT:
         days_left = (estimated_full_at - (now or datetime.now(UTC))).total_seconds() / 86400
         if days_left < 0:  # a past estimate means shrinking usage, see fetch_datastore_usage
             days_left = None

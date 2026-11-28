@@ -31,11 +31,17 @@ class RecordDatastoreUsageTests(unittest.TestCase):
         return replace, notify, log
 
     def test_stores_usage_and_alerts_only_critical_stores(self):
-        rows = [_row("ok-store", 50), _row("warn-store", 82), _row("full-store", 93), _row("soon", 30, full_in_days=5)]
+        rows = [
+            _row("ok-store", 50),
+            _row("warn-store", 82),
+            _row("full-store", 93),
+            _row("soon", 60, full_in_days=5),
+            _row("empty", 30, full_in_days=5),
+        ]
         replace, notify, log = self.run_with(rows)
         replace.assert_called_once_with(7, rows)
         self.assertEqual(sorted(call.args[2] for call in notify.call_args_list), ["full-store", "soon"])
-        self.assertEqual(len(log), 4)
+        self.assertEqual(len(log), 5)
 
     def test_fetch_error_is_logged_and_nothing_stored(self):
         replace, notify, log = self.run_with(error=RuntimeError("PBS down"))
