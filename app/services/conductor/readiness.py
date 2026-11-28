@@ -16,11 +16,13 @@ language of the request, like the conductor's page model).
 
 from __future__ import annotations
 
+import contextvars
 import logging
 import re
 import threading
 import time as _time
 from collections.abc import Callable, Iterable, Mapping
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from typing import Any
 
@@ -40,10 +42,14 @@ CACHE_TTL = 60.0  # seconds a cluster's result is reused
 MAX_NAMES = 10  # guests named before "+N"
 MIN_PVE = (8, 2)  # fleecing
 MIN_PBS = (3, 4)  # pulls with verified-only / encrypted-only
+POOL = 6  # reads in parallel
+DEADLINE = 20.0  # seconds for the whole run; what is not done by then is "could not be determined"
 
 # The checks (kinds) in the order they are shown, per group.
 DRY_RUN = ("pbs_reachable", "pbs_tasks", "pve_running", "guest_targets", "modes", "verify_ready")
 ACTIVE = ("versions", "pve_rights", "pbs_rights", "storage_keep", "offsite", "foreign_jobs")
+# Notes that belong to the dry-run group but are no check (not counted): PBS not registered in Sentinel.
+INFO = ("pbs_unregistered",)
 
 
 @dataclass(frozen=True)
@@ -55,6 +61,8 @@ class Check:
     title: str
     detail: str
     fix: str  # what to do when it is missing ("" when nothing)
+    raw: str = ""  # the server's own words behind a translated reason (shown as a tooltip)
+    info: bool = False  # informational: when not ready it is a note, never "missing"
 
     @property
     def kind(self) -> str:
@@ -88,6 +96,7 @@ class Context:
     vmids: frozenset[int]
     jobs: tuple[dict[str, Any], ...]  # the stored job inventory
     not_ready: frozenset[tuple[str, str]]  # datastores whose verify state was not listed yet
+    observed: bool = True  # whether the observer has finished a round for this cluster since the start
 
 
 # --- reading -------------------------------------------------------------------------------
@@ -108,51 +117,95 @@ def _pve_get(cluster: Mapping[str, Any], path: str, query: dict[str, str] | None
     return payload.get("data")
 
 
+def _host(conn: Mapping[str, Any]) -> str:
+    return job_view.pbs_host(str(conn.get("api_url") or "")) or str(conn.get("id"))
+
+
+class _Why(str):
+    """A translated reason; `raw` holds the server's own words."""
+
+    raw: str = ""
+
+
+def _why(exc: BaseException) -> _Why:
+    """A short translated reason for a failed read (the raw text goes beside it)."""
+    raw = " ".join(str(exc).split()) or exc.__class__.__name__
+    low = raw.lower()
+    causes = (
+        (("returned http 401", "returned http 403"), "readiness.why_auth"),
+        (("name or service not known", "nodename nor servname", "name resolution", "getaddrinfo"), "readiness.why_dns"),
+        (("connection refused",), "readiness.why_refused"),
+        (("timed out", "timeout"), "readiness.why_timeout"),
+        (("ssl", "certificate"), "readiness.why_tls"),
+    )
+    text = next((t(key) for needles, key in causes if any(n in low for n in needles)), _short(exc))
+    why = _Why(text)
+    why.raw = raw
+    return why
+
+
 class _Reader:
-    """The reads of one run: an answer is asked once, and a server that does
-    not answer at all is not asked again (an HTTP error is an answer)."""
+    """The reads of one run: an answer is asked once, a server that does not
+    answer at all (per physical host, whatever registration) is not asked again
+    (an HTTP error is an answer), and one server is asked by one thread at a time."""
 
     def __init__(self) -> None:
         self._memo: dict[tuple, tuple[bool, Any]] = {}
         self._down: dict[Any, Exception] = {}
+        self._locks: dict[Any, threading.Lock] = {}
+        self._guard = threading.Lock()
+
+    def _lock(self, target: Any) -> threading.Lock:
+        with self._guard:
+            return self._locks.setdefault(target, threading.Lock())
 
     def _read(self, target: Any, fetch: Callable[..., Any], path: str, query: dict[str, str] | None) -> Any:
         key = (target, path, tuple(sorted((query or {}).items())))
-        if key in self._memo:
-            ok, value = self._memo[key]
-            if ok:
-                return value
-            raise value
-        if target in self._down:
-            raise self._down[target]
-        try:
-            value = fetch(path, query)
-        except APIError as exc:
-            if "returned HTTP" not in str(exc):
-                self._down[target] = exc
-            self._memo[key] = (False, exc)
-            raise
-        self._memo[key] = (True, value)
-        return value
+        with self._lock(target):
+            if key in self._memo:
+                ok, value = self._memo[key]
+                if ok:
+                    return value
+                raise value
+            if target in self._down:
+                raise self._down[target]
+            try:
+                value = fetch(path, query)
+            except APIError as exc:
+                if "returned HTTP" not in str(exc):
+                    self._down[target] = exc
+                self._memo[key] = (False, exc)
+                raise
+            except ValueError as exc:  # an answer that is not JSON
+                bad = APIError(f"{t('readiness.bad_answer')} ({path}): {exc}")
+                self._memo[key] = (False, bad)
+                raise bad from exc
+            self._memo[key] = (True, value)
+            return value
 
     def pbs(self, conn: Mapping[str, Any], path: str, query: dict[str, str] | None = None) -> Any:
-        return self._read(("pbs", conn["id"]), lambda p, q: _pbs_get(conn, p, q), path, query or None)
+        return self._read(("pbs", _host(conn)), lambda p, q: _pbs_get(conn, p, q), path, query or None)
 
     def pve(self, cluster: Mapping[str, Any], path: str, query: dict[str, str] | None = None) -> Any:
         return self._read(("pve", cluster["id"]), lambda p, q: _pve_get(cluster, p, q), path, query or None)
 
-    def is_down(self, conn: Mapping[str, Any]) -> Exception | None:
-        return self._down.get(("pbs", conn["id"]))
+    def tasks_allowed(self, conn: Mapping[str, Any]) -> bool:
+        """The observer's permission read (Sys.Audit on /system/tasks), once per registration."""
+        return self._read(
+            ("pbs", _host(conn)), lambda p, q: may_list_all_tasks(dict(conn)), f"tasks-allowed/{conn['id']}", None
+        )
 
-    def pbs_answering(self, pbs: Pbs) -> tuple[dict[str, Any] | None, Any, str]:
+    def pbs_answering(self, pbs: Pbs) -> tuple[dict[str, Any] | None, Any, _Why]:
         """(the first registration that answers, its /version, the reasons it did not)."""
         reasons = []
         for conn in pbs.conns:
             try:
-                return dict(conn), self.pbs(conn, "/version"), ""
+                return dict(conn), self.pbs(conn, "/version"), _Why("")
             except APIError as exc:
-                reasons.append(_short(exc))
-        return None, None, "; ".join(reasons) or t("readiness.no_pbs_token")
+                reasons.append(_why(exc))
+        why = _Why("; ".join(reasons) or t("readiness.no_pbs_token"))
+        why.raw = "; ".join(r.raw for r in reasons)
+        return None, None, why
 
 
 def _short(exc: BaseException, limit: int = 200) -> str:
@@ -163,7 +216,8 @@ def _short(exc: BaseException, limit: int = 200) -> str:
 def _privileges(data: Any, path: str) -> set[str]:
     """The privileges `/access/permissions?path=…` grants at `path`."""
     entry = data.get(path) if isinstance(data, dict) else None
-    return {name for name, flag in (entry or {}).items() if flag}
+    # The values are propagate bits, not grant flags: a privilege that is listed is granted.
+    return set(entry) if isinstance(entry, dict) else set()
 
 
 def _release(info: Any) -> tuple[int, int] | None:
@@ -189,47 +243,70 @@ def _label(ctx: Context, host: str, store: str) -> str:
 # --- the checks: each returns the rows of its kind ------------------------------------------
 
 
+def _unk(key: str, title: str, why: str, fix: str = "") -> Check:
+    return Check(key, None, title, t("readiness.unknown_because", reason=why), fix, getattr(why, "raw", ""))
+
+
 def _unknown(kind: str, title: str, exc: BaseException, suffix: str = "") -> Check:
-    return Check(f"{kind}{suffix}", None, title, t("readiness.unknown_because", reason=_short(exc)), "")
+    return _unk(f"{kind}{suffix}", title, _why(exc))
+
+
+def _each(items: Iterable[Any], fn: Callable[[Any], list[Check]]) -> list[Check]:
+    """`fn` per item, in parallel (a few threads), the rows in the order of the items."""
+    items = list(items)
+    if len(items) < 2:
+        return [row for item in items for row in fn(item)]
+    with ThreadPoolExecutor(min(POOL, len(items))) as pool:
+        futures = [pool.submit(contextvars.copy_context().run, fn, item) for item in items]
+        return [row for future in futures for row in future.result()]
+
+
+def _registered(ctx: Context) -> list[Pbs]:
+    """The PBS Sentinel holds a token for; the others are only listed (pbs_unregistered)."""
+    return [p for p in ctx.pbs if p.conns]
+
+
+def _pbs_unregistered(ctx: Context, rd: _Reader) -> list[Check]:
+    return [
+        Check(
+            f"pbs_unregistered:{p.host}",
+            None,
+            t("readiness.pbs_unregistered_title", name=p.name),
+            t("readiness.pbs_unregistered"),
+            "",
+            info=True,
+        )
+        for p in ctx.pbs
+        if not p.conns
+    ]
 
 
 def _pbs_reachable(ctx: Context, rd: _Reader) -> list[Check]:
-    if not ctx.pbs:
-        return [Check("pbs_reachable", None, t("readiness.kind_pbs_reachable"), t("readiness.no_pbs"), "")]
-    rows = []
-    for pbs in ctx.pbs:
+    pbs_list = _registered(ctx)
+    if not pbs_list:
+        return [Check("pbs_reachable", None, t("readiness.kind_pbs_reachable"), t("readiness.no_pbs"), "", info=True)]
+
+    def row(pbs: Pbs) -> list[Check]:
         title = t("readiness.pbs_reachable_title", name=pbs.name)
+        key = f"pbs_reachable:{pbs.host}"
         conn, info, reasons = rd.pbs_answering(pbs)
         if conn is None:
-            fix = t("readiness.fix_pbs_register" if not pbs.conns else "readiness.fix_pbs_reach")
-            rows.append(Check(f"pbs_reachable:{pbs.host}", False, title, reasons, fix))
-        else:
-            release = info.get("version") if isinstance(info, dict) else None
-            rows.append(
-                Check(
-                    f"pbs_reachable:{pbs.host}",
-                    True,
-                    title,
-                    t("readiness.pbs_reachable_ok", version=release or "?", token=conn["api_token_id"]),
-                    "",
-                )
-            )
-    return rows
+            return [Check(key, False, title, str(reasons), t("readiness.fix_pbs_reach"), reasons.raw)]
+        release = info.get("version") if isinstance(info, dict) else None
+        detail = t("readiness.pbs_reachable_ok", version=release or "?", token=conn["api_token_id"])
+        return [Check(key, True, title, detail, "")]
+
+    return _each(pbs_list, row)
 
 
 def _pbs_tasks(ctx: Context, rd: _Reader) -> list[Check]:
-    rows = []
-    for pbs in ctx.pbs:
+    def row(pbs: Pbs) -> list[Check]:
         title = t("readiness.pbs_tasks_title", name=pbs.name)
         key = f"pbs_tasks:{pbs.host}"
         verdicts: list[bool | BaseException] = []
         for conn in pbs.conns:
-            down = rd.is_down(conn)
-            if down:
-                verdicts.append(down)
-                continue
             try:
-                allowed = may_list_all_tasks(dict(conn))
+                allowed = rd.tasks_allowed(conn)
             except APIError as exc:
                 verdicts.append(exc)
                 continue
@@ -237,14 +314,14 @@ def _pbs_tasks(ctx: Context, rd: _Reader) -> list[Check]:
             if allowed:
                 break
         if any(v is True for v in verdicts):
-            rows.append(Check(key, True, title, t("readiness.pbs_tasks_ok"), ""))
-        elif any(v is False for v in verdicts):
-            rows.append(Check(key, False, title, t("readiness.pbs_tasks_missing"), t("readiness.fix_audit_role")))
-        else:
-            errors = [v for v in verdicts if isinstance(v, BaseException)]
-            reason = _short(errors[0]) if errors else t("readiness.no_pbs_token")
-            rows.append(Check(key, None, title, t("readiness.unknown_because", reason=reason), ""))
-    return rows or [Check("pbs_tasks", None, t("readiness.kind_pbs_tasks"), t("readiness.no_pbs"), "")]
+            return [Check(key, True, title, t("readiness.pbs_tasks_ok"), "")]
+        if any(v is False for v in verdicts):
+            return [Check(key, False, title, t("readiness.pbs_tasks_missing"), t("readiness.fix_audit_role"))]
+        errors = [v for v in verdicts if isinstance(v, BaseException)]
+        return [_unk(key, title, _why(errors[0]))]
+
+    rows = _each(_registered(ctx), row)
+    return rows or [Check("pbs_tasks", None, t("readiness.kind_pbs_tasks"), t("readiness.no_pbs"), "", info=True)]
 
 
 def _pve_running(ctx: Context, rd: _Reader) -> list[Check]:
@@ -253,7 +330,7 @@ def _pve_running(ctx: Context, rd: _Reader) -> list[Check]:
         return [Check("pve_running", None, title, t("readiness.no_online_node"), "")]
     try:
         _progress, failed = running_backups(dict(ctx.cluster), list(ctx.nodes))
-    except APIError as exc:
+    except (APIError, ValueError) as exc:
         return [_unknown("pve_running", title, exc)]
     if failed:
         bad = sorted(failed)
@@ -271,6 +348,8 @@ def _pve_running(ctx: Context, rd: _Reader) -> list[Check]:
 
 def _guest_targets(ctx: Context, rd: _Reader) -> list[Check]:
     title = t("readiness.guest_targets_title")
+    if not ctx.guests:
+        return [Check("guest_targets", None, title, t("readiness.no_data"), "")]
     if not ctx.problems:
         return [Check("guest_targets", True, title, t("readiness.guest_targets_ok", count=ctx.guests), "")]
     names = _names([name for name, _problem in ctx.problems])
@@ -286,20 +365,32 @@ def _guest_targets(ctx: Context, rd: _Reader) -> list[Check]:
 
 
 def _modes(ctx: Context, rd: _Reader) -> list[Check]:
+    """Informational: how many datastores are off, in dry run or active (never "missing")."""
     title = t("readiness.modes_title")
-    word = lambda mode: t("conductor.mode_" + mode)  # noqa: E731
-    parts = [t("readiness.modes_cluster", mode=word(ctx.mode))]
-    parts += [f"{_label(ctx, h, s)}: {word(m)}" for (h, s), m in sorted(ctx.ds_modes.items())]
-    ready = ctx.mode == "dry_run" and all(m == "dry_run" for m in ctx.ds_modes.values())
-    return [Check("modes", ready, title, " · ".join(parts), "" if ready else t("readiness.fix_modes"))]
+    registered = {p.host for p in _registered(ctx)}
+    modes = [m for (h, _s), m in ctx.ds_modes.items() if h in registered]
+    if not modes:
+        return [Check("modes", None, title, t("readiness.no_data"), "", info=True)]
+    counts = {
+        "dry": modes.count("dry_run"),
+        "off": modes.count("off"),
+        "active": len(modes) - modes.count("dry_run") - modes.count("off"),
+    }
+    detail = t("readiness.modes_counts", cluster=t("conductor.mode_" + ctx.mode), **counts)
+    if ctx.mode == "dry_run":
+        return [Check("modes", True, title, detail, "", info=True)]
+    return [Check("modes", None, title, detail, t("readiness.fix_modes"), info=True)]
 
 
 def _verify_ready(ctx: Context, rd: _Reader) -> list[Check]:
     title = t("readiness.verify_ready_title")
+    registered = {p.host for p in _registered(ctx)}
     # Observed are the datastores of a cluster in dry run, else those in dry run themselves.
-    watched = {k for k, m in ctx.ds_modes.items() if ctx.mode == "dry_run" or m == "dry_run"}
+    watched = {k for k, m in ctx.ds_modes.items() if k[0] in registered and (ctx.mode == "dry_run" or m == "dry_run")}
     if not watched:
         return [Check("verify_ready", None, title, t("readiness.verify_not_observed"), "")]
+    if not ctx.observed:
+        return [Check("verify_ready", None, title, t("readiness.verify_not_yet"), "")]
     waiting = sorted(ctx.not_ready & watched)
     if waiting:
         names = _join(_label(ctx, h, s) for h, s in waiting)
@@ -308,22 +399,22 @@ def _verify_ready(ctx: Context, rd: _Reader) -> list[Check]:
 
 
 def _versions(ctx: Context, rd: _Reader) -> list[Check]:
-    rows = []
-    title = t("readiness.version_pve_title")
-    try:
-        info = rd.pve(ctx.cluster, "/version")
-    except APIError as exc:
-        rows.append(_unknown("versions", title, exc, ":pve"))
-    else:
-        rows.append(_version_row("versions:pve", title, info, MIN_PVE, "readiness.version_pve"))
-    for pbs in ctx.pbs:
-        title = t("readiness.version_pbs_title", name=pbs.name)
-        conn, info, reasons = rd.pbs_answering(pbs)
+    def pve(_item: None) -> list[Check]:
+        title = t("readiness.version_pve_title")
+        try:
+            info = rd.pve(ctx.cluster, "/version")
+        except APIError as exc:
+            return [_unknown("versions", title, exc, ":pve")]
+        return [_version_row("versions:pve", title, info, MIN_PVE, "readiness.version_pve")]
+
+    def pbs(item: Pbs) -> list[Check]:
+        title = t("readiness.version_pbs_title", name=item.name)
+        conn, info, reasons = rd.pbs_answering(item)
         if conn is None:
-            rows.append(Check(f"versions:{pbs.host}", None, title, t("readiness.unknown_because", reason=reasons), ""))
-        else:
-            rows.append(_version_row(f"versions:{pbs.host}", title, info, MIN_PBS, "readiness.version_pbs"))
-    return rows
+            return [_unk(f"versions:{item.host}", title, reasons)]
+        return [_version_row(f"versions:{item.host}", title, info, MIN_PBS, "readiness.version_pbs")]
+
+    return _each([None], pve) + _each(_registered(ctx), pbs)
 
 
 def _version_row(key: str, title: str, info: Any, minimum: tuple[int, int], text: str) -> Check:
@@ -379,17 +470,15 @@ def _pulling(ctx: Context, host: str) -> list[dict[str, Any]]:
 
 
 def _pbs_rights(ctx: Context, rd: _Reader) -> list[Check]:
-    rows = []
-    for pbs in ctx.pbs:
+    def row(pbs: Pbs) -> list[Check]:
         pulls = _pulling(ctx, pbs.host)
         if not pbs.stores and not pulls:
-            continue
+            return []
         title = t("readiness.pbs_rights_title", name=pbs.name)
         key = f"pbs_rights:{pbs.host}"
         conn, _info, reasons = rd.pbs_answering(pbs)
         if conn is None:
-            rows.append(Check(key, None, title, t("readiness.unknown_because", reason=reasons), ""))
-            continue
+            return [_unk(key, title, reasons)]
         wanted: dict[str, tuple[str, ...]] = {
             f"/datastore/{s}": ("Datastore.Modify", "Datastore.Verify") for s in pbs.stores
         }
@@ -399,23 +488,16 @@ def _pbs_rights(ctx: Context, rd: _Reader) -> list[Check]:
         needs = list(wanted.items())
         needs += [(f"/remote/{r['remote_name']}/{r['src_store']}", ("Remote.Read",)) for r in pulls if r["remote_name"]]
         try:
-            missing = _missing_rights(needs, lambda path, c=conn: rd.pbs(c, "/access/permissions", {"path": path}))
+            missing = _missing_rights(needs, lambda path: rd.pbs(conn, "/access/permissions", {"path": path}))
         except APIError as exc:
-            rows.append(_unknown("pbs_rights", title, exc, f":{pbs.host}"))
-            continue
+            return [_unknown("pbs_rights", title, exc, f":{pbs.host}")]
         if missing:
-            rows.append(
-                Check(
-                    key,
-                    False,
-                    title,
-                    t("readiness.rights_missing", list=_list_missing(missing)),
-                    t("readiness.fix_rights_script"),
-                )
-            )
-        else:
-            rows.append(Check(key, True, title, t("readiness.pbs_rights_ok"), ""))
-    return rows or [Check("pbs_rights", None, t("readiness.kind_pbs_rights"), t("readiness.no_pbs"), "")]
+            detail = t("readiness.rights_missing", list=_list_missing(missing))
+            return [Check(key, False, title, detail, t("readiness.fix_rights_script"))]
+        return [Check(key, True, title, t("readiness.pbs_rights_ok"), "")]
+
+    rows = _each(_registered(ctx), row)
+    return rows or [Check("pbs_rights", None, t("readiness.kind_pbs_rights"), t("readiness.no_pbs"), "", info=True)]
 
 
 def _keep_limit(storage: Mapping[str, Any]) -> str | None:
@@ -435,30 +517,36 @@ def _keep_limit(storage: Mapping[str, Any]) -> str | None:
 
 
 def _storage_keep(ctx: Context, rd: _Reader) -> list[Check]:
+    """The keep limit is read from each PBS storage's own config (`/storage/<id>`):
+    the list is not relied on to carry `prune-backups` or `maxfiles`."""
     title = t("readiness.storage_keep_title")
     try:
         storages = rd.pve(ctx.cluster, "/storage")
     except APIError as exc:
         return [_unknown("storage_keep", title, exc)]
-    limited = (
-        [
-            f"{s.get('storage')} ({limit})"
-            for s in storages
-            if isinstance(s, dict) and s.get("type") == "pbs" and (limit := _keep_limit(s))
-        ]
-        if isinstance(storages, list)
-        else []
-    )
+    if not isinstance(storages, list):
+        return [_unk("storage_keep", title, t("readiness.bad_answer"))]
+    limited, unreadable = [], []
+    for item in storages:
+        if not (isinstance(item, dict) and item.get("type") == "pbs" and item.get("storage")):
+            continue
+        name = str(item["storage"])
+        try:
+            config = rd.pve(ctx.cluster, f"/storage/{name}")
+        except APIError:
+            unreadable.append(name)
+            continue
+        if not isinstance(config, dict):
+            unreadable.append(name)
+        elif limit := _keep_limit(config):
+            limited.append(f"{name} ({limit})")
     if limited:
-        return [
-            Check(
-                "storage_keep",
-                False,
-                title,
-                t("readiness.storage_keep_limited", list=_join(limited)),
-                t("readiness.fix_storage_keep"),
-            )
-        ]
+        detail = t("readiness.storage_keep_limited", list=_join(limited))
+        if unreadable:
+            detail += " " + t("readiness.storage_keep_unreadable", list=_join(unreadable))
+        return [Check("storage_keep", False, title, detail, t("readiness.fix_storage_keep"))]
+    if unreadable:
+        return [_unk("storage_keep", title, t("readiness.storage_keep_unreadable", list=_join(unreadable)))]
     return [Check("storage_keep", True, title, t("readiness.storage_keep_ok"), "")]
 
 
@@ -472,12 +560,14 @@ def _offsite_route(ctx: Context, rd: _Reader, route: dict[str, Any]) -> Check:
     title = t("readiness.offsite_title", route=route["label"])
     key = f"offsite:{route['id']}"
     pbs = next((p for p in ctx.pbs if p.host == route["dst_host"]), None)
-    conn, _info, reasons = rd.pbs_answering(pbs) if pbs else (None, None, t("readiness.no_pbs_token"))
+    conn, _info, reasons = rd.pbs_answering(pbs) if pbs else (None, None, _Why(t("readiness.no_pbs_token")))
     if conn is None:
-        return Check(key, None, title, t("readiness.unknown_because", reason=reasons), "")
+        return _unk(key, title, reasons)
     try:
         remotes = rd.pbs(conn, "/config/remote")
-        names = {str(r.get("name")) for r in remotes if isinstance(r, dict)} if isinstance(remotes, list) else set()
+        if not isinstance(remotes, list):
+            return _unk(key, title, t("readiness.bad_answer"))
+        names = {str(r.get("name")) for r in remotes if isinstance(r, dict)}
         if not route["remote_name"] or route["remote_name"] not in names:
             detail = t("readiness.offsite_remote_missing", remote=route["remote_name"] or "–", pbs=pbs.name)
             return Check(key, False, title, detail, t("readiness.fix_offsite_remote"))
@@ -532,18 +622,34 @@ _CHECKS: dict[str, Callable[[Context, _Reader], list[Check]]] = {
 }
 
 
-def run_checks(ctx: Context) -> list[Check]:
-    """Every check, in the shown order; a check that fails by itself becomes one
-    "could not be determined" row of its kind."""
-    reader = _Reader()
-    rows: list[Check] = []
+_CHECKS["pbs_unregistered"] = _pbs_unregistered
+
+
+def _guarded(kind: str, ctx: Context, rd: _Reader) -> list[Check]:
     with quiet_reads():
-        for kind in (*DRY_RUN, *ACTIVE):
-            try:
-                rows += _CHECKS[kind](ctx, reader)
-            except Exception as exc:
-                logger.warning("Readiness check %s failed: %s", kind, exc)
-                rows.append(_unknown(kind, t(f"readiness.kind_{kind}"), exc))
+        try:
+            return _CHECKS[kind](ctx, rd)
+        except Exception as exc:
+            logger.warning("Readiness check %s failed: %s", kind, exc)
+            return [_unknown(kind, t(f"readiness.kind_{kind}"), exc)]
+
+
+def run_checks(ctx: Context) -> list[Check]:
+    """Every check, in the shown order, run in parallel under one deadline. A
+    check that fails by itself becomes one "could not be determined" row of its
+    kind; one that is not done in time says so."""
+    reader = _Reader()
+    kinds = [*DRY_RUN, *INFO, *ACTIVE]
+    pool = ThreadPoolExecutor(POOL)
+    futures = {k: pool.submit(contextvars.copy_context().run, _guarded, k, ctx, reader) for k in kinds}
+    done, _late = wait(futures.values(), timeout=DEADLINE)
+    pool.shutdown(wait=False, cancel_futures=True)
+    rows: list[Check] = []
+    for kind, future in futures.items():
+        if future in done:
+            rows += future.result()
+        else:
+            rows.append(_unk(kind, t(f"readiness.kind_{kind}"), t("readiness.why_deadline")))
     return rows
 
 
@@ -619,48 +725,67 @@ def _load(cluster_id: int) -> Context:
         vmids=frozenset(row["vmid"] for row in vm_rows),
         jobs=tuple(db.list_scheduled_jobs(cluster_id)),
         not_ready=frozenset(observer.verify_not_ready()),
+        observed=cluster_id in observer.observed_clusters(),
     )
 
 
 _clock = _time.monotonic
 _lock = threading.Lock()
 _cache: dict[tuple[int, str], tuple[float, list[Check]]] = {}
+_inflight: dict[tuple[int, str], Future] = {}
 
 
 def reset() -> None:
     with _lock:
         _cache.clear()
+        _inflight.clear()
 
 
 def check_cluster(cluster_id: int, *, fresh: bool = False) -> list[Check]:
     """The checklist of one cluster: cached for a minute per language (the texts
-    are translated), `fresh` reads again."""
+    are translated), `fresh` reads again. Concurrent callers of one cluster and
+    language share one computation."""
     key = (cluster_id, get_language())
     with _lock:
         hit = _cache.get(key)
-    if hit and not fresh and _clock() - hit[0] < CACHE_TTL:
-        return hit[1]
-    checks = run_checks(_load(cluster_id))
+        if hit and not fresh and _clock() - hit[0] < CACHE_TTL:
+            return hit[1]
+        waiting = _inflight.get(key)
+        if waiting is None:
+            _inflight[key] = mine = Future()
+    if waiting is not None:
+        return waiting.result()
+    try:
+        checks = run_checks(_load(cluster_id))
+    except BaseException as exc:
+        with _lock:
+            _inflight.pop(key, None)
+        mine.set_exception(exc)
+        raise
     with _lock:
         _cache[key] = (_clock(), checks)
+        _inflight.pop(key, None)
+    mine.set_result(checks)
     return checks
 
 
 # --- what the template shows ------------------------------------------------------------------
 
 _STATE = {True: ("ok", "✓"), False: ("missing", "✗"), None: ("unknown", "?")}
+_INFO_STATE = ("info", "i")
 
 
 def view(checks: list[Check]) -> dict[str, Any]:
     """Groups with their rows and the one-line summary (a check counts as ready
-    when all its rows are ready)."""
+    when all its rows are ready). Per group the ready rows are `done` (shown as
+    one folded line), the rest `open`; informational rows are notes, never counted."""
     groups = []
-    for gid, kinds in (("dry_run", DRY_RUN), ("active", ACTIVE)):
+    for gid, kinds in (("dry_run", (*DRY_RUN, *INFO)), ("active", ACTIVE)):
         rows, by_kind = [], {}
         for check in checks:
             if check.kind not in kinds:
                 continue
-            state, mark = _STATE[check.ok]
+            state, mark = _INFO_STATE if check.info and check.ok is None else _STATE[check.ok]
             rows.append(
                 {
                     "state": state,
@@ -669,14 +794,20 @@ def view(checks: list[Check]) -> dict[str, Any]:
                     "title": check.title,
                     "detail": check.detail,
                     "fix": check.fix,
+                    "raw": check.raw,
                 }
             )
-            by_kind[check.kind] = by_kind.get(check.kind, True) and check.ok is True
+            if check.kind not in INFO:
+                by_kind[check.kind] = by_kind.get(check.kind, True) and check.ok is True
+        done = [r for r in rows if r["state"] == "ok"]
         groups.append(
             {
                 "id": gid,
                 "title": t(f"readiness.group_{gid}"),
                 "rows": rows,
+                "open": [r for r in rows if r["state"] != "ok"],
+                "done": done,
+                "done_label": t("readiness.done_one" if len(done) == 1 else "readiness.done_other", count=len(done)),
                 "ready": sum(by_kind.values()),
                 "total": len(by_kind),
             }

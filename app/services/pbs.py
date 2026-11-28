@@ -865,4 +865,5 @@ def may_list_all_tasks(conn: dict[str, Any], timeout: float = MAINTENANCE_TIMEOU
     )
     data = payload.get("data")
     privileges = data.get("/system/tasks") if isinstance(data, dict) else None
-    return isinstance(privileges, dict) and bool(privileges.get("Sys.Audit"))
+    # The value is the propagate bit, not a grant flag: a privilege that is listed is granted.
+    return isinstance(privileges, dict) and "Sys.Audit" in privileges

@@ -759,6 +759,15 @@ class ObserverTestCase(unittest.TestCase):
         self.assertEqual(obs.verify_not_ready, frozenset())
         self.assertIn("start_verify", [a.kind for a in plan(obs.state)])
 
+    def test_the_clusters_of_a_finished_round_are_known_until_a_reset(self) -> None:
+        observer.reset()
+        self.assertEqual(observer.observed_clusters(), frozenset())
+        db.set_conductor_cluster(self.cid, mode="dry_run")
+        observer.observe_full(NOW)
+        self.assertIn(self.cid, observer.observed_clusters())
+        observer.reset()
+        self.assertEqual(observer.observed_clusters(), frozenset())
+
     # --- fix round 2 ---
 
     def stale(self, pbs_id: int) -> None:

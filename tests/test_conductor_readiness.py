@@ -3,6 +3,8 @@ fetchers (never a real server), the isolation of the checks, the cache, the
 view model and the fragment route (the route tests are DB-gated)."""
 
 import os
+import threading
+import time
 import unittest
 from dataclasses import replace
 from unittest import mock
@@ -134,7 +136,8 @@ HEALTHY_PVE = {
     "/access/permissions?/": {"/": {"Sys.Modify": 1}},
     "/access/permissions?/vms": {"/vms": {"VM.Backup": 1}},
     "/access/permissions?/storage/pbs-a": {"/storage/pbs-a": {"Datastore.AllocateSpace": 1, "Datastore.Allocate": 1}},
-    "/storage": [{"storage": "pbs-a", "type": "pbs", "prune-backups": "keep-all=1"}],
+    "/storage": [{"storage": "pbs-a", "type": "pbs"}],
+    "/storage/pbs-a": {"storage": "pbs-a", "type": "pbs", "prune-backups": "keep-all=1"},
 }
 HEALTHY_PBS = {
     "/version": version("4.0.1"),
@@ -167,13 +170,69 @@ class PbsReachable(unittest.TestCase):
         remote.pbs_data["/version"] = APIError("PBS API request failed for /version: timed out")
         check = one(run(context(), remote), "pbs_reachable")
         self.assertIs(check.ok, False)
-        self.assertIn("timed out", check.detail)
+        self.assertIn("Zeitüberschreitung", check.detail)
+        self.assertIn("timed out", check.raw)
         self.assertTrue(check.fix)
 
-    def test_without_a_token_it_is_missing(self) -> None:
-        ctx = context(pbs=(Pbs(HOST_A, "Vault One", (), ("store-a",)),))
-        check = one(run(ctx, healthy()), "pbs_reachable")
-        self.assertIs(check.ok, False)
+    def test_a_pbs_that_is_not_registered_is_listed_once_and_left_out_elsewhere(self) -> None:
+        third = Pbs(HOST_C, "Vault Two", (), ("store-c",))
+        ctx = context(
+            pbs=(context().pbs[0], third), ds_modes={(HOST_A, "store-a"): "dry_run", (HOST_C, "store-c"): "off"}
+        )
+        checks = run(ctx, healthy())
+        listed = of(checks, "pbs_unregistered")
+        self.assertEqual(len(listed), 1)
+        self.assertIsNone(listed[0].ok)
+        self.assertTrue(listed[0].info)
+        self.assertIn("Vault Two", listed[0].title)
+        for kind in ("pbs_reachable", "pbs_tasks", "versions", "pbs_rights"):
+            self.assertFalse([c for c in of(checks, kind) if "Vault Two" in c.title], kind)
+        modes = one(checks, "modes")
+        self.assertNotIn("store-c", modes.detail)
+        self.assertIs(modes.ok, True)
+
+    def test_the_reason_is_translated_and_the_raw_text_is_kept_aside(self) -> None:
+        remote = healthy()
+        remote.pbs_data["/version"] = APIError(
+            "PBS API request failed for /version: [Errno -2] Name or service not known"
+        )
+        check = one(run(context(), remote), "pbs_reachable")
+        self.assertIn("auflösbar", check.detail)
+        self.assertNotIn("Errno", check.detail)
+        self.assertIn("Errno -2", check.raw)
+
+    def test_common_causes_have_their_own_words(self) -> None:
+        cases = {
+            "PBS API request failed for /version: [Errno 111] Connection refused": "Verbindung abgelehnt",
+            "PBS API request failed for /version: timed out": "Zeitüberschreitung",
+            "PBS API request failed for /version: [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed": "Zertifikat",
+            "PBS API returned HTTP 401 for /version: unauthorized": "Token",
+        }
+        for raw, word in cases.items():
+            with self.subTest(raw=raw):
+                remote = healthy()
+                remote.pbs_data["/version"] = APIError(raw)
+                self.assertIn(word, one(run(context(), remote), "pbs_reachable").detail)
+
+    def test_an_answer_that_is_not_json_is_that_pbs_only(self) -> None:
+        second = Pbs(HOST_C, "Vault Two", (conn(2, HOST_C),), ("store-c",))
+        remote = healthy()
+        real = remote.pbs
+
+        def broken(c, path, query=None):
+            if c["id"] == 2 and path == "/version":
+                raise ValueError("Expecting value: line 1 column 1 (char 0)")
+            return real(c, path, query)
+
+        found = of(run(context(pbs=(context().pbs[0], second)), remote, _pbs_get=broken), "pbs_reachable")
+        self.assertEqual([c.ok for c in found], [True, False])
+
+    def test_one_dead_registration_marks_the_whole_physical_pbs_down(self) -> None:
+        two = Pbs(HOST_A, "Vault One", (conn(1, HOST_A), conn(2, HOST_A)), ("store-a",))
+        remote = healthy()
+        remote.pbs_data["/version"] = APIError("PBS API request failed for /version: timed out")
+        run(context(pbs=(two,)), remote)
+        self.assertEqual(len([c for c in remote.calls if c[0] == "pbs"]), 1)
 
 
 class PbsTasks(unittest.TestCase):
@@ -199,7 +258,8 @@ class PbsTasks(unittest.TestCase):
 
         check = one(run(context(), healthy(), may_list_all_tasks=broken), "pbs_tasks")
         self.assertIsNone(check.ok)
-        self.assertIn("timed out", check.detail)
+        self.assertIn("Zeitüberschreitung", check.detail)
+        self.assertIn("timed out", check.raw)
 
 
 class RunningBackups(unittest.TestCase):
@@ -245,22 +305,41 @@ class GuestTargets(unittest.TestCase):
         self.assertIn("+4", detail)
 
 
+class NoDataYet(unittest.TestCase):
+    def test_no_guests_is_not_ready(self) -> None:
+        check = one(run(context(guests=0, vmids=frozenset()), healthy()), "guest_targets")
+        self.assertIsNone(check.ok)
+
+    def test_an_empty_diagram_is_not_ready(self) -> None:
+        check = one(run(context(ds_modes={}, pbs=()), healthy()), "modes")
+        self.assertIsNone(check.ok)
+
+
 class Modes(unittest.TestCase):
     def test_dry_run_everywhere_is_ready(self) -> None:
         check = one(run(context(), healthy()), "modes")
         self.assertIs(check.ok, True)
-        self.assertIn("store-a", check.detail)
 
-    def test_an_off_datastore_is_named(self) -> None:
-        check = one(run(context(ds_modes={(HOST_A, "store-a"): "off"}), healthy()), "modes")
-        self.assertIs(check.ok, False)
-        self.assertIn("store-a", check.detail)
+    def test_datastores_that_are_off_never_make_it_missing_they_are_counted(self) -> None:
+        ctx = context(ds_modes={(HOST_A, "store-a"): "off", (HOST_A, "store-b"): "dry_run", (HOST_A, "store-c"): "off"})
+        check = one(run(ctx, healthy()), "modes")
+        self.assertIsNot(check.ok, False)
+        self.assertTrue(check.info)
+        self.assertIn("2 aus", check.detail)
+        self.assertIn("1 im Trockenlauf", check.detail)
 
-    def test_the_cluster_off_is_not_ready(self) -> None:
-        self.assertIs(one(run(context(mode="off"), healthy()), "modes").ok, False)
+    def test_the_cluster_off_is_a_note_not_missing(self) -> None:
+        check = one(run(context(mode="off"), healthy()), "modes")
+        self.assertIsNone(check.ok)
+        self.assertTrue(check.info)
 
 
 class VerifyReady(unittest.TestCase):
+    def test_not_observed_yet_after_a_restart(self) -> None:
+        check = one(run(context(observed=False), healthy()), "verify_ready")
+        self.assertIsNone(check.ok)
+        self.assertIn("beobachtet", check.detail)
+
     def test_listed(self) -> None:
         self.assertIs(one(run(context(), healthy()), "verify_ready").ok, True)
 
@@ -294,6 +373,23 @@ class Versions(unittest.TestCase):
         remote = healthy()
         remote.pve_data["/version"] = APIError("PVE API request failed for /version: timed out")
         self.assertIsNone(of(run(context(), remote), "versions")[0].ok)
+
+
+class PrivilegeFlag(unittest.TestCase):
+    def test_a_privilege_with_propagate_bit_0_is_granted(self) -> None:
+        self.assertEqual(readiness._privileges({"/x": {"A": 0, "B": 1}}, "/x"), {"A", "B"})
+
+    def test_pve_rights_with_value_0_are_not_missing(self) -> None:
+        remote = healthy()
+        remote.pve_data["/access/permissions?/"] = {"/": {"Sys.Modify": 0}}
+        self.assertIs(one(run(context(), remote), "pve_rights").ok, True)
+
+    def test_pbs_rights_with_value_0_are_not_missing(self) -> None:
+        remote = healthy()
+        remote.pbs_data["/access/permissions?/datastore/store-a"] = {
+            "/datastore/store-a": {"Datastore.Modify": 0, "Datastore.Verify": 0}
+        }
+        self.assertIs(one(run(context(), remote), "pbs_rights").ok, True)
 
 
 class PveRights(unittest.TestCase):
@@ -360,36 +456,72 @@ class PbsRights(unittest.TestCase):
 
 
 class StorageKeepLimits(unittest.TestCase):
-    def check(self, storages: list[dict]) -> Check:
+    def check(self, storages: dict[str, dict], listed: object = None) -> Check:
+        """`storages`: what GET /storage/<id> says per PBS storage."""
         remote = healthy()
-        remote.pve_data["/storage"] = storages
+        remote.pve_data["/storage"] = (
+            listed
+            if listed is not None
+            else [{"storage": k, "type": "pbs"} for k in storages] + [{"storage": "local", "type": "dir"}]
+        )
+        for key in [k for k in remote.pve_data if k.startswith("/storage/")]:
+            del remote.pve_data[key]
+        for name, config in storages.items():
+            remote.pve_data[f"/storage/{name}"] = config
         return one(run(context(), remote), "storage_keep")
 
     def test_keep_all_is_fine(self) -> None:
-        check = self.check([{"storage": "pbs-a", "type": "pbs", "prune-backups": "keep-all=1"}])
+        check = self.check({"pbs-a": {"storage": "pbs-a", "type": "pbs", "prune-backups": "keep-all=1"}})
         self.assertIs(check.ok, True)
 
     def test_no_setting_is_fine(self) -> None:
-        self.assertIs(self.check([{"storage": "pbs-a", "type": "pbs"}]).ok, True)
+        self.assertIs(self.check({"pbs-a": {"storage": "pbs-a", "type": "pbs"}}).ok, True)
 
     def test_a_keep_limit_is_listed(self) -> None:
         check = self.check(
-            [
-                {"storage": "pbs-a", "type": "pbs", "prune-backups": "keep-daily=7,keep-last=3"},
-                {"storage": "pbs-b", "type": "pbs", "prune-backups": "keep-all=1"},
-            ]
+            {
+                "pbs-a": {"storage": "pbs-a", "type": "pbs", "prune-backups": "keep-daily=7,keep-last=3"},
+                "pbs-b": {"storage": "pbs-b", "type": "pbs", "prune-backups": "keep-all=1"},
+            }
         )
         self.assertIs(check.ok, False)
         self.assertIn("pbs-a", check.detail)
         self.assertNotIn("pbs-b", check.detail)
 
+    def test_the_limit_is_read_from_the_storage_itself_not_the_list(self) -> None:
+        # the list carries no prune-backups; the single read does
+        check = self.check({"pbs-a": {"storage": "pbs-a", "type": "pbs", "prune-backups": "keep-last=3"}})
+        self.assertIs(check.ok, False)
+
     def test_legacy_maxfiles_counts(self) -> None:
-        check = self.check([{"storage": "pbs-a", "type": "pbs", "maxfiles": 5}])
+        check = self.check({"pbs-a": {"storage": "pbs-a", "type": "pbs", "maxfiles": 5}})
         self.assertIs(check.ok, False)
         self.assertIn("pbs-a", check.detail)
 
     def test_other_storage_types_are_not_looked_at(self) -> None:
-        self.assertIs(self.check([{"storage": "local", "type": "dir", "prune-backups": "keep-last=2"}]).ok, True)
+        remote = healthy()
+        remote.pve_data["/storage"] = [{"storage": "local", "type": "dir", "prune-backups": "keep-last=2"}]
+        self.assertIs(one(run(context(), remote), "storage_keep").ok, True)
+
+    def test_a_storage_whose_config_cannot_be_read_is_unknown(self) -> None:
+        check = self.check({"pbs-a": APIError("PVE API returned HTTP 500 for /storage/pbs-a")})
+        self.assertIsNone(check.ok)
+        self.assertIn("pbs-a", check.detail)
+
+    def test_a_config_that_is_not_a_mapping_is_unknown(self) -> None:
+        self.assertIsNone(self.check({"pbs-a": "garbage"}).ok)
+
+    def test_a_list_that_is_not_a_list_is_unknown(self) -> None:
+        self.assertIsNone(self.check({}, listed={"data": 1}).ok)
+
+    def test_a_limit_wins_over_an_unreadable_neighbour(self) -> None:
+        check = self.check(
+            {
+                "pbs-a": {"storage": "pbs-a", "type": "pbs", "maxfiles": 2},
+                "pbs-b": APIError("PVE API returned HTTP 500"),
+            }
+        )
+        self.assertIs(check.ok, False)
 
     def test_unreadable_cannot_be_determined(self) -> None:
         remote = healthy()
@@ -452,6 +584,11 @@ class Offsite(unittest.TestCase):
     def test_unreadable_cannot_be_determined(self) -> None:
         remote = offsite_remote()
         remote.pbs_data["/config/remote"] = APIError("PBS API request failed")
+        self.assertIsNone(one(run(offsite_context(), remote), "offsite").ok)
+
+    def test_a_remote_list_that_is_not_a_list_is_unknown_not_missing(self) -> None:
+        remote = offsite_remote()
+        remote.pbs_data["/config/remote"] = {"unexpected": True}
         self.assertIsNone(one(run(offsite_context(), remote), "offsite").ok)
 
     def test_no_routes_is_ready(self) -> None:
@@ -573,6 +710,111 @@ class Cache(unittest.TestCase):
         self.assertEqual(self.loads, 3)
 
 
+class MayListAllTasks(unittest.TestCase):
+    """The observer's permission read, shared by the readiness check."""
+
+    def asks(self, data):
+        from app.services import pbs
+
+        with mock.patch.object(pbs, "_pbs_get_payload", return_value={"data": data}):
+            return pbs.may_list_all_tasks({"id": 1})
+
+    def test_the_privilege_is_granted_whatever_its_propagate_bit(self) -> None:
+        self.assertTrue(self.asks({"/system/tasks": {"Sys.Audit": 1}}))
+        self.assertTrue(self.asks({"/system/tasks": {"Sys.Audit": 0}}))
+
+    def test_without_the_privilege_it_is_not(self) -> None:
+        self.assertFalse(self.asks({"/system/tasks": {"Sys.Modify": 1}}))
+        self.assertFalse(self.asks({"/system/tasks": {}}))
+        self.assertFalse(self.asks({}))
+        self.assertFalse(self.asks(None))
+
+
+class Deadline(unittest.TestCase):
+    def test_checks_not_finished_in_time_are_unknown_with_a_timeout_word(self) -> None:
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        remote = healthy()
+        real = remote.pve
+
+        def slow(cluster, path, query=None):
+            if path == "/storage":
+                gate.wait(5)
+            return real(cluster, path, query)
+
+        with mock.patch.object(readiness, "DEADLINE", 0.3):
+            started = time.monotonic()
+            checks = run(context(), remote, _pve_get=slow)
+            took = time.monotonic() - started
+        self.assertLess(took, 3)
+        keep = one(checks, "storage_keep")
+        self.assertIsNone(keep.ok)
+        self.assertIn("Zeitüberschreitung", keep.detail)
+        self.assertIs(one(checks, "pbs_reachable").ok, True)  # the others are there
+
+    def test_the_pbs_are_asked_in_parallel(self) -> None:
+        hosts = [f"pbs-{i}.example.de" for i in range(4)]
+        pbs = tuple(Pbs(h, f"Vault {i}", (conn(10 + i, h),), ()) for i, h in enumerate(hosts))
+        running = []
+        peak = []
+        lock = threading.Lock()
+
+        def slow(c, path, query=None):
+            with lock:
+                running.append(1)
+                peak.append(len(running))
+            time.sleep(0.2)
+            with lock:
+                running.pop()
+            return version("4.0.1")
+
+        ctx = context(pbs=pbs, ds_modes={})
+        started = time.monotonic()
+        run(ctx, healthy(), _pbs_get=slow)
+        self.assertGreater(max(peak), 1)
+        self.assertLess(time.monotonic() - started, 2.0)
+
+
+class SingleFlight(unittest.TestCase):
+    def setUp(self) -> None:
+        readiness.reset()
+        self.addCleanup(readiness.reset)
+
+    def test_concurrent_loads_share_one_computation(self) -> None:
+        loads = []
+        gate = threading.Event()
+
+        def load(cluster_id: int) -> Context:
+            loads.append(cluster_id)
+            gate.wait(2)
+            return context()
+
+        results = []
+        with (
+            mock.patch.object(readiness, "_load", load),
+            mock.patch.object(readiness, "run_checks", lambda ctx: [Check("modes", True, "t", "d", "")]),
+        ):
+            threads = [threading.Thread(target=lambda: results.append(readiness.check_cluster(1))) for _ in range(4)]
+            for th in threads:
+                th.start()
+            time.sleep(0.2)
+            gate.set()
+            for th in threads:
+                th.join(3)
+        self.assertEqual(len(loads), 1)
+        self.assertEqual(len(results), 4)
+
+    def test_a_failing_computation_reaches_every_waiter_and_is_not_cached(self) -> None:
+        def load(cluster_id: int) -> Context:
+            raise RuntimeError("db gone")
+
+        with mock.patch.object(readiness, "_load", load):
+            with self.assertRaises(RuntimeError):
+                readiness.check_cluster(1)
+            with self.assertRaises(RuntimeError):
+                readiness.check_cluster(1)  # not cached, not stuck in flight
+
+
 def checks_for_view() -> list[Check]:
     return [
         Check("pbs_reachable:a", True, "PBS Vault One erreichbar", "ok", ""),
@@ -598,11 +840,45 @@ class View(unittest.TestCase):
         self.assertEqual([r["word"] for r in rows], ["Ready", "Missing", "Unknown", "Ready", "Missing"])
         self.assertTrue(all(r["mark"] for r in rows))
 
+    def test_ready_rows_are_collapsed_into_one_line_the_rest_stays_open(self) -> None:
+        view = readiness.view(checks_for_view())
+        dry, active = view["groups"]
+        self.assertEqual([r["state"] for r in dry["open"]], ["missing", "unknown"])
+        self.assertEqual(len(dry["done"]), 1)
+        self.assertEqual(dry["done_label"], "1 item ready")
+        self.assertEqual(active["done_label"], "1 item ready")
+        many = [Check(f"versions:{i}", True, "v", "d", "") for i in range(3)]
+        self.assertEqual(readiness.view(many)["groups"][1]["done_label"], "3 items ready")
+
+    def test_a_fully_ready_group_is_one_line(self) -> None:
+        group = readiness.view([Check("versions:a", True, "v", "d", ""), Check("pve_rights", True, "r", "d", "")])[
+            "groups"
+        ][1]
+        self.assertEqual(group["open"], [])
+        self.assertEqual(len(group["done"]), 2)
+
+    def test_an_informational_check_is_a_note_with_its_own_word_and_not_counted(self) -> None:
+        checks = [
+            Check("pbs_reachable:a", True, "a", "d", ""),
+            Check("pbs_unregistered:b", None, "b", "not registered", "", info=True),
+            Check("modes", None, "m", "counts", "", info=True),
+        ]
+        view = readiness.view(checks)
+        dry = view["groups"][0]
+        self.assertEqual([r["state"] for r in dry["rows"]], ["ok", "info", "info"])
+        self.assertEqual(dry["rows"][1]["word"], "Note")
+        self.assertEqual(dry["total"], 2)  # the unregistered one is not a check
+        self.assertEqual(dry["ready"], 1)
+
+    def test_the_raw_text_travels_with_the_row(self) -> None:
+        row = readiness.view([Check("pbs_reachable:a", False, "a", "d", "f", raw="PBS API request failed")])["groups"][
+            0
+        ]["rows"][0]
+        self.assertEqual(row["raw"], "PBS API request failed")
+
     def test_the_summary_counts_checks_not_rows(self) -> None:
         checks = [*checks_for_view(), Check("pbs_reachable:b", True, "PBS Two", "ok", "")]
         view = readiness.view(checks)
-        # dry run: pbs_reachable (a ok, b ok) ready, pbs_tasks missing, verify_ready unknown -> 1 of 3
-        # active: versions ready, pve_rights missing -> 1 of 2
         self.assertEqual(view["summary"], "Dry run: 1 of 3 ready · Active operation: 1 of 2 ready")
 
     def test_german(self) -> None:
@@ -611,6 +887,7 @@ class View(unittest.TestCase):
         self.assertEqual(view["groups"][0]["title"], "Für den Trockenlauf")
         self.assertEqual(view["groups"][1]["title"], "Für den aktiven Betrieb (später)")
         self.assertTrue(view["summary"].startswith("Trockenlauf: 1 von 3 bereit · Aktiver Betrieb: 1 von 2 bereit"))
+        self.assertEqual(view["groups"][0]["done_label"], "1 Punkt bereit")
 
 
 if os.environ.get("BSENTINEL_DB_TESTS") == "1":
@@ -659,6 +936,8 @@ if os.environ.get("BSENTINEL_DB_TESTS") == "1":
                 self.assertIn(word, html)
             self.assertEqual(html.count('class="rd-mark'), html.count("rd-word"))
             self.assertEqual(html.count('class="rd-mark'), 5)
+            self.assertIn("<details", html)  # the ready rows are folded away
+            self.assertIn("1 item ready", html)
             self.assertIn("Skript erneut ausführen", html)  # what to do, for a missing item
 
         def test_fresh_is_passed_on(self) -> None:
@@ -723,8 +1002,8 @@ if os.environ.get("BSENTINEL_DB_TESTS") == "1":
             ):
                 checks = readiness.check_cluster(self.cid, fresh=True)
             kinds = {c.kind for c in checks}
-            self.assertEqual(kinds, set(readiness.DRY_RUN) | set(readiness.ACTIVE))
-            unregistered = [c for c in checks if c.key == f"pbs_reachable:{HOST_C}"]
-            self.assertEqual([c.ok for c in unregistered], [False])  # the target PBS has no token
+            self.assertEqual(kinds, {*readiness.DRY_RUN, *readiness.ACTIVE, "pbs_unregistered"})
+            unregistered = [c for c in checks if c.key == f"pbs_unregistered:{HOST_C}"]
+            self.assertEqual([c.ok for c in unregistered], [None])  # the target PBS has no token: a note, not a miss
             self.assertIs(one(checks, "guest_targets").ok, True)
             self.assertIs(one(checks, "foreign_jobs").ok, True)

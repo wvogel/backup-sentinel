@@ -5001,3 +5001,7 @@ button.topo-gear svg { width: 13px; height: 13px; }
 .rd-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .rd-detail { color: var(--muted); }
 .rd-fix { color: var(--ink); }
+.rd-state.is-info { color: var(--muted); }
+.rd-done { margin-top: 4px; }
+.rd-done > summary { cursor: pointer; font-size: 0.82rem; font-weight: 600; color: var(--ok); }
+.rd-done[open] > summary { margin-bottom: 4px; }
