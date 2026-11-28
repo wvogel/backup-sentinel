@@ -1050,7 +1050,7 @@
   "conductor.day_6": "Sunday",
   "conductor.gone": "{name} (no longer exists)",
   "conductor.fleecing_choices": "default / off / storage",
-  "conductor.proposal_default": "The default target can be taken over from the existing jobs.",
+  "conductor.proposal_default": "The default target, offsite and fleecing can be taken over from the existing jobs.",
   "conductor.keep_label": "Keep:",
   "cluster.tabs": "Sections of the cluster page",
   "cluster.tab_overview": "Overview",
@@ -1059,5 +1059,11 @@
   "cluster.tab_run_attention": "Open decisions in the run",
   "cluster.tab_restore_attention": "Restore tests due",
   "cluster.run_empty": "Nothing to show yet: no scheduled jobs known.",
-  "conductor.mode_line": "Run mode: {mode}"
+  "conductor.mode_line": "Run mode: {mode}",
+  "conductor.fleecing_off": "off",
+  "conductor.routes_hint": "No pull sync job from a datastore of this cluster to a registered PBS was found.",
+  "conductor.nodes_title": "Fleecing per node",
+  "conductor.nodes_hint": "Only set this where a node should differ from the default.",
+  "conductor.default_is": "default (= {name})",
+  "conductor.prefilled": "prefilled from the existing jobs – not saved yet"
 }

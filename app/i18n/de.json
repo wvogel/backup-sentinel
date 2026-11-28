@@ -1050,7 +1050,7 @@
   "conductor.day_6": "Sonntag",
   "conductor.gone": "{name} (nicht mehr vorhanden)",
   "conductor.fleecing_choices": "default / off / Storage",
-  "conductor.proposal_default": "Das Standard-Ziel lässt sich aus den vorhandenen Jobs übernehmen.",
+  "conductor.proposal_default": "Standard-Ziel, -Offsite und -Fleecing lassen sich aus den vorhandenen Jobs übernehmen.",
   "conductor.keep_label": "Behalten:",
   "cluster.tabs": "Bereiche der Cluster-Seite",
   "cluster.tab_overview": "Übersicht",
@@ -1059,5 +1059,11 @@
   "cluster.tab_run_attention": "Offene Entscheidungen im Ablauf",
   "cluster.tab_restore_attention": "Restore-Tests fällig",
   "cluster.run_empty": "Hier gibt es noch nichts zu sehen: keine geplanten Jobs bekannt.",
-  "conductor.mode_line": "Ablauf-Modus: {mode}"
+  "conductor.mode_line": "Ablauf-Modus: {mode}",
+  "conductor.fleecing_off": "aus",
+  "conductor.routes_hint": "Es wurde kein Pull-Sync-Job von einem Datastore dieses Clusters zu einem registrierten PBS gefunden.",
+  "conductor.nodes_title": "Fleecing je Node",
+  "conductor.nodes_hint": "Nur dort eintragen, wo ein Node vom Standard abweichen soll.",
+  "conductor.default_is": "Standard (= {name})",
+  "conductor.prefilled": "vorbelegt aus den vorhandenen Jobs – noch nicht gespeichert"
 }

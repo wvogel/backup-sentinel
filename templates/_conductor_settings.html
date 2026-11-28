@@ -1,6 +1,9 @@
 {#- The conductor box of the cluster page (admins) and the dialog the guest
     table's selection bar opens. `conductor` comes from app/services/conductor/page.py. -#}
 {% set cs = conductor.settings %}
+{% set shown = conductor.shown %}
+{% set fleecing = conductor.fleecing %}
+{% from "_conductor_macros.html" import fleecing_select %}
 {% if conductor_notice %}
 <div class="js-save-status" hidden data-ok="1" data-title="{{ t('conductor.proposal_done_title') }}" data-msg="{{ t('conductor.proposal_done', applied=conductor_notice.applied, conflicts=conductor_notice.conflicts, kept=conductor_notice.kept) }}"></div>
 {% endif %}
@@ -23,18 +26,35 @@
     </label>
     <label><span>{{ t('conductor.default_target') }}</span>
       <select name="default_storage">
-        <option value="">{{ t('conductor.none') }}</option>
+        <option value="" {% if not shown.storage %}selected{% endif %}>{{ t('conductor.none') }}</option>
         {% if conductor.stale_default_storage %}<option value="{{ conductor.stale_default_storage }}" selected>{{ t('conductor.gone', name=conductor.stale_default_storage) }}</option>{% endif %}
-        {% for storage in conductor.storages %}<option value="{{ storage }}" {% if cs.default_storage == storage %}selected{% endif %}>{{ storage }}</option>{% endfor %}
+        {% for storage in conductor.storages %}<option value="{{ storage }}" {% if shown.storage == storage %}selected{% endif %}>{{ storage }}</option>{% endfor %}
       </select>
     </label>
     <label><span>{{ t('conductor.default_offsite') }}</span>
       <select name="default_route">
-        <option value="">{{ t('conductor.none') }}</option>
-        {% for route in conductor.routes %}<option value="{{ route.id }}" {% if cs.default_offsite_route == route.id %}selected{% endif %}>{{ route.label }}</option>{% endfor %}
+        <option value="" {% if not shown.route %}selected{% endif %}>{{ t('conductor.none') }}</option>
+        {% for route in conductor.routes %}<option value="{{ route.id }}" {% if shown.route == route.id %}selected{% endif %}>{{ route.label }}</option>{% endfor %}
       </select>
+      {% if not conductor.routes %}<span class="muted conductor-routes-hint">{{ t('conductor.routes_hint') }}</span>{% endif %}
     </label>
-    <label><span>{{ t('conductor.default_fleecing') }}</span><input name="default_fleecing" value="{{ cs.default_fleecing }}" placeholder="{{ t('conductor.fleecing_placeholder') }}"></label>
+    <label><span>{{ t('conductor.default_fleecing') }}</span>
+      {{ fleecing_select('default_fleecing', fleecing.default, [('', t('conductor.fleecing_off'))]) }}
+    </label>
+    {% if fleecing.nodes %}
+    <details class="conductor-nodes"{% if fleecing.nodes_open %} open{% endif %}>
+      <summary>{{ t('conductor.nodes_title') }}</summary>
+      <p class="muted conductor-hint">{{ t('conductor.nodes_hint') }}</p>
+      <div class="conductor-fields">
+        {% for node in fleecing.nodes %}
+        <label><span>{{ node.name }}</span>
+          {{ fleecing_select('node_fleecing.' ~ node.name, node, [('default', t('conductor.default_is', name=fleecing.default.value or t('conductor.fleecing_off'))), ('off', t('conductor.fleecing_off'))]) }}
+        </label>
+        {% endfor %}
+      </div>
+    </details>
+    {% endif %}
+    {% if conductor.prefilled %}<p class="muted conductor-prefill">{{ t('conductor.prefilled') }}</p>{% endif %}
     <div class="conductor-actions"><button type="submit" class="button-primary">{{ t('conductor.save') }}</button></div>
   </form>
 

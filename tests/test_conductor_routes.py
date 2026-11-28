@@ -47,6 +47,20 @@ class ConductorRoutesTestCase(unittest.TestCase):
                     (cluster_id, vmid, f"vm{vmid}"),
                 )
             conn.commit()
+            cur.execute(
+                "INSERT INTO nodes (cluster_id, name, status) VALUES (%s, 'node-a', 'online'), (%s, 'node-b', 'online')",
+                (self.cid, self.cid),
+            )
+            conn.commit()
+        db.replace_pve_storages(
+            self.cid,
+            [
+                self.storage("local-lvm"), self.storage("local-zfs"), self.storage("ceph-vm", shared=True),
+                self.storage("nfs-fleece", nodes=["node-b"]),
+                self.storage("pbs-images", type="pbs", content=["images", "backup"]),
+                self.storage("local", content=["iso"]), self.storage("old-nfs", disabled=True),
+            ],
+        )  # fmt: skip
         self.ids = {g["vmid"]: g["id"] for g in db.list_cluster_guests(self.cid)}
         self.foreign = db.list_cluster_guests(other)[0]["id"]
         db.upsert_pbs_connection(
@@ -75,6 +89,13 @@ class ConductorRoutesTestCase(unittest.TestCase):
         app.add_middleware(auth.RoleMiddleware)
         app.include_router(router)
         self.client = TestClient(app, follow_redirects=False)
+
+    @staticmethod
+    def storage(name: str, **fields) -> dict:
+        return {
+            "storage_id": name, "type": "zfspool", "content": ["images"], "nodes": [], "shared": False,
+            "disabled": False, **fields,
+        }  # fmt: skip
 
     def post(self, path: str, data: dict | None = None, headers: dict | None = None):
         return self.client.post(path, data=data or {}, headers=headers or ADMIN)
@@ -185,7 +206,7 @@ class ConductorRoutesTestCase(unittest.TestCase):
     def test_bulk_update_touches_exactly_the_posted_guests(self) -> None:
         response = self.post(
             "/clusters/a/conductor/guests",
-            {"vm_ids": [str(self.ids[100]), str(self.ids[101])], "backup": "storage", "storage": "pbs-b", "cadence": "weekly"},
+            {"vm_ids": [str(self.ids[100]), str(self.ids[101])], "target": "storage:pbs-b", "cadence": "weekly"},
         )  # fmt: skip
         self.assertEqual(response.status_code, 303)
         policies = self.policies()
@@ -198,14 +219,14 @@ class ConductorRoutesTestCase(unittest.TestCase):
 
     def test_bulk_update_sets_only_what_is_posted(self) -> None:
         self.post("/clusters/a/conductor/guests", {"vm_ids": [str(self.ids[100])], "cadence": "weekly"})
-        self.post("/clusters/a/conductor/guests", {"vm_ids": [str(self.ids[100])], "backup": "none"})
+        self.post("/clusters/a/conductor/guests", {"vm_ids": [str(self.ids[100])], "target": "none"})
         policy = self.policies()[100]
         self.assertEqual((policy["c_backup"], policy["c_cadence"], policy["c_offsite"]), ("none", "weekly", "default"))
 
     def test_bulk_update_offsite_fleecing_and_retention(self) -> None:
         rid = self.route_id()
         ids = [str(self.ids[102])]
-        self.post("/clusters/a/conductor/guests", {"vm_ids": ids, "offsite": "route", "route_id": str(rid)})
+        self.post("/clusters/a/conductor/guests", {"vm_ids": ids, "offsite": f"route:{rid}"})
         self.post("/clusters/a/conductor/guests", {"vm_ids": ids, "fleecing": "off"})
         self.post(
             "/clusters/a/conductor/guests",
@@ -220,27 +241,29 @@ class ConductorRoutesTestCase(unittest.TestCase):
         self.assertEqual((policy["c_retention"], policy["c_fleecing"]), (None, None))
         self.post("/clusters/a/conductor/guests", {"vm_ids": ids, "offsite": "none"})
         self.assertEqual((self.policies()[102]["c_offsite"], self.policies()[102]["c_route_id"]), ("none", None))
-        self.post("/clusters/a/conductor/guests", {"vm_ids": ids, "offsite": "route", "route_id": str(rid)})
+        self.post("/clusters/a/conductor/guests", {"vm_ids": ids, "offsite": f"route:{rid}"})
         self.post("/clusters/a/conductor/guests", {"vm_ids": ids, "offsite": "default"})
         self.assertEqual((self.policies()[102]["c_offsite"], self.policies()[102]["c_route_id"]), ("default", None))
 
     def test_bulk_update_rejects_bad_values_and_changes_nothing(self) -> None:
         one = str(self.ids[100])
         for data, expected in (
-            ({"vm_ids": [one], "backup": "storage", "storage": "nope"}, 400),
-            ({"vm_ids": [one], "storage": "nope"}, 400),
-            ({"vm_ids": [one], "backup": "storage"}, 400),
-            ({"vm_ids": [one], "backup": "sometimes"}, 400),
+            ({"vm_ids": [one], "target": "storage:nope"}, 400),
+            ({"vm_ids": [one], "target": "storage:"}, 400),
+            ({"vm_ids": [one], "target": "storage"}, 400),
+            ({"vm_ids": [one], "target": "sometimes"}, 400),
             ({"vm_ids": [one], "cadence": "hourly"}, 400),
             ({"vm_ids": [one], "offsite": "elsewhere"}, 400),
             ({"vm_ids": [one], "offsite": "route"}, 400),
-            ({"vm_ids": [one], "offsite": "route", "route_id": "999"}, 400),
+            ({"vm_ids": [one], "offsite": "route:x"}, 400),
+            ({"vm_ids": [one], "offsite": "route:999"}, 400),
             ({"vm_ids": [one], "retention_change": "1", "keep-daily": "1000"}, 400),
             ({"vm_ids": [one], "retention_change": "1", "keep-daily": "x"}, 400),
             ({"vm_ids": [one], "fleecing": "no spaces"}, 400),
+            ({"vm_ids": [one], "fleecing": "pbs-images"}, 400),
             ({"vm_ids": [one]}, 400),
-            ({"backup": "none"}, 400),
-            ({"vm_ids": [one, str(self.foreign)], "backup": "none"}, 404),
+            ({"target": "none"}, 400),
+            ({"vm_ids": [one, str(self.foreign)], "target": "none"}, 404),
         ):
             self.assertEqual(self.post("/clusters/a/conductor/guests", data).status_code, expected, data)
         self.assertEqual(self.policies(), {})
@@ -325,6 +348,168 @@ class ConductorRoutesTestCase(unittest.TestCase):
             self.post("/clusters/a/conductor/apply-proposal")
         row = db.get_conductor_namespace("pbs-a.example.de", "store-a", "")
         self.assertEqual(row["retention_daily"], {"keep-daily": 9})
+
+    # --- fleecing: a choice of the cluster's storages -------------------------
+
+    def test_the_default_fleecing_must_be_a_storage_that_holds_images(self) -> None:
+        for value in ("pbs-images", "local", "old-nfs", "nowhere"):
+            self.assertEqual(
+                self.post("/clusters/a/conductor/cluster", {"default_fleecing": value}).status_code, 400, value
+            )
+        self.assertEqual(db.get_conductor_cluster(self.cid)["default_fleecing"], "")
+        for value in ("local-zfs", "nfs-fleece", ""):  # "" = off
+            self.assertEqual(self.post("/clusters/a/conductor/cluster", {"default_fleecing": value}).status_code, 303)
+            self.assertEqual(db.get_conductor_cluster(self.cid)["default_fleecing"], value)
+
+    def test_an_unchanged_stale_fleecing_default_is_accepted(self) -> None:
+        db.set_conductor_cluster(self.cid, default_fleecing="gone")
+        self.assertEqual(
+            self.post("/clusters/a/conductor/cluster", {"default_fleecing": "gone", "mode": "off"}).status_code, 303
+        )
+        self.assertEqual(db.get_conductor_cluster(self.cid)["default_fleecing"], "gone")
+        self.assertEqual(
+            self.post("/clusters/a/conductor/cluster", {"default_fleecing": "other-gone"}).status_code, 400
+        )
+
+    def test_guest_fleecing_is_default_off_or_a_candidate(self) -> None:
+        ids = [str(self.ids[100])]
+        for value, stored in (("local-zfs", "local-zfs"), ("off", ""), ("default", None)):
+            self.assertEqual(
+                self.post("/clusters/a/conductor/guests", {"vm_ids": ids, "fleecing": value}).status_code, 303
+            )
+            self.assertEqual(self.policies()[100]["c_fleecing"], stored)
+        for value in ("pbs-images", "nowhere", "old-nfs"):
+            self.assertEqual(
+                self.post("/clusters/a/conductor/guests", {"vm_ids": ids, "fleecing": value}).status_code, 400
+            )
+
+    def test_an_unchanged_stale_guest_value_is_accepted_only_where_it_is_stored(self) -> None:
+        db.upsert_guest_conductor(self.ids[100], c_fleecing="gone", c_backup="storage", c_storage="gone-target")
+        one, two = str(self.ids[100]), str(self.ids[101])
+        self.assertEqual(
+            self.post("/clusters/a/conductor/guests", {"vm_ids": [one], "fleecing": "gone"}).status_code, 303
+        )
+        self.assertEqual(
+            self.post("/clusters/a/conductor/guests", {"vm_ids": [one], "target": "storage:gone-target"}).status_code,
+            303,
+        )
+        self.assertEqual(
+            self.post("/clusters/a/conductor/guests", {"vm_ids": [one, two], "fleecing": "gone"}).status_code, 400
+        )
+        self.assertEqual(
+            self.post("/clusters/a/conductor/guests", {"vm_ids": [two], "target": "storage:gone-target"}).status_code,
+            400,
+        )
+
+    def test_node_fleecing_is_saved_with_the_cluster_form_audited_and_admin_only(self) -> None:
+        before = self.audited("conductor.cluster")
+        data = {"node_fleecing.node-a": "off", "node_fleecing.node-b": "nfs-fleece"}
+        for headers in (VIEWER, OPERATOR):
+            self.assertEqual(self.post("/clusters/a/conductor/cluster", data, headers).status_code, 403)
+        self.assertEqual(db.get_conductor_node_fleecing(self.cid), {})
+        self.assertEqual(self.post("/clusters/a/conductor/cluster", data).status_code, 303)
+        self.assertEqual(db.get_conductor_node_fleecing(self.cid), {"node-a": "", "node-b": "nfs-fleece"})
+        self.assertEqual(self.audited("conductor.cluster"), before + 1)
+        # "default" removes the override; nodes not posted stay as they are.
+        self.post("/clusters/a/conductor/cluster", {"node_fleecing.node-a": "default"})
+        self.assertEqual(db.get_conductor_node_fleecing(self.cid), {"node-a": None, "node-b": "nfs-fleece"})
+
+    def test_node_fleecing_must_be_usable_on_that_node(self) -> None:
+        for data in (
+            {"node_fleecing.node-a": "nfs-fleece"},  # restricted to node-b
+            {"node_fleecing.node-a": "pbs-images"},
+            {"node_fleecing.node-a": "nowhere"},
+            {"node_fleecing.node-z": "off"},  # no such node
+            {"node_fleecing.": "off"},
+        ):
+            self.assertEqual(self.post("/clusters/a/conductor/cluster", data).status_code, 400, data)
+        self.assertEqual(db.get_conductor_node_fleecing(self.cid), {})
+
+    def test_an_unchanged_stale_node_value_is_accepted(self) -> None:
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT id FROM nodes WHERE cluster_id = %s AND name = 'node-a'", (self.cid,))
+            db.set_conductor_node(cur.fetchone()["id"], "gone")
+        self.assertEqual(self.post("/clusters/a/conductor/cluster", {"node_fleecing.node-a": "gone"}).status_code, 303)
+        self.assertEqual(self.post("/clusters/a/conductor/cluster", {"node_fleecing.node-a": "other"}).status_code, 400)
+
+    # --- one select for the target and one for the offsite ---------------------
+
+    def test_target_and_offsite_are_single_choices(self) -> None:
+        rid = self.route_id()
+        ids = [str(self.ids[100])]
+        self.post("/clusters/a/conductor/guests", {"vm_ids": ids, "target": "storage:pbs-b", "offsite": f"route:{rid}"})
+        policy = self.policies()[100]
+        self.assertEqual(
+            (policy["c_backup"], policy["c_storage"], policy["c_offsite"], policy["c_route_id"]),
+            ("storage", "pbs-b", "route", rid),
+        )
+        self.post("/clusters/a/conductor/guests", {"vm_ids": ids, "target": "default", "offsite": "none"})
+        policy = self.policies()[100]
+        self.assertEqual((policy["c_backup"], policy["c_offsite"], policy["c_route_id"]), ("default", "none", None))
+
+    # --- the tab a save returns to -------------------------------------------
+
+    def test_every_redirect_names_its_tab(self) -> None:
+        ids = [str(self.ids[100])]
+        self.assertEqual(
+            self.post("/clusters/a/conductor/cluster", {"mode": "off"}).headers["location"], "/clusters/a#run"
+        )
+        self.assertEqual(
+            self.post("/clusters/a/conductor/guests", {"vm_ids": ids, "cadence": "daily"}).headers["location"],
+            "/clusters/a#overview",
+        )
+        self.assertTrue(self.post("/clusters/a/conductor/apply-proposal").headers["location"].endswith("#run"))
+        self.assertEqual(
+            self.post(
+                "/conductor/datastore",
+                {"pbs_host": "pbs-a.example.de", "store": "store-a", "next": "/clusters/a#overview"},
+            ).headers["location"],
+            "/clusters/a#overview",
+        )
+
+    # --- taking over the defaults from the jobs ------------------------------
+
+    def test_apply_takes_over_the_default_route_fleecing_and_node_fleecing_where_none_is_set(self) -> None:
+        from app.services.conductor import proposal_store
+        from app.services.conductor.prefill import Proposal
+
+        rid = self.route_id()
+        route = {"src_host": "pbs-a.example.de", "src_store": "store-a", "src_ns": "", "dst_host": "pbs-c.example.de",
+                 "dst_store": "store-c", "dst_ns": "", "remote_name": "r"}  # fmt: skip
+        proposal = Proposal("pbs-a", {}, [route], [], 0, "local-zfs", {"node-a": "ceph-vm", "node-b": "nowhere"})
+        with mock.patch.object(proposal_store, "build", return_value=proposal):
+            self.post("/clusters/a/conductor/apply-proposal")
+        row = db.get_conductor_cluster(self.cid)
+        self.assertEqual(
+            (row["default_storage"], row["default_offsite_route"], row["default_fleecing"]), ("pbs-a", rid, "local-zfs")
+        )
+        # node-b's proposal is no candidate there: skipped.
+        self.assertEqual(db.get_conductor_node_fleecing(self.cid), {"node-a": "ceph-vm"})
+
+    def test_apply_leaves_what_is_set(self) -> None:
+        from app.services.conductor import proposal_store
+        from app.services.conductor.prefill import Proposal
+
+        other = db.upsert_conductor_route(
+            src_host="pbs-a.example.de", src_store="store-b", src_ns="", dst_host="pbs-c.example.de", dst_store="store-c",
+            dst_ns="", remote_name="r",
+        )  # fmt: skip
+        db.set_conductor_cluster(
+            self.cid, default_storage="pbs-b", default_offsite_route=other, default_fleecing="ceph-vm"
+        )
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT id FROM nodes WHERE cluster_id = %s AND name = 'node-a'", (self.cid,))
+            db.set_conductor_node(cur.fetchone()["id"], "")
+        route = {"src_host": "pbs-a.example.de", "src_store": "store-a", "src_ns": "", "dst_host": "pbs-c.example.de",
+                 "dst_store": "store-c", "dst_ns": "", "remote_name": "r"}  # fmt: skip
+        proposal = Proposal("pbs-a", {}, [route], [], 0, "local-zfs", {"node-a": "ceph-vm"})
+        with mock.patch.object(proposal_store, "build", return_value=proposal):
+            self.post("/clusters/a/conductor/apply-proposal")
+        row = db.get_conductor_cluster(self.cid)
+        self.assertEqual(
+            (row["default_storage"], row["default_offsite_route"], row["default_fleecing"]), ("pbs-b", other, "ceph-vm")
+        )
+        self.assertEqual(db.get_conductor_node_fleecing(self.cid), {"node-a": ""})
 
     # --- datastores --------------------------------------------------------
 

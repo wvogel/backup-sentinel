@@ -41,6 +41,9 @@ class ProxmoxInventory:
     # PBS storages of the cluster (where PVE backs up to); None when the
     # storage config could not be read.
     pbs_targets: list[dict[str, str]] | None = None
+    # Every storage of the cluster (pve_storages()); None when the storage
+    # config could not be read.
+    storages: list[dict[str, Any]] | None = None
     # Quorum device: {} without one, None when it could not be asked.
     qdevice: dict[str, str] | None = None
     # HA-managed guests by VMID; None when the HA config could not be read.
@@ -193,6 +196,7 @@ def fetch_cluster_inventory(
         backup_jobs=[j for j in backup_jobs if isinstance(j, dict)],
         fetch_errors=fetch_errors,
         pbs_targets=pbs_storage_targets(storage_config) if storage_config is not None else None,
+        storages=pve_storages(storage_config) if storage_config is not None else None,
         qdevice=fetch_qdevice(base_url, auth_header, timeout=timeout),
         ha=fetch_ha(base_url, auth_header, timeout=timeout),
     )
@@ -339,6 +343,27 @@ def pbs_storage_targets(storage_config: list[dict[str, Any]]) -> list[dict[str, 
         }
         for s in storage_config
         if s.get("type") == "pbs" and s.get("storage") and s.get("datastore") and not s.get("disable")
+    ]
+
+
+def _csv(value: Any) -> list[str]:
+    return [part.strip() for part in str(value or "").split(",") if part.strip()]
+
+
+def pve_storages(storage_config: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Every storage of the config: {"storage_id", "type", "content" (list),
+    "nodes" (list, empty = all nodes), "shared", "disabled"}."""
+    return [
+        {
+            "storage_id": str(s["storage"]),
+            "type": str(s.get("type") or ""),
+            "content": _csv(s.get("content")),
+            "nodes": _csv(s.get("nodes")),
+            "shared": str(s.get("shared")).lower() in ("1", "true"),
+            "disabled": str(s.get("disable")).lower() in ("1", "true"),
+        }
+        for s in storage_config
+        if isinstance(s, dict) and s.get("storage")
     ]
 
 

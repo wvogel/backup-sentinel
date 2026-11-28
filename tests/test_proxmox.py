@@ -744,3 +744,24 @@ class SkipStoragesTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PveStoragesTests(unittest.TestCase):
+    def test_every_storage_with_its_content_nodes_and_flags(self) -> None:
+        config = [
+            {"storage": "local-zfs", "type": "zfspool", "content": "images,rootdir", "nodes": "n1,n2", "shared": 1},
+            {"storage": "pbs-main", "type": "pbs", "content": "backup", "disable": 1},
+        ]
+        self.assertEqual(
+            proxmox.pve_storages(config),
+            [
+                {
+                    "storage_id": "local-zfs", "type": "zfspool", "content": ["images", "rootdir"],
+                    "nodes": ["n1", "n2"], "shared": True, "disabled": False,
+                },
+                {
+                    "storage_id": "pbs-main", "type": "pbs", "content": ["backup"], "nodes": [],
+                    "shared": False, "disabled": True,
+                },
+            ],
+        )  # fmt: skip

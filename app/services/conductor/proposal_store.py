@@ -7,13 +7,14 @@ settings of their own.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from typing import Any
 
 from app import db
 from app.services import job_view, topology_store
 from app.services.conductor.prefill import Proposal, propose
+from app.services.conductor.storages import fleecing_candidates
 
 
 def has_settings(policy: dict[str, Any] | None) -> bool:
@@ -46,6 +47,64 @@ def build(
         topology if topology is not None else topology_store.load(cluster_id),
         pbs_hosts=pbs_hosts(),
     )
+
+
+def store_routes(cluster_id: int) -> int:
+    """Store the offsite routes the cluster's pull sync jobs give (the operator's
+    windows and rate of an existing route stay); returns how many there are."""
+    targets = db.list_pve_pbs_targets(cluster_id)
+    proposal = build(cluster_id, db.list_cluster_guests(cluster_id), targets)
+    for route in proposal.routes:
+        db.upsert_conductor_route(**route)
+    return len(proposal.routes)
+
+
+@dataclass(frozen=True)
+class Defaults:
+    """The cluster defaults in effect once the proposal is taken over: what is
+    set stays, what is not set comes from the jobs (when it can be used)."""
+
+    storage: str | None
+    route: int | None
+    fleecing: str
+    fill: dict[str, Any]  # conductor_cluster fields the proposal would set
+    node_fill: dict[str, str]  # node name -> fleecing the proposal would set ("" = off)
+
+    @property
+    def missing(self) -> bool:
+        return bool(self.fill or self.node_fill)
+
+
+def defaults(
+    settings: Mapping[str, Any],
+    stored_nodes: Mapping[str, str | None],
+    proposal: Proposal,
+    storages: set[str],
+    route_ids: Mapping[int, int | None],
+    pve_storages: list[dict[str, Any]],
+    node_names: Collection[str],
+) -> Defaults:
+    fill: dict[str, Any] = {}
+    storage = settings.get("default_storage")
+    if not storage and proposal.cluster_default_storage in storages:
+        storage = fill["default_storage"] = proposal.cluster_default_storage
+    route = settings.get("default_offsite_route")
+    proposed_route = (
+        route_ids.get(proposal.cluster_default_route) if proposal.cluster_default_route is not None else None
+    )
+    if route is None and proposed_route is not None:
+        route = fill["default_offsite_route"] = proposed_route
+    fleecing = settings.get("default_fleecing") or ""
+    if not fleecing and proposal.cluster_default_fleecing in fleecing_candidates(pve_storages):
+        fleecing = fill["default_fleecing"] = proposal.cluster_default_fleecing
+    node_fill = {
+        node: value
+        for node, value in proposal.node_fleecing.items()
+        if node in node_names
+        and stored_nodes.get(node) is None
+        and (value == "" or value in fleecing_candidates(pve_storages, node))
+    }
+    return Defaults(storage, route, fleecing, fill, node_fill)
 
 
 _ROUTE_KEY = ("src_host", "src_store", "src_ns", "dst_host", "dst_store", "dst_ns")
@@ -111,11 +170,6 @@ def apply(cluster_id: int) -> Applied:
     proposal = build(cluster_id, list(guests.values()), targets)
     policies = db.list_guest_conductor(cluster_id)
 
-    default_storage = cluster.get("default_storage")
-    if not default_storage and proposal.cluster_default_storage in storages:
-        default_storage = proposal.cluster_default_storage
-        db.set_conductor_cluster(cluster_id, default_storage=default_storage)
-
     host_of = pbs_hosts()
     route_ids = {index: db.upsert_conductor_route(**route) for index, route in enumerate(proposal.routes)}
     for ns in proposal.namespaces:
@@ -126,7 +180,22 @@ def apply(cluster_id: int) -> Applied:
         if row is None or not (row["retention_daily"] or row["retention_weekly"]):
             db.set_conductor_namespace(host, ns["store"], ns["ns"], ns["retention"], None)
 
-    kinds = classify(proposal, policies, storages, default_storage, cluster.get("default_offsite_route"), route_ids)
+    nodes = {n["name"]: n["id"] for n in db.list_nodes(cluster_id)}
+    chosen = defaults(
+        cluster,
+        db.get_conductor_node_fleecing(cluster_id),
+        proposal,
+        storages,
+        route_ids,
+        db.list_pve_storages(cluster_id),
+        nodes,
+    )
+    if chosen.fill:
+        db.set_conductor_cluster(cluster_id, **chosen.fill)
+    for node, value in chosen.node_fill.items():
+        db.set_conductor_node(nodes[node], value)
+
+    kinds = classify(proposal, policies, storages, chosen.storage, chosen.route, route_ids)
     applied = conflicts = kept = 0
     for vmid, (kind, fields) in kinds.items():
         if vmid not in guests:

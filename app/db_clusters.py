@@ -573,6 +573,41 @@ def replace_pve_pbs_targets(cluster_id: int, targets: list[dict[str, str]]) -> N
         conn.commit()
 
 
+def replace_pve_storages(cluster_id: int, storages: list[dict[str, Any]]) -> None:
+    """The cluster's storages, replaced as listed (app.services.proxmox.pve_storages)."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute("DELETE FROM pve_storages WHERE cluster_id = %s", (cluster_id,))
+        cur.executemany(
+            """
+            INSERT INTO pve_storages (cluster_id, storage_id, type, content, nodes, shared, disabled)
+            VALUES (%s, %s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING
+            """,
+            [
+                (
+                    cluster_id,
+                    s["storage_id"],
+                    s["type"],
+                    list(s["content"]),
+                    list(s["nodes"]),
+                    bool(s["shared"]),
+                    bool(s["disabled"]),
+                )
+                for s in storages
+            ],
+        )
+        conn.commit()
+
+
+def list_pve_storages(cluster_id: int) -> list[dict[str, Any]]:
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT storage_id, type, content, nodes, shared, disabled FROM pve_storages"
+            " WHERE cluster_id = %s ORDER BY storage_id",
+            (cluster_id,),
+        )
+        return [dict(row) for row in cur.fetchall()]
+
+
 def list_pve_pbs_targets(cluster_id: int) -> list[dict[str, Any]]:
     with connect() as conn, conn.cursor() as cur:
         cur.execute("SELECT * FROM pve_pbs_targets WHERE cluster_id = %s ORDER BY storage_id", (cluster_id,))

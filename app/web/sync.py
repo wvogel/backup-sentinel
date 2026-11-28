@@ -22,6 +22,7 @@ from app.i18n import ts
 from app.services import email_assets, pbs_space, topology_store, weekly_report
 from app.services.backup_location import CachedLookups, assign_pbs_servers, match_pbs_connection
 from app.services.backup_status import assess_slow_backup
+from app.services.conductor import proposal_store
 from app.services.job_inventory import normalise_pve_jobs
 from app.services.notifications import (
     channel_enabled,
@@ -227,6 +228,7 @@ def sync_cluster_backups(cluster: dict) -> None:
                     match = lookups.connection(target["server"], all_conns)
                     target["pbs_id"] = match["id"] if match else None
                 db.replace_pve_pbs_targets(cluster["id"], inventory.pbs_targets)
+            record_pve_storages(cluster, inventory.storages)
         if not pbs_conns:
             pve_log.append(ts("synclog.no_pbs"))
         else:
@@ -331,6 +333,7 @@ def sync_cluster_backups(cluster: dict) -> None:
         # Shared PBS and sync jobs can change other clusters' diagrams too.
         with step(ts("synclog.step_topology")):
             topology_store.refresh_all()
+        record_conductor_routes(cluster)
     except Exception as exc:
         pve_log.append(ts("synclog.error", error=exc))
         logger.error("Sync failed for cluster %s: %s", cluster["name"], exc)
@@ -452,6 +455,26 @@ def record_sync_jobs(
             job["remote_pbs_id"] = match["id"] if match else None
     db.replace_pbs_sync_jobs(conn["id"], jobs)
     pbs_log.append(ts("synclog.sync_jobs", count=len(jobs)))
+
+
+def record_conductor_routes(cluster: dict) -> None:
+    """Store the offsite routes the pull sync jobs give, so the conductor
+    settings can offer them (best effort, like record_job_configs)."""
+    try:
+        proposal_store.store_routes(cluster["id"])
+    except Exception as exc:
+        logger.warning("Storing the offsite routes of %s failed: %s", cluster["name"], exc)
+
+
+def record_pve_storages(cluster: dict, storages: list[dict] | None) -> None:
+    """Store the cluster's storages for the conductor (best effort; None = the
+    storage config could not be read: the old rows stay)."""
+    if storages is None:
+        return
+    try:
+        db.replace_pve_storages(cluster["id"], storages)
+    except Exception as exc:
+        logger.warning("Storing the storages of %s failed: %s", cluster["name"], exc)
 
 
 def record_job_configs(conn: dict, pbs_log: list[str]) -> None:

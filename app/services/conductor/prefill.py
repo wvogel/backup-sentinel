@@ -40,12 +40,23 @@ class Proposal:
     dst_store, dst_ns, remote_name) from enabled pull sync jobs whose source is
     a datastore/namespace the cluster backs up to.
     `namespaces`: {"pbs_id", "store", "ns", "retention"} from enabled prune
-    jobs; retention keeps PBS's keep-* names (ints)."""
+    jobs; retention keeps PBS's keep-* names (ints).
+    `cluster_default_route`: index into `routes` of the route most guests (no
+    templates, no conflict) would use; None when most use none (a tie goes to
+    the first route, not to none).
+    `cluster_default_fleecing`: the fleecing storage most enabled PVE backup
+    jobs use, "" when most have none (a tie stays "", between storages the
+    alphabetically first wins).
+    `node_fleecing`: node name -> fleecing storage ("" = off) for nodes whose
+    own (node-restricted) jobs differ from the cluster default."""
 
     cluster_default_storage: str | None
     guests: dict[int, dict[str, Any]] = field(default_factory=dict)
     routes: list[dict[str, Any]] = field(default_factory=list)
     namespaces: list[dict[str, Any]] = field(default_factory=list)
+    cluster_default_route: int | None = None
+    cluster_default_fleecing: str = ""
+    node_fleecing: dict[str, str] = field(default_factory=dict)
 
 
 def _rows(items: Iterable[Any] | None) -> list[Mapping[str, Any]]:
@@ -230,6 +241,60 @@ def _namespaces(pbs_jobs: list[Mapping[str, Any]]) -> list[dict[str, Any]]:
     return list(result.values())
 
 
+_TRUE = {"1", "true", "yes", "on"}
+
+
+def parse_fleecing(value: Any) -> str:
+    """The storage a job's `fleecing` setting names, "" when fleecing is off or
+    the value says nothing usable. PVE writes it as a property string
+    (`enabled=1,storage=local-zfs`); a mapping is read the same way. Never raises."""
+    try:
+        if isinstance(value, Mapping):
+            props = {str(k).strip().lower(): str(v).strip() for k, v in value.items()}
+        elif isinstance(value, str):
+            props = {}
+            for part in value.split(","):
+                key, separator, text = part.partition("=")
+                if separator:
+                    props[key.strip().lower()] = text.strip()
+        else:
+            return ""
+        return props.get("storage", "") if props.get("enabled", "").lower() in _TRUE else ""
+    except Exception:
+        return ""
+
+
+def _majority(values: Iterable[str]) -> str:
+    """The most common value; a tie that includes "" stays "", else the first by name."""
+    counted = Counter(values)
+    if not counted:
+        return ""
+    top = max(counted.values())
+    tied = sorted(v for v, n in counted.items() if n == top)
+    return "" if "" in tied else tied[0]
+
+
+def _fleecing(pve_jobs: list[Mapping[str, Any]]) -> tuple[str, dict[str, str]]:
+    jobs = [j for j in pve_jobs if j.get("kind") == "backup" and _enabled(j)]
+    default = _majority(parse_fleecing(_raw(j).get("fleecing")) for j in jobs)
+    by_node: dict[str, list[str]] = {}
+    for job in jobs:
+        node = str(job.get("node") or "").strip()
+        if node:
+            by_node.setdefault(node, []).append(parse_fleecing(_raw(job).get("fleecing")))
+    nodes = {node: value for node, values in sorted(by_node.items()) if (value := _majority(values)) != default}
+    return default, nodes
+
+
+def _default_route(guests: dict[int, dict[str, Any]], templates: set[Any]) -> int | None:
+    counted = Counter(g["route"] for vmid, g in guests.items() if not g["conflict"] and vmid not in templates)
+    if not counted:
+        return None
+    top = max(counted.values())
+    tied = [route for route, n in counted.items() if n == top and route is not None]
+    return min(tied, default=None)
+
+
 def propose(
     vms: Iterable[Mapping[str, Any]],
     pve_jobs: Iterable[Mapping[str, Any]],
@@ -249,4 +314,7 @@ def propose(
     )
     top = max(counted.values(), default=0)
     default = min((s for s, n in counted.items() if n == top), default=None)
-    return Proposal(default, guests, routes, _namespaces(pbs))
+    fleecing, node_fleecing = _fleecing(pve)
+    return Proposal(
+        default, guests, routes, _namespaces(pbs), _default_route(guests, templates), fleecing, node_fleecing
+    )

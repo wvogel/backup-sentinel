@@ -7,7 +7,7 @@ Nothing here starts anything: the operator says what they want, the dry run
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from typing import Any
 from urllib.parse import urlencode
 
@@ -20,14 +20,14 @@ from starlette.datastructures import FormData
 from app import db
 from app.services.conductor import proposal_store, validate
 from app.services.conductor.prefill import KEEP_KEYS
+from app.services.conductor.storages import fleecing_candidates
 from app.services.conductor.validate import Invalid
 from app.web.common import settings_actor
 
 router = APIRouter()
 
-_GUEST_BACKUP = ("default", "none", "storage")
-_GUEST_OFFSITE = ("default", "none", "route")
 _FLEECING_DEFAULT, _FLEECING_OFF = "default", "off"
+_NODE_FLEECING = "node_fleecing."
 
 
 def _bad(error: Invalid) -> HTTPException:
@@ -55,6 +55,19 @@ def _text(form: FormData, key: str) -> str:
 
 def _redirect(url: str) -> RedirectResponse:
     return RedirectResponse(url=url, status_code=status.HTTP_303_SEE_OTHER)
+
+
+def _fleecing_value(value: str, allowed: Collection[str], current: Collection[str | None], name: str) -> str | None:
+    """What a posted fleecing choice stores: None = "default", "" = "off", else
+    a storage of `allowed`. A value that is stored right now (it may have left
+    the cluster since) stays acceptable."""
+    if value == _FLEECING_DEFAULT:
+        return None
+    if value in ("", _FLEECING_OFF):
+        return ""
+    if value not in allowed and not (current and all(value == c for c in current)):
+        raise Invalid(f"{name}: {value!r} is not a storage for fleecing here")
+    return validate.storage_name(value, name)
 
 
 async def _run(handler: Callable[[], Any]) -> Any:
@@ -97,11 +110,39 @@ async def update_cluster(request: Request, cluster_slug: str) -> RedirectRespons
                 fields["default_offsite_route"] = route_id
             else:
                 fields["default_offsite_route"] = None
+        pve_storages = db.list_pve_storages(cluster["id"])
         if "default_fleecing" in form:
-            value = _text(form, "default_fleecing")
-            fields["default_fleecing"] = validate.storage_name(value, "default_fleecing") if value else ""
+            stored = cluster_row.get("default_fleecing")
+            value = _fleecing_value(
+                _text(form, "default_fleecing"),
+                fleecing_candidates(pve_storages),
+                [stored] if stored else [],
+                "default_fleecing",
+            )
+            fields["default_fleecing"] = value or ""
+        node_fleecing: dict[str, str | None] = {}
+        nodes = {n["name"]: n["id"] for n in db.list_nodes(cluster["id"])}
+        stored_nodes = db.get_conductor_node_fleecing(cluster["id"])
+        for key in form:
+            if not key.startswith(_NODE_FLEECING):
+                continue
+            node = key.removeprefix(_NODE_FLEECING)
+            if node not in nodes:
+                raise Invalid(f"{key}: no such node")
+            node_fleecing[node] = _fleecing_value(
+                _text(form, key),
+                fleecing_candidates(pve_storages, node),
+                [stored_nodes.get(node)] if stored_nodes.get(node) is not None else [],
+                key,
+            )
         db.set_conductor_cluster(cluster["id"], **fields)
-        _audit(request, "conductor.cluster", cluster_slug, ", ".join(f"{k}={v}" for k, v in fields.items()))
+        for node, value in node_fleecing.items():
+            db.set_conductor_node(nodes[node], value)
+        shown = {
+            **fields,
+            **{f"{_NODE_FLEECING}{n}": "default" if v is None else v or "off" for n, v in node_fleecing.items()},
+        }
+        _audit(request, "conductor.cluster", cluster_slug, ", ".join(f"{k}={v}" for k, v in shown.items()))
         return _redirect(f"/clusters/{cluster_slug}#run")
 
     return await _run(handle)
@@ -123,37 +164,41 @@ async def update_guests(request: Request, cluster_slug: str) -> RedirectResponse
             raise HTTPException(status_code=404, detail="VM not found")
 
         fields: dict[str, Any] = {}
-        backup = _text(form, "backup")
-        if backup:
-            fields["c_backup"] = validate.choice(backup, _GUEST_BACKUP, "backup")
-        storage = _text(form, "storage")
-        if storage:
-            validate.choice(storage, storages, "storage")
-            if fields.get("c_backup", "storage") == "storage":
-                fields |= {"c_backup": "storage", "c_storage": storage}
-        if fields.get("c_backup") == "storage" and "c_storage" not in fields:
-            raise Invalid("storage: a target is required")
+        policies = db.list_guest_conductor(cluster["id"])
+        target = _text(form, "target")
+        if target:
+            if target in ("default", "none"):
+                fields["c_backup"] = target
+            else:
+                kind, _, name = target.partition(":")
+                if kind != "storage":
+                    raise Invalid("target: not default, none or storage:<name>")
+                current = [(policies.get(own[i]) or {}).get("c_storage") for i in ids]
+                if name not in storages and not all(name == c for c in current):
+                    raise Invalid(f"target: {name!r} is not a PBS storage of this cluster")
+                fields |= {"c_backup": "storage", "c_storage": validate.storage_name(name, "target")}
         cadence = _text(form, "cadence")
         if cadence:
             fields["c_cadence"] = validate.choice(cadence, validate.CADENCES, "cadence")
         offsite = _text(form, "offsite")
         if offsite:
-            fields["c_offsite"] = validate.choice(offsite, _GUEST_OFFSITE, "offsite")
-            if offsite != "route":
-                fields["c_route_id"] = None
+            if offsite in ("default", "none"):
+                fields |= {"c_offsite": offsite, "c_route_id": None}
             else:
-                route_id = validate.number(_text(form, "route_id") or "0", 1, 2**62, "route_id")
+                kind, _, raw_id = offsite.partition(":")
+                if kind != "route":
+                    raise Invalid("offsite: not default, none or route:<id>")
+                route_id = validate.number(raw_id or "0", 1, 2**62, "offsite")
                 if route_id not in {r["id"] for r in db.list_conductor_routes()}:
-                    raise Invalid("route_id: no such route")
-                fields["c_route_id"] = route_id
+                    raise Invalid("offsite: no such route")
+                fields |= {"c_offsite": "route", "c_route_id": route_id}
         fleecing = _text(form, "fleecing")
         if fleecing:
-            fields["c_fleecing"] = (
-                None
-                if fleecing == _FLEECING_DEFAULT
-                else ""
-                if fleecing == _FLEECING_OFF
-                else validate.storage_name(fleecing, "fleecing")
+            fields["c_fleecing"] = _fleecing_value(
+                fleecing,
+                fleecing_candidates(db.list_pve_storages(cluster["id"])),
+                [(policies.get(own[i]) or {}).get("c_fleecing") for i in ids],
+                "fleecing",
             )
         if _text(form, "retention_change"):
             fields["c_retention"] = validate.retention({k: _text(form, k) for k in KEEP_KEYS})

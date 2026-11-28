@@ -187,6 +187,154 @@ class ConductorPageTestCase(unittest.TestCase):
         db.set_conductor_cluster(self.cid, default_storage="gone")
         self.assertIn('<option value="gone" selected>gone (no longer exists)</option>', self.page(ADMIN))
 
+    # --- real choices in the box -------------------------------------------
+
+    @staticmethod
+    def storage(name: str, **fields) -> dict:
+        return {
+            "storage_id": name, "type": "zfspool", "content": ["images"], "nodes": [], "shared": False,
+            "disabled": False, **fields,
+        }  # fmt: skip
+
+    def give_storages(self) -> None:
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO nodes (cluster_id, name, status) VALUES (%s, 'node-a', 'online'), (%s, 'node-b', 'online')",
+                (self.cid, self.cid),
+            )
+            conn.commit()
+        db.replace_pve_storages(
+            self.cid,
+            [
+                self.storage("local-zfs"), self.storage("ceph-vm", shared=True),
+                self.storage("nfs-fleece", nodes=["node-b"]),
+                self.storage("pbs-images", type="pbs", content=["images", "backup"]),
+                self.storage("local", content=["iso"]), self.storage("old-nfs", disabled=True),
+            ],
+        )  # fmt: skip
+
+    @staticmethod
+    def options(html: str, name: str) -> list[tuple[str, str, bool]]:
+        """(value, text, selected) of the options of the select called `name`."""
+        select = re.search(rf'<select name="{re.escape(name)}"[^>]*>(.*?)</select>', html, re.S).group(1)
+        return [
+            (m.group(1), re.sub(r"\s+", " ", m.group(3)).strip(), "selected" in m.group(2))
+            for m in re.finditer(r'<option value="([^"]*)"([^>]*)>(.*?)</option>', select, re.S)
+        ]
+
+    def test_fleecing_is_a_choice_of_the_clusters_storages(self) -> None:
+        self.give_storages()
+        db.set_conductor_cluster(self.cid, default_fleecing="local-zfs")
+        html = self.page(ADMIN)
+        self.assertNotIn('<input name="default_fleecing"', html)
+        self.assertEqual(
+            self.options(html, "default_fleecing"),
+            [
+                ("", "off", False),
+                ("ceph-vm", "ceph-vm", False),
+                ("local-zfs", "local-zfs", True),
+                ("nfs-fleece", "nfs-fleece", False),
+            ],
+        )
+
+    def test_a_stale_fleecing_default_stays_selectable_and_marked(self) -> None:
+        self.give_storages()
+        db.set_conductor_cluster(self.cid, default_fleecing="gone")
+        self.assertIn(("gone", "gone (no longer exists)", True), self.options(self.page(ADMIN), "default_fleecing"))
+
+    def test_fleecing_per_node_offers_what_the_node_can_use(self) -> None:
+        self.give_storages()
+        html = self.page(ADMIN)
+        node_a = self.options(html, "node_fleecing.node-a")
+        node_b = self.options(html, "node_fleecing.node-b")
+        self.assertEqual([o[0] for o in node_a], ["default", "off", "ceph-vm", "local-zfs"])
+        self.assertEqual([o[0] for o in node_b], ["default", "off", "ceph-vm", "local-zfs", "nfs-fleece"])
+        self.assertEqual(node_a[0][1], "default (= off)")
+        self.assertEqual([o[0] for o in node_a if o[2]], ["default"])
+
+    def test_the_default_shows_what_it_means_in_the_node_choice_and_a_stored_override_is_selected(self) -> None:
+        self.give_storages()
+        db.set_conductor_cluster(self.cid, default_fleecing="local-zfs")
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT id FROM nodes WHERE cluster_id = %s AND name = 'node-b'", (self.cid,))
+            db.set_conductor_node(cur.fetchone()["id"], "nfs-fleece")
+        html = self.page(ADMIN)
+        self.assertEqual(self.options(html, "node_fleecing.node-a")[0][1], "default (= local-zfs)")
+        self.assertEqual([o[0] for o in self.options(html, "node_fleecing.node-b") if o[2]], ["nfs-fleece"])
+        self.assertIn('<details class="conductor-nodes" open>', html)  # an override exists: the block is open
+
+    def test_the_node_block_is_closed_while_no_node_differs(self) -> None:
+        self.give_storages()
+        self.assertIn('<details class="conductor-nodes">', self.page(ADMIN))
+
+    def test_default_offsite_offers_every_route(self) -> None:
+        other = db.upsert_conductor_route(
+            src_host="pbs-a.example.de", src_store="store-b", src_ns="x", dst_host="pbs-c.example.de",
+            dst_store="store-d", dst_ns="y", remote_name="r",
+        )  # fmt: skip
+        db.set_conductor_cluster(self.cid, default_offsite_route=other)
+        html = self.page(ADMIN)
+        self.assertEqual(
+            self.options(html, "default_route"),
+            [
+                ("", "none", False),
+                (str(self.route), "pbs-a.example.de/store-a → pbs-c.example.de/store-c", False),
+                (str(other), "pbs-a.example.de/store-b/x → pbs-c.example.de/store-d/y", True),
+            ],
+        )
+        self.assertNotIn("conductor-routes-hint", html)
+
+    def test_without_routes_the_offsite_choice_says_why(self) -> None:
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute("TRUNCATE conductor_route RESTART IDENTITY CASCADE")
+            conn.commit()
+        html = self.page(ADMIN)
+        self.assertEqual([o[0] for o in self.options(html, "default_route")], [""])
+        self.assertIn(
+            'class="muted conductor-routes-hint">No pull sync job from a datastore of this cluster to a registered PBS was found.',
+            html,
+        )
+
+    def prefill_proposal(self):
+        from app.services.conductor.prefill import Proposal
+
+        route = {"src_host": "pbs-a.example.de", "src_store": "store-a", "src_ns": "", "dst_host": "pbs-c.example.de",
+                 "dst_store": "store-c", "dst_ns": "", "remote_name": "r"}  # fmt: skip
+        return Proposal("pbs-b", {}, [route], [], 0, "local-zfs", {"node-b": "nfs-fleece"})
+
+    def test_without_stored_settings_the_selects_show_the_proposal_and_say_so(self) -> None:
+        from app.services.conductor import proposal_store
+
+        self.give_storages()
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute("DELETE FROM conductor_cluster")
+            conn.commit()
+        with mock.patch.object(proposal_store, "build", return_value=self.prefill_proposal()):
+            html = self.page(ADMIN)
+        selected = lambda name: [o[0] for o in self.options(html, name) if o[2]]  # noqa: E731
+        self.assertEqual(selected("default_storage"), ["pbs-b"])
+        self.assertEqual(selected("default_route"), [str(self.route)])
+        self.assertEqual(selected("default_fleecing"), ["local-zfs"])
+        self.assertEqual(selected("node_fleecing.node-b"), ["nfs-fleece"])
+        self.assertEqual(selected("node_fleecing.node-a"), ["default"])
+        self.assertIn('class="muted conductor-prefill">prefilled from the existing jobs – not saved yet</p>', html)
+        self.assertIn('<details class="conductor-nodes" open>', html)
+        # Nothing was written by looking at it.
+        self.assertFalse(db.has_conductor_cluster(self.cid))
+
+    def test_with_stored_settings_the_stored_values_show_and_there_is_no_note(self) -> None:
+        from app.services.conductor import proposal_store
+
+        self.give_storages()
+        db.set_conductor_cluster(self.cid, default_storage="pbs-a", default_fleecing="ceph-vm")
+        with mock.patch.object(proposal_store, "build", return_value=self.prefill_proposal()):
+            html = self.page(ADMIN)
+        selected = lambda name: [o[0] for o in self.options(html, name) if o[2]]  # noqa: E731
+        self.assertEqual(selected("default_storage"), ["pbs-a"])
+        self.assertEqual(selected("default_route"), [""])
+        self.assertEqual(selected("default_fleecing"), ["ceph-vm"])
+        self.assertNotIn("conductor-prefill", html)
+
     def test_german_wording(self) -> None:
         set_language("de")
         html = self.page(ADMIN)

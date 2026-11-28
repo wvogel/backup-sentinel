@@ -4510,6 +4510,12 @@ html[data-theme="dark"] .vol-s5 { background: #8fcbd6; }
 .conductor-decide { margin-left: 6px; color: var(--running); font-weight: 600; }
 .conductor-decide:hover { color: var(--ink); }
 .conductor-hint { margin: 0 0 8px; font-size: 0.78rem; }
+.conductor-routes-hint { display: block; margin-top: 2px; font-size: 0.74rem; font-weight: 400; }
+.conductor-prefill { grid-column: 1 / -1; margin: 0; font-size: 0.78rem; }
+/* "Fleecing per node": closed while no node differs; its own grid below the other fields. */
+.conductor-nodes { grid-column: 1 / -1; }
+.conductor-nodes > summary { cursor: pointer; font-size: 0.78rem; font-weight: 600; }
+.conductor-nodes > .conductor-hint { margin-top: 6px; }
 
 /* The guest column wraps inside its cell: it never widens the table. */
 /* White space is the auto-sizer's (static/js/tables.js): this column gives way first. */

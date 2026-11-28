@@ -1,7 +1,7 @@
 import unittest
 from datetime import UTC, datetime
 
-from app.services.conductor.prefill import propose
+from app.services.conductor.prefill import parse_fleecing, propose
 from app.services.pbs_topology import build_topology
 
 NOW = datetime(2026, 10, 16, 12, 0, tzinfo=UTC)
@@ -256,6 +256,141 @@ class RouteTests(unittest.TestCase):
     def test_missing_topology_no_route(self) -> None:
         result = propose(self.vms, self.jobs, [sync_job()], self.targets, {}, pbs_hosts=HOSTS)
         self.assertEqual(result.routes, [])
+
+    # cluster_default_route: the route most non-conflicted guests would use (None: most use none).
+
+    def test_most_guests_on_one_route(self) -> None:
+        result = self.run_propose([sync_job(**{"group-filter": ["exclude:group:vm/101"]})])
+        self.assertEqual(result.cluster_default_route, 0)
+
+    def test_most_guests_without_a_route_means_none(self) -> None:
+        result = self.run_propose([sync_job(**{"group-filter": ["group:vm/100"]})])
+        self.assertIsNone(result.cluster_default_route)
+
+    def test_a_tie_goes_to_the_first_route_not_to_none(self) -> None:
+        result = self.run_propose(
+            [sync_job(**{"group-filter": ["group:vm/100", "group:ct/102"]})], vms=[vm(100), vm(101)]
+        )
+        self.assertEqual(result.cluster_default_route, 0)
+
+    def test_two_routes_tie_first_wins(self) -> None:
+        targets = [target("st-a"), target("st-x", datastore="store-x")]
+        self.jobs = [pve_job("j", "st-a", [100]), pve_job("k", "st-x", [101])]
+        rows = [
+            sync_job("s1"),
+            sync_job("s2", store="store-y", **{"remote-store": "store-x"}),
+        ]
+        result = self.run_propose(rows, targets=targets, vms=[vm(100), vm(101)])
+        self.assertEqual([r["src_store"] for r in result.routes], ["store-a", "store-x"])
+        self.assertEqual(result.cluster_default_route, 0)
+
+    def test_conflicted_guests_and_templates_do_not_count(self) -> None:
+        self.jobs = [pve_job("j", "st-a", [100]), pve_job("e", "st-a", [101, 102]), pve_job("f", "st-b", [102])]
+        vms = [vm(100), vm(101, is_template=True), vm(102)]
+        result = self.run_propose([sync_job()], vms=vms, targets=[target("st-a"), target("st-b", datastore="store-b")])
+        self.assertEqual(result.cluster_default_route, 0)  # only guest 100 counts
+
+    def test_no_guests_no_route(self) -> None:
+        self.assertIsNone(propose([], [], [], [], {}).cluster_default_route)
+
+
+def fleece_job(job_id, fleecing, vmids=(100,), node="", **extra):
+    return {**pve_job(job_id, "st-a", list(vmids)), "node": node, "raw": {"fleecing": fleecing}, **extra}
+
+
+class ParseFleecingTests(unittest.TestCase):
+    def test_property_string(self) -> None:
+        self.assertEqual(parse_fleecing("enabled=1,storage=local-zfs"), "local-zfs")
+        self.assertEqual(parse_fleecing("storage=ceph-vm,enabled=1"), "ceph-vm")
+        self.assertEqual(parse_fleecing(" enabled = true , storage = nfs-fleece "), "nfs-fleece")
+        self.assertEqual(parse_fleecing("ENABLED=on,STORAGE=x"), "x")
+
+    def test_disabled_or_incomplete_means_none(self) -> None:
+        for value in (
+            "enabled=0,storage=local-zfs",
+            "storage=local-zfs",
+            "enabled=1",
+            "",
+            "   ",
+            "1",
+            "enabled=no,storage=x",
+        ):
+            self.assertEqual(parse_fleecing(value), "", value)
+
+    def test_a_mapping_as_pve_may_return_it(self) -> None:
+        self.assertEqual(parse_fleecing({"enabled": 1, "storage": "x"}), "x")
+        self.assertEqual(parse_fleecing({"enabled": 0, "storage": "x"}), "")
+
+    def test_malformed_input_never_raises(self) -> None:
+        for value in (
+            None,
+            7,
+            ["a"],
+            "enabled=",
+            "=,=",
+            ",,,",
+            "enabled=1,storage=",
+            "a=b=c",
+            {"enabled": object()},
+            b"x",
+        ):
+            self.assertEqual(parse_fleecing(value), "", repr(value))
+
+
+class FleecingProposalTests(unittest.TestCase):
+    def run_propose(self, jobs):
+        return propose([vm(100), vm(101)], jobs, [], [], {})
+
+    def test_the_storage_most_enabled_jobs_use(self) -> None:
+        jobs = [
+            fleece_job("a", "enabled=1,storage=s1"),
+            fleece_job("b", "enabled=1,storage=s2"),
+            fleece_job("c", "enabled=1,storage=s2"),
+        ]
+        self.assertEqual(self.run_propose(jobs).cluster_default_fleecing, "s2")
+
+    def test_most_jobs_without_fleecing_means_none(self) -> None:
+        jobs = [fleece_job("a", "enabled=1,storage=s1"), fleece_job("b", ""), fleece_job("c", "enabled=0,storage=s1")]
+        self.assertEqual(self.run_propose(jobs).cluster_default_fleecing, "")
+
+    def test_a_tie_stays_off_and_between_storages_the_first_name_wins(self) -> None:
+        self.assertEqual(
+            self.run_propose([fleece_job("a", "enabled=1,storage=s1"), fleece_job("b", "")]).cluster_default_fleecing,
+            "",
+        )
+        two = [fleece_job("a", "enabled=1,storage=s2"), fleece_job("b", "enabled=1,storage=s1")]
+        self.assertEqual(self.run_propose(two).cluster_default_fleecing, "s1")
+
+    def test_disabled_backup_jobs_and_jobs_without_the_key_count_as_none_or_nothing(self) -> None:
+        off = fleece_job("a", "enabled=1,storage=s1", enabled=False)
+        bare = {**pve_job("b", "st-a", [100]), "raw": {}}
+        self.assertEqual(self.run_propose([off]).cluster_default_fleecing, "")
+        self.assertEqual(self.run_propose([off, bare]).cluster_default_fleecing, "")
+
+    def test_no_jobs_no_fleecing(self) -> None:
+        result = propose([], [], [], [], {})
+        self.assertEqual((result.cluster_default_fleecing, result.node_fleecing), ("", {}))
+
+    def test_node_fleecing_only_for_single_node_jobs_that_differ(self) -> None:
+        jobs = [
+            fleece_job("all1", "enabled=1,storage=s1", [100]),
+            fleece_job("all2", "enabled=1,storage=s1", [101]),
+            fleece_job("n1", "enabled=1,storage=nfs", [100], node="pve1"),
+            fleece_job("n2", "enabled=1,storage=s1", [100], node="pve2"),  # same as the default: nothing to say
+            fleece_job("n3", "", [100], node="pve3"),  # off where the default is on
+        ]
+        result = self.run_propose(jobs)
+        self.assertEqual(result.cluster_default_fleecing, "s1")
+        self.assertEqual(result.node_fleecing, {"pve1": "nfs", "pve3": ""})
+
+    def test_odd_jobs_never_raise(self) -> None:
+        odd = [
+            {"kind": "backup", "storage": "x", "raw": None},
+            {"kind": "backup", "raw": {"fleecing": 5}},
+            fleece_job("a", None),
+        ]
+        result = self.run_propose(odd)
+        self.assertEqual((result.cluster_default_fleecing, result.node_fleecing), ("", {}))
 
 
 class NamespaceTests(unittest.TestCase):

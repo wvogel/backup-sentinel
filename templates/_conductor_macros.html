@@ -1,0 +1,15 @@
+{#- Pieces of the conductor settings that the box and the guest dialog share. -#}
+{#- A select of fleecing storages: fixed choices first, the cluster's candidates, a value that is no candidate any more (kept, marked). -#}
+{% macro fleecing_select(name, choice, fixed) -%}
+<select name="{{ name }}">
+  {%- for value, label in fixed %}
+  <option value="{{ value }}"{% if choice.value == value %} selected{% endif %}>{{ label }}</option>
+  {%- endfor %}
+  {%- if choice.stale %}
+  <option value="{{ choice.stale }}" selected>{{ t('conductor.gone', name=choice.stale) }}</option>
+  {%- endif %}
+  {%- for storage in choice.options %}
+  <option value="{{ storage }}"{% if choice.value == storage %} selected{% endif %}>{{ storage }}</option>
+  {%- endfor %}
+</select>
+{%- endmacro %}

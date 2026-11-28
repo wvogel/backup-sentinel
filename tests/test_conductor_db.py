@@ -268,3 +268,115 @@ class ConductorSettingsDbTestCase(unittest.TestCase):
         self.assertEqual(db.list_conductor_routes()[0]["rate_in"], "")
         with self.assertRaises(ValueError):
             db.update_conductor_route(first, id=5)
+
+
+class PveStoragesTestCase(unittest.TestCase):
+    def setUp(self) -> None:
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute("TRUNCATE clusters RESTART IDENTITY CASCADE")
+            conn.commit()
+        db.create_cluster("A", "a", "https://pve-a.example.de:8006", "secret")
+        db.create_cluster("B", "b", "https://pve-b.example.de:8006", "secret")
+        self.cid = db.get_cluster_by_slug("a")["id"]
+        self.other = db.get_cluster_by_slug("b")["id"]
+
+    @staticmethod
+    def storage(name: str, **fields) -> dict:
+        return {
+            "storage_id": name, "type": "zfspool", "content": ["images"], "nodes": [], "shared": False,
+            "disabled": False, **fields,
+        }  # fmt: skip
+
+    def test_round_trip_is_per_cluster_and_replaced_as_listed(self) -> None:
+        db.replace_pve_storages(self.cid, [self.storage("local-zfs"), self.storage("nfs", nodes=["n1"], shared=True)])
+        db.replace_pve_storages(self.other, [self.storage("elsewhere")])
+        listed = db.list_pve_storages(self.cid)
+        self.assertEqual([s["storage_id"] for s in listed], ["local-zfs", "nfs"])
+        self.assertEqual(
+            (listed[1]["type"], listed[1]["content"], listed[1]["nodes"], listed[1]["shared"], listed[1]["disabled"]),
+            ("zfspool", ["images"], ["n1"], True, False),
+        )
+        db.replace_pve_storages(self.cid, [self.storage("only")])
+        self.assertEqual([s["storage_id"] for s in db.list_pve_storages(self.cid)], ["only"])
+        self.assertEqual([s["storage_id"] for s in db.list_pve_storages(self.other)], ["elsewhere"])
+
+    def test_a_failed_read_keeps_the_rows(self) -> None:
+        from app.web import sync
+
+        db.replace_pve_storages(self.cid, [self.storage("local-zfs")])
+        sync.record_pve_storages(db.get_cluster_by_slug("a"), None)  # None = the storage config could not be read
+        self.assertEqual([s["storage_id"] for s in db.list_pve_storages(self.cid)], ["local-zfs"])
+        sync.record_pve_storages(db.get_cluster_by_slug("a"), [self.storage("new")])
+        self.assertEqual([s["storage_id"] for s in db.list_pve_storages(self.cid)], ["new"])
+        # An empty list is an answer, too: no storages left.
+        sync.record_pve_storages(db.get_cluster_by_slug("a"), [])
+        self.assertEqual(db.list_pve_storages(self.cid), [])
+
+    def test_the_rows_go_with_the_cluster(self) -> None:
+        db.replace_pve_storages(self.cid, [self.storage("local-zfs")])
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute("DELETE FROM clusters WHERE id = %s", (self.cid,))
+            cur.execute("SELECT count(*) AS n FROM pve_storages WHERE cluster_id = %s", (self.cid,))
+            self.assertEqual(cur.fetchone()["n"], 0)
+
+
+_ROUTE = {
+    "src_host": "pbs-a.example.de", "src_store": "store-a", "src_ns": "", "dst_host": "pbs-c.example.de",
+    "dst_store": "store-c", "dst_ns": "", "remote_name": "r",
+}  # fmt: skip
+
+
+class AutoRoutesTestCase(unittest.TestCase):
+    """The offsite routes the pull sync jobs give exist after every sync."""
+
+    def setUp(self) -> None:
+        from unittest import mock
+
+        from app.services.conductor.prefill import Proposal
+
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute("TRUNCATE clusters, conductor_route RESTART IDENTITY CASCADE")
+            conn.commit()
+        db.create_cluster("A", "a", "https://pve-a.example.de:8006", "secret")
+        self.cluster = db.get_cluster_by_slug("a")
+        proposal = Proposal(None, {}, [_ROUTE, {**_ROUTE, "src_store": "store-b", "dst_ns": "x"}])
+        patch = mock.patch("app.services.conductor.proposal_store.build", return_value=proposal)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_routes_derived_from_the_jobs_are_stored(self) -> None:
+        from app.web import sync
+
+        sync.record_conductor_routes(self.cluster)
+        self.assertEqual([r["src_store"] for r in db.list_conductor_routes()], ["store-a", "store-b"])
+
+    def test_an_edited_route_keeps_its_windows_and_rate(self) -> None:
+        from app.web import sync
+
+        sync.record_conductor_routes(self.cluster)
+        first = db.list_conductor_routes()[0]
+        windows = [{"from": [1, "20:00"], "to": [2, "06:00"]}]
+        db.update_conductor_route(first["id"], windows=windows, rate_in="20MiB", cycle_start=[5, "19:00"])
+        sync.record_conductor_routes(self.cluster)
+        routes = db.list_conductor_routes()
+        self.assertEqual(len(routes), 2)
+        self.assertEqual((routes[0]["id"], routes[0]["windows"], routes[0]["rate_in"]), (first["id"], windows, "20MiB"))
+        self.assertEqual(routes[0]["cycle_start"], [5, "19:00"])
+
+    def test_a_failure_is_logged_and_does_not_stop_the_sync(self) -> None:
+        from unittest import mock
+
+        from app.web import sync
+
+        with (
+            mock.patch("app.services.conductor.proposal_store.store_routes", side_effect=RuntimeError("boom")),
+            self.assertLogs("app.web.sync", level="WARNING") as logged,
+        ):
+            sync.record_conductor_routes(self.cluster)  # must not raise
+        self.assertIn("boom", "".join(logged.output))
+
+    def test_the_sync_records_them_after_the_diagrams_are_rebuilt(self) -> None:
+        from pathlib import Path
+
+        source = Path("app/web/sync.py").read_text()
+        self.assertLess(source.index("topology_store.refresh_all()"), source.index("record_conductor_routes(cluster)"))

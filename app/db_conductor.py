@@ -245,6 +245,13 @@ def get_conductor_cluster(cluster_id: int) -> dict[str, Any]:
     return dict(row) if row else {"cluster_id": cluster_id, **_CLUSTER_DEFAULTS}
 
 
+def has_conductor_cluster(cluster_id: int) -> bool:
+    """Whether the cluster has settings of its own stored (else get_conductor_cluster gives the defaults)."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute("SELECT 1 FROM conductor_cluster WHERE cluster_id = %s", (cluster_id,))
+        return cur.fetchone() is not None
+
+
 def set_conductor_cluster(cluster_id: int, **fields: Any) -> None:
     _checked(fields, _CLUSTER_FIELDS)
     _upsert("conductor_cluster", {"cluster_id": cluster_id}, fields)

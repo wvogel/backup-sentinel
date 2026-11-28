@@ -119,6 +119,22 @@ def init_db() -> None:
                 );
                 """
             )
+            # Every storage in the cluster's PVE config (the conductor offers the
+            # ones that can hold a fleecing image); empty `nodes` = all nodes.
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS pve_storages (
+                    cluster_id BIGINT NOT NULL REFERENCES clusters(id) ON DELETE CASCADE,
+                    storage_id TEXT NOT NULL,
+                    type TEXT NOT NULL DEFAULT '',
+                    content TEXT[] NOT NULL DEFAULT '{}',
+                    nodes TEXT[] NOT NULL DEFAULT '{}',
+                    shared BOOLEAN NOT NULL DEFAULT FALSE,
+                    disabled BOOLEAN NOT NULL DEFAULT FALSE,
+                    PRIMARY KEY (cluster_id, storage_id)
+                );
+                """
+            )
             # Per-disk breakdown of each guest (one row per data disk), refreshed
             # every PVE sync from `qm config` / `pct config`. Powers the per-volume
             # size bars and the restore planner's per-disk bin-packing.
