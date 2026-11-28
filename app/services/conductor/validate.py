@@ -14,6 +14,7 @@ from app.services.conductor.prefill import KEEP_KEYS
 
 MODES = ("off", "dry_run")  # "active" does not exist in this stage
 CADENCES = ("daily", "weekly")
+TABS = ("overview", "run", "restore")  # the cluster page's tabs, as URL fragments
 
 _HHMM = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$", re.ASCII)
 _BYTE_SIZE = re.compile(r"^\d+(\.\d+)?(B|[KMGT](i?B)?)?$", re.ASCII)
@@ -119,7 +120,8 @@ def cycle_start(day: str, time: str) -> list | None:
 
 
 def relative_path(value: str, default: str = "/") -> str:
-    """A path on this server (no scheme, no host); anything else is `default`."""
+    """A path on this server (no scheme, no host); anything else is `default`.
+    The only fragment kept is the name of a tab of the cluster page."""
     value = str(value or "").strip()
     if (
         not value.startswith("/")
@@ -129,4 +131,5 @@ def relative_path(value: str, default: str = "/") -> str:
         or ":" in value.split("?", 1)[0]
     ):
         return default
-    return value
+    path, _, fragment = value.partition("#")
+    return f"{path}#{fragment}" if fragment in TABS else path

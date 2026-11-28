@@ -351,7 +351,7 @@ def add_restore_test(
             )
         except Exception:
             pass
-    return RedirectResponse(url=f"/clusters/{cluster_slug}", status_code=status.HTTP_303_SEE_OTHER)
+    return RedirectResponse(url=f"/clusters/{cluster_slug}#restore", status_code=status.HTTP_303_SEE_OTHER)
 
 
 @router.post("/clusters/{cluster_slug}/restore-class")

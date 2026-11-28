@@ -102,7 +102,7 @@ async def update_cluster(request: Request, cluster_slug: str) -> RedirectRespons
             fields["default_fleecing"] = validate.storage_name(value, "default_fleecing") if value else ""
         db.set_conductor_cluster(cluster["id"], **fields)
         _audit(request, "conductor.cluster", cluster_slug, ", ".join(f"{k}={v}" for k, v in fields.items()))
-        return _redirect(f"/clusters/{cluster_slug}#conductor")
+        return _redirect(f"/clusters/{cluster_slug}#run")
 
     return await _run(handle)
 
@@ -164,7 +164,7 @@ async def update_guests(request: Request, cluster_slug: str) -> RedirectResponse
             db.upsert_guest_conductor(vm_id, **fields)
         shown = ", ".join(f"{k}={v}" for k, v in fields.items())
         _audit(request, "conductor.guests", cluster_slug, f"vmids={','.join(str(own[i]) for i in ids)}; {shown}")
-        return _redirect(f"/clusters/{cluster_slug}#conductor")
+        return _redirect(f"/clusters/{cluster_slug}#overview")
 
     return await _run(handle)
 
@@ -181,7 +181,7 @@ async def apply_proposal(request: Request, cluster_slug: str) -> RedirectRespons
             f"applied={result.applied}, conflicts={result.conflicts}, kept={result.kept}",
         )
         query = urlencode({"applied": result.applied, "conflicts": result.conflicts, "kept": result.kept})
-        return _redirect(f"/clusters/{cluster_slug}?{query}#conductor")
+        return _redirect(f"/clusters/{cluster_slug}?{query}#run")
 
     return await _run(handle)
 

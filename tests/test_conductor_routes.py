@@ -138,7 +138,7 @@ class ConductorRoutesTestCase(unittest.TestCase):
             },
         )  # fmt: skip
         self.assertEqual(response.status_code, 303)
-        self.assertEqual(response.headers["location"], "/clusters/a#conductor")
+        self.assertEqual(response.headers["location"], "/clusters/a#run")
         row = db.get_conductor_cluster(self.cid)
         self.assertEqual(
             (row["mode"], str(row["start_time"]), str(row["night_end"]), row["weekly_day"]),
@@ -382,7 +382,9 @@ class ConductorRoutesTestCase(unittest.TestCase):
 
     def test_next_must_be_a_path_on_this_server(self) -> None:
         for target, expected in (
-            ("/clusters/a#x", "/clusters/a#x"),
+            ("/clusters/a#run", "/clusters/a#run"),
+            ("/clusters/a#x", "/clusters/a"),
+            ("/clusters/a#overview#run", "/clusters/a"),
             ("https://evil.example/", "/"),
             ("//evil.example/", "/"),
             ("clusters/a", "/"),

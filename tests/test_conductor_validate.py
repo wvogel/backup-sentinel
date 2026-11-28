@@ -51,7 +51,8 @@ def test_rate_namespace_and_cycle():
 
 
 def test_relative_path_only():
-    assert validate.relative_path("/clusters/a?x=1#y") == "/clusters/a?x=1#y"
+    assert validate.relative_path("/clusters/a?x=1#restore") == "/clusters/a?x=1#restore"
+    assert validate.relative_path("/clusters/a?x=1#y") == "/clusters/a?x=1"
     for bad in ("https://evil.example", "//evil.example", "evil", "/\\evil", "/a\nb", "/javascript:x"):
         assert validate.relative_path(bad) == "/"
 
