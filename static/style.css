@@ -4454,7 +4454,7 @@ html[data-theme="dark"] .vol-s5 { background: #8fcbd6; }
 .button-small { padding: 3px 10px; font-size: 0.8rem; }
 
 /* Below 720px the area labels hide; the icons remain. */
-@media (max-width: 720px) {
+@media (max-width: 719px) {
   .header-nav-area .nav-label {
     display: none;
   }

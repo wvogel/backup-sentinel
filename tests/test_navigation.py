@@ -44,9 +44,10 @@ def test_active_area():
 
 def test_bell_and_gear_stay_icons():
     html = _render("/")
-    assert 'nav-label">Settings' not in html
-    assert 'nav-label">Notifications' not in html
-    assert 'class="header-nav-link' in html
+    for href in ("/notifications", "/settings"):
+        anchor = re.search(rf'<a[^>]*href="{href}"[^>]*>.*?</a>', html, re.S)
+        assert anchor, href
+        assert "nav-label" not in anchor.group(0)
 
 
 def test_conductor_state_hook_renders_nothing_when_undefined():
