@@ -358,10 +358,26 @@ def _restore_queue_state() -> dict | None:
         return None
 
 
+def _dry_run_active() -> bool:
+    from app import db
+
+    return db.conductor_dry_run_active()
+
+
+def _conductor_state() -> str:
+    """Marker on the Backup area: "dry_run" while any cluster or datastore is
+    in the conductor's dry run, else "" (running/paused/stopped come later)."""
+    try:
+        return "dry_run" if _dry_run_active() else ""
+    except Exception:
+        return ""
+
+
 def common_context(request: Request) -> dict:
     return {
         "request": request,
         "restore_queue": _restore_queue_state(),
+        "conductor_state": _conductor_state(),
         "logout_url": LOGOUT_URL,
         "brand_logo_light_url": BRAND_LOGO_LIGHT_URL,
         "brand_logo_dark_url": BRAND_LOGO_DARK_URL,

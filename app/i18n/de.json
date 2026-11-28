@@ -961,6 +961,7 @@
   "conductor.mode": "Modus",
   "conductor.mode_off": "aus",
   "conductor.mode_dry_run": "Trockenlauf",
+  "conductor.nav_dry_run": "Trockenlauf aktiv",
   "conductor.start_time": "Tägliche Startzeit",
   "conductor.night_end": "Nachtende",
   "conductor.weekly_day": "Wochentag der Wöchentlichen",

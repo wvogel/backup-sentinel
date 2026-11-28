@@ -299,6 +299,20 @@ aside {
 .header-nav-area.queue-running:hover { color: #89abcf; }
 .header-nav-link[class*="queue-"] .queue-icon,
 .header-nav-area[class*="queue-"] .queue-icon { stroke-width: 2.8; }
+/* Conductor state on the Backup area: the dry run is a small muted ring at the
+   icon (planning only, nothing runs), in both themes the header's muted ink. */
+.header-nav-area.conductor-dry_run::after {
+  content: "";
+  position: absolute;
+  top: 5px;
+  left: 20px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  border: 1.5px solid var(--header-link-muted);
+  background: var(--header-bg, transparent);
+  pointer-events: none;
+}
 .header-nav-link.queue-running .queue-icon,
 .header-nav-area.queue-running .queue-icon {
   transform-origin: 50% 55%;

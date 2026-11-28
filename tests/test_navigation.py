@@ -53,3 +53,25 @@ def test_bell_and_gear_stay_icons():
 def test_conductor_state_hook_renders_nothing_when_undefined():
     assert "conductor-" not in _render("/")
     assert "conductor-ok" in _render("/", conductor_state="ok")
+
+
+def test_dry_run_marker_on_the_backup_area():
+    html = _render("/clusters/x", conductor_state="dry_run")
+    anchor = re.search(r'<a class="header-nav-area[^"]*conductor-dry_run"[^>]*>', html)
+    assert anchor, html
+    assert 'href="/"' in anchor.group(0)
+    assert 'data-tooltip="Overview · Dry run active"' in anchor.group(0)
+    assert "Trockenlauf aktiv" in _render("/", lang="de", conductor_state="dry_run")
+
+
+def test_conductor_state_from_the_modes():
+    from unittest import mock
+
+    from app.web import common
+
+    with mock.patch.object(common, "_dry_run_active", return_value=True):
+        assert common._conductor_state() == "dry_run"
+    with mock.patch.object(common, "_dry_run_active", return_value=False):
+        assert common._conductor_state() == ""
+    with mock.patch.object(common, "_dry_run_active", side_effect=RuntimeError("db down")):
+        assert common._conductor_state() == ""

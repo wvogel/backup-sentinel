@@ -25,7 +25,7 @@
         <div class="topbar-actions">
           <nav class="topnav" aria-label="{{ t('header.main_nav') }}">
             <a class="header-nav-area{% if request.url.path == '/' or request.url.path.startswith('/clusters') %} is-active{% endif %}{% if conductor_state %} conductor-{{ conductor_state }}{% endif %}"
-               href="/" title="{{ t('header.home') }}">
+               href="/" {% if conductor_state %}data-tooltip="{{ t('header.home') }} · {{ t('conductor.nav_' ~ conductor_state) }}"{% else %}title="{{ t('header.home') }}"{% endif %}>
               <svg class="header-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg><span class="nav-label">{{ t('header.backup') }}</span>
             </a>
             <a class="header-nav-area{% if request.url.path.startswith('/restore') %} is-active{% endif %}{% if restore_queue %} queue-{{ restore_queue.cls }}{% endif %}"
