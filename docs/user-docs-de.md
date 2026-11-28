@@ -66,7 +66,7 @@ Im Reiter *Ablauf*, unter der Conductor-Box (für Admins), listet die Box *Gepla
 
 ### Reiter
 
-Unter der Überschrift und den Kennzahlen hat die Seite zwei Reiter, gebaut wie die Reiter der Einstellungen: *Übersicht* (das Schaubild *Backup-Ziele und Replikation*, der Hinweis auf unverschlüsselte Gäste und die Gäste-Tabelle) und *Ablauf* (die Conductor-Box für Admins, darunter die Box *Geplante Jobs*). Der Reiter steht in der Adresse (`#overview`, `#run`): ein Link oder ein Neuladen öffnet denselben Reiter, und nach dem Speichern eines Formulars geht es zurück in den Reiter, aus dem man kam. Ein kleiner Punkt am Reiter *Ablauf* heißt: hier gibt es etwas zu tun – der Vorschlag aus den Jobs hat offene Gäste oder Konflikte (Admins). Restore-Tests haben hier keinen Reiter; die Kachel *Restore fällig* in der Kopfzeile führt in den Restore-Bereich (`/restore`).
+Unter der Überschrift und den Kennzahlen hat die Seite zwei Reiter, gebaut wie die Reiter der Einstellungen: *Übersicht* (das Schaubild *Backup-Ziele und Replikation*, der Hinweis auf unverschlüsselte Gäste und die Gäste-Tabelle) und *Ablauf* (die Conductor-Box für Admins, darunter die Box *Geplante Jobs*). Der Reiter steht in der Adresse (`#overview`, `#run`): ein Link oder ein Neuladen öffnet denselben Reiter, und nach dem Speichern eines Formulars geht es zurück in den Reiter, aus dem man kam. Ein kleiner Punkt am Reiter *Ablauf* heißt: hier gibt es etwas zu tun – der Vorschlag aus den Jobs hat offene Gäste oder Konflikte (Admins). Restore-Tests haben hier keinen Reiter; sie werden im Restore-Bereich (`/restore`) dokumentiert und aufgelistet.
 
 ### Ablauf (Einstellungen für den Backup-Conductor)
 
@@ -80,7 +80,7 @@ Routen und Datastores gehören keinem Cluster: ändert man sie von einem Cluster
 
 ### Statistik-Kacheln
 
-Statistik-Kacheln zeigen Node-Anzahl, VM-Anzahl, Kritisch/Warnung-Zähler, Verschlüsselungsgrad und Restore-fällig-Anzahl. Ein Klick auf die Kachel *Kritisch* oder *Warnungen* filtert die VM-Tabelle darunter auf passende Zeilen; die Kachel *Restore fällig* öffnet den Restore-Bereich.
+Interaktive Statistik-Kacheln zeigen Node-Anzahl, VM-Anzahl, Kritisch/Warnung-Zähler, Verschlüsselungsgrad und Restore-fällig-Anzahl. Klicken Sie auf eine Kachel, um die VM-Tabelle darunter auf passende Zeilen zu filtern (aus dem Reiter *Ablauf* wechselt sie zuerst zur *Übersicht*).
 
 ### Warnung bei unverschlüsselten Backups
 

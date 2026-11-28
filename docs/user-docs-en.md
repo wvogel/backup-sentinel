@@ -66,7 +66,7 @@ In the *Run* tab, below the conductor box (for admins), the *Scheduled jobs* box
 
 ### Tabs
 
-The page has two tabs below the heading and the stat tiles, built like the tabs of the settings page: *Overview* (the diagram *Backup targets and replication*, the alert about unencrypted guests and the guest table) and *Run* (the conductor box for admins, then the *Scheduled jobs* box). The tab is in the address (`#overview`, `#run`), so a link or a reload opens the same tab, and saving a form returns to the tab it came from. A small dot on the *Run* tab means it needs attention: the proposal from the jobs has open guests or conflicts (admins). Restore tests have no tab here; the *restore due* tile in the heading links to the Restore area (`/restore`).
+The page has two tabs below the heading and the stat tiles, built like the tabs of the settings page: *Overview* (the diagram *Backup targets and replication*, the alert about unencrypted guests and the guest table) and *Run* (the conductor box for admins, then the *Scheduled jobs* box). The tab is in the address (`#overview`, `#run`), so a link or a reload opens the same tab, and saving a form returns to the tab it came from. A small dot on the *Run* tab means it needs attention: the proposal from the jobs has open guests or conflicts (admins). Restore tests have no tab here; they are documented and listed in the Restore area (`/restore`).
 
 ### Run (settings for the backup conductor)
 
@@ -80,7 +80,7 @@ Routes and datastores belong to no cluster: changing them from one cluster appli
 
 ### Stat Tiles
 
-Stat tiles show node count, VM count, critical/warning counts, encryption percentage and restore-due count. Click the *critical* or *warnings* tile to filter the VM table below to matching rows only; the *restore due* tile opens the Restore area.
+Interactive stat tiles show node count, VM count, critical/warning counts, encryption percentage and restore-due count. Click a tile to filter the VM table below to matching rows only (from the *Run* tab it switches to *Overview* first).
 
 ### Unencrypted Backups Alert
 

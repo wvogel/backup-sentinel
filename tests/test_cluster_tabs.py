@@ -74,11 +74,11 @@ class ClusterTabsTest(ClusterPageCase):
             ):
                 self.assertNotIn(needle, html)
 
-    def test_the_restore_due_tile_links_to_the_restore_area(self) -> None:
+    def test_the_restore_due_tile_still_filters_the_guest_table(self) -> None:
         html = self.page(ADMIN)
-        tile = re.search(r'<a class="cluster-stat[^"]*" href="/restore"[^>]*>.*?</a>', html, re.S)
-        self.assertIsNotNone(tile)
-        self.assertIn("restore due", tile.group(0))
+        self.assertRegex(html, r'<div class="cluster-stat[^"]*" data-tile-filter="restore-overdue">')
+        self.assertNotRegex(html, r'<a class="cluster-stat')
+        self.assertIn("restore-overdue", panel(html, "overview"))  # the row tag it filters on
 
     def test_a_restore_hash_opens_the_default_tab(self) -> None:
         # No tab "restore" any more: tabs.js falls back to the first tab for an unknown hash.

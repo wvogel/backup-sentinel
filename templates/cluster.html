@@ -54,10 +54,10 @@
       <strong>{{ encryption_pct }}%</strong>
       <span>{{ t('common.encrypted') }}</span>
     </div>
-    <a class="cluster-stat {{ 'is-warn' if compliance_summary.restore_overdue }}" href="/restore">
+    <div class="cluster-stat {{ 'is-warn' if compliance_summary.restore_overdue }}" data-tile-filter="restore-overdue">
       <strong>{{ compliance_summary.restore_overdue }}</strong>
       <span>{{ t('common.restore_due') }}</span>
-    </a>
+    </div>
   </div>
   </div>
 </section>

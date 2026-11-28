@@ -1164,17 +1164,8 @@ pre {
   user-select: none;
   transition: box-shadow 0.12s, border-color 0.12s;
 }
-.cluster-stat[data-tile-filter]:hover,
-a.cluster-stat:hover {
+.cluster-stat[data-tile-filter]:hover {
   border-color: var(--accent);
-}
-/* A tile that links elsewhere (restore due → the Restore area): whole box clickable. */
-a.cluster-stat {
-  display: block;
-  color: inherit;
-  text-decoration: none;
-  cursor: pointer;
-  transition: border-color 0.12s;
 }
 .cluster-stat.is-filter-active {
   box-shadow: 0 0 0 2px var(--accent);
