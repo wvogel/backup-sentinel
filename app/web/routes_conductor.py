@@ -27,6 +27,7 @@ from app.web.common import settings_actor
 router = APIRouter()
 
 _FLEECING_DEFAULT, _FLEECING_OFF = "default", "off"
+_INFERRED = "inferred"  # cadence choice: as the backup jobs say
 _NODE_FLEECING = "node_fleecing."
 
 
@@ -153,7 +154,11 @@ async def update_cluster(request: Request, cluster_slug: str) -> RedirectRespons
 
 @router.post("/clusters/{cluster_slug}/conductor/guests")
 async def update_guests(request: Request, cluster_slug: str) -> RedirectResponse:
-    """Bulk edit: the fields posted (not empty) are set on exactly the posted guests."""
+    """The fields posted (not empty) are set on exactly the posted guests: one guest from its
+    expanded row (`open` names it: back to that row), several from the selection bar.
+
+    The cadence and "no backup" are one setting for the conductor and for monitoring: they are
+    written to the guest's expected backup kind (`backup_policy_override`) as well."""
     form = await request.form()
 
     def handle() -> RedirectResponse:
@@ -185,7 +190,9 @@ async def update_guests(request: Request, cluster_slug: str) -> RedirectResponse
                 fields |= {"c_backup": "storage", "c_storage": validate.storage_name(name, "target")}
         cadence = _text(form, "cadence")
         if cadence:
-            fields["c_cadence"] = validate.choice(cadence, validate.CADENCES, "cadence")
+            validate.choice(cadence, validate.CADENCE_CHOICES, "cadence")
+            if cadence != _INFERRED:  # "as the jobs say" pins nothing
+                fields["c_cadence"] = cadence
         offsite = _text(form, "offsite")
         if offsite:
             if offsite in ("default", "none"):
@@ -212,13 +219,36 @@ async def update_guests(request: Request, cluster_slug: str) -> RedirectResponse
             fields["c_fleecing"] = value
         if _text(form, "retention_change"):
             fields["c_retention"] = validate.retention({k: _text(form, k) for k in KEEP_KEYS})
-        if not fields:
+
+        # The guest whose row the form came from (it has to be one of the posted guests).
+        open_raw = _text(form, "open")
+        open_id = validate.number(open_raw, 1, 2**62, "open") if open_raw else None
+        if open_id is not None and open_id not in ids:
+            raise Invalid("open: not one of the posted guests")
+
+        # What monitoring expects of each guest from now on (only where the form says something about it).
+        expected: dict[int, str | None] = {}
+        if "c_backup" in fields or cadence:
+            for i in ids:
+                stored = policies.get(own[i]) or {}
+                if fields.get("c_backup", stored.get("c_backup") or "default") == "none":
+                    expected[i] = "none"
+                elif cadence:
+                    expected[i] = None if cadence == _INFERRED else cadence
+                elif stored.get("backup_policy_override") == "none":
+                    expected[i] = None  # a target again: no longer "never"
+        if not fields and not expected:
             raise Invalid("nothing to change")
 
         for vm_id in ids:
-            db.upsert_guest_conductor(vm_id, **fields)
+            extra = {"backup_policy_override": expected[vm_id]} if vm_id in expected else {}
+            db.upsert_guest_conductor(vm_id, **fields, **extra)
         shown = ", ".join(f"{k}={v}" for k, v in fields.items())
+        if expected:
+            shown += ("; " if shown else "") + "expected_kind=" + ",".join(sorted({str(v) for v in expected.values()}))
         _audit(request, "conductor.guests", cluster_slug, f"vmids={','.join(str(own[i]) for i in ids)}; {shown}")
+        if open_id is not None:
+            return _redirect(f"/clusters/{cluster_slug}?vm={open_id}&saved=1#overview")
         return _redirect(f"/clusters/{cluster_slug}#overview")
 
     return await _run(handle)

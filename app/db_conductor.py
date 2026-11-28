@@ -195,7 +195,18 @@ _CLUSTER_DEFAULTS: dict[str, Any] = {
     "default_offsite_route": None,
     "default_fleecing": "",
 }
-_GUEST_FIELDS = {"c_backup", "c_storage", "c_cadence", "c_offsite", "c_route_id", "c_fleecing", "c_retention"}
+# backup_policy_override is monitoring's expected kind of the guest (daily / weekly / none, NULL = as
+# the jobs say): the cadence and "no backup" of the conductor settings write it along.
+_GUEST_FIELDS = {
+    "c_backup",
+    "c_storage",
+    "c_cadence",
+    "c_offsite",
+    "c_route_id",
+    "c_fleecing",
+    "c_retention",
+    "backup_policy_override",
+}
 _GUEST_JSON = {"c_retention"}
 _DATASTORE_FIELDS = {"mode", "slow", "gc_interval_days", "verify_recheck_days"}
 _DATASTORE_DEFAULTS: dict[str, Any] = {"mode": "off", "slow": False, "gc_interval_days": 7, "verify_recheck_days": 30}
@@ -293,10 +304,23 @@ def list_guest_conductor(cluster_id: int) -> dict[int, dict[str, Any]]:
     with connect() as conn, conn.cursor() as cur:
         cur.execute(
             "SELECT v.vmid, p.c_backup, p.c_storage, p.c_cadence, p.c_offsite, p.c_route_id, p.c_fleecing,"
-            " p.c_retention FROM vm_policies p JOIN vms v ON v.id = p.vm_id WHERE v.cluster_id = %s",
+            " p.c_retention, p.backup_policy_override FROM vm_policies p JOIN vms v ON v.id = p.vm_id"
+            " WHERE v.cluster_id = %s",
             (cluster_id,),
         )
         return {row.pop("vmid"): dict(row) for row in cur.fetchall()}
+
+
+def get_guest_conductor(vm_id: int) -> dict[str, Any] | None:
+    """One guest's c_* fields and monitoring override, None when it has no policy row."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT c_backup, c_storage, c_cadence, c_offsite, c_route_id, c_fleecing, c_retention,"
+            " backup_policy_override FROM vm_policies WHERE vm_id = %s",
+            (vm_id,),
+        )
+        row = cur.fetchone()
+    return dict(row) if row else None
 
 
 def datastore_defaults(pbs_host: str, store: str) -> dict[str, Any]:

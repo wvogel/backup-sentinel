@@ -13,3 +13,73 @@
   {%- endfor %}
 </select>
 {%- endmacro %}
+
+{#- The fields of one guest, defined once: the form in the guest's expanded row (`guest` = its stored
+    values, from app/services/conductor/page.py guest_settings) and the dialog of the selection bar
+    (`guest` = none: the first choice is selected, only what is changed gets posted).
+    `view` carries `storages`, `routes`, `default_labels` and `keep_keys`. -#}
+{% macro target_field(view, guest) -%}
+<label><span>{{ t('conductor.target') }}</span>
+  <select name="target">
+    <option value="default"{% if not guest or guest.target == 'default' %} selected{% endif %}>{{ t('conductor.default_is', name=view.default_labels.target or '–') }}</option>
+    <option value="none"{% if guest and guest.target == 'none' %} selected{% endif %}>{{ t('conductor.no_backup') }}</option>
+    {%- if guest and guest.target_stale %}
+    <option value="storage:{{ guest.target_stale }}" selected>{{ t('conductor.gone', name=guest.target_stale) }}</option>
+    {%- endif %}
+    {%- for storage in view.storages %}
+    <option value="storage:{{ storage }}"{% if guest and guest.target == 'storage:' ~ storage %} selected{% endif %}>{{ storage }}</option>
+    {%- endfor %}
+  </select>
+</label>
+{%- endmacro %}
+
+{#- Cadence: for a guest without a cadence of its own the first choice is what the jobs say (selected, so
+    saving the form pins nothing). -#}
+{% macro cadence_field(view, guest) -%}
+{%- set current = guest.cadence if guest else 'daily' %}
+<label><span>{{ t('conductor.cadence') }}</span>
+  <select name="cadence">
+    {%- if guest and guest.detected %}
+    <option value="inferred" data-kind="{{ guest.detected }}"{% if current == 'inferred' %} selected{% endif %}>{{ t('conductor.cadence_detected', kind=t('conductor.cadence_' ~ guest.detected)) }}</option>
+    {%- endif %}
+    <option value="daily"{% if current == 'daily' %} selected{% endif %}>{{ t('conductor.cadence_daily') }}</option>
+    <option value="weekly"{% if current == 'weekly' %} selected{% endif %}>{{ t('conductor.cadence_weekly') }}</option>
+  </select>
+</label>
+{%- endmacro %}
+
+{% macro offsite_field(view, guest) -%}
+<label><span>{{ t('conductor.offsite') }}</span>
+  <select name="offsite">
+    <option value="default"{% if not guest or guest.offsite == 'default' %} selected{% endif %}>{{ t('conductor.default_is', name=view.default_labels.offsite or t('conductor.none')) }}</option>
+    <option value="none"{% if guest and guest.offsite == 'none' %} selected{% endif %}>{{ t('conductor.none') }}</option>
+    {%- if guest and guest.offsite_stale %}
+    <option value="{{ guest.offsite }}" selected>{{ t('conductor.gone', name=guest.offsite_stale) }}</option>
+    {%- endif %}
+    {%- for route in view.routes %}
+    <option value="route:{{ route.id }}"{% if guest and guest.offsite == 'route:' ~ route.id %} selected{% endif %}>{{ route.label }}</option>
+    {%- endfor %}
+  </select>
+</label>
+{%- endmacro %}
+
+{#- Fleecing: for one guest the storages its node can use (server side); for the dialog the storages of
+    the cluster, which static/js/conductor.js narrows to the nodes of the selected guests. -#}
+{% macro fleecing_field(view, guest, bulk_options) -%}
+<label><span>{{ t('conductor.fleecing') }}</span>
+  {%- if guest %}
+  {{ fleecing_select('fleecing', guest.fleecing, [('default', t('conductor.default_is', name=guest.fleecing_default or t('conductor.fleecing_off'))), ('off', t('conductor.fleecing_off'))]) }}
+  {%- else %}
+  {{ fleecing_select('fleecing', {'value': 'default', 'options': bulk_options, 'stale': none}, [('', t('conductor.unchanged')), ('default', t('conductor.default_is', name=view.default_labels.fleecing or t('conductor.fleecing_off'))), ('off', t('conductor.fleecing_off'))]) }}
+  {%- endif %}
+</label>
+{%- endmacro %}
+
+{#- The keep-* values in one row, the header once (the labels). `placeholders` = what applies without a value of its own. -#}
+{% macro retention_fields(view, guest, placeholders) -%}
+<div class="conductor-keep">
+  {%- for key in view.keep_keys %}
+  <label><span>{{ t('conductor.' ~ key) }}</span><input type="number" min="0" max="999" name="{{ key }}"{% if guest and guest.keep.get(key) is not none %} value="{{ guest.keep[key] }}"{% endif %}{% if placeholders and placeholders.get(key) is not none %} placeholder="{{ placeholders[key] }}"{% endif %}></label>
+  {%- endfor %}
+</div>
+{%- endmacro %}

@@ -3,8 +3,8 @@
   const table = document.getElementById("vm-table");
   if (!table) return;
   const slug = decodeURIComponent(location.pathname.split("/")[2] || "");
-  // [data-conductor-edit]: the plan cell opens the guest's edit dialog instead.
-  const INTERACTIVE = "a, button, select, input, textarea, label, form, [data-conductor-edit]";
+  // The plan cell is a button too: it opens the settings (below) instead of toggling the row.
+  const INTERACTIVE = "a, button, select, input, textarea, label, form";
 
   // Same rules as app/services/human_format.py: one decimal below 10, whole
   // numbers above, unit scaled below 1000, decimal comma in German.
@@ -105,6 +105,35 @@
     const settings = row.querySelector("template.vm-settings-template");
     const frag = settings ? settings.content.cloneNode(true) : null;
 
+    // The guest's backup settings come first: loaded by the server as a fragment (the form for
+    // admins, a summary for the other roles; nothing, and the box goes, when it has nothing to show).
+    row._settingsReady = Promise.resolve();
+    if (row.querySelector(".conductor-cell")) {
+      const sb = document.createElement("div");
+      sb.className = "vm-settings-box muted";
+      sb.textContent = T("cluster.history_loading");
+      const ss = sectionBox(T("conductor.guest_box"));
+      ss.classList.add("vm-section-settings");
+      ss.append(sb);
+      cell.append(ss);
+      row._settingsReady = fetch(`/clusters/${encodeURIComponent(slug)}/vms/${row.dataset.vmId}/backup-settings`)
+        .then((resp) => {
+          if (!resp.ok) throw new Error(resp.status);
+          return resp.text();
+        })
+        .then((html) => {
+          if (!html.trim()) {
+            ss.remove();
+            return;
+          }
+          sb.classList.remove("muted");
+          sb.innerHTML = html; // our own server-rendered (escaped) fragment
+        })
+        .catch(() => {
+          sb.textContent = T("conductor.guest_box_error");
+        });
+    }
+
     // Each area in its own bordered box whose heading breaks the border line
     // (fieldset + legend, like the cards elsewhere).
     const box = document.createElement("div");
@@ -112,10 +141,6 @@
     box.textContent = T("cluster.history_loading");
 
     const s1 = sectionBox(T("cluster.backup_history"));
-    if (frag) {
-      const bf = frag.querySelector(".vm-backup-freq");
-      if (bf) s1.append(bf);
-    }
     s1.append(box);
     cell.append(s1);
 
@@ -185,12 +210,29 @@
     row.setAttribute("aria-expanded", "false");
   }
 
+  // The guest's settings: expand its row (when closed), bring the box into view, first field focused.
+  async function showSettings(row) {
+    if (!row.classList.contains("is-expanded")) open(row);
+    await row._settingsReady;
+    const box = row.nextElementSibling?.querySelector(".vm-section-settings");
+    if (!box) return;
+    box.scrollIntoView({ block: "center", behavior: "smooth" });
+    box.querySelector("select, input")?.focus({ preventScroll: true });
+  }
+  window.showGuestSettings = showSettings;
+
   table.tBodies[0].addEventListener("click", (event) => {
+    const opener = event.target.closest(".js-open-settings");
+    if (opener) {
+      showSettings(opener.closest("tr[data-vm-id]"));
+      return;
+    }
     if (event.target.closest(INTERACTIVE)) return;
-    // A click on free space of the opened details closes them again (bars keep their tooltips).
+    // A click on free space of the opened details closes them again (bars keep their tooltips,
+    // the settings box is for working in).
     const detail = event.target.closest(".vm-detail-row");
     if (detail) {
-      if (!event.target.closest(".vm-history-bars")) close(detail.previousElementSibling);
+      if (!event.target.closest(".vm-history-bars, .vm-section-settings")) close(detail.previousElementSibling);
       return;
     }
     const row = event.target.closest("tr[data-vm-id]");
@@ -199,17 +241,9 @@
     else open(row);
   });
 
-  // After a setting was saved (full page reload) reopen that VM's details.
-  const reopenKey = "openVm_" + location.pathname;
-  const reopen = sessionStorage.getItem(reopenKey);
-  if (reopen) {
-    sessionStorage.removeItem(reopenKey);
-    const row = table.querySelector(`tr[data-vm-id="${CSS.escape(reopen)}"]`);
-    if (row) open(row);
-  }
-
-  // Deep link from the restore log (?vm=<id>): expand that VM for its settings
-  // and scroll it into view. Drop the param so a reload doesn't re-trigger it.
+  // Deep link from the restore log and back from saving a guest's settings (?vm=<id>): expand
+  // that VM for its settings and scroll it into view. Drop the params so a reload doesn't
+  // re-trigger it (or show the saved notice again).
   const wanted = new URLSearchParams(location.search).get("vm");
   if (wanted) {
     const row = table.querySelector(`tr[data-vm-id="${CSS.escape(wanted)}"]`);
@@ -219,6 +253,7 @@
     }
     const url = new URL(location.href);
     url.searchParams.delete("vm");
+    url.searchParams.delete("saved");
     history.replaceState(null, "", url);
   }
 

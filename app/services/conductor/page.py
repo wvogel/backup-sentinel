@@ -10,7 +10,7 @@ from typing import Any
 from app import db
 from app.i18n import t
 from app.services import pbs_topology, topology_store
-from app.services.conductor import proposal_store
+from app.services.conductor import proposal_store, validate
 from app.services.conductor.prefill import KEEP_KEYS
 from app.services.conductor.settings import (
     DAILY_DEFAULT,
@@ -183,7 +183,7 @@ def _fleecing(
 
 
 def _guest_values(policy: Mapping[str, Any] | None) -> dict[str, Any]:
-    """One guest's stored settings as the edit dialog's selects hold them."""
+    """One guest's stored settings as the selects hold them."""
     policy = policy or {}
     backup = policy.get("c_backup") or "default"
     offsite = policy.get("c_offsite") or "default"
@@ -197,6 +197,34 @@ def _guest_values(policy: Mapping[str, Any] | None) -> dict[str, Any]:
         else ("default" if offsite == "route" else offsite),
         "fleecing": _fleecing_word(policy.get("c_fleecing")),
         "keep": policy.get("c_retention") or {},
+    }
+
+
+def _route_choices(
+    cluster_id: int,
+    used: set[int | None],
+    connections: list[dict[str, Any]],
+    targets: list[dict[str, Any]],
+    route_rows: list[dict[str, Any]],
+    names: Mapping[str, str],
+) -> list[dict[str, Any]]:
+    """The routes of this cluster as the selects offer them: copies of a datastore it backs
+    up to, and whatever it already uses."""
+    return [
+        {"id": r["id"], "label": route_label(r, names)}
+        for r in proposal_store.cluster_routes(cluster_id, used, connections, targets, route_rows)
+    ]
+
+
+def _default_labels(
+    settings: Mapping[str, Any], routes: Mapping[int, Mapping[str, Any]], names: Mapping[str, str]
+) -> dict:
+    """What "default" means in the selects, as words (None: nothing is set)."""
+    default_route = routes.get(settings.get("default_offsite_route"))
+    return {
+        "target": settings.get("default_storage"),
+        "offsite": route_label(default_route, names) if default_route else None,
+        "fleecing": settings.get("default_fleecing") or None,
     }
 
 
@@ -227,7 +255,6 @@ def build(
         return None
     stored = db.has_conductor_cluster(cid)
     connections = db.list_pbs_connections()
-    hosts = proposal_store.pbs_hosts(connections)
     pbs_names = pbs_topology.display_names(connections)
     topology = topology if topology is not None else topology_store.load(cid)
     targets = db.list_pve_pbs_targets(cid)
@@ -274,30 +301,11 @@ def build(
     )
     # The routes of this cluster: copies of a datastore it backs up to, and whatever it already uses.
     used = {settings.get("default_offsite_route")} | {p.get("c_route_id") for p in policies.values()}
-    route_choices = [
-        {"id": r["id"], "label": route_label(r, pbs_names)}
-        for r in proposal_store.cluster_routes(cid, used, connections, targets, route_rows)
-    ]
-    default_route = routes.get(settings.get("default_offsite_route"))
+    route_choices = _route_choices(cid, used, connections, targets, route_rows, pbs_names)
     node_of = {row["id"]: row["node_name"] for row in vm_rows}
+    # What the selection dialog needs: the node of each guest and the fleecing storages each node can use.
     guest_dialog = {
-        "guests": {
-            str(row["id"]): {
-                "vmid": row["vmid"],
-                "name": row["vm_name"],
-                "node": row["node_name"],
-                # What "default" means for this guest: its node's override, else the cluster default.
-                "fleecing_default": (
-                    settings.get("default_fleecing") or ""
-                    if node_fleecing.get(row["node_name"]) is None
-                    else node_fleecing[row["node_name"]]
-                ),
-                **_guest_values(policies.get(row["vmid"])),
-            }
-            for row in vm_rows
-        },
-        "retention": _retention_defaults(targets, hosts),
-        "default_storage": settings.get("default_storage"),
+        "guests": {str(row["id"]): {"node": row["node_name"]} for row in vm_rows},
         # Fleecing storages a guest on each node can use.
         "fleecing_by_node": {node: fleecing_candidates(pve_storages, node) for node in {*node_ids, *node_of.values()}},
     }
@@ -315,11 +323,7 @@ def build(
         "prefilled": prefilled,
         "configured": configured,
         "fleecing": _fleecing(pve_storages, list(node_ids), shown["fleecing"], shown["nodes"]),
-        "default_labels": {
-            "target": settings.get("default_storage"),
-            "offsite": route_label(default_route, pbs_names) if default_route else None,
-            "fleecing": settings.get("default_fleecing") or None,
-        },
+        "default_labels": _default_labels(settings, routes, pbs_names),
         "dialog": guest_dialog,
         "plans": plans,
         "conflicts": sorted(conflicts, key=lambda c: c["vmid"]),
@@ -330,4 +334,133 @@ def build(
         "keep_keys": KEEP_KEYS,
         "defaults": {"daily": DAILY_DEFAULT, "weekly": WEEKLY_DEFAULT, "offsite": OFFSITE_DEFAULT},
         "datastores": _datastores(topology, connections, route_rows, pbs_names),
+    }
+
+
+def _inferred_kind(vm: Mapping[str, Any]) -> str:
+    """The cadence the jobs say (monitoring counts a guest without a job as daily)."""
+    return "weekly" if vm.get("backup_kind") == "weekly" else "daily"
+
+
+def _guest_form(
+    vm: Mapping[str, Any],
+    policy: Mapping[str, Any] | None,
+    settings: Mapping[str, Any],
+    nodes: list[dict[str, Any]],
+    node_fleecing: Mapping[str, str | None],
+    pve_storages: list[dict[str, Any]],
+    storages: list[str],
+    routes: Mapping[int, Mapping[str, Any]],
+    route_ids: set[int],
+    names: Mapping[str, str],
+) -> dict[str, Any]:
+    """What the guest's fields show: its stored values, what "default" means for it, and the
+    stored values the choices no longer offer."""
+    values = _guest_values(policy)
+    override = (policy or {}).get("backup_policy_override")
+    # No cadence of its own anywhere: the first choice is what the jobs say, and it stays unpinned.
+    detected = _inferred_kind(vm) if override is None and values["cadence"] == "daily" else None
+    cadence = "inferred" if detected else override if override in validate.CADENCES else values["cadence"]
+    node = vm["node_name"]
+    online = {n["name"] for n in nodes if n.get("status") == "online"}
+    options = fleecing_candidates(pve_storages, node if node in online else None)
+    fleecing_default = (
+        settings.get("default_fleecing") or "" if node_fleecing.get(node) is None else node_fleecing[node]
+    )
+    target_name = values["target"].partition(":")[2] if values["target"].startswith("storage:") else None
+    route_id = int(values["offsite"].partition(":")[2]) if values["offsite"].startswith("route:") else None
+    return {
+        **values,
+        "cadence": cadence,
+        "detected": detected,
+        "target_stale": target_name if target_name and target_name not in storages else None,
+        "offsite_stale": (route_label(routes[route_id], names) if route_id in routes else str(route_id))
+        if route_id and route_id not in route_ids
+        else None,
+        "fleecing_default": fleecing_default,
+        "fleecing": _fleecing_choice(values["fleecing"], options),
+        "node": node,
+    }
+
+
+def _summary(guest: Mapping[str, Any], labels: Mapping[str, Any], routes: list[dict[str, Any]]) -> list[dict[str, str]]:
+    """The same values in words, for the roles that may not change them."""
+    off = t("conductor.fleecing_off")
+    target = guest["target"]
+    target_text = (
+        labels["target"] or "–"
+        if target == "default"
+        else t("conductor.no_backup")
+        if target == "none"
+        else target.partition(":")[2]
+    )
+    offsite = guest["offsite"]
+    labels_by_id = {f"route:{r['id']}": r["label"] for r in routes}
+    offsite_text = (
+        labels["offsite"] or t("conductor.none")
+        if offsite == "default"
+        else t("conductor.none")
+        if offsite == "none"
+        else labels_by_id.get(offsite) or guest["offsite_stale"] or "–"
+    )
+    fleecing = guest["fleecing"]["value"]
+    fleecing_text = (
+        (guest["fleecing_default"] or off) if fleecing == "default" else off if fleecing == "off" else fleecing
+    )
+    keep = ", ".join(f"{t('conductor.' + key)} {guest['keep'][key]}" for key in KEEP_KEYS if key in guest["keep"])
+    return [
+        {"label": t("conductor.target"), "value": target_text},
+        {"label": t("conductor.cadence"), "value": t("conductor.cadence_" + (guest["detected"] or guest["cadence"]))},
+        {"label": t("conductor.offsite"), "value": offsite_text},
+        {"label": t("conductor.fleecing"), "value": fleecing_text},
+        {"label": t("conductor.retention"), "value": keep or t("conductor.retention_default")},
+    ]
+
+
+def guest_settings(cluster: dict[str, Any], vm: Mapping[str, Any], admin: bool) -> dict[str, Any] | None:
+    """The settings box of ONE guest's expanded row (a few bounded reads, nothing per guest of the
+    cluster). Same shape the selection dialog's fields take (`storages`, `routes`, `default_labels`,
+    `keep_keys`) plus `guest`. None when there is nothing to show: not an admin and the conductor is off."""
+    cid = cluster["id"]
+    settings = db.get_conductor_cluster(cid)
+    if not admin and settings["mode"] == "off":
+        return None
+    connections = db.list_pbs_connections()
+    names = pbs_topology.display_names(connections)
+    targets = db.list_pve_pbs_targets(cid)
+    storages = sorted({t["storage_id"] for t in targets})
+    policy = db.get_guest_conductor(vm["id"])
+    route_rows = db.list_conductor_routes()
+    used = {settings.get("default_offsite_route"), (policy or {}).get("c_route_id")}
+    routes = _route_choices(cid, used, connections, targets, route_rows, names)
+    by_id = {r["id"]: r for r in route_rows}
+    labels = _default_labels(settings, by_id, names)
+    guest = _guest_form(
+        vm,
+        policy,
+        settings,
+        db.list_nodes(cid),
+        db.get_conductor_node_fleecing(cid),
+        db.list_pve_storages(cid),
+        storages,
+        by_id,
+        {r["id"] for r in routes},
+        names,
+    )
+    retention = _retention_defaults(targets, proposal_store.pbs_hosts(connections))
+    storage = guest["target"].partition(":")[2] if guest["target"].startswith("storage:") else None
+    storage = settings.get("default_storage") if guest["target"] == "default" else storage
+    return {
+        "admin": admin,
+        "vm_id": vm["id"],
+        "name": vm["name"],
+        "storages": storages,
+        "routes": routes,
+        "default_labels": labels,
+        "keep_keys": KEEP_KEYS,
+        "guest": guest,
+        "retention": retention,
+        "default_storage": settings.get("default_storage"),
+        "placeholders": (retention.get(storage) or retention[""])[guest["detected"] or guest["cadence"]],
+        "summary": _summary(guest, labels, routes),
     }

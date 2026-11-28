@@ -235,6 +235,18 @@ MIGRATIONS: list[tuple[int, str, list[str]]] = [
         # longer has that column, so nothing reads it.
         ["ALTER TABLE pbs_group_chunks DROP COLUMN IF EXISTS exclusive"],
     ),
+    (
+        21,
+        "One cadence for monitoring and the conductor: carry the old backup frequency over",
+        # The backup frequency of a guest (vm_policies.backup_policy_override: what monitoring expects)
+        # and the conductor's cadence / "no backup" are one setting now, written together. What was
+        # chosen only in the old place is copied to the conductor fields that are still at their
+        # defaults ("daily" needs nothing: that is the conductor's default). Running it again changes nothing.
+        [
+            "UPDATE vm_policies SET c_cadence = 'weekly' WHERE backup_policy_override = 'weekly' AND c_cadence = 'daily'",
+            "UPDATE vm_policies SET c_backup = 'none' WHERE backup_policy_override = 'none' AND c_backup = 'default'",
+        ],
+    ),
 ]
 
 

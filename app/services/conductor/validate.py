@@ -14,6 +14,8 @@ from app.services.conductor.prefill import KEEP_KEYS
 
 MODES = ("off", "dry_run")  # "active" does not exist in this stage
 CADENCES = ("daily", "weekly")
+# What the guest form posts for the cadence: "inferred" = as the backup jobs say (no cadence of its own).
+CADENCE_CHOICES = (*CADENCES, "inferred")
 TABS = ("overview", "run")  # the cluster page's tabs, as URL fragments
 
 _HHMM = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$", re.ASCII)

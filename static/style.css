@@ -3774,7 +3774,7 @@ html[data-theme="dark"] .space-dialog {
   border-radius: 12px;
   padding: 2px 16px 16px;
   /* Right gutter leaves room for the collapse arrow so both boxes end alike. */
-  margin: 0 44px 14px 0;
+  margin: 0 44px 12px 0;
   min-width: 0;
 }
 .vm-section > legend {
@@ -3784,10 +3784,28 @@ html[data-theme="dark"] .space-dialog {
   letter-spacing: 0.04em;
   color: var(--muted);
 }
-.vm-backup-freq { margin-bottom: 10px; }
-.vm-backup-freq label { display: block; max-width: 240px; }
-.vm-backup-freq label > span { display: block; font-size: 0.8rem; color: var(--muted); margin-bottom: 5px; }
-.vm-backup-freq select { width: 100%; height: auto; min-height: 36px; padding: 6px 10px; box-sizing: border-box; }
+/* A guest's backup settings (its expanded row): the four choices in one row (two, then one, as
+   the room gets less), the retention below, the button at the right. The fields look as in the dialog. */
+.conductor-guest-form { display: grid; gap: 10px; }
+.conductor-guest-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px 16px;
+  align-items: end;
+}
+.conductor-guest-form label { font-size: 0.78rem; font-weight: 600; gap: 4px; min-width: 0; }
+.conductor-guest-form select,
+.conductor-guest-form input[type="number"] { height: 32px; padding: 3px 8px; font-size: 0.85rem; }
+.conductor-guest-form .conductor-hint { margin: 4px 0 0; }
+.conductor-guest-foot { display: flex; justify-content: flex-end; }
+.conductor-summary { margin: 4px 0 0; font-size: 0.85rem; }
+.conductor-sum-item strong { font-weight: 600; }
+@media (max-width: 1150px) {
+  .conductor-guest-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 640px) {
+  .conductor-guest-grid { grid-template-columns: minmax(0, 1fr); }
+}
 .vm-restore-settings .auto-restore-actions {
   display: flex;
   gap: 10px;
@@ -4568,28 +4586,7 @@ html[data-theme="dark"] .vol-s5 { background: #8fcbd6; }
   outline: none;
   box-shadow: inset 0 0 0 1px var(--accent);
 }
-/* One guest: target, offsite and cadence side by side, fleecing and retention below. */
 .js-conductor-ids { display: none; }
-.conductor-dialog[data-mode="single"] .conductor-dialog-body {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-  align-items: start;
-  gap: 4px 16px;
-}
-.conductor-dialog[data-mode="single"] .conductor-more { grid-column: 1 / -1; }
-/* Wide enough: target and cadence side by side, the offsite (long route labels) on its own full row. */
-@media (min-width: 641px) {
-  .conductor-dialog[data-mode="single"] .conductor-dialog-body { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .conductor-dialog[data-mode="single"] [data-section="target"] { grid-row: 1; grid-column: 1; }
-  .conductor-dialog[data-mode="single"] [data-section="cadence"] { grid-row: 1; grid-column: 2; }
-  .conductor-dialog[data-mode="single"] [data-section="offsite"] { grid-row: 2; grid-column: 1 / -1; }
-  .conductor-dialog[data-mode="single"] .conductor-more { grid-row: 3; }
-}
-/* One dialog for one guest or several: what only fits the other mode stays out. */
-.conductor-dialog[data-mode="bulk"] .js-conductor-retention-title,
-.conductor-dialog[data-mode="single"] .js-conductor-retention-change,
-.conductor-dialog[data-mode="single"] .js-conductor-hint-bulk,
-.conductor-dialog[data-mode="bulk"] .js-conductor-hint-single { display: none; }
 /* At most two lines: target (with the cadence), then the offsite. A line never
    wraps on the desktop: the column shows its full form only when the whole
    table fits (the auto-sizer, tables.js), else as a symbol. On phones the

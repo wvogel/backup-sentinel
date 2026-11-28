@@ -268,6 +268,101 @@ class ConductorRoutesTestCase(unittest.TestCase):
             self.assertEqual(self.post("/clusters/a/conductor/guests", data).status_code, expected, data)
         self.assertEqual(self.policies(), {})
 
+    # --- one cadence for monitoring and the conductor ---------------------------
+
+    def override(self, vmid: int):
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT p.backup_policy_override FROM vm_policies p JOIN vms v ON v.id = p.vm_id"
+                " WHERE v.cluster_id = %s AND v.vmid = %s",
+                (self.cid, vmid),
+            )
+            row = cur.fetchone()
+        return row["backup_policy_override"] if row else "no row"
+
+    def test_the_cadence_is_written_for_monitoring_too(self) -> None:
+        ids = [str(self.ids[100]), str(self.ids[101])]
+        self.post("/clusters/a/conductor/guests", {"vm_ids": ids, "cadence": "weekly"})
+        for vmid in (100, 101):
+            self.assertEqual((self.policies()[vmid]["c_cadence"], self.override(vmid)), ("weekly", "weekly"))
+        self.post("/clusters/a/conductor/guests", {"vm_ids": ids, "cadence": "daily"})
+        for vmid in (100, 101):
+            self.assertEqual((self.policies()[vmid]["c_cadence"], self.override(vmid)), ("daily", "daily"))
+
+    def test_no_backup_is_written_for_monitoring_too(self) -> None:
+        self.post("/clusters/a/conductor/guests", {"vm_ids": [str(self.ids[100])], "target": "none"})
+        self.assertEqual((self.policies()[100]["c_backup"], self.override(100)), ("none", "none"))
+        # The cadence of a guest without a backup does not bring "never" back to daily.
+        self.post("/clusters/a/conductor/guests", {"vm_ids": [str(self.ids[100])], "cadence": "weekly"})
+        self.assertEqual((self.policies()[100]["c_cadence"], self.override(100)), ("weekly", "none"))
+
+    def test_a_target_again_ends_never(self) -> None:
+        ids = [str(self.ids[100])]
+        self.post("/clusters/a/conductor/guests", {"vm_ids": ids, "target": "none"})
+        self.post("/clusters/a/conductor/guests", {"vm_ids": ids, "target": "storage:pbs-a"})
+        self.assertEqual((self.policies()[100]["c_backup"], self.override(100)), ("storage", None))
+        # A cadence chosen before stays what monitoring expects when the target changes.
+        self.post("/clusters/a/conductor/guests", {"vm_ids": ids, "cadence": "weekly"})
+        self.post("/clusters/a/conductor/guests", {"vm_ids": ids, "target": "default"})
+        self.assertEqual(self.override(100), "weekly")
+
+    def test_fields_that_say_nothing_about_the_cadence_leave_monitoring_alone(self) -> None:
+        ids = [str(self.ids[100])]
+        self.post("/clusters/a/conductor/guests", {"vm_ids": ids, "fleecing": "off"})
+        self.assertEqual(self.override(100), None)
+
+    def test_as_the_jobs_say_stores_no_override_and_pins_no_cadence(self) -> None:
+        ids = [str(self.ids[100])]
+        self.post("/clusters/a/conductor/guests", {"vm_ids": ids, "cadence": "weekly"})
+        self.post("/clusters/a/conductor/guests", {"vm_ids": ids, "cadence": "inferred", "target": "default"})
+        self.assertEqual((self.policies()[100]["c_cadence"], self.override(100)), ("weekly", None))
+        # Untouched guest: saving "as the jobs say" writes no cadence at all.
+        other = [str(self.ids[101])]
+        self.post("/clusters/a/conductor/guests", {"vm_ids": other, "cadence": "inferred", "offsite": "default"})
+        self.assertEqual((self.policies()[101]["c_cadence"], self.override(101)), ("daily", None))
+
+    def test_as_the_jobs_say_alone_only_clears_the_expected_kind(self) -> None:
+        ids = [str(self.ids[100])]
+        self.post("/clusters/a/conductor/guests", {"vm_ids": ids, "cadence": "weekly"})
+        response = self.post("/clusters/a/conductor/guests", {"vm_ids": ids, "cadence": "inferred"})
+        self.assertEqual(response.status_code, 303)
+        self.assertEqual((self.policies()[100]["c_cadence"], self.override(100)), ("weekly", None))
+
+    def test_the_audit_entry_names_what_monitoring_expects(self) -> None:
+        self.post("/clusters/a/conductor/guests", {"vm_ids": [str(self.ids[100])], "cadence": "weekly"})
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT new_value FROM settings_audit_log WHERE key = 'conductor.guests' ORDER BY id DESC LIMIT 1"
+            )
+            self.assertIn("expected_kind=weekly", cur.fetchone()["new_value"])
+
+    # --- the guest's expanded row ------------------------------------------------
+
+    def test_a_save_from_the_row_returns_to_that_row_with_the_notice(self) -> None:
+        one = str(self.ids[100])
+        response = self.post("/clusters/a/conductor/guests", {"vm_ids": one, "open": one, "cadence": "weekly"})
+        self.assertEqual(response.headers["location"], f"/clusters/a?vm={one}&saved=1#overview")
+        # The selection bar sends no `open`: back to the table as before.
+        response = self.post("/clusters/a/conductor/guests", {"vm_ids": one, "cadence": "daily"})
+        self.assertEqual(response.headers["location"], "/clusters/a#overview")
+
+    def test_open_must_be_one_of_the_posted_guests(self) -> None:
+        one, other = str(self.ids[100]), str(self.ids[101])
+        for value in (other, "x", "0", "-1", "١", str(self.foreign)):
+            response = self.post("/clusters/a/conductor/guests", {"vm_ids": one, "open": value, "cadence": "weekly"})
+            self.assertEqual(response.status_code, 400, value)
+        self.assertEqual(self.policies(), {})
+
+    def test_the_row_form_is_admin_only_and_audited(self) -> None:
+        one = str(self.ids[100])
+        data = {"vm_ids": one, "open": one, "target": "none", "cadence": "inferred", "retention_change": "1"}
+        for headers in (VIEWER, OPERATOR):
+            self.assertEqual(self.post("/clusters/a/conductor/guests", data, headers).status_code, 403)
+        self.assertEqual(self.policies(), {})
+        self.assertEqual(self.audited("conductor.guests"), 0)
+        self.post("/clusters/a/conductor/guests", data)
+        self.assertEqual(self.audited("conductor.guests"), 1)
+
     # --- proposal ----------------------------------------------------------
 
     def test_apply_proposal_skips_conflicted_guests_and_reports_them(self) -> None:

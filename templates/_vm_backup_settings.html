@@ -1,0 +1,29 @@
+{#- One guest's backup settings, loaded into its expanded row (vm-history.js): for admins the form (the fields of
+    _conductor_macros.html, saved through the conductor's guests route), for the other roles the same values
+    as one line. `settings` comes from app/services/conductor/page.py guest_settings (empty: nothing to show). -#}
+{% from "_conductor_macros.html" import target_field, cadence_field, offsite_field, fleecing_field, retention_fields %}
+{%- if settings and settings.admin %}
+{%- set guest = settings.guest %}
+<form action="/clusters/{{ cluster.slug }}/conductor/guests" method="post" class="conductor-guest-form js-guest-form" data-retention="{{ settings.retention|tojson|forceescape }}" data-default-storage="{{ settings.default_storage or '' }}">
+  <input type="hidden" name="vm_ids" value="{{ settings.vm_id }}">
+  <input type="hidden" name="open" value="{{ settings.vm_id }}">
+  <input type="hidden" name="retention_change" value="1">
+  <div class="conductor-guest-grid">
+    {{ target_field(settings, guest) }}
+    {{ cadence_field(settings, guest) }}
+    {{ offsite_field(settings, guest) }}
+    {{ fleecing_field(settings, guest, none) }}
+  </div>
+  {% if not settings.routes %}<p class="muted conductor-hint">{{ t('conductor.routes_hint') }}</p>{% endif %}
+  <div class="conductor-retention">
+    <span class="conductor-subhead">{{ t('conductor.retention') }}</span>
+    {{ retention_fields(settings, guest, settings.placeholders) }}
+    <p class="muted conductor-hint">{{ t('conductor.ret_hint') }}</p>
+  </div>
+  <div class="conductor-guest-foot"><button type="submit" class="button-primary">{{ t('conductor.save') }}</button></div>
+</form>
+{%- elif settings %}
+<p class="conductor-summary">
+  {%- for item in settings.summary %}<span class="conductor-sum-item">{{ item.label }}: <strong>{{ item.value }}</strong></span>{% if not loop.last %} · {% endif %}{% endfor -%}
+</p>
+{%- endif %}
