@@ -220,6 +220,9 @@ class ConductorRoutesTestCase(unittest.TestCase):
         self.assertEqual((policy["c_retention"], policy["c_fleecing"]), (None, None))
         self.post("/clusters/a/conductor/guests", {"vm_ids": ids, "offsite": "none"})
         self.assertEqual((self.policies()[102]["c_offsite"], self.policies()[102]["c_route_id"]), ("none", None))
+        self.post("/clusters/a/conductor/guests", {"vm_ids": ids, "offsite": "route", "route_id": str(rid)})
+        self.post("/clusters/a/conductor/guests", {"vm_ids": ids, "offsite": "default"})
+        self.assertEqual((self.policies()[102]["c_offsite"], self.policies()[102]["c_route_id"]), ("default", None))
 
     def test_bulk_update_rejects_bad_values_and_changes_nothing(self) -> None:
         one = str(self.ids[100])

@@ -97,9 +97,15 @@ class ConductorPageTestCase(unittest.TestCase):
         self.assertIn("<legend>Run</legend>", html)
         self.assertIn("Backup → Offsite", html)
         self.assertEqual(html.count('class="conductor-check js-conductor-row"'), 4)
-        # Own, non-sortable header cell for the select-all box; the checkbox shares the icon's line.
-        self.assertRegex(html, r'<th class="col-status"[^>]*><input type="checkbox" class="conductor-check-all')
-        self.assertIn('class="status-cell has-select"', html)
+        # Own narrow column for the boxes; the status header stays sortable.
+        self.assertRegex(
+            html,
+            r'<th class="col-select"><input type="checkbox" class="conductor-check-all[^>]*></th>\s*<th aria-sort="none" class="sortable col-status"',
+        )
+        self.assertRegex(
+            self.row(html, 100),
+            r'<td class="select-cell"><input[^>]*js-conductor-row[^>]*></td>\s*<td class="status-cell"',
+        )
         plain = self.row(html, 100)
         self.assertIn(
             'conductor-plan muted"><span class="conductor-line">pbs-a</span></span>', plain
@@ -124,6 +130,13 @@ class ConductorPageTestCase(unittest.TestCase):
         self.assertIn('name="pbs_host" value="pbs-a.example.de"', html)
         self.assertIn('action="/conductor/route/', html)
         self.assertIn("Slow datastore (only 1 heavy task at a time)", html)
+
+    def test_the_header_and_row_cells_line_up(self) -> None:
+        for headers, extra in ((ADMIN, 1), (VIEWER, 0)):
+            html = self.page(headers)
+            head = re.search(r"<thead>.*?</thead>", html, re.S).group(0)
+            self.assertEqual(len(re.findall(r"<th[ >]", head)), 10 + extra)
+            self.assertEqual(len(re.findall(r"<td[ >]", self.row(html, 100))), 10 + extra)
 
     def test_viewer_sees_the_column_read_only_when_the_conductor_is_on(self) -> None:
         html = self.page(VIEWER)

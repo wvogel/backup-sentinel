@@ -56,7 +56,7 @@ INSERT INTO pbs_connections (cluster_id, name, api_url, api_token_id, api_token_
 -- One guest also backs up directly into the store that holds the pull copy
 -- (a minor primary target that is a replica at the same time).
 INSERT INTO pve_pbs_targets (cluster_id, storage_id, server, fingerprint, datastore, namespace) VALUES
- (1, 'pbs-berlin', '10.0.0.5', 'aa:01', 'nas-b1', ''),
+ (1, 'pbs-berlin', 'pbs-berlin', 'aa:01', 'nas-b1', ''),
  (1, 'pbs-side', 'pbs-hamburg', 'ff:02', 'nas-pve-hamburg', 'berlin');
 UPDATE backup_events SET storages = ARRAY['pbs-berlin'] WHERE started_at >= now() - interval '7 days';
 UPDATE backup_events SET storages = ARRAY['pbs-berlin', 'pbs-side']

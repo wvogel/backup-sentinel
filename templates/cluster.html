@@ -132,10 +132,10 @@
     <table id="vm-table" class="js-sortable-table js-node-filter-table js-autosize-table">
       <thead>
         <tr>
-          {%- if conductor and conductor.admin %}<th class="col-status" aria-label="{{ t('cluster.th_status') }}"><input type="checkbox" class="conductor-check-all js-conductor-all" aria-label="{{ t('conductor.select_all') }}"></th>
-          {%- else %}<th aria-sort="none" class="sortable col-status" data-sort-type="number" role="button" tabindex="0" aria-label="{{ t('cluster.th_status') }}"></th>{% endif %}
-          <th aria-sort="none" class="sortable" data-sort-type="text" data-wrappable="2" role="button" tabindex="0">{{ t('common.vm') }}</th>
-          <th aria-sort="none" class="sortable" data-sort-type="text" data-wrappable="1" role="button" tabindex="0">{{ t('common.node') }}</th>
+          {%- if conductor and conductor.admin %}<th class="col-select"><input type="checkbox" class="conductor-check-all js-conductor-all" aria-label="{{ t('conductor.select_all') }}"></th>{% endif %}
+          <th aria-sort="none" class="sortable col-status" data-sort-type="number" role="button" tabindex="0" aria-label="{{ t('cluster.th_status') }}"></th>
+          <th aria-sort="none" class="sortable col-vm" data-sort-type="text" data-wrappable="2" role="button" tabindex="0">{{ t('common.vm') }}</th>
+          <th aria-sort="none" class="sortable col-node" data-sort-type="text" data-wrappable="1" role="button" tabindex="0">{{ t('common.node') }}</th>
           <th aria-sort="none" class="sortable col-right" data-sort-type="number" role="button" tabindex="0">VMID</th>
           <th aria-sort="none" class="sortable col-right" data-sort-type="number" role="button" tabindex="0">{{ t('cluster.th_size') }}</th>
           <th aria-sort="none" class="sortable" data-sort-type="text" role="button" tabindex="0">{{ t('cluster.th_last_backup') }}</th>
@@ -160,8 +160,8 @@
           {%- elif row.verify_status == 'warning' %}{% set _ = protect_lines.append(t('cluster.verify_stale_tooltip', date=row.last_verified_at|datetime_local('%d.%m.%Y') if row.last_verified_at else t('common.never'))) %}
           {%- elif row.verify_status == 'ok' %}{% set _ = protect_lines.append(t('cluster.verify_ok_tooltip', date=row.last_verified_at|datetime_local('%d.%m.%Y'))) %}{% endif -%}
           {%- set protect_tip = protect_lines|join('\n') %}
-          <td class="status-cell{% if conductor and conductor.admin %} has-select{% endif %}" data-label="{{ t('cluster.th_status') }}" data-sort-value="{{ {'critical': 0, 'warning': 1, 'info': 2, 'ok': 3, 'gone': 4}[row.status_level] }}">
-            {%- if conductor and conductor.admin %}<input type="checkbox" class="conductor-check js-conductor-row" value="{{ row.id }}" data-vmid="{{ row.vmid }}" aria-label="{{ t('conductor.select_row', name=row.vm_name) }}">{% endif %}
+          {%- if conductor and conductor.admin %}<td class="select-cell"><input type="checkbox" class="conductor-check js-conductor-row" value="{{ row.id }}" data-vmid="{{ row.vmid }}" aria-label="{{ t('conductor.select_row', name=row.vm_name) }}"></td>{% endif %}
+          <td class="status-cell" data-label="{{ t('cluster.th_status') }}" data-sort-value="{{ {'critical': 0, 'warning': 1, 'info': 2, 'ok': 3, 'gone': 4}[row.status_level] }}">
             {%- set guest_label = t('cluster.guest_ct') if row.guest_type == 'lxc' else t('cluster.guest_vm') %}
             <span class="guest-icon status-{{ row.status_level }}" role="img" aria-label="{{ guest_label }} · {{ t('cluster.vm_gone') if row.vm_gone else severity_labels.get(row.status_level) }}"
                   data-tooltip="{% if row.vm_gone %}{{ t('cluster.vm_gone_tooltip', date=row.missing_since|datetime_local('%d.%m.%Y')) }}{% if row.remaining_storages %}&#10;{{ t('cluster.vm_gone_storages', storages=row.remaining_storages|join(', ')) }}{% endif %}{% else %}{{ t('cluster.status_backup', status=severity_labels.get(row.backup_severity, row.backup_severity)) }}{% if row.backup_age_days %} ({{ t('cluster.age_days', days=row.backup_age_days) }}){% endif %}&#10;{{ t('cluster.backup_frequency') }}: {{ row.backup_kind_label }}{% if protect_tip %}&#10;{{ protect_tip }}{% endif %}{% endif %}">
@@ -180,7 +180,7 @@
             <span class="kind-tag ha-tag{% if row.ha.placement in ['only', 'never'] %} is-restricted{% endif %}" data-tooltip="{{ ha_lines|join('\n') }}">HA</span>
             {%- endif %}
             {%- if row.vm_gone %} <span class="badge unknown vm-gone-badge">{{ t('cluster.vm_gone') }}</span>{% endif %}</td>
-          <td class="muted" data-label="{{ t('common.node') }}" data-sort-value="{{ row.node_name }}">{{ row.node_name }}</td>
+          <td class="muted node-cell" data-label="{{ t('common.node') }}" data-sort-value="{{ row.node_name }}">{{ row.node_name }}</td>
           <td class="col-right muted" data-label="VMID" data-sort-value="{{ row.vmid }}">{{ row.vmid }}</td>
           <td class="col-right vm-size-cell" data-label="{{ t('cluster.th_size') }}" data-sort-value="{{ row.disk_bytes or 0 }}">{{ vol.total(row.disk_bytes, row.disks) }}</td>
           <td data-label="{{ t('cluster.th_last_backup') }}" data-sort-value="{{ row.last_backup_at.isoformat() if row.last_backup_at else '' }}">

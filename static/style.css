@@ -916,10 +916,10 @@ html[data-theme="dark"] select {
    widens its own column and the node name would otherwise wrap into ~5 lines.
    A floor keeps them at ≤2 lines; the auto-sizer then moves on to wrap VM and
    finally the restore cell (badge drops below the date) for a balanced result. */
-#vm-table th:nth-child(2),
-#vm-table td:nth-child(2),
-#vm-table th:nth-child(3),
-#vm-table td:nth-child(3) {
+#vm-table th.col-vm,
+#vm-table td.vm-name-cell,
+#vm-table th.col-node,
+#vm-table td.node-cell {
   min-width: 5.5rem;
 }
 
@@ -1294,8 +1294,8 @@ pre {
   }
 
   /* Card rows are full width — drop the desktop column-floor min-widths. */
-  #vm-table td:nth-child(2),
-  #vm-table td:nth-child(3) {
+  #vm-table td.vm-name-cell,
+  #vm-table td.node-cell {
     min-width: 0;
   }
 
@@ -2814,7 +2814,7 @@ details[open] > .encryption-alert-summary::before {
   box-shadow: inset 4px 0 0 var(--running);
   padding-left: 12px;
 }
-#vm-table tr.is-running > td:nth-child(2) { font-weight: 700; }
+#vm-table tr.is-running > td.vm-name-cell { font-weight: 700; }
 /* Something is moving: a ring turns around the guest icon and a light
    streak runs along the filled part of the bar (all of it if no percent). */
 #vm-table tr.is-running .guest-icon { position: relative; color: var(--running); }
@@ -4508,10 +4508,12 @@ html[data-theme="dark"] .vol-s5 { background: #8fcbd6; }
 /* At most two lines: target (with the cadence), then the offsite. Names break
    only where a single one is longer than the cell. */
 .conductor-line { display: block; overflow-wrap: break-word; }
-/* Checkbox and guest icon on one line, vertically centred. */
-#vm-table td.status-cell.has-select { white-space: nowrap; }
-#vm-table td.status-cell.has-select .guest-icon { display: inline-block; vertical-align: middle; }
-#vm-table td.status-cell.has-select .conductor-check { margin: 0 4px 0 0; }
+/* Own narrow column for the selection boxes. */
+#vm-table .col-select,
+#vm-table .select-cell { width: 1%; padding: 0 0 0 12px; text-align: center; vertical-align: middle; }
+#vm-table .select-cell .conductor-check { margin: 0; display: block; }
+#vm-table .col-select + .col-status,
+#vm-table .select-cell + .status-cell { padding-left: 8px; }
 .conductor-warn { display: inline-flex; vertical-align: -2px; margin-right: 4px; color: var(--warn); cursor: default; }
 .conductor-warn svg { width: 14px; height: 14px; }
 input.conductor-check,
