@@ -89,6 +89,15 @@ Set *Mode* to *dry run* in the *Run* box (for the cluster) or in a datastore's w
 
 The dry run compares with reality as it goes: what it would have started is counted as done for its own next decision (so it does not decide the same backup every minute) until the real data shows the same or something else. It is therefore a good picture of *when* Sentinel would act, not a promise of the exact result later.
 
+### Readiness (what is missing for the dry run, and later)
+
+Admins see the box *Readiness* in the *Run* tab below the *Dry run* box. It looks (read-only) at PVE and PBS for what is ready and what is missing, and shows it as a list. Each row has a mark with a word (*Ready*, *Missing*, *Unknown*), a title, what was found and, for *Missing*, what to do. A line on top reads like *Dry run: 5 of 6 ready · Active operation: 2 of 6 ready*.
+
+- **For the dry run:** is every PBS reachable, may its token see all tasks (otherwise the dry run does not plan its datastores), can the running backups of every online node be read, does every guest have a target or *no backup*, are the cluster and its datastores in dry run, and is the snapshots' verify state listed (waiting for the next sync).
+- **For active operation (later):** versions (PVE from 8.2, PBS from 3.4), the tokens' rights (every missing right is named with its path; the bootstrap script's conductor mode does not exist yet, it comes with stage 2), PBS storages with a keep limit (they would make single backups fail), per offsite route the remote and the owner of the backup groups in the target (a fact the later stage needs, not a defect), and how many jobs still run through PVE/PBS (normal today; they are disabled when switching).
+
+The list is loaded when the tab opens, not stored and reused for a minute; *Check again* asks the servers once more. *Unknown* means that exactly that request was not answered (the reason is shown); the rest of the list stays valid.
+
 ### Stat Tiles
 
 Interactive stat tiles show node count, VM count, critical/warning counts, encryption percentage and restore-due count. Click a tile to filter the VM table below to matching rows only (from the *Run* tab it switches to *Overview* first).

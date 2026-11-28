@@ -5,6 +5,11 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Added
+- **Run tab: the box *Readiness* (admins only, read-only).** Below the *Dry run* box a checklist says, per cluster, what is ready and what is missing: *for the dry run* (every PBS of the diagram reachable with its token; the token may list all tasks, otherwise the datastores of that PBS are not planned; the running backups readable on every online node; every guest has a target or *no backup*, with the guests that have none named; mode of the cluster and datastores; the snapshots' verify state listed) and *for active operation (later)* (PVE 8.2 / PBS 3.4 or newer; the PVE and PBS token rights with every missing right named with its path; PBS storages in PVE that carry a keep limit; per offsite route the remote on the pulling PBS and the owner of the existing backup groups there, reported as a fact for the later stage; how many jobs still run through PVE/PBS). Each row has a mark with a word (*Ready*, *Missing*, *Unknown*) and, for a missing item, what to do; a summary line on top reads *Dry run: 5 of 6 ready · Active operation: 2 of 6 ready*. It only reads (GET, short timeouts), stores nothing, is loaded when the tab opens and reused for a minute; *Check again* asks the servers once more. One request that fails makes only its row *Unknown*. `GET /clusters/<slug>/conductor/readiness-fragment` serves it (admins only).
+
 ## [v3.37.0] - 2026-11-28
 
 ### Added

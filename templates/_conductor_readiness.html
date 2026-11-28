@@ -1,0 +1,23 @@
+{#- The readiness box of the Run tab (admins only, read-only). `view` is the view model of
+    app/services/conductor/readiness.py: groups with rows, the summary line, texts done there.
+    Served on its own and loaded when the tab opens (static/js/readiness-box.js). -#}
+<fieldset class="dash-section rd-box" id="readiness">
+  <legend>{{ t('readiness.title') }}<span class="dash-section-actions"><button type="button" class="button button-secondary" data-readiness-refresh>{{ t('readiness.refresh') }}</button></span></legend>
+  <p class="muted rd-intro">{{ t('readiness.intro') }}</p>
+  <p class="rd-summary"><strong>{{ view.summary }}</strong></p>
+  {% for group in view.groups %}
+  <h4 class="conductor-sub rd-group" data-group="{{ group.id }}">{{ group.title }}</h4>
+  <ul class="rd-list">
+    {% for row in group.rows %}
+    <li class="rd-row is-{{ row.state }}">
+      <span class="rd-state is-{{ row.state }}"><span class="rd-mark" aria-hidden="true">{{ row.mark }}</span> <span class="rd-word">{{ row.word }}</span></span>
+      <span class="rd-text">
+        <strong class="rd-title">{{ row.title }}</strong>
+        <span class="rd-detail">{{ row.detail }}</span>
+        {% if row.fix %}<span class="rd-fix"><strong>{{ t('readiness.fix_label') }}</strong> {{ row.fix }}</span>{% endif %}
+      </span>
+    </li>
+    {% endfor %}
+  </ul>
+  {% endfor %}
+</fieldset>

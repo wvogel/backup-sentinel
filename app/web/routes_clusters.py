@@ -17,7 +17,7 @@ from app.services import job_view, report_archive, sync_progress, topology_store
 from app.services.backup_status import RESTORE_CLASSES, assess_slow_backup, format_duration
 from app.services.bootstrap import slugify_cluster
 from app.services.conductor import page as conductor_page
-from app.services.conductor import timeline_view
+from app.services.conductor import readiness, timeline_view
 from app.services.human_format import format_rate, format_size, format_size_coarse
 from app.services.proxmox_progress import running_backup_progress_cached, running_backup_progress_peek
 from app.services.reporting import build_compliance_summary
@@ -292,6 +292,25 @@ def dry_run_fragment(request: Request, cluster_slug: str) -> HTMLResponse:
         return HTMLResponse("", status_code=204)
     return templates.TemplateResponse(
         request, "_conductor_run.html", common_context(request) | {"run": run, "cluster": cluster}
+    )
+
+
+@router.get("/clusters/{cluster_slug}/conductor/readiness-fragment", response_class=HTMLResponse)
+def readiness_fragment(request: Request, cluster_slug: str, fresh: int = 0) -> HTMLResponse:
+    """The readiness checklist of the Run tab (admins only; read-only: it asks
+    PVE and PBS with GET requests). Cached for a minute; `?fresh=1` asks again."""
+    if getattr(request.state, "role", "admin") != "admin":
+        raise HTTPException(status_code=403, detail="Forbidden")
+    cluster = db.get_cluster_by_slug(cluster_slug)
+    if not cluster:
+        raise HTTPException(status_code=404, detail="Cluster not found")
+    try:
+        view = readiness.view(readiness.check_cluster(cluster["id"], fresh=bool(fresh)))
+    except Exception:
+        logger.exception("The readiness of cluster %s could not be checked", cluster_slug)
+        return HTMLResponse("", status_code=503)
+    return templates.TemplateResponse(
+        request, "_conductor_readiness.html", common_context(request) | {"view": view, "cluster": cluster}
     )
 
 

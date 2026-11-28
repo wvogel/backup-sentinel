@@ -4974,3 +4974,30 @@ button.topo-gear svg { width: 13px; height: 13px; }
 .rt-kind.is-verify { color: var(--verify); }
 .rt-kind.is-gc { color: var(--warn); }
 .rt-note { display: block; color: var(--muted); font-size: 0.74rem; }
+
+/* — Backup conductor: the readiness checklist (Run tab) —
+   One row per check: a status mark with a word (never colour alone), the title,
+   what was found and, for a missing item, what to do. */
+.rd-box { margin-bottom: var(--gap); }
+.rd-loading { margin: 0; }
+.rd-intro { margin: 0 0 8px; font-size: 0.78rem; }
+.rd-summary { margin: 0 0 4px; }
+.rd-group { margin-top: 12px; }
+.rd-list { margin: 0; padding: 0; list-style: none; }
+.rd-row {
+  display: grid;
+  grid-template-columns: 6.5rem minmax(0, 1fr);
+  gap: 4px 10px;
+  padding: 6px 0;
+  border-top: 1px solid var(--line);
+  font-size: 0.84rem;
+}
+.rd-row:first-child { border-top: 0; }
+.rd-state { font-weight: 700; white-space: nowrap; }
+.rd-state.is-ok { color: var(--ok); }
+.rd-state.is-missing { color: var(--critical); }
+.rd-state.is-unknown { color: var(--unknown); }
+.rd-mark { display: inline-block; width: 1em; text-align: center; }
+.rd-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.rd-detail { color: var(--muted); }
+.rd-fix { color: var(--ink); }
