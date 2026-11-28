@@ -587,7 +587,7 @@ class RestoreServer:
         self.ssh = ssh
         self._node: str | None = None
         # What the helper agent's token is derived for besides its address: the
-        # run (restore_worker sets it). Empty: the address alone, as before v3.23.0.
+        # run (restore_worker sets it). Empty: the address alone.
         self.agent_scope = ""
 
     # host identity / safety -------------------------------------------------
@@ -2117,17 +2117,8 @@ class RestoreServer:
             )
 
         try:
-            try:
-                with urllib.request.urlopen(request(agent_token(mgmt_ip, self.agent_scope)), timeout=timeout) as resp:
-                    raw = resp.read()
-            except urllib.error.HTTPError as exc:
-                if exc.code != 401 or not self.agent_scope:
-                    raise
-                # A helper started before v3.23.0 (a restore running through the
-                # update, a held environment) was claimed with the token of its
-                # address alone.
-                with urllib.request.urlopen(request(agent_token(mgmt_ip)), timeout=timeout) as resp:
-                    raw = resp.read()
+            with urllib.request.urlopen(request(agent_token(mgmt_ip, self.agent_scope)), timeout=timeout) as resp:
+                raw = resp.read()
         except urllib.error.HTTPError as exc:
             # The agent catches its own exceptions and returns {"error", "trace"}
             # with a 500. urllib turns that into a bare HTTPError whose str() is

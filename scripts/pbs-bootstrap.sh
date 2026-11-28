@@ -92,7 +92,6 @@ TOKEN_ID="${API_USER}!${TOKEN_NAME}"
 # datastores, namespaces, snapshots, usage, local sync jobs and task logs. DatastoreReader on the datastores adds the one
 # thing Audit does not allow: downloading a snapshot's index files, from which
 # the space per guest is counted (it also allows downloading backup contents).
-# Earlier versions granted Admin; a re-run takes it back.
 for AUTH_ID in "${API_USER}" "${TOKEN_ID}"; do
   proxmox-backup-manager acl update / Audit \
     --auth-id "${AUTH_ID}" --propagate 1
@@ -102,8 +101,6 @@ for AUTH_ID in "${API_USER}" "${TOKEN_ID}"; do
   # remote, and no remote: the copies would vanish from the backup diagram.
   proxmox-backup-manager acl update /remote RemoteAudit \
     --auth-id "${AUTH_ID}" --propagate 1
-  proxmox-backup-manager acl update / Admin \
-    --auth-id "${AUTH_ID}" --delete true >/dev/null 2>&1 || true
 done
 
 # ── TLS fingerprint ──────────────────────────────────────────────────────────

@@ -5,6 +5,11 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v3.30.6] - 2026-11-28
+
+### Removed
+- **Corrections for data and rights of earlier versions.** The migrations 1 to 9 only repaired data that versions before v3.12.2 had written (wrongly failed backups, duplicate PBS events, restore durations and links); they are applied and gone, their numbers stay taken. The bootstrap scripts no longer take back the roles `PVEDatastoreAdmin` (PVE) and `Admin` (PBS) that versions before v2.41.14 granted: on an installation that old, remove them by hand. A restore helper started before v3.23.0 is no longer accepted with the token of its address alone.
+
 ## [v3.30.5] - 2026-11-28
 
 ### Changed

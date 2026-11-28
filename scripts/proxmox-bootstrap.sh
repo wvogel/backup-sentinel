@@ -70,8 +70,6 @@ if ! pveum role add "$ROLE" --privs "$ROLE_PRIVS" >/dev/null 2>&1; then
 fi
 pveum aclmod / -user "$API_USER" -role PVEAuditor
 pveum aclmod / -user "$API_USER" -role "$ROLE"
-# Earlier versions granted PVEDatastoreAdmin on /storage; a re-run takes it back.
-pveum acldel /storage -user "$API_USER" -role PVEDatastoreAdmin >/dev/null 2>&1 || true
 
 TOKEN_REMOVE_OUTPUT="$(pveum user token remove "$API_USER" "$TOKEN_NAME" 2>&1 || true)"
 if [[ -n "$TOKEN_REMOVE_OUTPUT" ]] && [[ "$TOKEN_REMOVE_OUTPUT" != *"does not exist"* ]] && [[ "$TOKEN_REMOVE_OUTPUT" != *"not exist"* ]] && [[ "$TOKEN_REMOVE_OUTPUT" != *"no such token"* ]]; then

@@ -283,10 +283,10 @@ class TopologyStoreTests(unittest.TestCase):
     def test_a_numbered_name_follows_the_plain_one(self) -> None:
         from app.services.pbs_topology import _natural
 
-        stores = ["nas-pbs2-pano", "nas-pbs-pano", "nas-pbs10-pano", "nas-pbs"]
-        self.assertEqual(sorted(stores, key=_natural), ["nas-pbs", "nas-pbs-pano", "nas-pbs2-pano", "nas-pbs10-pano"])
-        sources = ["pbs-a/nas-pbs2-pano", "pbs-a/nas-pbs-pano"]
-        self.assertEqual(sorted(sources, key=_natural), ["pbs-a/nas-pbs-pano", "pbs-a/nas-pbs2-pano"])
+        stores = ["nas-pbs2-kiel", "nas-pbs-kiel", "nas-pbs10-kiel", "nas-pbs"]
+        self.assertEqual(sorted(stores, key=_natural), ["nas-pbs", "nas-pbs-kiel", "nas-pbs2-kiel", "nas-pbs10-kiel"])
+        sources = ["pbs-a/nas-pbs2-kiel", "pbs-a/nas-pbs-kiel"]
+        self.assertEqual(sorted(sources, key=_natural), ["pbs-a/nas-pbs-kiel", "pbs-a/nas-pbs2-kiel"])
 
     def test_rings_of_a_box_stay_in_line_while_one_has_a_task_ring(self) -> None:
         from pathlib import Path

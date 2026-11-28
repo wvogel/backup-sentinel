@@ -76,7 +76,7 @@ class FetchAllPBSBackupsTests(unittest.TestCase):
         def fake_get(base_url, path, token_id, token_secret, **kwargs):
             calls.append((path, kwargs.get("query")))
             if path.endswith("/namespace"):
-                return [{"ns": ""}, {"ns": "kiel"}, {"ns": "kiel/north"}, {"ns": "panorama"}, {"ns": "other"}]
+                return [{"ns": ""}, {"ns": "kiel"}, {"ns": "kiel/north"}, {"ns": "bremen"}, {"ns": "other"}]
             ns = (kwargs.get("query") or {}).get("ns", "")
             return [snap] if ns == "kiel/north" else []
 
