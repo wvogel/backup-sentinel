@@ -45,13 +45,11 @@ class DashboardLineTest(ClusterPageCase):
         return response.text
 
     def line(self, html: str) -> str | None:
-        found = re.search(r'<a class="cluster-dryrun" href="([^"]*)">([^<]*)</a>', html)
-        return None if found is None else f"{found.group(1)}|{found.group(2)}"
+        found = re.search(r'<p class="cluster-dryrun">([^<]*)</p>', html)
+        return None if found is None else found.group(1)
 
-    def test_the_line_says_what_would_run_and_links_to_the_run_tab(self) -> None:
-        self.assertEqual(
-            self.line(self.start_page()), "/clusters/a#run|Dry run: at the moment Sentinel would not start anything."
-        )
+    def test_the_line_says_what_would_run(self) -> None:
+        self.assertEqual(self.line(self.start_page()), "Dry run: at the moment Sentinel would not start anything.")
         running = (self.now - timedelta(minutes=5), self.now + timedelta(hours=1))
         db.insert_conductor_decisions(
             [
@@ -65,7 +63,7 @@ class DashboardLineTest(ClusterPageCase):
         )
         self.assertEqual(
             self.line(self.start_page()),
-            "/clusters/a#run|Dry run: Sentinel would now be running 2 backups and 1 sync.",
+            "Dry run: Sentinel would now be running 2 backups and 1 sync.",
         )
 
     def test_no_line_without_a_dry_run(self) -> None:
@@ -73,18 +71,19 @@ class DashboardLineTest(ClusterPageCase):
         self.assertIsNone(self.line(self.start_page()))
         self.assertNotIn("cluster-dryrun", self.start_page())
 
-    def test_the_line_is_not_inside_the_row_link(self) -> None:
+    def test_the_line_is_plain_text_inside_the_card_under_the_name(self) -> None:
         html = self.start_page()
-        row = re.search(r'<a class="hero-card cluster-row".*?</a>', html, re.S).group(0)
-        self.assertNotIn("cluster-dryrun", row)  # a link inside a link is not HTML
-        self.assertIn('class="cluster-item"', html)
+        card = re.search(r'<a class="hero-card cluster-row".*?</a>', html, re.S).group(0)
+        self.assertEqual(card.count("<a "), 1)  # the card is the one link; nothing nested
+        self.assertLess(card.index("cluster-row-title"), card.index("cluster-dryrun"))
+        self.assertLess(card.index("cluster-dryrun"), card.index("cluster-row-stats"))
 
     def test_datastore_duties_count_like_in_the_box(self) -> None:
         """A running verify has no cluster id; it still belongs to every cluster whose diagram shows its datastore."""
         run = (self.now - timedelta(minutes=5), self.now + timedelta(hours=1))
         db.insert_conductor_decisions([decision(None, "start_verify", *run, node="")])
         line = self.line(self.start_page())
-        self.assertEqual(line, "/clusters/a#run|Dry run: Sentinel would now be running 1 verify run.")
+        self.assertEqual(line, "Dry run: Sentinel would now be running 1 verify run.")
         from app.services.conductor import timeline_view
 
         box = timeline_view.load(db.get_cluster_by_slug("a"), self.now)
@@ -96,9 +95,7 @@ class DashboardLineTest(ClusterPageCase):
         db.set_conductor_datastore("pbs-a.example.de", "store-a", mode="dry_run")
         run = (self.now - timedelta(minutes=5), self.now + timedelta(hours=1))
         db.insert_conductor_decisions([decision(None, "start_gc", *run, node="", grp="")])
-        self.assertEqual(
-            self.line(self.start_page()), "/clusters/a#run|Dry run: Sentinel would now be running 1 GC run."
-        )
+        self.assertEqual(self.line(self.start_page()), "Dry run: Sentinel would now be running 1 GC run.")
 
     def test_a_constant_number_of_queries_however_many_clusters(self) -> None:
         import sys

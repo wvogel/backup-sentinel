@@ -203,3 +203,14 @@ VALUES (13, now() - interval '2 hours 40 minutes', NULL, 'pbs-cologne-main.int.e
         now() - interval '2 hours 40 minutes', now() - interval '2 hours 40 minutes', 'virtual:8');
 UPDATE conductor_decisions SET ended = (virtual_end <= now());
 SELECT setval(pg_get_serial_sequence('conductor_decisions', 'id'), 100);
+
+-- A second cluster without any dry run (the start page shows cards with and without the dry-run line).
+INSERT INTO clusters (name, slug, api_url, enrollment_secret, registered_at, created_at,
+                      last_pve_sync_at, last_pve_sync_ok, last_pve_sync_success_at)
+VALUES ('pve-bremen', 'pve-bremen', 'https://pve-bremen.example:8006', 'secret', now(), now(), now(), true, now());
+INSERT INTO nodes (cluster_id, name, status) VALUES
+ (2, 'pve01-bremen', 'online'),
+ (2, 'pve02-bremen', 'online');
+INSERT INTO vms (cluster_id, node_name, vmid, name, backup_kind, last_backup_at) VALUES
+ (2, 'pve01-bremen', 201, 'fileserver-bremen', 'daily', now() - interval '5 hours'),
+ (2, 'pve02-bremen', 202, 'print-bremen', 'daily', now() - interval '6 hours');

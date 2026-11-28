@@ -1115,20 +1115,22 @@ pre {
   margin-bottom: var(--gap);
 }
 
-.cluster-list .hero-card {
+.cluster-list > .hero-card {
   margin-bottom: 0;
 }
 
-/* The dry run's line under a cluster row: muted, linked to the Run tab. */
+/* Beside each other the tiles stay centred in a card the dry-run line made taller. */
+@media (min-width: 921px) {
+  .cluster-row { align-items: center; }
+}
+
+/* The dry run's line in the card, under the name and the symbols: muted, wraps between words. */
 .cluster-dryrun {
-  display: block;
-  margin: 4px 0 0;
-  padding: 0 var(--pad-card);
+  margin: 6px 0 0;
   font-size: 0.78rem;
+  line-height: 1.35;
   color: var(--muted);
 }
-.cluster-dryrun:hover,
-.cluster-dryrun:focus-visible { color: var(--ink); }
 
 .cluster-row {
   color: inherit;

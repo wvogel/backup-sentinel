@@ -81,7 +81,6 @@
 
 <section class="cluster-list">
   {% for cluster in clusters %}
-  <div class="cluster-item">
   <a class="hero-card cluster-row" href="/clusters/{{ cluster.cluster_slug }}">
     <div class="cluster-hero-main">
       <div class="cluster-row-title">
@@ -114,6 +113,8 @@
           {% endif %}
         </div>
       </div>
+      {#- While a dry run is on: what it would be doing, plain text in the card (the card is one link to the cluster). -#}
+      {% if cluster.dry_run_line %}<p class="cluster-dryrun">{{ cluster.dry_run_line }}</p>{% endif %}
     </div>
     <div class="cluster-row-stats js-equal-stats">
       {{ tiles.nodes_tile(cluster.node_count, cluster.qdevice) }}
@@ -140,9 +141,6 @@
       </div>
     </div>
   </a>
-  {#- While a dry run is on: what it would be doing, linked to the Run tab (not inside the row's own link). -#}
-  {% if cluster.dry_run_line %}<a class="cluster-dryrun" href="/clusters/{{ cluster.cluster_slug }}#run">{{ cluster.dry_run_line }}</a>{% endif %}
-  </div>
   {% endfor %}
 </section>
 
