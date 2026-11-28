@@ -5,6 +5,11 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v3.32.1] - 2026-11-28
+
+### Fixed
+- **Settings: the labels "Namespace" and "Aliases" of a PBS connection no longer break in the middle of the word.** With a theme that sets a larger font, the label was sized for the field's default width and came out too narrow; the field now has its width as a fixed basis and the label stays on one line.
+
 ## [v3.32.0] - 2026-11-28
 
 ### Changed
