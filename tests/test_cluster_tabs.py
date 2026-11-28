@@ -131,10 +131,16 @@ class TabScriptTest(unittest.TestCase):
         base = (ROOT / "templates" / "base.html").read_text()
         self.assertLess(base.index("tabs.js"), base.index("tables.js"))  # the right panel is open before sizing
 
-    def test_the_plan_cell_does_not_expand_the_row(self) -> None:
+    def test_the_plan_cell_expands_the_row_and_moves_to_the_settings(self) -> None:
         history = (ROOT / "static" / "js" / "vm-history.js").read_text()
-        self.assertIn("button", history[history.index("const INTERACTIVE") :][:200])
-        self.assertIn("[data-conductor-edit]", history[history.index("const INTERACTIVE") :][:200])
+        click = history[history.index('table.tBodies[0].addEventListener("click"') :][:400]
+        # Its own button first (before "buttons never toggle the row"), then the settings box gets the focus.
+        self.assertLess(click.index(".js-open-settings"), click.index("INTERACTIVE"))
+        shown = history[history.index("async function showSettings") :][:500]
+        self.assertIn("open(row)", shown)
+        self.assertIn("scrollIntoView", shown)
+        self.assertIn(".focus(", shown)
+        self.assertNotIn("data-conductor-edit", history)
 
     def test_a_malformed_hash_falls_back_to_the_default_tab(self) -> None:
         shared = (ROOT / "static" / "js" / "tabs.js").read_text()
@@ -144,7 +150,8 @@ class TabScriptTest(unittest.TestCase):
         conductor = (ROOT / "static" / "js" / "conductor.js").read_text()
         decide = conductor[conductor.index("const decide = ") :][:500]
         self.assertIn('window.showTab?.("overview")', decide)
-        self.assertIn("openGuest(", decide)
+        self.assertIn("showGuestSettings", decide)
+        self.assertNotIn("openGuest", conductor)
 
 
 if __name__ == "__main__":

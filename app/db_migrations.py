@@ -237,6 +237,22 @@ MIGRATIONS: list[tuple[int, str, list[str]]] = [
     ),
     (
         21,
+        "One cadence for monitoring and the conductor: carry the old backup frequency over",
+        # The backup frequency of a guest (vm_policies.backup_policy_override: what monitoring expects)
+        # and the conductor's cadence / "no backup" are one setting now, written together. What was
+        # chosen only in the old place is copied to the conductor fields that are still at their
+        # defaults ("daily" needs nothing: that is the conductor's default). Running it again changes nothing.
+        [
+            "UPDATE vm_policies SET c_cadence = 'weekly' WHERE backup_policy_override = 'weekly' AND c_cadence = 'daily'",
+            "UPDATE vm_policies SET c_backup = 'none' WHERE backup_policy_override = 'none' AND c_backup = 'default'",
+            # And the other way: "no backup" or a weekly cadence set at the conductor settings (v3.34/v3.35) is
+            # what monitoring expects, too. A daily cadence cannot be told from the default: it stays "as detected".
+            "UPDATE vm_policies SET backup_policy_override = 'none' WHERE backup_policy_override IS NULL AND c_backup = 'none'",
+            "UPDATE vm_policies SET backup_policy_override = 'weekly' WHERE backup_policy_override IS NULL AND c_cadence = 'weekly'",
+        ],
+    ),
+    (
+        22,
         "Snapshots: unfinished ones, and verification and encryption per copy",
         # The conductor needs to know where a snapshot was verified (a pull copies
         # the source's verification: the verify task's UPID names its node), and
@@ -249,9 +265,9 @@ MIGRATIONS: list[tuple[int, str, list[str]]] = [
         ],
     ),
     (
-        22,
+        23,
         "Snapshots: whether the listing that stored them carried the verification",
-        # Rows from before migration 21 have verify_state NULL whether verified
+        # Rows from before migration 22 have verify_state NULL whether verified
         # or not; until a datastore is listed again the conductor plans no verify there.
         ["ALTER TABLE pbs_snapshots ADD COLUMN IF NOT EXISTS verify_listed BOOLEAN NOT NULL DEFAULT FALSE"],
     ),

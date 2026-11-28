@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import time as _time
 from datetime import UTC, datetime
+from typing import Any
 
 from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
@@ -234,6 +235,24 @@ def vm_restore_tests(request: Request, cluster_slug: str, vm_id: int) -> HTMLRes
     return templates.TemplateResponse(request, "_vm_restore_tests.html", common_context(request) | context)
 
 
+@router.get("/clusters/{cluster_slug}/vms/{vm_id}/backup-settings", response_class=HTMLResponse)
+def vm_backup_settings(request: Request, cluster_slug: str, vm_id: int) -> HTMLResponse:
+    """The VM's backup settings (form for admins, a summary for the other roles) as an HTML
+    fragment for its details section; empty when there is nothing to show."""
+    cluster = db.get_cluster_by_slug(cluster_slug)
+    vm = db.get_vm_for_cluster(cluster["id"], vm_id) if cluster else None
+    if not cluster or not vm:
+        raise HTTPException(status_code=404, detail="VM not found")
+    admin = getattr(request.state, "role", "admin") == "admin"
+    try:
+        settings = conductor_page.guest_settings(cluster, vm, admin)
+    except Exception:
+        logger.exception("Backup settings of VM %s in cluster %s could not be read", vm_id, cluster_slug)
+        settings = {"error": True} if admin else None
+    context = {"cluster": cluster, "settings": settings}
+    return templates.TemplateResponse(request, "_vm_backup_settings.html", common_context(request) | context)
+
+
 def _proposal_notice(request: Request) -> dict[str, int] | None:
     """The numbers apply-proposal sends back in the query string."""
     try:
@@ -274,6 +293,18 @@ def dry_run_fragment(request: Request, cluster_slug: str) -> HTMLResponse:
     return templates.TemplateResponse(
         request, "_conductor_run.html", common_context(request) | {"run": run, "cluster": cluster}
     )
+
+
+def _saved_guest(request: Request, vm_rows: list[dict[str, Any]]) -> str | None:
+    """The name of the guest whose settings were just saved (`?vm=<id>&saved=1`, sent back by the
+    guests route); only a guest of this cluster counts."""
+    if request.query_params.get("saved") != "1":
+        return None
+    try:
+        vm_id = int(request.query_params["vm"])
+    except (KeyError, ValueError):
+        return None
+    return next((row["vm_name"] for row in vm_rows if row["id"] == vm_id), None)
 
 
 @router.get("/clusters/{cluster_slug}", response_class=HTMLResponse)
@@ -322,6 +353,7 @@ def cluster_detail(request: Request, cluster_slug: str) -> HTMLResponse:
         "topology": sync_progress.with_live_progress(topology),
         "conductor": conductor,
         "conductor_notice": _proposal_notice(request),
+        "saved_guest": _saved_guest(request, vm_rows),
         "jobs_view": job_view.load_safe(cluster, datetime.now(UTC)),
         "storages_by_vmid": db.job_storages_by_vmid(cluster["id"]),
         "sparklines": db.vm_backup_sparkline_data(cluster["id"], days=31),

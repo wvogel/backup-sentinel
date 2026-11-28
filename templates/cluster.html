@@ -71,6 +71,7 @@
 </div>
 
 <div class="settings-tab-panel" id="panel-overview" role="tabpanel" aria-labelledby="tab-overview">
+{% if saved_guest %}<div class="js-save-status" hidden data-ok="1" data-title="{{ t('conductor.guest_saved_title') }}" data-msg="{{ t('conductor.guest_saved', name=saved_guest) }}"></div>{% endif %}
 {% if topology.columns %}
 <fieldset class="dash-section topology-box">
   <legend>{{ t('topology.label') }}</legend>
@@ -229,7 +230,7 @@
           {%- set plan_tip = plan.tip %}
           {%- set edit_label = t('conductor.edit_guest', name=row.vm_name) ~ ': ' ~ plan_tip %}
           <td class="conductor-cell col-optional{% if conductor.admin %} is-editable{% endif %}" data-label="{{ t('conductor.th_backup') }}" data-sort-value="{{ plan.storage or '' if plan.backup else '~' }}">
-            {%- if conductor.admin %}<button type="button" class="conductor-edit" data-conductor-edit="{{ row.id }}" aria-label="{{ edit_label }}">{% endif %}
+            {%- if conductor.admin %}<button type="button" class="conductor-edit js-open-settings" aria-label="{{ edit_label }}">{% endif %}
             <span class="conductor-full">
               {%- if not plan.backup %}{{ warn }}<span class="muted">{{ t('conductor.no_backup') }}</span>
               {%- else %}<span class="conductor-plan{% if plan.muted %} muted{% endif %}"><span class="conductor-line">{{ warn }}{{ plan.storage or '–' }}{% if plan.weekly %}&nbsp;·&nbsp;{{ t('conductor.weekly') }}{% endif %}</span>{% if plan.offsite %}<span class="conductor-line">→&nbsp;{{ plan.offsite }}</span>{% endif %}</span>{% endif -%}
@@ -289,18 +290,6 @@
             {%- endif %}
             {%- if not row.vm_gone %}
             <template class="vm-settings-template">
-              {# Section 1 (placed under the "Backup-Historie" heading by vm-history.js): backup policy. #}
-              <form class="vm-backup-freq" action="/clusters/{{ cluster.slug }}/backup-policy" method="post">
-                <input type="hidden" name="vm_id" value="{{ row.id }}">
-                <label><span>{{ t('cluster.backup_frequency') }}</span>
-                  <select name="backup_policy_override" class="js-submit-keep-scroll">
-                    <option value="" {% if not row.backup_policy_override %}selected{% endif %}>{{ t('cluster.policy_auto') }}</option>
-                    <option value="daily" {% if row.backup_policy_override == 'daily' %}selected{% endif %}>{{ t('cluster.policy_daily') }}</option>
-                    <option value="weekly" {% if row.backup_policy_override == 'weekly' %}selected{% endif %}>{{ t('cluster.policy_weekly') }}</option>
-                    <option value="none" {% if row.backup_policy_override == 'none' %}selected{% endif %}>{{ t('cluster.policy_none') }}</option>
-                  </select>
-                </label>
-              </form>
               {# Section 1b (placed under the "Volumes" heading): per-disk sizes. #}
               {% if row.disks %}<div class="vm-disks">{{ vol.detail(row.disks, row.disk_bytes) }}</div>{% endif %}
               {# Section 2 (placed under the "Automated Restore Settings" heading).

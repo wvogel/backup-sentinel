@@ -55,22 +55,7 @@ new MutationObserver((mutations) => {
 document.addEventListener("change", (event) => {
   const el = event.target;
   if (!el.form || !el.classList) return;
-  if (el.classList.contains("js-submit-keep-scroll")) {
-    // Come back to the same place (and the same open VM) after the reload.
-    sessionStorage.setItem("scrollY_" + location.pathname, window.scrollY);
-    if (el.form.vm_id) sessionStorage.setItem("openVm_" + location.pathname, el.form.vm_id.value);
-    el.form.submit();
-  } else if (el.classList.contains("js-autosubmit")) {
-    el.form.submit();
-  }
-});
-document.addEventListener("DOMContentLoaded", () => {
-  const key = "scrollY_" + location.pathname;
-  const saved = sessionStorage.getItem(key);
-  if (saved !== null) {
-    sessionStorage.removeItem(key);
-    window.scrollTo(0, parseInt(saved, 10));
-  }
+  if (el.classList.contains("js-autosubmit")) el.form.submit();
 });
 // Confirm dialogs: data-open-dialog="<id>" opens, data-close-dialog closes.
 document.addEventListener("click", (event) => {

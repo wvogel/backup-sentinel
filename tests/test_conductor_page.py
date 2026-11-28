@@ -411,10 +411,9 @@ class ConductorPageTestCase(unittest.TestCase):
             cell = re.search(r'<td class="conductor-cell[^>]*>', row).group(0)
             self.assertIn("is-editable", cell)
             self.assertNotIn("role=", cell)  # the cell keeps its table role
-            self.assertRegex(
-                row,
-                rf'<button type="button" class="conductor-edit" data-conductor-edit="{self.ids[vmid]}" aria-label="[^"]+">',
-            )
+            # A plain button: the row's script expands the guest (no dialog, no id to hand over).
+            self.assertRegex(row, r'<button type="button" class="conductor-edit js-open-settings" aria-label="[^"]+">')
+            self.assertNotIn("data-conductor-edit", row)
 
     def test_the_compact_icon_tells_the_state_at_a_glance_and_the_tip_the_whole_plan(self) -> None:
         html = self.page(ADMIN)
@@ -436,23 +435,15 @@ class ConductorPageTestCase(unittest.TestCase):
         view = page.build(db.get_cluster_by_slug("a"), db.vm_governance_rows(self.cid), None, False)
         self.assertFalse(view["run_attention"])
 
-    def test_the_dialog_data_knows_each_guests_node_and_what_default_means_for_it(self) -> None:
+    def test_the_dialog_data_knows_each_guests_node_and_what_its_node_can_use(self) -> None:
         self.give_storages()
-        db.set_conductor_cluster(self.cid, default_fleecing="local-zfs")
         with db.connect() as conn, conn.cursor() as cur:
-            cur.execute("SELECT id FROM nodes WHERE cluster_id = %s AND name = 'node-a'", (self.cid,))
-            db.set_conductor_node(cur.fetchone()["id"], "ceph-vm")
             cur.execute("UPDATE vms SET node_name = 'node-b' WHERE vmid = 103")
             conn.commit()
         data = self.data(self.page(ADMIN))
-        self.assertEqual(
-            (data["guests"][str(self.ids[100])]["node"], data["guests"][str(self.ids[100])]["fleecing_default"]),
-            ("node-a", "ceph-vm"),
-        )
-        self.assertEqual(
-            (data["guests"][str(self.ids[103])]["node"], data["guests"][str(self.ids[103])]["fleecing_default"]),
-            ("node-b", "local-zfs"),
-        )
+        self.assertEqual(data["guests"][str(self.ids[100])], {"node": "node-a"})
+        self.assertEqual(data["guests"][str(self.ids[103])], {"node": "node-b"})
+        self.assertEqual(set(data), {"guests", "fleecing_by_node"})  # the rest lives in the guest's own form
         self.assertEqual(
             data["fleecing_by_node"],
             {"node-a": ["ceph-vm", "local-zfs"], "node-b": ["ceph-vm", "local-zfs", "nfs-fleece"]},
@@ -464,13 +455,14 @@ class ConductorPageTestCase(unittest.TestCase):
         cell = re.search(r'<td class="conductor-cell[^>]*>', row).group(0)
         for word in ("is-editable", "role=", "tabindex"):
             self.assertNotIn(word, cell)
-        for word in ("conductor-edit", "data-conductor-edit", "<button"):
+        for word in ("conductor-edit", "js-open-settings", "<button"):
             self.assertNotIn(word, row)
         self.assertNotIn("conductor-data", html)
 
     def test_the_hint_above_the_table_shows_while_the_conductor_is_in_use(self) -> None:
         self.assertIn(
-            'class="muted conductor-edit-hint">Click &#34;Backup → Offsite&#34; to change one VM;', self.page(ADMIN)
+            'class="muted conductor-edit-hint">Click &#34;Backup → Offsite&#34; or expand the row to see the backup settings of one VM;',
+            self.page(ADMIN),
         )
         self.assertNotIn("conductor-edit-hint", self.page(VIEWER))
 
@@ -482,42 +474,6 @@ class ConductorPageTestCase(unittest.TestCase):
         self.assertNotIn("conductor-edit-hint", self.page(ADMIN))
         db.set_conductor_cluster(self.cid, mode="off")  # a row of its own: the cluster is configured
         self.assertIn("conductor-edit-hint", self.page(ADMIN))
-
-    def test_the_dialog_data_carries_each_guests_stored_settings(self) -> None:
-        db.upsert_guest_conductor(
-            self.ids[100], c_backup="storage", c_storage="pbs-b", c_fleecing="", c_retention={"keep-daily": 9}
-        )
-        guests = self.data(self.page(ADMIN))["guests"]
-        self.assertEqual(guests[str(self.ids[100])], {
-            "vmid": 100, "name": "vm100", "node": "node-a", "fleecing_default": "", "target": "storage:pbs-b", "cadence": "daily", "offsite": "default",
-            "fleecing": "off", "keep": {"keep-daily": 9},
-        })  # fmt: skip
-        self.assertEqual(
-            guests[str(self.ids[101])],
-            {
-                "vmid": 101,
-                "name": "vm101",
-                "node": "node-a",
-                "fleecing_default": "",
-                "target": "default",
-                "cadence": "weekly",
-                "offsite": f"route:{self.route}",
-                "fleecing": "default",
-                "keep": {},
-            },
-        )
-        self.assertEqual(guests[str(self.ids[102])]["target"], "none")
-        self.assertEqual(guests[str(self.ids[103])]["target"], "default")
-
-    def test_the_dialog_data_resolves_the_retention_placeholders_per_target(self) -> None:
-        db.set_conductor_namespace("pbs-a.example.de", "store-a", "", {"keep-daily": 14}, None)
-        retention = self.data(self.page(ADMIN))["retention"]
-        self.assertEqual(retention["pbs-a"]["daily"], {"keep-daily": 14})  # the namespace's own
-        self.assertEqual(
-            retention["pbs-a"]["weekly"], {"keep-weekly": 5, "keep-monthly": 6}
-        )  # nothing stored for weekly
-        self.assertEqual(retention["pbs-b"]["daily"], {"keep-daily": 30, "keep-monthly": 6})
-        self.assertEqual(retention[""]["daily"], {"keep-daily": 30, "keep-monthly": 6})
 
     def dialog(self, html: str) -> str:
         return re.search(
@@ -559,7 +515,8 @@ class ConductorPageTestCase(unittest.TestCase):
         )
         self.assertEqual(len(re.findall(r'<input type="number"[^>]*name="keep-', dialog)), 6)
         self.assertNotIn("<datalist", dialog)
-        self.assertIn("js-conductor-title", dialog)
+        self.assertNotIn("data-mode", dialog)  # the dialog is for several guests only
+        self.assertNotIn("js-conductor-title", dialog)
 
     def test_the_default_labels_show_the_resolved_defaults(self) -> None:
         db.set_conductor_cluster(self.cid, default_offsite_route=self.route)

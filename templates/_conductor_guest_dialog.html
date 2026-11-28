@@ -1,62 +1,31 @@
-{#- The dialog that edits one guest (a click on its "Backup → Offsite" cell: every field shows the guest's
-    stored value) or, from the selection bar, several at once (only the chosen section is sent).
-    static/js/conductor.js switches between the two and fills it from #conductor-data
-    (the "unchanged" fleecing choice exists for several guests only).
+{#- The dialog the selection bar opens: several guests at once (only the chosen section is sent). One guest is
+    edited in its expanded row (templates/_vm_backup_settings.html) with the same fields (_conductor_macros.html).
+    static/js/conductor.js fills it from #conductor-data (the "unchanged" fleecing choice exists here only).
     `conductor` comes from app/services/conductor/page.py. -#}
-{% from "_conductor_macros.html" import fleecing_select %}
-{%- set labels = conductor.default_labels %}
+{% from "_conductor_macros.html" import target_field, cadence_field, offsite_field, fleecing_field, retention_fields %}
 <script type="application/json" id="conductor-data">{{ conductor.dialog|tojson }}</script>
 <dialog class="log-dialog conductor-dialog" id="conductor-bulk" aria-labelledby="conductor-bulk-title">
-  <form action="/clusters/{{ cluster.slug }}/conductor/guests" method="post" id="conductor-bulk-form" class="conductor-dialog-form" data-bulk-title="{{ t('conductor.bulk_title') }}">
+  <form action="/clusters/{{ cluster.slug }}/conductor/guests" method="post" id="conductor-bulk-form" class="conductor-dialog-form">
     <div class="log-dialog-head">
-      <h3 id="conductor-bulk-title"><span class="js-conductor-title">{{ t('conductor.bulk_title') }}</span> <span class="muted js-conductor-count"></span></h3>
+      <h3 id="conductor-bulk-title">{{ t('conductor.bulk_title') }} <span class="muted js-conductor-count"></span></h3>
       <button type="button" class="log-dialog-btn" data-close-dialog title="{{ t('common.close') }}" aria-label="{{ t('common.close') }}">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
       </button>
     </div>
     <div class="conductor-dialog-body">
       <div class="js-conductor-ids"></div>
-      <div class="conductor-fields" data-section="target">
-        <label><span>{{ t('conductor.target') }}</span>
-          <select name="target">
-            <option value="default" selected>{{ t('conductor.default_is', name=labels.target or '–') }}</option>
-            <option value="none">{{ t('conductor.no_backup') }}</option>
-            {% for storage in conductor.storages %}<option value="storage:{{ storage }}">{{ storage }}</option>{% endfor %}
-          </select>
-        </label>
-      </div>
+      <div class="conductor-fields" data-section="target">{{ target_field(conductor, none) }}</div>
       <div class="conductor-fields" data-section="offsite">
-        <label><span>{{ t('conductor.offsite') }}</span>
-          <select name="offsite">
-            <option value="default" selected>{{ t('conductor.default_is', name=labels.offsite or t('conductor.none')) }}</option>
-            <option value="none">{{ t('conductor.none') }}</option>
-            {% for route in conductor.routes %}<option value="route:{{ route.id }}">{{ route.label }}</option>{% endfor %}
-          </select>
-        </label>
+        {{ offsite_field(conductor, none) }}
         {% if not conductor.routes %}<p class="muted conductor-hint">{{ t('conductor.routes_hint') }}</p>{% endif %}
       </div>
-      <div class="conductor-fields" data-section="cadence">
-        <label><span>{{ t('conductor.cadence') }}</span>
-          <select name="cadence">
-            <option value="daily">{{ t('conductor.cadence_daily') }}</option>
-            <option value="weekly">{{ t('conductor.cadence_weekly') }}</option>
-          </select>
-        </label>
-      </div>
+      <div class="conductor-fields" data-section="cadence">{{ cadence_field(conductor, none) }}</div>
       <div class="conductor-fields conductor-more" data-section="more">
-        <label><span>{{ t('conductor.fleecing') }}</span>
-          {{ fleecing_select('fleecing', {'value': 'default', 'options': conductor.fleecing.default.options, 'stale': none}, [('', t('conductor.unchanged')), ('default', t('conductor.default_is', name=labels.fleecing or t('conductor.fleecing_off'))), ('off', t('conductor.fleecing_off'))]) }}
-        </label>
+        {{ fleecing_field(conductor, none, conductor.fleecing.default.options) }}
         <div class="conductor-retention">
-          <span class="conductor-subhead js-conductor-retention-title">{{ t('conductor.retention') }}</span>
-          <label class="conductor-checkline js-conductor-retention-change"><input type="checkbox" name="retention_change" value="1"><span>{{ t('conductor.retention_change') }}</span></label>
-          <div class="conductor-keep">
-            {% for key in conductor.keep_keys %}
-            <label><span>{{ t('conductor.' ~ key) }}</span><input type="number" min="0" max="999" name="{{ key }}"></label>
-            {% endfor %}
-          </div>
-          <p class="muted conductor-hint js-conductor-hint-bulk">{{ t('conductor.retention_hint') }}</p>
-          <p class="muted conductor-hint js-conductor-hint-single">{{ t('conductor.ret_hint') }}</p>
+          <label class="conductor-checkline"><input type="checkbox" name="retention_change" value="1"><span>{{ t('conductor.retention_change') }}</span></label>
+          {{ retention_fields(conductor, none, none) }}
+          <p class="muted conductor-hint">{{ t('conductor.retention_hint') }}</p>
         </div>
       </div>
     </div>

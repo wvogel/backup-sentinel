@@ -14,6 +14,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - The cluster and the datastore settings remember since when they are in dry run (`dry_run_since`, additive); the box says *Recording since …*.
+## [v3.36.0] - 2026-11-28
+
+### Changed
+- **Cluster page: a guest's backup settings are in its expanded row.** The box *Backup settings* (before *Backup history*) holds target, cadence, offsite, fleecing and the own retention of that one guest, with its stored values and what *default* means for it (fleecing: what applies on the guest's node, or the cluster's storages when the node is unknown or offline). A click on the *Backup → Offsite* cell (or Enter/Space on it) no longer opens a dialog: it expands the row, scrolls to the box and focuses the first field; the *decide* link of the Run tab does the same. Saving returns to the Overview tab with the row open and a notice. Other roles see the values as one line. The dialog of the selection bar remains for several guests.
+- **One cadence for monitoring and the conductor.** The cadence and *no backup* are written to the guest's expected backup kind as well (expected kind, warnings and the *w* marker follow), from the row and from the selection bar. The cadence always offers *automatic (detected: daily / weekly)*, *daily* and *weekly*; *automatic* follows what Sentinel detects from the backup jobs, is selected unless the guest has an explicit expected kind, and saving the form unchanged pins nothing. The expected kind changes only when the cadence is changed or *no backup* is switched on or off, never by saving fleecing, offsite or retention. Guests set to weekly or *no backup* in v3.34/v3.35 or at the old field keep that setting (carried over both ways by a one-time migration). The fleecing choices of a guest whose node is unknown or offline are the cluster's storages, and the server accepts exactly those.
+- Opened details stack their boxes on phones, and the boxes are 12 px apart.
+
+### Removed
+- **The old *Backup frequency* field** above the history graphs of a guest (its job is done by the cadence in the new box), with its script and style.
 
 ## [v3.35.3] - 2026-11-28
 
