@@ -3,6 +3,7 @@ except `load`)."""
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Hashable
 from datetime import datetime, timedelta
 from typing import Any
@@ -10,6 +11,7 @@ from urllib.parse import urlparse
 
 from app.services.job_collisions import Collision, find_collisions
 
+logger = logging.getLogger(__name__)
 WINDOW = timedelta(days=7)
 KIND_ORDER = {"backup": 0, "sync": 1, "prune": 2, "verify": 3, "gc": 4}
 
@@ -62,6 +64,15 @@ def build_view(
     return {"groups": groups, "collisions": rows}
 
 
+def load_safe(cluster: dict[str, Any], now: datetime) -> dict[str, Any] | None:
+    """`load`, but a failure only hides the box instead of failing the page."""
+    try:
+        return load(cluster, now)
+    except Exception:
+        logger.exception("Scheduled jobs box failed for cluster %s", cluster.get("id"))
+        return None
+
+
 def load(cluster: dict[str, Any], now: datetime) -> dict[str, Any] | None:
     """Three queries (jobs, PBS tasks, backup events) plus one for the PBS names."""
     from app import db
@@ -72,6 +83,7 @@ def load(cluster: dict[str, Any], now: datetime) -> dict[str, Any] | None:
     pbs_ids = sorted({j["owner_id"] for j in jobs if j["owner_kind"] == "pbs"})
     labels = db.pbs_connection_labels(pbs_ids)
     since = now - WINDOW
+    # A PBS without a URL cannot be matched to another registration: it stays its own id (never merged).
     hosts: dict[int, Hashable] = {i: pbs_host(labels.get(i, {}).get("api_url", "")) or i for i in pbs_ids}
     collisions = find_collisions(
         db.list_pbs_tasks(pbs_ids, since),

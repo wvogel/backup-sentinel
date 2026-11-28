@@ -13,7 +13,7 @@
   <table class="jobs-table">
     <thead><tr>
       <th>{{ t('jobs.col_where') }}</th><th>{{ t('jobs.col_kind') }}</th><th>{{ t('jobs.col_what') }}</th>
-      <th>{{ t('jobs.col_schedule') }}</th><th>{{ t('jobs.col_enabled') }}</th>
+      <th>{{ t('jobs.col_schedule') }}</th>
     </tr></thead>
     <tbody>
     {%- for group in jobs_view.groups %}{% for job in group.jobs %}
@@ -21,8 +21,7 @@
         <td>{% if loop.first %}<strong>{{ group.title }}</strong>{% endif %}</td>
         <td>{{ t('jobs.kind_' ~ job.kind) }}</td>
         <td>{{ job.target or '—' }}{% if job.guests is not none %} <span class="muted">· {{ t('jobs.guest_one' if job.guests == 1 else 'jobs.guests', count=job.guests) }}</span>{% endif %}</td>
-        <td>{{ job.schedule or '—' }}</td>
-        <td>{% if job.enabled %}{{ t('jobs.enabled') }}{% else %}<span class="muted">{{ t('jobs.disabled') }}</span>{% endif %}</td>
+        <td>{% if job.schedule or job.enabled %}{{ job.schedule or '—' }}{% endif %}{% if not job.enabled %}{% if job.schedule %} {% endif %}<span class="muted">{{ t('jobs.disabled') }}</span>{% endif %}</td>
       </tr>
     {%- endfor %}{% endfor %}
     </tbody>

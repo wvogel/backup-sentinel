@@ -89,8 +89,8 @@ def test_box_lists_jobs_with_marker_and_collision():
     html = _render(_view([_collision()]))
     for text in ("Scheduled jobs", "Backup", "GC", "Prune", "pbs-a", "21:00", "daily", "disabled"):
         assert text in html
-    assert "—" in html  # empty schedule
     assert html.count(">disabled<") == 1
+    assert "Enabled" not in html
     assert "GC and verify ran at the same time on store-a" in html
     assert "20.11. 10:00–11:00" in html  # local time (Europe/Berlin = UTC+1)
 
@@ -134,3 +134,61 @@ def test_collisions_newest_first_and_capped():
 def test_pbs_host_normalised():
     assert job_view.pbs_host("https://PBS-A.example:8007/") == "pbs-a.example"
     assert job_view.pbs_host("") == ""
+
+
+def _stub_db(monkeypatch, jobs, tasks=()):
+    from app import db
+
+    calls = {}
+    monkeypatch.setattr(db, "list_scheduled_jobs", lambda cid: jobs)
+    monkeypatch.setattr(
+        db,
+        "pbs_connection_labels",
+        lambda ids: {
+            7: {"name": "pbs-a", "api_url": "https://PBS-A.example:8007"},
+            8: {"name": "pbs-a-copy", "api_url": "https://pbs-a.example:8007/"},
+        },
+    )
+
+    def list_tasks(ids, since):
+        calls["pbs_ids"] = list(ids)
+        return list(tasks)
+
+    monkeypatch.setattr(db, "list_pbs_tasks", list_tasks)
+    monkeypatch.setattr(db, "list_collision_events", lambda cid, since: [])
+    return calls
+
+
+def _gc_verify(pbs_id, upid_prefix):
+    t0 = NOW - timedelta(hours=3)
+    base = {"pbs_id": pbs_id, "store": "store-a", "group": "", "started": t0, "ended": t0 + timedelta(hours=1)}
+    return [
+        base | {"upid": f"{upid_prefix}-gc", "kind": "gc"},
+        base | {"upid": f"{upid_prefix}-v", "kind": "verify"},
+    ]
+
+
+def test_load_merges_one_pbs_registered_twice(monkeypatch):
+    jobs = [_jobs()[0], _jobs()[1] | {"owner_id": 8}, _jobs()[2]]
+    tasks = _gc_verify(7, "a") + _gc_verify(8, "a")  # the same tasks, seen via both registrations
+    calls = _stub_db(monkeypatch, jobs, tasks)
+    view = job_view.load({"id": 1, "name": "pve-a"}, NOW)
+    assert calls["pbs_ids"] == [7, 8]
+    assert [g["title"] for g in view["groups"]] == ["pve-a", "pbs-a", "pbs-a-copy"]
+    assert len(view["collisions"]) == 1  # same host: counted once
+
+
+def test_load_without_jobs_is_none(monkeypatch):
+    _stub_db(monkeypatch, [])
+    assert job_view.load({"id": 1, "name": "pve-a"}, NOW) is None
+
+
+def test_load_safe_hides_box_on_error(monkeypatch, caplog):
+    from app import db
+
+    def boom(cid):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(db, "list_scheduled_jobs", boom)
+    assert job_view.load_safe({"id": 1, "name": "pve-a"}, NOW) is None
+    assert "Scheduled jobs box failed" in caplog.text

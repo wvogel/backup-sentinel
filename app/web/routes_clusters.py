@@ -270,7 +270,7 @@ def cluster_detail(request: Request, cluster_slug: str) -> HTMLResponse:
         "compliance_summary": build_compliance_summary(vm_rows, restore_tests),
         "pbs_connections": db.list_pbs_connections(cluster["id"]),
         "topology": sync_progress.with_live_progress(topology_store.load(cluster["id"])),
-        "jobs_view": job_view.load(cluster, datetime.now(UTC)),
+        "jobs_view": job_view.load_safe(cluster, datetime.now(UTC)),
         "storages_by_vmid": db.job_storages_by_vmid(cluster["id"]),
         "sparklines": db.vm_backup_sparkline_data(cluster["id"], days=31),
         "encryption": encryption,
