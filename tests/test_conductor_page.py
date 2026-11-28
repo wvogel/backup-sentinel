@@ -159,6 +159,30 @@ class ConductorPageTestCase(unittest.TestCase):
         )
         self.assertNotIn("js-save-status", self.page(ADMIN, "?applied=x"))
 
+    def test_retention_grid_shows_defaults_only_where_nothing_is_stored(self) -> None:
+        db.set_conductor_namespace("pbs-a.example.de", "store-a", "", {"keep-daily": 14, "keep-monthly": 3}, None)
+        html = self.page(ADMIN)
+        dialogs = html.split('<dialog class="log-dialog conductor-dialog conductor-ds-dialog"')[1:]
+        dialog = next(d for d in dialogs if 'name="store" value="store-a"' in d)
+        other = next(d for d in dialogs if 'name="store" value="store-b"' in d)
+
+        def field(text: str, kind: str, key: str) -> tuple[str, str]:
+            tag = re.search(rf'<input[^>]*name="ret\.0\.{kind}\.{key}"[^>]*>', text).group(0)
+            return re.search(r'value="([^"]*)"', tag).group(1), re.search(r'placeholder="([^"]*)"', tag).group(1)
+
+        # Stored override: its empty fields stay empty; the other row shows the whole default.
+        self.assertEqual(field(dialog, "daily", "keep-daily"), ("14", ""))
+        self.assertEqual(field(dialog, "daily", "keep-weekly"), ("", ""))
+        self.assertEqual(field(dialog, "weekly", "keep-weekly"), ("", "5"))
+        self.assertEqual(field(dialog, "weekly", "keep-monthly"), ("", "6"))
+        # Nothing stored: both rows show their defaults in grey.
+        self.assertEqual(field(other, "daily", "keep-daily"), ("", "30"))
+        self.assertEqual(field(other, "daily", "keep-monthly"), ("", "6"))
+        # The column labels are given once per namespace block.
+        self.assertEqual(dialog.count("conductor-keepgrid-head"), 6)
+        self.assertIn("Daily guests", dialog)
+        self.assertIn("Empty fields use the default (shown in grey).", dialog)
+
     def test_a_stale_default_target_stays_visible_in_the_select(self) -> None:
         db.set_conductor_cluster(self.cid, default_storage="gone")
         self.assertIn('<option value="gone" selected>gone (no longer exists)</option>', self.page(ADMIN))

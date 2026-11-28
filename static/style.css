@@ -4593,3 +4593,19 @@ button.topo-gear svg { width: 13px; height: 13px; }
 #audit td:nth-child(n+4) {
   overflow-wrap: anywhere;
 }
+.conductor-keepgrid {
+  display: grid;
+  grid-template-columns: minmax(7.5rem, auto) repeat(6, minmax(0, 1fr));
+  gap: 6px 8px;
+  align-items: center;
+}
+.conductor-keepgrid-caption,
+.conductor-keepgrid-head,
+.conductor-keepgrid-kind { font-size: 0.78rem; white-space: nowrap; }
+.conductor-keepgrid-head { font-weight: 600; }
+.conductor-keepgrid input { height: 32px; padding: 3px 8px; font-size: 0.85rem; }
+@media (max-width: 640px) {
+  .conductor-bar { display: none !important; }
+  #vm-table .col-select,
+  #vm-table .select-cell { display: none; }
+}

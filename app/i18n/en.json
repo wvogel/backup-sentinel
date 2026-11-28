@@ -1028,9 +1028,9 @@
   "conductor.verify_days": "Re-verify after … days",
   "conductor.ns_title": "Retention per namespace",
   "conductor.ns_root": "(root)",
-  "conductor.ret_daily": "daily",
-  "conductor.ret_weekly": "weekly",
-  "conductor.ret_hint": "Empty fields show the default; leave empty to use it.",
+  "conductor.ret_daily": "Daily guests",
+  "conductor.ret_weekly": "Weekly guests",
+  "conductor.ret_hint": "Empty fields use the default (shown in grey).",
   "conductor.routes_title": "Offsite routes",
   "conductor.routes_none": "No route at this datastore.",
   "conductor.windows": "Windows",
@@ -1050,5 +1050,6 @@
   "conductor.day_6": "Sunday",
   "conductor.gone": "{name} (no longer exists)",
   "conductor.fleecing_choices": "default / off / storage",
-  "conductor.proposal_default": "The default target can be taken over from the existing jobs."
+  "conductor.proposal_default": "The default target can be taken over from the existing jobs.",
+  "conductor.keep_label": "Keep:"
 }

@@ -33,14 +33,16 @@
       <div class="conductor-ns">
         <input type="hidden" name="ns" value="{{ ns.ns }}">
         <strong class="conductor-ns-name">{{ ns.ns or t('conductor.ns_root') }}</strong>
-        {% for kind in ['daily', 'weekly'] %}
-        <div class="conductor-keep">
-          <span class="conductor-keep-kind muted">{{ t('conductor.ret_' ~ kind) }}</span>
-          {% for key in conductor.keep_keys %}
-          <label><span>{{ t('conductor.' ~ key) }}</span><input type="number" min="0" max="999" name="ret.{{ index }}.{{ kind }}.{{ key }}" value="{{ ns[kind].get(key, '') }}" placeholder="{{ conductor.defaults[kind].get(key, '') }}"></label>
+        <div class="conductor-keepgrid">
+          <span class="conductor-keepgrid-caption muted">{{ t('conductor.keep_label') }}</span>
+          {% for key in conductor.keep_keys %}<span class="conductor-keepgrid-head muted">{{ t('conductor.' ~ key) }}</span>{% endfor %}
+          {% for kind in ['daily', 'weekly'] %}
+          {%- set shown = ns[kind] %}
+          {%- set fallback = {} if shown else (conductor.defaults.offsite if ns.pull else conductor.defaults[kind]) %}
+          <span class="conductor-keepgrid-kind">{{ t('conductor.ret_' ~ kind) }}</span>
+          {% for key in conductor.keep_keys %}<input type="number" min="0" max="999" name="ret.{{ index }}.{{ kind }}.{{ key }}" value="{{ shown.get(key, '') }}" placeholder="{{ fallback.get(key, '') }}" aria-label="{{ t('conductor.ret_' ~ kind) }}: {{ t('conductor.' ~ key) }}">{% endfor %}
           {% endfor %}
         </div>
-        {% endfor %}
       </div>
       {% endfor %}
       {% endif %}

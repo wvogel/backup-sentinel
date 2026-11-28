@@ -75,8 +75,11 @@ def _datastores(
     stored = {(d["pbs_host"], d["store"]): d for d in db.list_conductor_datastores()}
     ns_rows = {(n["pbs_host"], n["store"], n["ns"]): n for n in db.list_conductor_namespaces()}
     arriving: dict[str, set[str]] = {}
+    backed_up: set[tuple[str, str]] = set()  # (datastore node, namespace) PVE writes to directly
     for edge in topology.get("edges", []):
         arriving.setdefault(edge["to"], set()).add(edge.get("to_ns") or "")
+        if edge.get("kind") == "primary":
+            backed_up.add((edge["to"], edge.get("to_ns") or ""))
     result = {}
     for column in topology.get("columns", []):
         for group in column:
@@ -89,6 +92,7 @@ def _datastores(
                 namespaces = [
                     {
                         "ns": ns,
+                        "pull": (ds["id"], ns) not in backed_up,  # only a sync writes here: offsite default
                         "daily": (ns_rows.get((host, store, ns)) or {}).get("retention_daily") or {},
                         "weekly": (ns_rows.get((host, store, ns)) or {}).get("retention_weekly") or {},
                     }
