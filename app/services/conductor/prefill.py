@@ -4,6 +4,10 @@
 The operator says per guest where it is backed up, how often and whether it
 gets an offsite copy; `propose` spares the typing by reading what the PVE
 backup jobs and the PBS prune/sync jobs already do.
+
+Routes need a pull sync job with a `remote` (a local sync without one yields no
+route) whose source PBS is registered: a connection id in the topology and a
+`pbs_id` on the cluster's target row. Otherwise the route is dropped.
 """
 
 from __future__ import annotations
@@ -111,7 +115,8 @@ def _guests(vms: list[Mapping[str, Any]], pve_jobs: list[Mapping[str, Any]]) -> 
         if job.get("kind") != "backup" or not _enabled(job) or not storage:
             continue
         cadence = classify_schedule(str(job.get("schedule") or ""))
-        for vmid in job.get("vmids") or []:
+        vmids = job.get("vmids")
+        for vmid in vmids if isinstance(vmids, list | tuple | set) else []:
             if vmid in known:
                 cadences.setdefault(vmid, {}).setdefault(storage, set()).add(cadence)
     guests = {}
@@ -239,7 +244,9 @@ def propose(
     guests = _guests(vm_rows, pve)
     routes = _routes(vm_rows, guests, pbs, targets, topology, pbs_hosts or {})
     templates = {vm.get("vmid") for vm in vm_rows if vm.get("is_template")}
-    counted = Counter(g["storage"] for vmid, g in guests.items() if g["storage"] and vmid not in templates)
+    counted = Counter(
+        g["storage"] for vmid, g in guests.items() if g["storage"] and not g["conflict"] and vmid not in templates
+    )
     top = max(counted.values(), default=0)
     default = min((s for s, n in counted.items() if n == top), default=None)
     return Proposal(default, guests, routes, _namespaces(pbs))

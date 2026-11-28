@@ -141,12 +141,23 @@ class GuestTests(unittest.TestCase):
         result = propose([vm(i) for i in range(100, 105)], jobs, [], [], {})
         self.assertEqual(result.cluster_default_storage, "st-a")
 
+    def test_conflicted_guest_not_counted_for_default(self) -> None:
+        jobs = [
+            pve_job("d", "st-a", [100]),
+            pve_job("w", "st-b", [100], schedule="sun 03:00"),
+            pve_job("e", "st-b", [101]),
+        ]
+        result = propose([vm(100), vm(101)], jobs, [], [], {})
+        self.assertEqual(result.guests[100]["storage"], "st-a")
+        self.assertEqual(result.cluster_default_storage, "st-b")
+
     def test_odd_input_never_raises(self) -> None:
         odd_jobs = [
             {"kind": "backup", "job_id": "x"},
             {"kind": "backup", "storage": "st-a", "vmids": None, "schedule": None, "enabled": None},
             pve_job("j", "", [100]),
             pve_job("k", "st-a", [100], schedule=""),
+            pve_job("n", "st-a", 100),
             None,
         ]
         odd_pbs = [
