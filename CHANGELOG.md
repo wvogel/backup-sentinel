@@ -5,6 +5,14 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v3.30.3] - 2026-11-28
+
+### Changed
+- **Space per guest: size, in use, free.** Over the list stand the three figures of the datastore, across the width next to the circle; the circle's middle says how full it is. The column and the slice for what guests share are gone (it was a few gigabytes at most), which also makes the dialog narrower. A slice of the circle now is the figure of the guest's row.
+
+### Fixed
+- **Space per guest: the guests never take more than the datastore has in use.** On a datastore without a garbage collection the size was counted with 4 MiB per chunk, uncompressed, so the total could be well above what the PBS reports as in use. Where the estimate exceeds the use, a chunk now is the use divided by the chunks counted; the "?" says which basis the sizes have.
+
 ## [v3.30.2] - 2026-11-28
 
 ### Changed

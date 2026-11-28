@@ -259,7 +259,17 @@ def usage(pbs_id: int, store: str) -> dict[str, Any]:
     # Mean size of a chunk on disk; before the first garbage collection only
     # the uncompressed size of a chunk is known.
     chunk_bytes = disk_bytes / disk_chunks if disk_bytes and disk_chunks else None
+    chunk_source = "gc" if chunk_bytes else None
     per_chunk = chunk_bytes or _FIXED_CHUNK
+    counted = space.get("counted_chunks")
+    capacity = db.pbs_store_capacity([conn_id for conn_id, same in canon.items() if same == pbs_id], store) or {}
+    # The counted chunks cannot take more than the datastore has in use: where
+    # the estimate says so (no garbage collection yet, or an old one), a chunk
+    # is what is in use divided by the chunks counted.
+    used = capacity.get("used_bytes")
+    if counted and used and counted * per_chunk > used:
+        chunk_bytes = per_chunk = used / counted
+        chunk_source = "used"
     groups: list[dict[str, Any]] = []
     for row in db.pbs_space_groups(pbs_id, store):
         chunks, exclusive = row["chunks"], row["exclusive"]
@@ -277,16 +287,16 @@ def usage(pbs_id: int, store: str) -> dict[str, Any]:
             }
         )
     groups.sort(key=lambda g: (-(g["bytes"] or 0), g["ns"], g["backup_id"]))
-    counted = space.get("counted_chunks")
-    capacity = db.pbs_store_capacity([conn_id for conn_id, same in canon.items() if same == pbs_id], store) or {}
     return {
         "groups": groups,
         # Every chunk of these guests once: what they take together.
         "counted_bytes": int(counted * per_chunk) if counted is not None else None,
+        "total_bytes": capacity.get("total_bytes"),
         "used_bytes": capacity.get("used_bytes"),
         "avail_bytes": capacity.get("avail_bytes"),
         "snapshots": sum(g["snapshots"] for g in groups),
         "known": sum(g["known"] for g in groups),
         "chunk_bytes": int(chunk_bytes) if chunk_bytes else None,
+        "chunk_source": chunk_source,
         "denied": bool(space.get("denied")),
     }

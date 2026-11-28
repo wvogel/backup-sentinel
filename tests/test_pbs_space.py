@@ -322,12 +322,14 @@ def test_the_ring_of_a_registered_pbs_opens_the_list():
     assert 'el.closest("dialog") || document.body' in Path("static/js/common.js").read_text()
     # The circle over the list marks the rows of the part under the pointer.
     assert "space-top" in script and "createElementNS" in script and 'classList.toggle("is-hot"' in script
-    # No figure twice: the guests are named in the list only, the counted total ends it.
-    assert 'if (part.kind === "guest" || part.kind === "rest") return;' in script
+    # Next to the circle: size, in use, free. What guests share is no column.
+    assert '"space.store_size"' in script and "shared" not in script.replace("guests share", "")
     assert "space-sums" not in script and "space.summary" not in script
     assert "width: fit-content" in Path("static/style.css").read_text()
     for key in (
-        "space.col_shared",
+        "space.store_used",
+        "space.note_used",
+        "space.part_free",
         "space.denied",
         "space.note_size",
         "space.note_raw",
@@ -355,6 +357,7 @@ def test_the_api_adds_sizes_and_bars_from_zero(monkeypatch):
         "chunk_bytes": 2 * 1024**2,
         "denied": False,
         "counted_bytes": 220 * gib,
+        "total_bytes": 1024 * gib,
         "used_bytes": 300 * gib,
         "avail_bytes": 700 * gib,
     }
@@ -362,18 +365,20 @@ def test_the_api_adds_sizes_and_bars_from_zero(monkeypatch):
 
     data = json.loads(routes_dashboard.get_pbs_space(1, "nas-b1").body)
     assert [g["share"] for g in data["groups"]] == [100.0, 25.0, 0]
-    assert [g["exclusive_share"] for g in data["groups"]] == [75.0, 25.0, 0]
-    assert data["groups"][0]["size"].startswith("200") and data["groups"][0]["shared_size"].startswith("50")
-    # Nothing shared and nothing known are "–", not "0".
-    assert data["groups"][1]["shared_size"] == "–" and data["groups"][2]["size"] == "–"
+    assert data["groups"][0]["size"].startswith("200") and data["groups"][2]["size"] == "–"
+    assert "shared_size" not in data["groups"][0]
     assert data["chunk_size"].startswith("2")
 
-    # The circle is the datastore's whole size: guests' own, shared, other use, free.
+    # The circle is the datastore's whole size: the guests, other use, free.
     parts = {part["kind"] + part.get("key", ""): part for part in data["parts"]}
-    assert set(parts) == {"guestg0", "guestg1", "shared", "other", "free"}
-    assert parts["shared"]["bytes"] == 20 * gib and parts["other"]["bytes"] == 80 * gib
-    assert parts["free"]["share"] == 70.0 and round(sum(p["share"] for p in data["parts"])) == 100
-    assert (data["counted_size"][:3], data["used_size"][:3], data["avail_size"][:3]) == ("220", "300", "700")
+    assert set(parts) == {"guestg0", "guestg1", "other", "free"}
+    # What guests share is spread over them: 200 and 50 of 250 make the 220 counted.
+    assert (parts["guestg0"]["share"], parts["guestg1"]["share"]) == (17.6, 4.4)
+    assert parts["guestg0"]["size"] == data["groups"][0]["size"]  # the slice names the list's figure
+    assert parts["other"]["share"] == 8.0 and parts["free"]["share"] == 70.0
+    assert round(sum(p["share"] for p in data["parts"])) == 100
+    assert (data["total_size"][:1], data["used_size"][:3], data["avail_size"][:3]) == ("1", "300", "700")
+    assert data["counted_size"][:3] == "220" and data["used_pct"] == 29  # truncated, not rounded
 
 
 def test_small_guests_share_one_slice_and_no_size_means_no_free_part(monkeypatch):
@@ -387,3 +392,16 @@ def test_small_guests_share_one_slice_and_no_size_means_no_free_part(monkeypatch
     kinds = [part["kind"] for part in data["parts"]]
     assert kinds == ["guest"] * 6 + ["rest"]  # nothing shared: no empty slice
     assert data["parts"][-1]["count"] == 3 and data["parts"][-1]["keys"] == ["g6", "g7", "g8"]
+
+
+def test_the_guests_never_take_more_than_the_datastore_has_in_use(tables):
+    """No garbage collection yet: 4 MiB a chunk would say more than is there."""
+    tables["files"] = {("", "104", 100, "drive-scsi0.img.fidx"): fidx(1, 2, 3, 4)}
+    pbs_space.collect(CONN, {("nas-b1", ""): [snap(104, 100)]})
+    tables["capacity"] = {"total_bytes": 10**9, "used_bytes": 8_000_000, "avail_bytes": 10**9 - 8_000_000}
+    result = pbs_space.usage(1, "nas-b1")
+    assert result["counted_bytes"] == 8_000_000 and result["groups"][0]["bytes"] == 8_000_000
+    assert (result["chunk_bytes"], result["chunk_source"]) == (2_000_000, "used")
+    # Room for the estimate: it stays.
+    tables["capacity"]["used_bytes"] = 10**9
+    assert pbs_space.usage(1, "nas-b1")["chunk_source"] is None

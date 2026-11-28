@@ -52,7 +52,6 @@
   const COLUMNS = [
     { key: "name", label: "space.col_guest", className: "", value: (g) => guestLabel(g).toLowerCase(), first: "asc" },
     { key: "bytes", label: "space.col_size", className: "space-size", value: (g) => g.bytes ?? -1, first: "desc" },
-    { key: "shared", label: "space.col_shared", className: "space-size", value: (g) => g.shared_bytes ?? -1, first: "desc" },
     { key: "snapshots", label: "space.col_snapshots", className: "space-count", value: (g) => g.snapshots, first: "desc" },
   ];
   let order = { key: "bytes", direction: "desc" };
@@ -151,9 +150,9 @@
     return svg;
   }
 
-  // Each figure once: the circle's middle says what the datastore has in
-  // use, the lines next to it name the parts that are no guest's (the guests'
-  // slices are named by the dots in the list), the counted total ends the list.
+  // Next to the circle: how large the datastore is, what is in use, what is
+  // free. The circle's middle says how full it is; the guests' slices are
+  // named by the dots in the list, the counted total ends the list.
   function overview(top, data) {
     top.replaceChildren();
     top.hidden = !data.parts.length;
@@ -163,22 +162,23 @@
     });
     const figure = el("div", "space-figure");
     const middle = el("div", "space-figure-middle");
-    if (data.used_size) middle.append(el("strong", "", data.used_size), el("span", "muted", T("space.sum_used")));
+    if (data.used_pct !== undefined && data.used_pct !== null) {
+      middle.append(el("strong", "", data.used_pct + " %"), el("span", "muted", T("space.sum_used")));
+    }
     figure.append(circle(data), middle);
-
+    top.append(figure);
+    if (!data.total_size) return;
     const legend = el("div", "space-legend");
-    data.parts.forEach((part, index) => {
-      if (part.kind === "guest" || part.kind === "rest") return;
-      const line = el("div", "space-legend-line");
-      line.append(
-        el("span", "space-dot " + partClass(part, index)),
-        el("span", "space-legend-name", partLabel(part, data)),
-        el("span", "space-legend-size", part.size),
-      );
-      watch(line, part, false);
-      legend.append(line);
+    [
+      ["space.store_size", data.total_size],
+      ["space.store_used", data.used_size],
+      ["space.part_free", data.avail_size],
+    ].forEach(([label, size]) => {
+      const stat = el("div", "space-stat");
+      stat.append(el("span", "space-legend-name", T(label)), el("span", "space-legend-size", size));
+      legend.append(stat);
     });
-    top.append(figure, legend);
+    top.append(legend);
   }
 
   function draw(list, data, focusKey) {
@@ -197,20 +197,17 @@
       const part = index >= 0 ? data.parts[index] : data.parts.find((p) => (p.keys || []).includes(group.key));
       name.append(el("span", "space-dot " + (part ? partClass(part, index) : "space-part-none")), guestLabel(group));
       if (namespaces.size > 1 && group.ns) name.append(" ", el("span", "muted", group.ns));
-      // The bar runs from 0 to the largest guest: solid for the chunks that
-      // are this guest's alone, light for those it shares.
+      // The bar runs from 0 to the largest guest.
       const bar = el("div", "space-bar");
-      const all = el("span", "space-bar-all");
+      const all = el("span");
       all.style.width = group.share + "%";
-      const own = el("span", "space-bar-own");
-      own.style.width = group.exclusive_share + "%";
-      bar.append(all, own);
+      bar.append(all);
       const count = el("div", "space-count", String(group.snapshots));
       if (group.known < group.snapshots) {
         count.textContent = fill("space.known", { known: group.known, count: group.snapshots });
         count.classList.add("muted");
       }
-      row.append(name, bar, el("div", "space-size", group.size), el("div", "space-size space-own", group.shared_size), count);
+      row.append(name, bar, el("div", "space-size", group.size), count);
       if (part) {
         row.addEventListener("mouseenter", () => highlight(part, true, false));
         row.addEventListener("mouseleave", () => highlight(part, false, false));
@@ -220,12 +217,10 @@
     // Every chunk once: less than the column added up where guests share.
     if (data.counted_size) {
       const total = el("div", "space-row space-total");
-      const shared = data.parts.find((p) => p.kind === "shared");
       total.append(
         el("div", "", fill("space.total", { guests: data.groups.length })),
         el("div"),
         el("div", "space-size", data.counted_size),
-        el("div", "space-size space-own", shared ? shared.size : "–"),
         el("div", "space-count", String(data.snapshots)),
       );
       list.append(el("div", "space-rule"), total);
@@ -245,7 +240,8 @@
       return;
     }
     // What the figures mean: behind the heading, as a "?".
-    const size = data.chunk_size ? fill("space.note_size", { chunk: data.chunk_size }) : T("space.note_raw");
+    const noteKey = data.chunk_source === "used" ? "space.note_used" : "space.note_size";
+    const size = data.chunk_size ? fill(noteKey, { chunk: data.chunk_size }) : T("space.note_raw");
     const help = el("span", "help-dot", "?");
     help.tabIndex = 0;
     help.dataset.tooltip = T("space.note") + "\n\n" + size;
