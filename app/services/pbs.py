@@ -736,6 +736,12 @@ TASK_PAGE = 500
 def _task_target(worker_type: str, worker_id: str) -> tuple[str, str, str]:
     """(store, namespace, group) from a task's worker id: "store",
     "store:vm/100", "store:ns1/ns2/ct/7[/time]"."""
+    if worker_type == "sync":
+        return worker_id, "", ""  # a one-off pull: the local datastore only
+    if worker_type == "syncjob":
+        # "remote:remote_store:store:ns:job_id" ("-" as remote for a local sync)
+        parts = worker_id.split(":")
+        return (parts[2], parts[3], "") if len(parts) == 5 and parts[2] else ("", "", "")
     store, _, rest = worker_id.partition(":")
     if worker_type not in _GROUP_TASKS:
         return store, "", ""
@@ -763,6 +769,8 @@ def fetch_pbs_task_history(conn: dict[str, Any], since: datetime) -> list[dict[s
         rows = payload.get("data")
         rows = rows if isinstance(rows, list) else []
         for row in rows:
+            if not isinstance(row, dict):
+                continue
             worker_type = str(row.get("worker_type") or "")
             kind = TASK_KINDS.get(worker_type)
             upid = str(row.get("upid") or "")

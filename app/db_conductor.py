@@ -141,3 +141,15 @@ def prune_pbs_tasks(older_than: datetime) -> None:
     with connect() as conn, conn.cursor() as cur:
         cur.execute("DELETE FROM pbs_task_history WHERE started_at < %s", (older_than,))
         conn.commit()
+
+
+def oldest_unfinished_pbs_task_start(pbs_id: int, not_before: datetime) -> datetime | None:
+    """Start of the oldest stored task without an end (not before `not_before`)."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT min(started_at) AS oldest FROM pbs_task_history"
+            " WHERE pbs_id = %s AND ended_at IS NULL AND started_at >= %s",
+            (pbs_id, not_before),
+        )
+        row = cur.fetchone()
+        return row["oldest"] if row else None

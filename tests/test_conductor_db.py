@@ -127,3 +127,20 @@ class ConductorDbTestCase(unittest.TestCase):
         with db.connect() as conn, conn.cursor() as cur:
             cur.execute("SELECT count(*) AS n FROM scheduled_jobs")
             self.assertEqual(cur.fetchone()["n"], 0)
+
+    def test_oldest_unfinished_task_start_is_capped(self) -> None:
+        pbs_id = _pbs(self.cid, "pbs-a")
+        now = datetime.now(UTC).replace(microsecond=0)
+        base = {"kind": "gc", "store": "store-a", "ns": "", "group": "", "user": "u"}
+        db.upsert_pbs_tasks(
+            pbs_id,
+            [
+                {**base, "upid": "stuck", "started": now - timedelta(days=60), "ended": None, "ok": None},
+                {**base, "upid": "long", "started": now - timedelta(days=10), "ended": None, "ok": None},
+                {**base, "upid": "done", "started": now - timedelta(days=12), "ended": now, "ok": True},
+            ],
+        )
+        self.assertEqual(
+            db.oldest_unfinished_pbs_task_start(pbs_id, now - timedelta(days=35)), now - timedelta(days=10)
+        )
+        self.assertIsNone(db.oldest_unfinished_pbs_task_start(pbs_id, now))

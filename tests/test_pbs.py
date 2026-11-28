@@ -544,8 +544,8 @@ class TaskHistoryTests(unittest.TestCase):
             row("u2", "verify_group", "store-a:ns1/vm/100", endtime=1_760_000_100, status="WARNINGS: 1"),
             row("u3", "verify_group", "store-a:ns1/ns2/ct/7", endtime=1_760_000_100, status="verify failed"),
             row("u4", "garbage_collection", "store-a", endtime=1_760_000_100, status="OK"),
-            row("u5", "sync", "store-a:remote:store-r:vm/100", endtime=1_760_000_100, status="OK"),
-            row("u6", "syncjob", "store-a:remote:store-r::job1", endtime=1_760_000_100, status="OK"),
+            row("u5", "sync", "store-a", endtime=1_760_000_100, status="OK"),
+            row("u6", "syncjob", "remote-a:store-r:store-a:ns1:job1", endtime=1_760_000_100, status="OK"),
             row("u7", "backup", "store-a:host/box"),
             row("u8", "prunejob", "store-a:job1", endtime=1_760_000_100, status="OK"),
             row("u9", "logrotate", "", endtime=1_760_000_100, status="OK"),
@@ -569,6 +569,8 @@ class TaskHistoryTests(unittest.TestCase):
         self.assertEqual((tasks["u4"]["kind"], tasks["u4"]["group"]), ("gc", ""))
         self.assertEqual(tasks["u5"]["kind"], "sync")
         self.assertEqual(tasks["u6"]["kind"], "sync")
+        self.assertEqual((tasks["u5"]["store"], tasks["u5"]["ns"]), ("store-a", ""))
+        self.assertEqual((tasks["u6"]["store"], tasks["u6"]["ns"]), ("store-a", "ns1"))
         self.assertEqual(tasks["u6"]["group"], "")
         self.assertEqual(tasks["u7"]["group"], "host/box")
         self.assertIsNone(tasks["u7"]["ended"])
@@ -584,3 +586,16 @@ class TaskHistoryTests(unittest.TestCase):
             tasks = pbs.fetch_pbs_task_history(CONN, datetime(2025, 10, 1, tzinfo=UTC))
         self.assertEqual(len(tasks), 503)
         self.assertEqual([c.kwargs["query"]["start"] for c in payload.call_args_list], ["0", "500"])
+
+    def test_syncjob_with_unknown_id_shape_has_no_store_and_bad_rows_are_skipped(self) -> None:
+        rows = [
+            "garbage",
+            {"worker_type": "backup", "starttime": 1_760_000_000},
+            {"upid": "u1", "worker_type": "syncjob", "worker_id": "store-a:job1", "starttime": 1_760_000_000},
+            {"upid": "u2", "worker_type": "syncjob", "worker_id": "-:-:store-a::job1", "starttime": 1_760_000_000},
+        ]
+        with mock.patch.object(pbs, "_pbs_get_payload", return_value={"data": rows}):
+            tasks = {t["upid"]: t for t in pbs.fetch_pbs_task_history(CONN, datetime(2025, 10, 1, tzinfo=UTC))}
+        self.assertEqual(sorted(tasks), ["u1", "u2"])
+        self.assertEqual(tasks["u1"]["store"], "")
+        self.assertEqual(tasks["u2"]["store"], "store-a")

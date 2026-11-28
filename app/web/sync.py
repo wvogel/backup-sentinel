@@ -181,9 +181,12 @@ def sync_cluster_backups(cluster: dict) -> None:
         pve_log.append(f"Nodes: {len(inventory.nodes)}, VMs: {len(inventory.vms)}")
         with step(ts("synclog.step_database")):
             db.sync_cluster_inventory(cluster["id"], inventory.nodes, inventory.vms)
-            db.replace_scheduled_jobs(
-                ("cluster", cluster["id"]), normalise_pve_jobs(inventory.backup_jobs, inventory.vms)
-            )
+            try:
+                db.replace_scheduled_jobs(
+                    ("cluster", cluster["id"]), normalise_pve_jobs(inventory.backup_jobs, inventory.vms)
+                )
+            except Exception as exc:  # best effort, never fails the sync
+                logger.warning("Storing the backup jobs of %s failed: %s", cluster["name"], exc)
             if inventory.qdevice is not None:  # unknown: keep the last known state
                 db.update_cluster_qdevice(cluster["id"], inventory.qdevice)
             if inventory.ha is not None:
@@ -468,6 +471,11 @@ def record_job_configs(conn: dict, pbs_log: list[str]) -> None:
     try:
         last = db.last_pbs_task_start(conn["id"])
         since = max(last - timedelta(days=1), now - timedelta(days=8)) if last else now - timedelta(days=8)
+        # A long task started before that window and finished since: ask again
+        # for it while it is stored as running (but never past the retention).
+        unfinished = db.oldest_unfinished_pbs_task_start(conn["id"], now - timedelta(days=PBS_TASK_KEEP_DAYS))
+        if unfinished:
+            since = min(since, unfinished)
         db.upsert_pbs_tasks(conn["id"], fetch_pbs_task_history(conn, since))
         db.prune_pbs_tasks(now - timedelta(days=PBS_TASK_KEEP_DAYS))
     except Exception as exc:
