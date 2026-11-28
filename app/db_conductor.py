@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Collection
-from datetime import datetime
+from datetime import datetime, time
 from typing import Any
 
 from psycopg.types.json import Jsonb
@@ -179,3 +179,197 @@ def pbs_connection_labels(pbs_ids: Collection[int]) -> dict[int, dict[str, str]]
     with connect() as conn, conn.cursor() as cur:
         cur.execute("SELECT id, name, api_url FROM pbs_connections WHERE id = ANY(%s)", (list(pbs_ids),))
         return {row["id"]: {"name": row["name"], "api_url": row["api_url"]} for row in cur.fetchall()}
+
+
+# --- Conductor settings (app.services.conductor.settings) -------------------
+
+_CLUSTER_FIELDS = {
+    "mode", "start_time", "night_end", "weekly_day", "default_storage", "default_offsite_route", "default_fleecing",
+}  # fmt: skip
+_CLUSTER_DEFAULTS: dict[str, Any] = {
+    "mode": "off",
+    "start_time": time(18, 30),
+    "night_end": time(7, 0),
+    "weekly_day": 4,
+    "default_storage": None,
+    "default_offsite_route": None,
+    "default_fleecing": "",
+}
+_GUEST_FIELDS = {"c_backup", "c_storage", "c_cadence", "c_offsite", "c_route_id", "c_fleecing", "c_retention"}
+_GUEST_JSON = {"c_retention"}
+_DATASTORE_FIELDS = {"mode", "slow", "gc_interval_days", "verify_recheck_days"}
+_DATASTORE_DEFAULTS: dict[str, Any] = {"mode": "off", "slow": False, "gc_interval_days": 7, "verify_recheck_days": 30}
+_ROUTE_KEYS = ("src_host", "src_store", "src_ns", "dst_host", "dst_store", "dst_ns")
+_ROUTE_FIELDS = {*_ROUTE_KEYS, "remote_name", "windows", "cycle_start", "rate_in"}
+_ROUTE_JSON = {"windows", "cycle_start"}
+
+
+def _checked(fields: dict[str, Any], allowed: Collection[str]) -> None:
+    unknown = set(fields) - set(allowed)
+    if unknown:
+        raise ValueError(f"unknown field(s): {', '.join(sorted(unknown))}")
+
+
+def _wrap(fields: dict[str, Any], json_fields: Collection[str]) -> dict[str, Any]:
+    return {k: (Jsonb(v) if k in json_fields and v is not None else v) for k, v in fields.items()}
+
+
+def _upsert(table: str, key: dict[str, Any], fields: dict[str, Any]) -> None:
+    """INSERT … ON CONFLICT on `key`; only the columns named in `fields` are
+    touched (column names come from the callers' fixed allow-lists)."""
+    columns = [*key, *fields]
+    sql = f"INSERT INTO {table} ({', '.join(columns)}) VALUES ({', '.join(['%s'] * len(columns))}) "
+    if fields:
+        sql += f"ON CONFLICT ({', '.join(key)}) DO UPDATE SET " + ", ".join(f"{c} = EXCLUDED.{c}" for c in fields)
+    else:
+        sql += f"ON CONFLICT ({', '.join(key)}) DO NOTHING"
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(sql, [*key.values(), *fields.values()])
+        conn.commit()
+
+
+def get_conductor_cluster(cluster_id: int) -> dict[str, Any]:
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute("SELECT * FROM conductor_cluster WHERE cluster_id = %s", (cluster_id,))
+        row = cur.fetchone()
+    return dict(row) if row else {"cluster_id": cluster_id, **_CLUSTER_DEFAULTS}
+
+
+def set_conductor_cluster(cluster_id: int, **fields: Any) -> None:
+    _checked(fields, _CLUSTER_FIELDS)
+    _upsert("conductor_cluster", {"cluster_id": cluster_id}, fields)
+
+
+def get_conductor_node_fleecing(cluster_id: int) -> dict[str, str | None]:
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT n.name, cn.fleecing FROM conductor_node cn JOIN nodes n ON n.id = cn.node_id"
+            " WHERE n.cluster_id = %s",
+            (cluster_id,),
+        )
+        return {row["name"]: row["fleecing"] for row in cur.fetchall()}
+
+
+def set_conductor_node(node_id: int, fleecing: str | None) -> None:
+    _upsert("conductor_node", {"node_id": node_id}, {"fleecing": fleecing})
+
+
+def upsert_guest_conductor(vm_id: int, **fields: Any) -> None:
+    """Sets the guest's c_* fields; creates the policy row with the defaults
+    of update_vm_restore_class when the guest has none."""
+    _checked(fields, _GUEST_FIELDS)
+    columns = list(fields)
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO vm_policies (vm_id, owner_name, criticality, restore_interval_days, restore_required,"
+            f" rpo_hours, notes{''.join(', ' + c for c in columns)})"
+            f" VALUES (%s, 'unassigned', 'medium', NULL, TRUE, 24, ''{', %s' * len(columns)})"
+            " ON CONFLICT (vm_id) DO "
+            + ("UPDATE SET " + ", ".join(f"{c} = EXCLUDED.{c}" for c in columns) if columns else "NOTHING"),
+            [vm_id, *_wrap(fields, _GUEST_JSON).values()],
+        )
+        conn.commit()
+
+
+def list_guest_conductor(cluster_id: int) -> dict[int, dict[str, Any]]:
+    """vmid → the c_* fields of the cluster's guests that have a policy row."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT v.vmid, p.c_backup, p.c_storage, p.c_cadence, p.c_offsite, p.c_route_id, p.c_fleecing,"
+            " p.c_retention FROM vm_policies p JOIN vms v ON v.id = p.vm_id WHERE v.cluster_id = %s",
+            (cluster_id,),
+        )
+        return {row.pop("vmid"): dict(row) for row in cur.fetchall()}
+
+
+def get_conductor_datastore(pbs_host: str, store: str) -> dict[str, Any]:
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute("SELECT * FROM conductor_datastore WHERE pbs_host = %s AND store = %s", (pbs_host, store))
+        row = cur.fetchone()
+    return dict(row) if row else {"pbs_host": pbs_host, "store": store, **_DATASTORE_DEFAULTS}
+
+
+def set_conductor_datastore(pbs_host: str, store: str, **fields: Any) -> None:
+    _checked(fields, _DATASTORE_FIELDS)
+    _upsert("conductor_datastore", {"pbs_host": pbs_host, "store": store}, fields)
+
+
+def list_conductor_datastores() -> list[dict[str, Any]]:
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute("SELECT * FROM conductor_datastore ORDER BY pbs_host, store")
+        return [dict(row) for row in cur.fetchall()]
+
+
+def get_conductor_namespace(pbs_host: str, store: str, ns: str) -> dict[str, Any] | None:
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT * FROM conductor_namespace WHERE pbs_host = %s AND store = %s AND ns = %s", (pbs_host, store, ns)
+        )
+        row = cur.fetchone()
+    return dict(row) if row else None
+
+
+def set_conductor_namespace(
+    pbs_host: str, store: str, ns: str, retention_daily: dict | None, retention_weekly: dict | None
+) -> None:
+    _upsert(
+        "conductor_namespace",
+        {"pbs_host": pbs_host, "store": store, "ns": ns},
+        _wrap(
+            {"retention_daily": retention_daily, "retention_weekly": retention_weekly},
+            {"retention_daily", "retention_weekly"},
+        ),
+    )
+
+
+def list_conductor_routes() -> list[dict[str, Any]]:
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute("SELECT * FROM conductor_route ORDER BY id")
+        return [dict(row) for row in cur.fetchall()]
+
+
+def upsert_conductor_route(**fields: Any) -> int:
+    """Creates the route src → dst or updates the other fields of the existing
+    one (the unique key is the six src_*/dst_* fields); returns its id."""
+    _checked(fields, _ROUTE_FIELDS)
+    missing = [k for k in _ROUTE_KEYS if k not in fields]
+    if missing:
+        raise ValueError(f"missing field(s): {', '.join(missing)}")
+    values = _wrap(fields, _ROUTE_JSON)
+    columns = list(values)
+    updates = [c for c in columns if c not in _ROUTE_KEYS]
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            f"INSERT INTO conductor_route ({', '.join(columns)}) VALUES ({', '.join(['%s'] * len(columns))})"
+            f" ON CONFLICT ({', '.join(_ROUTE_KEYS)}) DO UPDATE SET "
+            + (", ".join(f"{c} = EXCLUDED.{c}" for c in updates) if updates else "src_host = EXCLUDED.src_host")
+            + " RETURNING id",
+            list(values.values()),
+        )
+        route_id = cur.fetchone()["id"]
+        conn.commit()
+    return route_id
+
+
+def update_conductor_route(route_id: int, **fields: Any) -> None:
+    _checked(fields, _ROUTE_FIELDS)
+    if not fields:
+        return
+    values = _wrap(fields, _ROUTE_JSON)
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "UPDATE conductor_route SET " + ", ".join(f"{c} = %s" for c in values) + " WHERE id = %s",
+            [*values.values(), route_id],
+        )
+        conn.commit()
+
+
+def get_conductor_pbs(pbs_host: str) -> dict[str, Any]:
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute("SELECT * FROM conductor_pbs WHERE pbs_host = %s", (pbs_host,))
+        row = cur.fetchone()
+    return dict(row) if row else {"pbs_host": pbs_host, "pulls_per_direction": 1}
+
+
+def set_conductor_pbs(pbs_host: str, pulls_per_direction: int) -> None:
+    _upsert("conductor_pbs", {"pbs_host": pbs_host}, {"pulls_per_direction": pulls_per_direction})

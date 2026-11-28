@@ -173,3 +173,98 @@ class ConductorDbTestCase(unittest.TestCase):
             db.pbs_connection_labels([pid, 999]), {pid: {"name": "pbs-a", "api_url": "https://pbs-a.example.de:8007"}}
         )
         self.assertEqual(db.pbs_connection_labels([]), {})
+
+
+class ConductorSettingsDbTestCase(unittest.TestCase):
+    def setUp(self) -> None:
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "TRUNCATE conductor_cluster, conductor_node, conductor_datastore, conductor_namespace,"
+                " conductor_route, conductor_pbs, vm_policies, vms, nodes, clusters RESTART IDENTITY CASCADE"
+            )
+            cur.execute(
+                "INSERT INTO clusters (name, slug, api_url, enrollment_secret, created_at)"
+                " VALUES ('pve-berlin', 'pve-berlin', 'https://pve-a.example.de:8006', 's', now()) RETURNING id"
+            )
+            self.cluster_id = cur.fetchone()["id"]
+            cur.execute(
+                "INSERT INTO nodes (cluster_id, name, status) VALUES (%s, 'node-a', 'online') RETURNING id",
+                (self.cluster_id,),
+            )
+            self.node_id = cur.fetchone()["id"]
+            cur.execute(
+                "INSERT INTO vms (cluster_id, node_name, vmid, name, backup_kind)"
+                " VALUES (%s, 'node-a', 100, 'vm-a', 'pbs') RETURNING id",
+                (self.cluster_id,),
+            )
+            self.vm_id = cur.fetchone()["id"]
+            conn.commit()
+
+    def test_init_db_twice(self) -> None:
+        db.init_db()
+
+    def test_cluster_defaults_and_set(self) -> None:
+        d = db.get_conductor_cluster(self.cluster_id)
+        self.assertEqual(d["mode"], "off")
+        self.assertEqual(d["weekly_day"], 4)
+        self.assertIsNone(d["default_storage"])
+        db.set_conductor_cluster(self.cluster_id, mode="dry_run", default_storage="pbs-a")
+        d = db.get_conductor_cluster(self.cluster_id)
+        self.assertEqual((d["mode"], d["default_storage"]), ("dry_run", "pbs-a"))
+        with self.assertRaises(ValueError):
+            db.set_conductor_cluster(self.cluster_id, bogus=1)
+        with self.assertRaises(Exception):
+            db.set_conductor_cluster(self.cluster_id, mode="bogus")
+
+    def test_node_fleecing(self) -> None:
+        self.assertEqual(db.get_conductor_node_fleecing(self.cluster_id), {})
+        db.set_conductor_node(self.node_id, "")
+        self.assertEqual(db.get_conductor_node_fleecing(self.cluster_id), {"node-a": ""})
+        db.set_conductor_node(self.node_id, None)
+        self.assertEqual(db.get_conductor_node_fleecing(self.cluster_id), {"node-a": None})
+
+    def test_guest_without_policy_row(self) -> None:
+        self.assertEqual(db.list_guest_conductor(self.cluster_id), {})
+        db.upsert_guest_conductor(self.vm_id, c_backup="storage", c_storage="pbs-a", c_retention={"keep-last": 3})
+        row = db.list_guest_conductor(self.cluster_id)[100]
+        self.assertEqual((row["c_backup"], row["c_storage"], row["c_cadence"]), ("storage", "pbs-a", "daily"))
+        self.assertEqual(row["c_retention"], {"keep-last": 3})
+        db.upsert_guest_conductor(self.vm_id, c_cadence="weekly")
+        row = db.list_guest_conductor(self.cluster_id)[100]
+        self.assertEqual((row["c_backup"], row["c_cadence"]), ("storage", "weekly"))
+        with self.assertRaises(ValueError):
+            db.upsert_guest_conductor(self.vm_id, owner_name="x")
+
+    def test_datastore_namespace_pbs(self) -> None:
+        self.assertEqual(db.get_conductor_datastore("pbs-a.example", "store-a")["mode"], "off")
+        db.set_conductor_datastore("pbs-a.example", "store-a", mode="active", slow=True)
+        d = db.get_conductor_datastore("pbs-a.example", "store-a")
+        self.assertEqual((d["mode"], d["slow"], d["gc_interval_days"]), ("active", True, 7))
+        self.assertEqual(len(db.list_conductor_datastores()), 1)
+        with self.assertRaises(ValueError):
+            db.set_conductor_datastore("pbs-a.example", "store-a", nope=1)
+        self.assertIsNone(db.get_conductor_namespace("pbs-a.example", "store-a", ""))
+        db.set_conductor_namespace("pbs-a.example", "store-a", "", {"keep-daily": 5}, None)
+        ns = db.get_conductor_namespace("pbs-a.example", "store-a", "")
+        self.assertEqual((ns["retention_daily"], ns["retention_weekly"]), ({"keep-daily": 5}, None))
+        self.assertEqual(db.get_conductor_pbs("pbs-a.example")["pulls_per_direction"], 1)
+        db.set_conductor_pbs("pbs-a.example", 2)
+        self.assertEqual(db.get_conductor_pbs("pbs-a.example")["pulls_per_direction"], 2)
+
+    def test_route_upsert_idempotent(self) -> None:
+        fields = {
+            "src_host": "pbs-a.example", "src_store": "store-a", "src_ns": "",
+            "dst_host": "pbs-b.example", "dst_store": "store-b", "dst_ns": "",
+        }  # fmt: skip
+        first = db.upsert_conductor_route(
+            **fields, remote_name="remote-b", windows=[{"from": [4, "18:00"], "to": [0, "07:00"]}]
+        )
+        second = db.upsert_conductor_route(**fields, rate_in="50M")
+        self.assertEqual(first, second)
+        routes = db.list_conductor_routes()
+        self.assertEqual(len(routes), 1)
+        self.assertEqual((routes[0]["remote_name"], routes[0]["rate_in"]), ("remote-b", "50M"))
+        db.update_conductor_route(first, rate_in="")
+        self.assertEqual(db.list_conductor_routes()[0]["rate_in"], "")
+        with self.assertRaises(ValueError):
+            db.update_conductor_route(first, id=5)

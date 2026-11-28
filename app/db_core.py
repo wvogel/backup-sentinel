@@ -444,6 +444,89 @@ def init_db() -> None:
                 """
             )
             cur.execute("CREATE INDEX IF NOT EXISTS pbs_task_history_started ON pbs_task_history (pbs_id, started_at)")
+            # Backup conductor settings (app.services.conductor.settings).
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS conductor_cluster (
+                    cluster_id BIGINT PRIMARY KEY REFERENCES clusters(id) ON DELETE CASCADE,
+                    mode TEXT NOT NULL DEFAULT 'off' CHECK (mode IN ('off', 'dry_run', 'active')),
+                    start_time TIME NOT NULL DEFAULT '18:30',
+                    night_end TIME NOT NULL DEFAULT '07:00',
+                    weekly_day SMALLINT NOT NULL DEFAULT 4,
+                    default_storage TEXT,
+                    default_offsite_route BIGINT,
+                    default_fleecing TEXT NOT NULL DEFAULT ''
+                );
+                """
+            )
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS conductor_node (
+                    node_id BIGINT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,
+                    fleecing TEXT
+                );
+                """
+            )
+            cur.execute("ALTER TABLE vm_policies ADD COLUMN IF NOT EXISTS c_backup TEXT NOT NULL DEFAULT 'default'")
+            cur.execute("ALTER TABLE vm_policies ADD COLUMN IF NOT EXISTS c_storage TEXT")
+            cur.execute("ALTER TABLE vm_policies ADD COLUMN IF NOT EXISTS c_cadence TEXT NOT NULL DEFAULT 'daily'")
+            cur.execute("ALTER TABLE vm_policies ADD COLUMN IF NOT EXISTS c_offsite TEXT NOT NULL DEFAULT 'default'")
+            cur.execute("ALTER TABLE vm_policies ADD COLUMN IF NOT EXISTS c_route_id BIGINT")
+            cur.execute("ALTER TABLE vm_policies ADD COLUMN IF NOT EXISTS c_fleecing TEXT")
+            cur.execute("ALTER TABLE vm_policies ADD COLUMN IF NOT EXISTS c_retention JSONB")
+            # pbs_host = lower-cased hostname: one physical datastore, one row,
+            # however many clusters register the PBS.
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS conductor_datastore (
+                    pbs_host TEXT NOT NULL,
+                    store TEXT NOT NULL,
+                    mode TEXT NOT NULL DEFAULT 'off' CHECK (mode IN ('off', 'dry_run', 'active')),
+                    slow BOOLEAN NOT NULL DEFAULT FALSE,
+                    gc_interval_days INTEGER NOT NULL DEFAULT 7,
+                    verify_recheck_days INTEGER NOT NULL DEFAULT 30,
+                    PRIMARY KEY (pbs_host, store)
+                );
+                """
+            )
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS conductor_namespace (
+                    pbs_host TEXT NOT NULL,
+                    store TEXT NOT NULL,
+                    ns TEXT NOT NULL,
+                    retention_daily JSONB,
+                    retention_weekly JSONB,
+                    PRIMARY KEY (pbs_host, store, ns)
+                );
+                """
+            )
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS conductor_route (
+                    id BIGSERIAL PRIMARY KEY,
+                    src_host TEXT NOT NULL,
+                    src_store TEXT NOT NULL,
+                    src_ns TEXT NOT NULL DEFAULT '',
+                    dst_host TEXT NOT NULL,
+                    dst_store TEXT NOT NULL,
+                    dst_ns TEXT NOT NULL DEFAULT '',
+                    remote_name TEXT NOT NULL DEFAULT '',
+                    windows JSONB,
+                    cycle_start JSONB,
+                    rate_in TEXT NOT NULL DEFAULT '',
+                    UNIQUE (src_host, src_store, src_ns, dst_host, dst_store, dst_ns)
+                );
+                """
+            )
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS conductor_pbs (
+                    pbs_host TEXT PRIMARY KEY,
+                    pulls_per_direction INTEGER NOT NULL DEFAULT 1
+                );
+                """
+            )
             cur.execute("ALTER TABLE pbs_sync_jobs ADD COLUMN IF NOT EXISTS remote_pbs_id BIGINT")
             cur.execute("ALTER TABLE pbs_sync_jobs ADD COLUMN IF NOT EXISTS running_since TIMESTAMPTZ")
             cur.execute("ALTER TABLE pbs_sync_jobs ADD COLUMN IF NOT EXISTS running_upid TEXT")
