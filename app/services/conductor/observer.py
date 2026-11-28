@@ -88,6 +88,10 @@ class Observation:
     verify_not_ready: frozenset[DsKey] = frozenset()
 
 
+# The clusters a finished round has observed (empty after a restart: `_not_ready` is not to be trusted then).
+_observed: frozenset[int] = frozenset()
+
+
 # --- calendar (pure) ---
 
 
@@ -213,6 +217,11 @@ def unreadable() -> dict[Any, str]:
     return _health.down_now()
 
 
+def observed_clusters() -> frozenset[int]:
+    """Clusters a finished observation round has covered since the start."""
+    return _observed
+
+
 def verify_not_ready() -> frozenset[DsKey]:
     """Datastores with groups whose verification was not listed yet (last observation)."""
     return _not_ready
@@ -305,10 +314,11 @@ def invalidate() -> None:
 
 def reset() -> None:
     """Forget back-offs, cached rights, logged states and stored data (tests)."""
-    global _not_ready
+    global _not_ready, _observed
     _health.reset()
     _once.reset()
     _not_ready = frozenset()
+    _observed = frozenset()
     invalidate()
 
 
@@ -1025,8 +1035,9 @@ def _observe(now: datetime) -> Observation:
         last_sync=last_sync,
         not_before=not_before,
     )
-    global _not_ready
+    global _not_ready, _observed
     _not_ready = frozenset(not_ready)
+    _observed = frozenset(p.cluster.id for p in parts)
     return Observation(state, verify_est, gc_est, found.verify_failed, _not_ready)
 
 

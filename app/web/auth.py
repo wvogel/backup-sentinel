@@ -63,6 +63,10 @@ OPERATOR_ROUTES = tuple(
 )
 
 
+# Reads only admins may make (the readiness checklist asks PVE and PBS).
+_ADMIN_READS = re.compile(r"^/clusters/[^/]+/conductor/readiness-fragment$")
+
+
 def parse_names(raw: str) -> frozenset[str]:
     return frozenset(part.strip().lower() for part in raw.split(",") if part.strip())
 
@@ -115,7 +119,7 @@ def required_role(method: str, path: str) -> str | None:
     if path in PUBLIC_PATHS:
         return None
     if method.upper() in SAFE_METHODS:
-        return "admin" if path == "/settings" or path.startswith("/settings/") else "viewer"
+        return "admin" if path == "/settings" or path.startswith("/settings/") or _ADMIN_READS.match(path) else "viewer"
     if any(pattern.match(path) for pattern in OPERATOR_ROUTES):
         return "operator"
     return "admin"

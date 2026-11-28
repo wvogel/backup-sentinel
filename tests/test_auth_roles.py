@@ -55,6 +55,8 @@ def test_admin_wins_over_operator():
         ("POST", "/restore/runs/12/cancel", "operator"),
         ("POST", "/reports/generate", "operator"),
         ("POST", "/reports/archive/3/delete", "admin"),
+        ("GET", "/clusters/main/conductor/readiness-fragment", "admin"),  # asks PVE and PBS: admins only
+        ("GET", "/clusters/main/conductor/run-fragment", "viewer"),
         ("POST", "/clusters/main/delete", "admin"),
         ("POST", "/clusters/main/backup-policy", "admin"),
         ("POST", "/clusters/main/enrollment/renew", "admin"),

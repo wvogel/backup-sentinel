@@ -93,6 +93,15 @@ Stell *Modus* im Kasten *Ablauf* (für den Cluster) oder im Fenster eines Datast
 
 Der Trockenlauf vergleicht sich laufend mit der Wirklichkeit: Was er gestartet hätte, gilt für seine eigene nächste Entscheidung als erledigt (er entscheidet also nicht jede Minute dasselbe Backup), bis die echten Daten dasselbe oder etwas anderes zeigen. Er zeigt damit gut, *wann* Sentinel handeln würde, ist aber kein Versprechen für das genaue Ergebnis später.
 
+### Bereitschaft (was für den Trockenlauf und später fehlt)
+
+Admins sehen im Reiter *Ablauf* unter dem Kasten *Trockenlauf* den Kasten *Bereitschaft*. Er schaut (nur lesend) bei PVE und PBS nach, was bereit ist und was fehlt, und zeigt es als Liste. Jede Zeile hat eine Marke mit einem Wort (*Bereit*, *Fehlt*, *Unbekannt*), einen Titel, was gefunden wurde und bei *Fehlt*, was zu tun ist. Oben steht eine Zeile wie *Trockenlauf: 5 von 6 bereit · Aktiver Betrieb: 2 von 6 bereit*.
+
+- **Für den Trockenlauf:** ist jedes PBS erreichbar, darf sein Token alle Aufgaben sehen (sonst plant der Trockenlauf dessen Datastores nicht), lassen sich die laufenden Backups aller Online-Nodes lesen, hat jeder Gast ein Ziel oder *kein Backup*, stehen Cluster und Datastores im Trockenlauf und ist der Verify-Stand der Snapshots gelistet (wartet auf den nächsten Sync).
+- **Für den aktiven Betrieb (später):** Versionen (PVE ab 8.2, PBS ab 3.4), die Rechte der Tokens (jedes fehlende Recht wird mit Pfad genannt; das Bootstrap-Skript im Dirigent-Modus gibt es noch nicht, es kommt mit Etappe 2), PBS-Storages mit Aufbewahrungsgrenze (sie würden einzelne Backups scheitern lassen), je Offsite-Route der Remote und der Besitzer der Backup-Gruppen im Ziel (eine Tatsache, die die spätere Etappe braucht, kein Fehler) und wie viele Jobs noch über PVE/PBS laufen (das ist heute normal; sie werden beim Umschalten deaktiviert).
+
+Die Liste wird beim Öffnen des Reiters geladen, nicht gespeichert und eine Minute lang wiederverwendet; *Erneut prüfen* fragt die Server noch einmal. Ein *Unbekannt* heißt, dass genau diese Abfrage nicht beantwortet wurde (der Grund steht dabei); der Rest der Liste bleibt gültig.
+
 ### Statistik-Kacheln
 
 Interaktive Statistik-Kacheln zeigen Node-Anzahl, VM-Anzahl, Kritisch/Warnung-Zähler, Verschlüsselungsgrad und Restore-fällig-Anzahl. Klicken Sie auf eine Kachel, um die VM-Tabelle darunter auf passende Zeilen zu filtern (aus dem Reiter *Ablauf* wechselt sie zuerst zur *Übersicht*).
