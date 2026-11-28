@@ -65,8 +65,6 @@
   {% if topology.columns %}{% include "_topology.html" %}{% endif %}
 </section>
 
-{% include "_scheduled_jobs.html" %}
-
 {% if unencrypted_vms %}
 <details class="table-card encryption-alert-card">
   <summary class="encryption-alert-summary">
@@ -309,6 +307,8 @@
 </section>
 
 <section class="cluster-restore-stack">
+  {# In the stack, so it keeps the same distance to its neighbours as they have to each other. #}
+  {% include "_scheduled_jobs.html" %}
   <fieldset class="dash-section">
     <legend>{{ t('cluster.last_restore_tests') }}</legend>
     {# Same columns as the dashboard's recovery-evidence table (VM, start, end,

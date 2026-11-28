@@ -60,7 +60,7 @@ At the top, the hero section shows:
 
 ### Scheduled Jobs
 
-Below the diagram, the *Scheduled jobs* box lists every scheduled job: the cluster's PVE backup jobs (with the number of guests each covers) and, per PBS in the diagram, its sync, prune, verify and garbage collection (GC) jobs. A job that is switched off is marked *disabled*; an empty schedule shows a dash.
+Below the guest table, right before the latest restore tests, the *Scheduled jobs* box lists every scheduled job: the cluster's PVE backup jobs (with the number of guests each covers) and, per PBS in the diagram, its sync, prune, verify and garbage collection (GC) jobs. A job that is switched off is marked *disabled*; an empty schedule shows a dash.
 
 *Collisions of the last 7 days* names where jobs really overlapped, newest first (the first 20, the rest behind *Show all*): GC and verify at the same time, a prune started during a GC, more nodes writing to one datastore at once than it should take, or a node that ran in two passes to different targets. Times are local.
 

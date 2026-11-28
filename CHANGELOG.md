@@ -5,6 +5,11 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v3.33.2] - 2026-11-28
+
+### Changed
+- **Cluster page: the "Scheduled jobs" box sits below the guest table**, right before the latest restore tests, instead of between the diagram and the table.
+
 ## [v3.33.1] - 2026-11-28
 
 ### Fixed

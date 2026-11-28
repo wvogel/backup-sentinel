@@ -60,7 +60,7 @@ Im oberen Bereich zeigt die Hero-Sektion:
 
 ### Geplante Jobs
 
-Unter dem Schaubild listet die Box *Geplante Jobs* alle geplanten Jobs: die PVE-Backup-Jobs des Clusters (mit der Zahl der erfassten Gäste) und je PBS im Schaubild dessen Sync-, Prune-, Verify- und Garbage-Collection-Jobs (GC). Ein abgeschalteter Job ist als *deaktiviert* markiert; ein leerer Zeitplan zeigt einen Strich.
+Unter der Gast-Tabelle, vor den letzten Restore-Tests, listet die Box *Geplante Jobs* alle geplanten Jobs: die PVE-Backup-Jobs des Clusters (mit der Zahl der erfassten Gäste) und je PBS im Schaubild dessen Sync-, Prune-, Verify- und Garbage-Collection-Jobs (GC). Ein abgeschalteter Job ist als *deaktiviert* markiert; ein leerer Zeitplan zeigt einen Strich.
 
 *Kollisionen der letzten 7 Tage* nennt, wo sich Jobs wirklich überschnitten haben, neueste zuerst (die ersten 20, der Rest hinter *Alle anzeigen*): GC und Verify gleichzeitig, ein Prune während eines GC, mehr Nodes gleichzeitig auf einem Datastore als er vertragen soll, oder ein Node, der in zwei Durchgängen auf verschiedene Ziele lief. Die Zeiten sind Ortszeit.
 
