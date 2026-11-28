@@ -194,6 +194,12 @@ The lists hold e-mail addresses, user names or groups, comma-separated and case-
 
 ---
 
+### Backup conductor settings
+
+The cluster page lets admins configure the backup conductor (box *Run*, a column and selection bar in the guest table, a gear at each datastore of a registered PBS in the diagram). Nothing is started in this stage; `mode` only knows `off` and `dry_run`. The settings need no extra rights on PVE or PBS (nothing is read or written there) and are stored in the database: `conductor_cluster`, `conductor_node`, the `c_*` columns of `vm_policies`, `conductor_datastore`, `conductor_namespace`, `conductor_route` and `conductor_pbs`. Datastores, namespaces and routes are keyed by the PBS host name (`pbs_host`: the lower-cased host of the API URL), so one PBS registered by several clusters has one set of settings.
+
+All routes are state-changing, hence admin-only (viewer and operator get 403): `POST /clusters/<slug>/conductor/{cluster,guests,apply-proposal}`, `POST /conductor/datastore`, `POST /conductor/route/<id>`. Values are validated (targets must be PBS storages of the cluster, times `HH:MM`, GC interval 1 to 90 days, verify re-check 1 to 365 days, retention only `keep-*` from 0 to 999, rate limit a PBS byte size such as `50MiB`; anything else is a 400), and every change is written to the audit log as `conductor.cluster`, `conductor.guests`, `conductor.apply_proposal`, `conductor.datastore` or `conductor.route`. The redirect target of the datastore and route forms (`next`) must be a path on this server.
+
 ## Cluster Onboarding
 
 ### PVE Cluster

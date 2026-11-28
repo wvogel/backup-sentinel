@@ -64,6 +64,16 @@ Unter dem Schaubild listet die Box *Geplante Jobs* alle geplanten Jobs: die PVE-
 
 *Kollisionen der letzten 7 Tage* nennt, wo sich Jobs wirklich überschnitten haben, neueste zuerst (die ersten 20, der Rest hinter *Alle anzeigen*): GC und Verify gleichzeitig, ein Prune während eines GC, mehr Nodes gleichzeitig auf einem Datastore als er vertragen soll, oder ein Node, der in zwei Durchgängen auf verschiedene Ziele lief. Die Zeiten sind Ortszeit.
 
+### Ablauf (Einstellungen für den Backup-Conductor)
+
+Der *Conductor* soll später Backups, Sync, Prune, GC und Verify selbst anstoßen, statt geplante Jobs laufen zu lassen. In dieser Stufe wird **nichts gestartet**: Admins legen nur fest, was sie wollen. Die Einstellungen sitzen dort, wo man die Dinge sieht:
+
+- **Box *Ablauf*** (nur Admins, unter *Geplante Jobs*): Modus (*aus* oder *Trockenlauf*), tägliche Startzeit (Standard 18:30), Nachtende (7:00), Wochentag der wöchentlichen Gäste (Freitag), Standard-Ziel, Standard-Offsite und Standard-Fleecing. *Aus Jobs übernehmen* liest die vorhandenen PVE-Backup-Jobs und PBS-Prune- und Sync-Jobs und trägt daraus Standard-Ziel, Ziel, Takt und Offsite der Gäste, die Offsite-Routen und die Aufbewahrung der Namespaces ein, aber nur für Gäste ohne Konflikt und ohne eigene Einstellungen. Gäste, deren Jobs auf mehrere Ziele schreiben, bleiben unberührt; sie stehen als *Konflikte* in der Box, und *entscheiden* wählt sie in der Tabelle aus.
+- **Gäste-Tabelle:** Die Spalte *Backup → Offsite* zeigt das, was für den Gast gilt: Ziel (Storage), *wöchentlich* nur bei wöchentlichem Takt, dann `→ PBS/Datastore` des Offsite-Ziels, oder *kein Backup*. Grau heißt: der Gast folgt nur dem Standard. Ein Warnzeichen steht bei einem Konflikt oder wenn das Ziel fehlt oder kein Backup-Storage des Clusters ist. Admins haben links ein Häkchen je Zeile (und im Kopf für alle sichtbaren); mit Auswahl erscheint unter der Tabelle eine Leiste: *Ziel setzen…*, *Offsite setzen…*, *Takt setzen…*, *Kein Backup* und *Mehr…* (Fleecing und eigene Aufbewahrung). Das gilt für genau die ausgewählten Gäste. Andere sehen die Spalte (ohne Häkchen) nur, wenn der Modus nicht *aus* ist. Die Einstellung *Backup-Häufigkeit* im Detail eines Gasts bleibt unverändert.
+- **Datastore im Schaubild:** Admins sehen neben dem Namen eines Datastores auf einem registrierten PBS ein kleines Zahnrad. Das Fenster stellt ein: *Langsamer Datastore (nur 1 schwerer Vorgang gleichzeitig)*, GC-Intervall (1 bis 90 Tage), Verify-Wiederholung (1 bis 365 Tage), den Modus und je Namespace, in den Backups oder ein Pull-Sync schreiben, die Aufbewahrung (täglich und wöchentlich; leere Felder gelten als Standard). Darunter stehen die Offsite-Routen an diesem Datastore mit ihren Zeitfenstern (Wochentag und Uhrzeit von/bis, beliebig viele), dem Beginn des Wochenzyklus (Standard Freitag 18:00) und einem Limit wie `50MiB`.
+
+Routen und Datastores gehören keinem Cluster: ändert man sie von einem Cluster aus, gilt es in jedem Cluster, dessen Schaubild sie zeigt.
+
 ### Statistik-Kacheln
 
 Interaktive Statistik-Kacheln zeigen Node-Anzahl, VM-Anzahl, Kritisch/Warnung-Zähler, Verschlüsselungsgrad und Restore-fällig-Anzahl. Klicken Sie auf eine Kachel, um die VM-Tabelle darunter auf passende Zeilen zu filtern.

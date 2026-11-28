@@ -64,6 +64,16 @@ Below the diagram, the *Scheduled jobs* box lists every scheduled job: the clust
 
 *Collisions of the last 7 days* names where jobs really overlapped, newest first (the first 20, the rest behind *Show all*): GC and verify at the same time, a prune started during a GC, more nodes writing to one datastore at once than it should take, or a node that ran in two passes to different targets. Times are local.
 
+### Run (settings for the backup conductor)
+
+The *conductor* is meant to start backups, sync, prune, GC and verify itself later instead of leaving that to scheduled jobs. In this stage **nothing is started**: admins only say what they want. The settings sit where you see the things:
+
+- **The *Run* box** (admins only, below *Scheduled jobs*): mode (*off* or *dry run*), daily start (default 18:30), night end (7:00), the weekday of weekly guests (Friday), default target, default offsite and default fleecing. *Take over from jobs* reads the existing PVE backup jobs and PBS prune and sync jobs and fills in the default target, each guest's target, cadence and offsite, the offsite routes and the namespaces' retention, but only for guests without a conflict and without settings of their own. Guests whose jobs write to several targets stay untouched; they are listed as *conflicts* in the box, and *decide* selects them in the table.
+- **The guest table:** the *Backup → Offsite* column shows what applies to the guest: target (storage), *weekly* only for a weekly cadence, then `→ PBS/datastore` of the offsite target, or *no backup*. Grey means the guest only follows the default. A warning sign marks a conflict, or a target that is missing or not a backup storage of the cluster. Admins get a checkbox per row on the left (and one in the header for all visible rows); with a selection a bar appears under the table: *Set target…*, *Set offsite…*, *Set cadence…*, *No backup* and *More…* (fleecing and own retention). It applies to exactly the selected guests. Others see the column (without checkboxes) only while the mode is not *off*. The *backup frequency* setting in a guest's details stays as it was.
+- **A datastore in the diagram:** admins see a small gear beside the name of a datastore on a registered PBS. Its window sets: *Slow datastore (only 1 heavy task at a time)*, GC interval (1 to 90 days), verify re-check (1 to 365 days), the mode and, for each namespace that backups or a pull sync write to, the retention (daily and weekly; empty fields mean the default). Below are the offsite routes at this datastore with their windows (weekday and time from/to, as many as you like), the start of the weekly cycle (default Friday 18:00) and a limit such as `50MiB`.
+
+Routes and datastores belong to no cluster: changing them from one cluster applies in every cluster whose diagram shows them.
+
 ### Stat Tiles
 
 Interactive stat tiles show node count, VM count, critical/warning counts, encryption percentage, and restore-due count. Click a tile to filter the VM table below to matching rows only.

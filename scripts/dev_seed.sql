@@ -2,7 +2,7 @@
 -- Covers: long node names (wrap testing), a yearly restore policy in WARNING,
 -- a quarterly restore policy in WARNING, and several "never tested" criticals,
 -- plus 14 days of backup events so the sparkline renders.
-TRUNCATE clusters RESTART IDENTITY CASCADE;
+TRUNCATE clusters, conductor_route, conductor_datastore, conductor_namespace, conductor_pbs RESTART IDENTITY CASCADE;
 
 INSERT INTO clusters (name, slug, api_url, enrollment_secret, registered_at, created_at,
                       last_pve_sync_at, last_pve_sync_ok, last_pve_sync_success_at)
@@ -108,3 +108,17 @@ SELECT id, date_trunc('hour', now()) - interval '9 hours', date_trunc('hour', no
        true, 'ok', 'pbs', ARRAY['pbs-side']
 FROM vms WHERE vmid = 1401
 ON CONFLICT DO NOTHING;
+
+-- Backup conductor settings (dry run): a default target, one weekly guest
+-- (1105), one "no backup" guest (1102), the guest with a conflict (112: its
+-- jobs write daily to two storages) and one offsite route, used by 113.
+INSERT INTO conductor_cluster (cluster_id, mode, default_storage) VALUES (1, 'dry_run', 'pbs-berlin');
+INSERT INTO conductor_route (src_host, src_store, src_ns, dst_host, dst_store, dst_ns, remote_name)
+VALUES ('pbs-berlin', 'nas-b1', '', 'pbs-hamburg', 'nas-pve-hamburg', 'berlin', 'berlin');
+UPDATE vm_policies SET c_cadence = 'weekly' WHERE vm_id = (SELECT id FROM vms WHERE vmid = 1105);
+UPDATE vm_policies SET c_backup = 'none' WHERE vm_id = (SELECT id FROM vms WHERE vmid = 1102);
+UPDATE vm_policies SET c_offsite = 'route', c_route_id = (SELECT min(id) FROM conductor_route)
+WHERE vm_id = (SELECT id FROM vms WHERE vmid = 113);
+INSERT INTO conductor_datastore (pbs_host, store, mode, slow) VALUES ('pbs-hamburg', 'nas-pve-hamburg', 'dry_run', true);
+INSERT INTO conductor_namespace (pbs_host, store, ns, retention_daily) VALUES
+ ('pbs-berlin', 'nas-b1', '', '{"keep-daily": 14, "keep-monthly": 3}');

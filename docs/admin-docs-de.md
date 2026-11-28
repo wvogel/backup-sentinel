@@ -194,6 +194,12 @@ Die Listen enthalten E-Mail-Adressen, Benutzernamen oder Gruppen, kommagetrennt,
 
 ---
 
+### Einstellungen des Backup-Conductors
+
+Auf der Clusterseite stellen Admins den Backup-Conductor ein (Box *Ablauf*, eine Spalte und eine Auswahlleiste in der Gäste-Tabelle, ein Zahnrad an jedem Datastore eines registrierten PBS im Schaubild). In dieser Stufe wird nichts gestartet; `mode` kennt nur `off` und `dry_run`. Die Einstellungen brauchen keine zusätzlichen Rechte auf PVE oder PBS (dort wird nichts gelesen oder geschrieben) und liegen in der Datenbank: `conductor_cluster`, `conductor_node`, die `c_*`-Spalten von `vm_policies`, `conductor_datastore`, `conductor_namespace`, `conductor_route` und `conductor_pbs`. Datastores, Namespaces und Routen sind über den PBS-Host (`pbs_host`: der kleingeschriebene Host der API-URL) benannt, ein PBS, den mehrere Cluster registrieren, hat also nur einen Satz Einstellungen.
+
+Alle Routen ändern Zustand und sind deshalb nur für Admins (Viewer und Operator bekommen 403): `POST /clusters/<slug>/conductor/{cluster,guests,apply-proposal}`, `POST /conductor/datastore`, `POST /conductor/route/<id>`. Die Werte werden geprüft (Ziele müssen PBS-Storages des Clusters sein, Zeiten `HH:MM`, GC-Intervall 1 bis 90 Tage, Verify-Wiederholung 1 bis 365 Tage, Aufbewahrung nur `keep-*` von 0 bis 999, Limit eine PBS-Bytegröße wie `50MiB`; alles andere ergibt 400), und jede Änderung steht als `conductor.cluster`, `conductor.guests`, `conductor.apply_proposal`, `conductor.datastore` oder `conductor.route` im Audit-Log. Das Weiterleitungsziel der Datastore- und Routen-Formulare (`next`) muss ein Pfad auf diesem Server sein.
+
 ## Cluster-Onboarding
 
 ### PVE-Cluster
