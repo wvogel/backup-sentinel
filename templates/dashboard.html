@@ -81,6 +81,7 @@
 
 <section class="cluster-list">
   {% for cluster in clusters %}
+  <div class="cluster-item">
   <a class="hero-card cluster-row" href="/clusters/{{ cluster.cluster_slug }}">
     <div class="cluster-hero-main">
       <div class="cluster-row-title">
@@ -139,6 +140,9 @@
       </div>
     </div>
   </a>
+  {#- While a dry run is on: what it would be doing, linked to the Run tab (not inside the row's own link). -#}
+  {% if cluster.dry_run_line %}<a class="cluster-dryrun" href="/clusters/{{ cluster.cluster_slug }}#run">{{ cluster.dry_run_line }}</a>{% endif %}
+  </div>
   {% endfor %}
 </section>
 

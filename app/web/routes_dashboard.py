@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Request
@@ -9,6 +10,7 @@ from app import db
 from app.config import SYNC_INTERVAL_MINUTES
 from app.services import pbs_activity, pbs_space, sync_progress
 from app.services.backup_status import pbs_sync_state, sync_freshness
+from app.services.conductor import timeline_view
 from app.services.human_format import format_size_coarse
 from app.services.proxmox_progress import cached_running_backups
 from app.services.reporting import build_compliance_summary
@@ -17,6 +19,7 @@ from app.web.common import common_context, templates, theme_css
 from app.web.sync import refresh_sync_job_states_soon
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 
 def _restore_dashboard_panel() -> dict | None:
@@ -52,6 +55,18 @@ def _restore_dashboard_panel() -> dict | None:
         ),
         "snapshot_at": (snap or {}).get("at"),
     }
+
+
+def _dry_run_lines(now: datetime) -> dict[int, str]:
+    """cluster id → the muted line for the start page, for every cluster in dry
+    run (one grouped query for all clusters; none when it cannot be read)."""
+    try:
+        return {
+            cid: timeline_view.dashboard_line(counts) for cid, counts in timeline_view.counts_by_cluster(now).items()
+        }
+    except Exception:
+        logger.exception("The dry-run lines of the start page could not be read")
+        return {}
 
 
 def _encryption_total(summaries: list[dict]) -> dict[str, int]:
@@ -102,6 +117,7 @@ def dashboard(request: Request) -> HTMLResponse:
     for conn in db.list_pbs_connections():
         pbs_by_cluster.setdefault(conn["cluster_id"], []).append(conn)
     now = datetime.now(UTC)
+    dry_run_lines = _dry_run_lines(now)
     # Replications started since the last sync show from the next page load.
     refresh_sync_job_states_soon(list(id_by_slug.values()))
     for summary in clusters:
@@ -124,6 +140,7 @@ def dashboard(request: Request) -> HTMLResponse:
         # Replication (PBS sync jobs) running into this cluster's datastores,
         # from the precomputed diagram: one stored row per cluster, no PBS call.
         summary["running_syncs"] = sync_progress.running_syncs(cid) if cid is not None else []
+        summary["dry_run_line"] = dry_run_lines.get(cid, "")
 
     context = {
         "clusters": clusters,

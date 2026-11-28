@@ -1115,9 +1115,20 @@ pre {
   margin-bottom: var(--gap);
 }
 
-.cluster-list > .hero-card {
+.cluster-list .hero-card {
   margin-bottom: 0;
 }
+
+/* The dry run's line under a cluster row: muted, linked to the Run tab. */
+.cluster-dryrun {
+  display: block;
+  margin: 4px 0 0;
+  padding: 0 var(--pad-card);
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+.cluster-dryrun:hover,
+.cluster-dryrun:focus-visible { color: var(--ink); }
 
 .cluster-row {
   color: inherit;
