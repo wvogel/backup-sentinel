@@ -1054,6 +1054,17 @@ pre {
 
 .settings-tabs { margin-bottom: var(--gap); }
 .settings-tab-panel[hidden] { display: none; }
+/* A tab that needs attention (cluster page): a small dot after its label. */
+.node-filter-button .tab-marker {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-left: 6px;
+  border-radius: 50%;
+  background: var(--warn);
+  vertical-align: 1px;
+}
+.conductor-mode-line { margin: 0 0 var(--gap); }
 
 .report-grid .summary-card {
   text-align: left;
@@ -1718,7 +1729,6 @@ button.log-dialog-btn svg { width: 18px; height: 18px; }
 .panel-grid > .dash-section { margin: 0; }
 /* Cluster page: the evidence table and the manual-documentation form each run
    full width, stacked (table on top, form below). */
-.cluster-restore-stack { display: grid; gap: var(--gap); margin-bottom: var(--gap); }
 .restore-doc-form {
   display: grid;
   /* Full width: VM list (tall) on the left, the four short fields as a 2×2 to
@@ -3024,7 +3034,7 @@ html[data-theme="dark"] .node-filter-button.is-active {
   align-items: center;
   gap: 6px;
 }
-.cluster-hero > .topology { flex: 1 1 100%; align-self: stretch; width: 100%; }
+.topology-box > .topology { width: 100%; }
 .cluster-hero-side { min-width: 0; }
 
 .topology {

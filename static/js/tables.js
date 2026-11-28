@@ -175,6 +175,7 @@ for (const tileGroup of document.querySelectorAll(".js-stat-filter-tiles")) {
   for (const tile of tileGroup.querySelectorAll("[data-tile-filter]")) {
     tile.style.cursor = "pointer";
     tile.addEventListener("click", () => {
+      window.showTab?.("overview"); // the table is there
       const tag = tile.dataset.tileFilter;
       if (activeTags.has(tag)) {
         activeTags.delete(tag);

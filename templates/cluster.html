@@ -62,10 +62,25 @@
     </div>
   </div>
   </div>
-  {% if topology.columns %}{% include "_topology.html" %}{% endif %}
 </section>
 
-{% if conductor and conductor.admin %}{% include "_conductor_settings.html" %}{% endif %}
+{#- The tabs: overview (where the backups go, the guests), run (conductor, scheduled
+    jobs), restore. Same markup and script as the settings page (static/js/tabs.js). -#}
+{%- set run_marker = conductor and conductor.admin and (conductor.proposal_open or conductor.conflicts) %}
+{%- set restore_marker = compliance_summary.restore_overdue %}
+<div class="node-filter-bar settings-tabs" role="tablist" data-scroll-target aria-label="{{ t('cluster.tabs') }}">
+  <button type="button" class="node-filter-button" role="tab" id="tab-overview" data-tab="overview" aria-controls="panel-overview">{{ t('cluster.tab_overview') }}</button>
+  <button type="button" class="node-filter-button" role="tab" id="tab-run" data-tab="run" aria-controls="panel-run">{{ t('cluster.tab_run') }}{% if run_marker %}<span class="tab-marker" role="img" aria-label="{{ t('cluster.tab_run_attention') }}" data-tooltip="{{ t('cluster.tab_run_attention') }}"></span>{% endif %}</button>
+  <button type="button" class="node-filter-button" role="tab" id="tab-restore" data-tab="restore" aria-controls="panel-restore">{{ t('cluster.tab_restore') }}{% if restore_marker %}<span class="tab-marker" role="img" aria-label="{{ t('cluster.tab_restore_attention') }}" data-tooltip="{{ t('cluster.tab_restore_attention') }}"></span>{% endif %}</button>
+</div>
+
+<div class="settings-tab-panel" id="panel-overview" role="tabpanel" aria-labelledby="tab-overview">
+{% if topology.columns %}
+<fieldset class="dash-section topology-box">
+  <legend>{{ t('topology.label') }}</legend>
+  {% include "_topology.html" %}
+</fieldset>
+{% endif %}
 
 {% if unencrypted_vms %}
 <details class="table-card encryption-alert-card">
@@ -334,10 +349,16 @@
   </div>
   {% endif %}
 </section>
+</div>
 
-<section class="cluster-restore-stack">
-  {# In the stack, so it keeps the same distance to its neighbours as they have to each other. #}
-  {% include "_scheduled_jobs.html" %}
+<div class="settings-tab-panel" id="panel-run" role="tabpanel" aria-labelledby="tab-run">
+{% if conductor and conductor.admin %}{% include "_conductor_settings.html" %}
+{% elif conductor and conductor.settings.mode != 'off' %}<p class="muted conductor-mode-line">{{ t('conductor.mode_line', mode=t('conductor.mode_' ~ conductor.settings.mode)) }}</p>{% endif %}
+{% include "_scheduled_jobs.html" %}
+{% if not jobs_view and not (conductor and conductor.admin) %}<p class="muted">{{ t('cluster.run_empty') }}</p>{% endif %}
+</div>
+
+<div class="settings-tab-panel" id="panel-restore" role="tabpanel" aria-labelledby="tab-restore">
   <fieldset class="dash-section">
     <legend>{{ t('cluster.last_restore_tests') }}</legend>
     {# Same columns as the dashboard's recovery-evidence table (VM, start, end,
@@ -424,8 +445,9 @@
       </div>
     </form>
   </fieldset>
-</section>
+</div>
 
+{% if conductor and conductor.admin %}{% include "_conductor_guest_dialog.html" %}{% endif %}
 {% include "_log_dialog.html" %}
 
 {% endblock %}

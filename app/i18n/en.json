@@ -1051,5 +1051,13 @@
   "conductor.gone": "{name} (no longer exists)",
   "conductor.fleecing_choices": "default / off / storage",
   "conductor.proposal_default": "The default target can be taken over from the existing jobs.",
-  "conductor.keep_label": "Keep:"
+  "conductor.keep_label": "Keep:",
+  "cluster.tabs": "Sections of the cluster page",
+  "cluster.tab_overview": "Overview",
+  "cluster.tab_run": "Run",
+  "cluster.tab_restore": "Restore",
+  "cluster.tab_run_attention": "Open decisions in the run",
+  "cluster.tab_restore_attention": "Restore tests due",
+  "cluster.run_empty": "Nothing to show yet: no scheduled jobs known.",
+  "conductor.mode_line": "Run mode: {mode}"
 }
