@@ -2129,10 +2129,9 @@ button.log-dialog-btn svg { width: 18px; height: 18px; }
   white-space: nowrap; /* the box around it breaks long names anywhere: not a label */
 }
 
-/* 12rem as a flex basis, not width: min(12rem, 100%): with a percentage the
-   label is sized for the field's default width and comes out too narrow where
-   the theme makes 12rem wider than that, squeezing its text. On a narrow
-   screen the field gives way, not the label. */
+/* 12rem as a flex basis, not width: min(12rem, 100%): a percentage of the
+   label the field itself sizes left the label a pixel or two too narrow,
+   squeezing its text. On a narrow screen the field gives way, not the label. */
 .pbs-namespace-form input {
   flex: 0 1 12rem;
   width: auto;

@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [v3.32.1] - 2026-11-28
 
 ### Fixed
-- **Settings: the labels "Namespace" and "Aliases" of a PBS connection no longer break in the middle of the word.** With a theme that sets a larger font, the label was sized for the field's default width and came out too narrow; the field now has its width as a fixed basis and the label stays on one line.
+- **Settings: the labels "Namespace" and "Aliases" of a PBS connection no longer break in the middle of the word.** The label came out a pixel or two narrower than its text and field need (the field's width was a percentage of the label it sizes), and the box around it lets text break anywhere; the field now has its width as a fixed basis and the label stays on one line.
 
 ## [v3.32.0] - 2026-11-28
 
