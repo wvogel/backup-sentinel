@@ -5,6 +5,11 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v3.35.3] - 2026-11-28
+
+### Fixed
+- **Cluster page: the compact *Backup → Offsite* column has its header back.** In a window of 1200 px or wider the header of the compact column dropped onto the first row (its symbol and the sort arrow sat on top of the first guest's symbol, the header itself looked empty), because the column gave its sticky header cell another position. And in every second row the cell showed as a rounded box inside the striped row; the hover border now belongs to the button in the cell, the cell itself is plain.
+
 ## [v3.35.2] - 2026-11-28
 
 ### Fixed
