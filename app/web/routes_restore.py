@@ -15,6 +15,7 @@ from starlette import status
 from app import db, db_restore
 from app.services import restore_config, restore_orchestrator
 from app.web.common import common_context, templates
+from app.web.routes_clusters import save_manual_restore_tests
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -341,6 +342,15 @@ def _page_window(page: int, pages: int, radius: int = 2) -> list[int | None]:
     return out
 
 
+def _manual_saved(request: Request) -> int | None:
+    """How many manual tests the redirect after saving reports (?manual=N)."""
+    try:
+        count = int(request.query_params["manual"])
+    except (KeyError, ValueError):
+        return None
+    return count if 0 < count < 10_000 else None
+
+
 @router.get("/restore", response_class=HTMLResponse)
 def restore_runs(request: Request) -> HTMLResponse:
     # Server-side filtering + pagination: the runs log can grow large, so never
@@ -408,6 +418,9 @@ def restore_runs(request: Request) -> HTMLResponse:
         "configured": config is not None,
         "queue_paused": restore_config.queue_paused(),
         "action_error": request.query_params.get("error"),
+        "manual_saved": _manual_saved(request),
+        "guest_groups": db.guests_by_cluster() if getattr(request.state, "role", "admin") != "viewer" else [],
+        "manual_tests": db.recent_restore_tests(manual_only=True, limit=20),
         # Filter + pagination state for the runs log.
         "runs_total": total,
         "runs_page": page,
@@ -444,6 +457,25 @@ def restore_runs(request: Request) -> HTMLResponse:
     if per_explicit is not None:
         resp.set_cookie(_PER_PAGE_COOKIE, str(per), max_age=60 * 60 * 24 * 365, samesite="lax")
     return resp
+
+
+@router.post("/restore/manual-tests")
+def add_manual_restore_tests(
+    request: Request,
+    vm_id: list[int] = Form(...),
+    tested_at: str = Form(...),
+    result: str = Form(...),
+    recovery_type: str = Form(...),
+    duration_minutes: int = Form(...),
+    evidence_note: str = Form(""),
+) -> RedirectResponse:
+    """Document restore tests by hand for guests of any cluster (several at once)."""
+    vms = []
+    for single_vm_id in vm_id:
+        vm = db.get_vm_with_cluster(single_vm_id)
+        vms.append((vm["cluster_slug"] if vm else "", vm))
+    count = save_manual_restore_tests(request, vms, tested_at, result, recovery_type, duration_minutes, evidence_note)
+    return RedirectResponse(f"/restore?manual={count}", status_code=status.HTTP_303_SEE_OTHER)
 
 
 @router.get("/restore/progress.json")

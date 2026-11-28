@@ -55,6 +55,7 @@ OPERATOR_ROUTES = tuple(
         r"^/clusters/[^/]+/sync$",
         r"^/clusters/[^/]+/restore-tests$",
         r"^/reports/generate$",
+        r"^/restore/manual-tests$",
         r"^/restore/vm/\d+/test$",
         r"^/restore/runs/\d+/(delete|cancel|reap|promote|retest)$",
         r"^/restore/queue/(pause|reorder)$",

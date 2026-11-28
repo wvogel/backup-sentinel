@@ -1,7 +1,7 @@
-"""The guest table's auto-sizer must keep the 30-day trend: optional columns
-give way first, and they do it in steps: wrap the others, shrink to an icon,
-hide, and only then show fewer days. The pieces live in three files and only
-work together."""
+"""The guest table's auto-sizer must keep rows one line and the 30-day trend:
+the optional column gives way first and in steps: shrink to an icon before
+anything wraps, then dense cells, then a stacked date (only then may units
+wrap), then hide it, and only then show fewer days. The pieces live in three files and only work together."""
 
 import unittest
 from pathlib import Path
@@ -26,21 +26,58 @@ class OptionalColumns(unittest.TestCase):
         self.assertIn("{%- elif plan.offsite %}", template)
         self.assertIn("{{ warn }}</span>", template)
 
-    def test_autosizer_compacts_then_hides_optional_columns_then_shortens_the_trend(self):
+    def test_autosizer_ladder_compact_dense_stacked_hide_days(self):
         script = (ROOT / "static" / "js" / "tables.js").read_text()
         body = script[script.index("function autosizeTable") : script.index("let autosizeFrame")]
-        wrap = body.index("if (wrapUntilFits())")
+        natural = body.index("if (fits()) {\n    return; // step 0")
         compact = body.index("classList.add(OPTIONAL_COMPACT)")
+        dense = body.index("classList.add(DENSE)")
+        stacked = body.index("classList.add(STACKED)")
+        wrap = body.index("fits() || wrapUntilFits()")
         hidden = body.index("classList.add(OPTIONAL_HIDDEN)")
         days = body.index("setSparkDays(table, Math.max")
-        self.assertLess(wrap, compact)
-        self.assertLess(compact, hidden)
-        self.assertLess(hidden, days)
-        # Each step starts over with unwrapped columns and is re-checked.
-        self.assertIn("table.classList.remove(OPTIONAL_COMPACT, OPTIONAL_HIDDEN);", body)
-        self.assertEqual(body.count("setColumnWrap(table, () => false);\n    if (fits() || wrapUntilFits())"), 2)
+        # natural -> compact -> dense -> stacked date (+ wrapping) -> hide -> fewer days: last.
+        order = [natural, compact, dense, stacked, wrap, hidden, days]
+        self.assertEqual(order, sorted(order))
+        # Each step is checked on its own before the next one is taken.
+        self.assertIn("classList.add(OPTIONAL_COMPACT);\n    if (fits()) {\n      return;", body)
+        self.assertIn("classList.add(DENSE);\n  if (fits()) {\n    return;", body)
+        # Wrapping of units only after the date is stacked; nothing wraps before.
+        self.assertNotIn("wrapUntilFits()", body[:stacked])
+        # Every run starts clean; the phone layout drops all of the classes.
+        self.assertEqual(body.count("OPTIONAL_COMPACT, OPTIONAL_HIDDEN, DENSE, STACKED"), 2)
+        self.assertIn('const DENSE = "is-dense";', script)
+        self.assertIn('const STACKED = "date-stacked";', script)
         self.assertIn('const OPTIONAL_COMPACT = "optional-compact";', script)
         self.assertIn('const OPTIONAL_HIDDEN = "optional-hidden";', script)
+
+    def test_dense_and_stacked_styles_apply_above_the_phone_layout_only(self):
+        css = (ROOT / "static" / "style.css").read_text()
+        dense = css[css.index("@media (min-width: 641px) {\n  #vm-table.is-dense .sparkline") :]
+        dense = dense[: dense.index("\n}\n")]
+        for needle in ("gap: 1px", "width: 3px", "padding-right: 7px", "width: 40px"):
+            self.assertIn(needle, dense)
+        stacked = css[css.index("@media (min-width: 641px) {\n  #vm-table.date-stacked") :]
+        stacked = stacked[: stacked.index("\n}\n")]
+        self.assertIn(".lb-day", stacked)
+        self.assertIn("display: block", stacked)
+        template = (ROOT / "templates" / "cluster.html").read_text()
+        self.assertIn('<span class="lb-day">', template)
+        self.assertIn('<span class="lb-time">', template)
+
+    def test_the_compact_header_is_one_line_and_still_sortable(self):
+        css = (ROOT / "static" / "style.css").read_text()
+        self.assertIn("#vm-table.optional-compact th.col-optional::after { content: none; }", css)
+        self.assertIn('th.col-optional[data-direction="asc"]::after { content: "↑"; }', css)
+        self.assertIn("position: absolute", css[css.index("th.col-optional::after { content: none; }") :])
+        template = (ROOT / "templates" / "cluster.html").read_text()
+        self.assertIn('class="sortable col-conductor col-optional"', template)  # still a sortable header
+
+    def test_the_full_form_never_wraps_inside_a_line_on_the_desktop(self):
+        css = (ROOT / "static" / "style.css").read_text()
+        rule = css[css.index("@media (min-width: 641px) {\n  .conductor-line") :]
+        rule = rule[: rule.index("\n}\n")]
+        self.assertIn("white-space: nowrap", rule)
 
     def test_css_swaps_and_hides_them_only_above_the_phone_layout(self):
         css = (ROOT / "static" / "style.css").read_text()

@@ -418,6 +418,34 @@ def get_vm_for_cluster(cluster_id: int, vm_id: int) -> VMRow | None:
         return cur.fetchone()
 
 
+def get_vm_with_cluster(vm_id: int) -> dict[str, Any] | None:
+    """A guest with the slug of its cluster (``cluster_slug``), or None."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT v.*, c.slug AS cluster_slug FROM vms v JOIN clusters c ON c.id = v.cluster_id WHERE v.id = %s",
+            (vm_id,),
+        )
+        return cur.fetchone()
+
+
+def guests_by_cluster() -> list[dict[str, Any]]:
+    """Every cluster with its guests, ``[{name, slug, guests: [{id, vmid, name}]}]``,
+    sorted by cluster name, then guest name (case-insensitive)."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT c.name AS cluster_name, c.slug, v.id, v.vmid, v.name
+            FROM clusters c JOIN vms v ON v.cluster_id = c.id
+            ORDER BY lower(c.name), c.name, lower(v.name), v.vmid
+            """
+        )
+        groups: dict[str, dict[str, Any]] = {}
+        for row in cur.fetchall():
+            group = groups.setdefault(row["slug"], {"name": row["cluster_name"], "slug": row["slug"], "guests": []})
+            group["guests"].append({"id": row["id"], "vmid": row["vmid"], "name": row["name"]})
+        return list(groups.values())
+
+
 def update_vm_backup_policy(vm_id: int, backup_policy_override: str | None) -> None:
     with connect() as conn, conn.cursor() as cur:
         cur.execute(

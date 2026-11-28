@@ -66,21 +66,21 @@ In the *Run* tab, below the conductor box (for admins), the *Scheduled jobs* box
 
 ### Tabs
 
-The page has three tabs below the heading and the stat tiles, built like the tabs of the settings page: *Overview* (the diagram *Backup targets and replication*, the alert about unencrypted guests and the guest table), *Run* (the conductor box for admins, then the *Scheduled jobs* box) and *Restore* (the latest restore tests and the form for manually documented ones). The tab is in the address (`#overview`, `#run`, `#restore`), so a link or a reload opens the same tab, and saving a form returns to the tab it came from. A small dot on a tab means it needs attention: *Run* while the proposal from the jobs has open guests or conflicts (admins), *Restore* while restore tests are due.
+The page has two tabs below the heading and the stat tiles, built like the tabs of the settings page: *Overview* (the diagram *Backup targets and replication*, the alert about unencrypted guests and the guest table) and *Run* (the conductor box for admins, then the *Scheduled jobs* box). The tab is in the address (`#overview`, `#run`), so a link or a reload opens the same tab, and saving a form returns to the tab it came from. A small dot on the *Run* tab means it needs attention: the proposal from the jobs has open guests or conflicts (admins). Restore tests have no tab here; they are documented and listed in the Restore area (`/restore`).
 
 ### Run (settings for the backup conductor)
 
 The *conductor* is meant to start backups, sync, prune, GC and verify itself later instead of leaving that to scheduled jobs. In this stage **nothing is started**: admins only say what they want. The settings sit where you see the things:
 
 - **The *Run* box** (admins only, first in the *Run* tab): mode (*off* or *dry run*), daily start (default 18:30), night end (7:00), the weekday of weekly guests (Friday), default target, default offsite and default fleecing. All three defaults are choices of what exists: the target of the PBS storages of the cluster, the offsite of the routes known for the cluster (shown as `source → destination`; the routes are derived from the pull sync jobs at every sync, so they exist without taking anything over), the fleecing of *off* and the storages that hold guest images (not PBS, not disabled). If no route could be derived, the select shows *none* and says that no pull sync job from a datastore of this cluster to a registered PBS was found. *Fleecing per node* below the fields is closed while no node differs; with a select per node (*default (= …)*, *off* or a storage the node can use) you set where one node should differ. As long as the cluster has no settings of its own stored, the selects show what the existing jobs imply (the target, offsite and fleecing most guests and jobs use) with the note *prefilled from the existing jobs – not saved yet*; nothing is written until you save. *Take over from jobs* reads the existing PVE backup jobs and PBS prune and sync jobs and fills in the defaults that are not set yet (target, offsite, fleecing, and fleecing of a node whose jobs differ), each guest's target, cadence and offsite, the offsite routes and the namespaces' retention, but only for guests without a conflict and without settings of their own. Guests whose jobs write to several targets stay untouched; they are listed as *conflicts* in the box, and *decide* opens that guest's dialog in the *Overview* tab.
-- **The guest table:** the *Backup → Offsite* column shows what applies to the guest: target (storage), *weekly* only for a weekly cadence, then `→ PBS/datastore` of the offsite target, or *no backup*. Grey means the guest only follows the default. A warning sign marks a conflict, or a target that is missing or not a backup storage of the cluster. For admins **the cell is the edit button**: a click (or Enter/Space on the focused cell) opens a dialog titled with the guest (`APP02 (1104)`) that shows its stored values: target (*default (= name)*, *no backup* or a PBS storage), offsite (*default (= route)*, *none* or a route), cadence, fleecing (*default*, *off* or a storage) and the own retention (empty fields use the namespace's retention for this guest's cadence and are shown in grey). Admins also get a checkbox per row on the left (and one in the header for all visible rows); with a selection a bar appears under the table: *Set target…*, *Set offsite…*, *Set cadence…*, *No backup* and *More…* (fleecing, left unchanged by default, and own retention). The bar applies to exactly the selected guests and sends only what you chose. A hint above the table says so while the conductor is in use. Others see the column (read-only, without checkboxes) only while the mode is not *off*. The *backup frequency* setting in a guest's details stays as it was. When the window is too narrow for the 30-day trend, the column first shrinks to an icon (its tooltip says the whole plan, the warning sign stays, a click still edits) and is hidden only if even that does not fit; the trend is shortened last.
+- **The guest table:** the *Backup → Offsite* column shows what applies to the guest: target (storage), *weekly* only for a weekly cadence, then `→ PBS/datastore[/namespace]` of the offsite target (the PBS under the name the diagram shows, the host when it has none), or *no backup*. Grey means the guest only follows the default. A warning sign marks a conflict, or a target that is missing or not a backup storage of the cluster. For admins **the cell is the edit button**: a click (or Enter/Space on the focused cell) opens a dialog titled with the guest (`APP02 (1104)`) that shows its stored values: target (*default (= name)*, *no backup* or a PBS storage), offsite (*default (= route)*, *none* or a route), cadence, fleecing (*default*, *off* or a storage) and the own retention (empty fields use the namespace's retention for this guest's cadence and are shown in grey). Admins also get a checkbox per row on the left (and one in the header for all visible rows); with a selection a bar appears under the table: *Set target…*, *Set offsite…*, *Set cadence…*, *No backup* and *More…* (fleecing, left unchanged by default, and own retention). The bar applies to exactly the selected guests and sends only what you chose. A hint above the table says so while the conductor is in use. Others see the column (read-only, without checkboxes) only while the mode is not *off*. The *backup frequency* setting in a guest's details stays as it was. When the window is too narrow for the 30-day trend, the column first shrinks to an icon (its tooltip says the whole plan, the warning sign stays, a click still edits). The column shows in full only when the whole table fits on one line without any wrapping (the full form has two lines at most and never wraps inside one). After the icon the table gets denser (thinner bars, less space between cells), then the date of the last backup is stacked on two lines and only then do columns wrap (all rows then have the same height; VM and node names never break at a hyphen, only the markers such as *w* and *HA* drop to a second line together), then the column is hidden, and the trend is shortened last. If even that does not fit, the table scrolls horizontally. A route reads the same everywhere: `PBS/datastore[/namespace] → PBS/datastore[/namespace]`.
 - **A datastore in the diagram:** admins see a small gear beside the name of a datastore on a registered PBS. Its window sets: *Slow datastore (only 1 heavy task at a time)*, GC interval (1 to 90 days), verify re-check (1 to 365 days), the mode and, for each namespace that backups or a pull sync write to, the retention (daily and weekly; empty fields mean the default). Below are the offsite routes at this datastore with their windows (weekday and time from/to, as many as you like), the start of the weekly cycle (default Friday 18:00) and a limit such as `50MiB`.
 
 Routes and datastores belong to no cluster: changing them from one cluster applies in every cluster whose diagram shows them.
 
 ### Stat Tiles
 
-Interactive stat tiles show node count, VM count, critical/warning counts, encryption percentage, and restore-due count. Click a tile to filter the VM table below to matching rows only.
+Interactive stat tiles show node count, VM count, critical/warning counts, encryption percentage and restore-due count. Click a tile to filter the VM table below to matching rows only (from the *Run* tab it switches to *Overview* first).
 
 ### Unencrypted Backups Alert
 
@@ -129,23 +129,18 @@ Rows are striped. **Clicking a row** (marked by the ▶ before the VM name) open
 
 **Mobile view** -- On narrow screens (phones) the table is automatically turned into cards: one card per VM with labelled fields, so nothing is hidden behind horizontal scrolling.
 
-### Restore Test Form
+### Documenting Restore Tests by Hand (Restore area)
 
-Below the VM table, a form allows documenting a new restore test:
+Restore tests that were not run by the automation (a restore drill, a file restored by hand) are documented on the **Restore** page (`/restore`), in the box *Document manual restore tests* below the run history. Operators and admins see it; viewers do not.
 
-1. Select a VM from the dropdown.
+1. Select one or more guests. The list covers the guests of all clusters, grouped by cluster name (select several with Ctrl/⌘), so one drill that spans clusters is a single entry.
 2. Choose the test date.
-3. Select the recovery type: **Full** (complete VM restore), **Partial** (partial data), or **File** (individual file recovery).
-4. Select the result: **Passed**, **Limited** (partially successful), or **Failed**.
-5. Enter the duration in minutes.
-6. Add optional notes.
-7. Submit.
+3. Select the result: **Passed**, **Limited** (partially successful) or **Failed**.
+4. Select the recovery type: **Full** (complete VM restore), **Partial** (partial data) or **File** (individual file recovery).
+5. Enter the duration in minutes and, optionally, an evidence note or log.
+6. Save.
 
-The restore test is recorded in the database and immediately reflected in the VM table, KPI cards, and monthly reports.
-
-### Restore Test History
-
-A table below the form shows the most recent restore tests for this cluster, including the VM name, date, type, result, duration, and who performed the test.
+Every guest gets its own test; the entry is checked as a whole first, so a mistake saves nothing. Each saved test is recorded in the audit log and counts at once in the VM tables, tiles and reports. The box *Manually documented tests* below the form lists the latest 20 across all clusters (VM, cluster, date, size, duration, status, note); tests the automation ran are in the run history above.
 
 ---
 

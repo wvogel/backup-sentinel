@@ -50,6 +50,7 @@ def test_admin_wins_over_operator():
         ("GET", "/settings/restore-server/benchmark-status", "admin"),
         ("POST", "/clusters/main/sync", "operator"),
         ("POST", "/clusters/main/restore-tests", "operator"),
+        ("POST", "/restore/manual-tests", "operator"),
         ("POST", "/restore/vm/7/test", "operator"),
         ("POST", "/restore/runs/12/cancel", "operator"),
         ("POST", "/reports/generate", "operator"),

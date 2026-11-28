@@ -8,8 +8,6 @@
 {% set warning_count = vm_rows | selectattr("backup_severity", "equalto", "warning") | list | length %}
 {% set severity_labels = {"ok": t('common.ok'), "info": t('cluster.status_info'), "warning": t('common.warning'), "critical": t('common.critical'), "unknown": t('common.unknown'), "open": t('cluster.restore_open')} %}
 {% set restore_result_labels = {"passed": t('cluster.result_passed'), "limited": t('cluster.result_limited'), "failed": t('cluster.result_failed')} %}
-{% set recovery_type_labels = {"full": t('cluster.recovery_full'), "partial": t('cluster.recovery_partial'), "file": t('cluster.recovery_file')} %}
-{% set recovery_type_icons = {"full": "●", "partial": "◐", "file": "▤"} %}
 {# Restore-RUN result → tone for the result dot (fail=red, warn=yellow, partial=blue, success=green). #}
 {% set restore_run_tone = {"passed": "success", "limited": "partial", "failed": "fail", "error": "warn"} %}
 {% set cadence_short = {"month": t('restore.cad_short_month'), "quarter": t('restore.cad_short_quarter'), "half_year": t('restore.cad_short_half_year'), "year": t('restore.cad_short_year')} %}
@@ -65,13 +63,11 @@
 </section>
 
 {#- The tabs: overview (where the backups go, the guests), run (conductor, scheduled
-    jobs), restore. Same markup and script as the settings page (static/js/tabs.js). -#}
+    jobs). Same markup and script as the settings page (static/js/tabs.js). -#}
 {%- set run_marker = conductor and conductor.run_attention %}
-{%- set restore_marker = compliance_summary.restore_overdue %}
 <div class="node-filter-bar settings-tabs" role="tablist" data-scroll-target aria-label="{{ t('cluster.tabs') }}">
   <button type="button" class="node-filter-button" role="tab" id="tab-overview" data-tab="overview" aria-controls="panel-overview">{{ t('cluster.tab_overview') }}</button>
   <button type="button" class="node-filter-button" role="tab" id="tab-run" data-tab="run" aria-controls="panel-run">{{ t('cluster.tab_run') }}{% if run_marker %}<span class="tab-marker" role="img" aria-label="{{ t('cluster.tab_run_attention') }}" data-tooltip="{{ t('cluster.tab_run_attention') }}"></span>{% endif %}</button>
-  <button type="button" class="node-filter-button" role="tab" id="tab-restore" data-tab="restore" aria-controls="panel-restore">{{ t('cluster.tab_restore') }}{% if restore_marker %}<span class="tab-marker" role="img" aria-label="{{ t('cluster.tab_restore_attention') }}" data-tooltip="{{ t('cluster.tab_restore_attention') }}"></span>{% endif %}</button>
 </div>
 
 <div class="settings-tab-panel" id="panel-overview" role="tabpanel" aria-labelledby="tab-overview">
@@ -185,7 +181,9 @@
               {%- else %}<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>{% endif -%}
             </span>
           </td>
-          <td class="vm-name-cell" data-label="{{ t('common.vm') }}" data-sort-value="{{ row.vm_name }}"><span class="vm-expand-icon" aria-hidden="true">▶</span>{{ row.vm_name }}
+          <td class="vm-name-cell" data-label="{{ t('common.vm') }}" data-sort-value="{{ row.vm_name }}"><span class="nowrap-name"><span class="vm-expand-icon" aria-hidden="true">▶</span>{{ row.vm_name }}</span>
+            {#- Only the markers (w, TPL, HA, gone) wrap away from the name, and together; the name never breaks. #}
+            {{ ' ' }}<span class="vm-markers">
             {%- if not row.vm_gone and row.status_backup_kind in ['weekly', 'none'] %} <span class="kind-tag" data-tooltip="{{ t('cluster.backup_frequency') }}: {{ row.backup_kind_label }}">{{ row.backup_kind_short }}</span>{% endif %}
             {%- if row.is_template %} <span class="kind-tag tpl-tag" data-tooltip="{{ t('cluster.template_tooltip') }}">TPL</span>{% endif %}
             {%- if row.ha %}
@@ -195,12 +193,12 @@
             {%- if row.ha.placement %}{% set _ = ha_lines.append(t('cluster.ha_' ~ row.ha.placement, nodes=row.ha.nodes|join(', '))) %}{% else %}{% set _ = ha_lines.append(t('cluster.ha_any')) %}{% endif %}
             <span class="kind-tag ha-tag{% if row.ha.placement in ['only', 'never'] %} is-restricted{% endif %}" data-tooltip="{{ ha_lines|join('\n') }}">HA</span>
             {%- endif %}
-            {%- if row.vm_gone %} <span class="badge unknown vm-gone-badge">{{ t('cluster.vm_gone') }}</span>{% endif %}</td>
-          <td class="muted node-cell" data-label="{{ t('common.node') }}" data-sort-value="{{ row.node_name }}">{{ row.node_name }}</td>
+            {%- if row.vm_gone %} <span class="badge unknown vm-gone-badge">{{ t('cluster.vm_gone') }}</span>{% endif %}</span></td>
+          <td class="muted node-cell" data-label="{{ t('common.node') }}" data-sort-value="{{ row.node_name }}"><span class="nowrap-name">{{ row.node_name }}</span></td>
           <td class="col-right muted" data-label="VMID" data-sort-value="{{ row.vmid }}">{{ row.vmid }}</td>
           <td class="col-right vm-size-cell" data-label="{{ t('cluster.th_size') }}" data-sort-value="{{ row.disk_bytes or 0 }}">{{ vol.total(row.disk_bytes, row.disks) }}</td>
           <td data-label="{{ t('cluster.th_last_backup') }}" data-sort-value="{{ row.last_backup_at.isoformat() if row.last_backup_at else '' }}">
-            {%- if row.last_backup_at %}<span class="last-backup-date">{{ row.last_backup_at|datetime_local }}</span>
+            {%- if row.last_backup_at %}<span class="last-backup-date"><span class="lb-day">{{ row.last_backup_at|datetime_local('%d.%m.%Y') }}</span> <span class="lb-time">{{ row.last_backup_at|datetime_local('%H:%M') }}</span></span>
             {%- else %}<span class="muted">{{ t('cluster.no_backup') }}</span>{% endif -%}
           </td>
           <td class="sparkline-cell" data-label="{{ t('cluster.th_30days') }}">
@@ -234,7 +232,7 @@
             {%- if conductor.admin %}<button type="button" class="conductor-edit" data-conductor-edit="{{ row.id }}" aria-label="{{ edit_label }}">{% endif %}
             <span class="conductor-full">
               {%- if not plan.backup %}{{ warn }}<span class="muted">{{ t('conductor.no_backup') }}</span>
-              {%- else %}<span class="conductor-plan{% if plan.muted %} muted{% endif %}"><span class="conductor-line">{{ warn }}{{ plan.storage or '–' }}{% if plan.weekly %}&nbsp;·&nbsp;{{ t('conductor.weekly') }}{% endif %}</span>{% if plan.offsite %}<span class="conductor-line">→&nbsp;{{ plan.offsite[0] }}/{{ plan.offsite[1] }}</span>{% endif %}</span>{% endif -%}
+              {%- else %}<span class="conductor-plan{% if plan.muted %} muted{% endif %}"><span class="conductor-line">{{ warn }}{{ plan.storage or '–' }}{% if plan.weekly %}&nbsp;·&nbsp;{{ t('conductor.weekly') }}{% endif %}</span>{% if plan.offsite %}<span class="conductor-line">→&nbsp;{{ plan.offsite }}</span>{% endif %}</span>{% endif -%}
             </span>
             {#- Compact form: no backup = crossed circle, offsite copy = arrow into a target, else the plain target. #}
             <span class="conductor-mini{% if not plan.backup %} is-none{% endif %}" data-tooltip="{{ plan_tip }}"><svg class="conductor-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -369,95 +367,6 @@
 {% elif conductor and conductor.settings.mode != 'off' %}<p class="muted conductor-mode-line">{{ t('conductor.mode_line', mode=t('conductor.mode_' ~ conductor.settings.mode)) }}</p>{% endif %}
 {% include "_scheduled_jobs.html" %}
 {% if not jobs_view and not (conductor and conductor.admin) %}<p class="muted">{{ t('cluster.run_empty') }}</p>{% endif %}
-</div>
-
-<div class="settings-tab-panel" id="panel-restore" role="tabpanel" aria-labelledby="tab-restore">
-  <fieldset class="dash-section">
-    <legend>{{ t('cluster.last_restore_tests') }}</legend>
-    {# Same columns as the dashboard's recovery-evidence table (VM, start, end,
-       runtime, status, checks); a manually documented test shows its note. #}
-    {% if restore_tests %}
-    <div class="table-scroll">
-    <table class="evidence-table">
-      <thead><tr>
-        <th>{{ t('common.vm') }}</th><th>{{ t('restore.col_started') }}</th><th>{{ t('dashboard.evidence_end') }}</th>
-        <th class="col-right">{{ t('restore.col_size') }}</th>
-        <th>{{ t('restore.col_duration') }}</th><th>{{ t('restore.col_status') }}</th><th>{{ t('dashboard.evidence_checks') }}</th>
-      </tr></thead>
-      <tbody>
-      {% for restore in restore_tests %}
-      {%- set _secs = restore.run_duration_seconds if restore.run_duration_seconds is not none else restore.duration_minutes * 60 %}
-      {%- set _icon = {'passed': '✓', 'failed': '✗', 'limited': '◐'}.get(restore.result, '•') %}
-      <tr>
-        <td><strong>{{ restore.vm_name }}</strong> <span class="restore-type-icon" title="{{ recovery_type_labels.get(restore.recovery_type, restore.recovery_type) }}">{{ recovery_type_icons.get(restore.recovery_type, "•") }}</span></td>
-        <td>{{ restore.run_started_at|datetime_local('%d.%m. %H:%M') if restore.run_started_at else restore.tested_at|datetime_local('%d.%m.%Y') }}</td>
-        <td>{{ restore.run_finished_at|datetime_local('%d.%m. %H:%M') if restore.run_finished_at else '–' }}</td>
-        <td class="col-right">{{ vol.total(restore.disk_bytes, restore.disks) }}</td>
-        <td>{{ _secs // 3600 }}:{{ '%02d'|format((_secs % 3600) // 60) }}</td>
-        <td><span class="status-icon status-{{ restore.result }}">{{ _icon }}</span> {{ t('cluster.result_' ~ restore.result) }}</td>
-        <td>
-          {%- set _chips = restore.run_checks|restore_check_chips %}
-          {%- if _chips %}<span class="check-chips">{% for c in _chips %}<span class="check-chip {{ 'is-ok' if c.ok else 'is-bad' }}">{{ c.label }} {{ '✓' if c.ok else '✗' }}</span>{% endfor %}</span>
-          {%- elif restore.evidence_note %}<a href="#" class="restore-log-link" data-log="{{ restore.evidence_note }}" data-log-title="{{ t('cluster.evidence_note') }} – {{ restore.vm_name }}">{{ t('cluster.show_log') }}</a>
-          {%- else %}<span class="muted">{{ t('dashboard.evidence_manual') if not restore.run_started_at else '–' }}</span>{% endif -%}
-        </td>
-      </tr>
-      {% endfor %}
-      </tbody>
-    </table>
-    </div>
-    {% else %}
-    <p class="muted">{{ t('cluster.no_restore_tests') }}</p>
-    {% endif %}
-  </fieldset>
-
-  <fieldset class="dash-section">
-    <legend>{{ t('cluster.document_restore') }}</legend>
-    {# Compact: VM list left, the short fields stacked right; the note full width
-       below, the save button bottom right. The whole form is width-capped so it
-       stays compact under the full-width table. #}
-    <form action="/clusters/{{ cluster.slug }}/restore-tests" method="post" class="restore-doc-form">
-      <label class="restore-doc-vms">
-        <span>{{ t('common.vm') }} <span class="muted">({{ t('cluster.restore_multi_hint') }})</span></span>
-        <select name="vm_id" required multiple size="6">
-          {% for row in vm_rows %}
-          <option value="{{ row.id }}">{{ row.vm_name }} (#{{ row.vmid }})</option>
-          {% endfor %}
-        </select>
-      </label>
-      <label>
-        <span>{{ t('cluster.test_date') }}</span>
-        <input type="date" name="tested_at" required>
-      </label>
-      <label>
-        <span>{{ t('cluster.result') }}</span>
-        <select name="result" required>
-          <option value="passed">{{ t('cluster.result_passed') }}</option>
-          <option value="limited">{{ t('cluster.result_limited') }}</option>
-          <option value="failed">{{ t('cluster.result_failed') }}</option>
-        </select>
-      </label>
-      <label>
-        <span>{{ t('cluster.recovery_type') }}</span>
-        <select name="recovery_type" required>
-          <option value="full">{{ t('cluster.recovery_full') }}</option>
-          <option value="partial">{{ t('cluster.recovery_partial') }}</option>
-          <option value="file">{{ t('cluster.recovery_file') }}</option>
-        </select>
-      </label>
-      <label>
-        <span>{{ t('cluster.duration_minutes') }}</span>
-        <input type="number" name="duration_minutes" min="0" required>
-      </label>
-      <label class="restore-doc-note">
-        <span>{{ t('cluster.evidence_note') }}</span>
-        <textarea name="evidence_note" rows="3" placeholder="{{ t('cluster.evidence_placeholder') }}"></textarea>
-      </label>
-      <div class="restore-doc-actions">
-        <button type="submit" class="button-primary">{{ t('cluster.save_restore_test') }}</button>
-      </div>
-    </form>
-  </fieldset>
 </div>
 
 {% if conductor and conductor.admin %}{% include "_conductor_guest_dialog.html" %}{% endif %}

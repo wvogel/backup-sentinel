@@ -14,7 +14,7 @@ from app.services.conductor.prefill import KEEP_KEYS
 
 MODES = ("off", "dry_run")  # "active" does not exist in this stage
 CADENCES = ("daily", "weekly")
-TABS = ("overview", "run", "restore")  # the cluster page's tabs, as URL fragments
+TABS = ("overview", "run")  # the cluster page's tabs, as URL fragments
 
 _HHMM = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$", re.ASCII)
 _BYTE_SIZE = re.compile(r"^\d+(\.\d+)?(B|[KMGT](i?B)?)?$", re.ASCII)

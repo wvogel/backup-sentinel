@@ -5,6 +5,17 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v3.35.2] - 2026-11-28
+
+### Fixed
+- **Guest table: long names no longer blow up the rows, and the 30-day trend stays.** With long real names (VMs, nodes, storages, a PBS host name) the *Backup → Offsite* cell wrapped into five lines, VM and node names broke at hyphens and every row grew to about 180 px. Now the table makes room in steps, each only if the previous one does not fit: the plan column shows in full only when the whole table fits on one line without any wrapping (two lines at most, never wrapping inside one); then it is a symbol with the whole plan as its tooltip; then the table gets denser (thinner bars of the trend, less space between the cells, a narrower symbol column); then the date of the last backup is stacked on two lines and only now may columns wrap, all rows then having the same height; then the plan column is hidden; and only as the very last step is the trend shortened. VM and node names never break at a hyphen (only the markers *w*, *TPL*, *HA* drop to a second line, together); if nothing helps the table scrolls sideways. Routes are labelled with the PBS name as the diagram shows it (`<PBS>/<datastore>[/<namespace>]`, the host when no name is known), in the plan column and its tooltip, the default-offsite select, the guest dialog and the datastore dialog alike.
+
+## [v3.35.1] - 2026-11-28
+
+### Changed
+- **Manual restore tests are documented in the Restore area; the cluster page has two tabs.** The *Restore* tab of the cluster page is gone: its list of recent restore tests repeated what the Restore area and the start page show, and its form belongs with the restore tests. The form *Document manual restore tests* is now on the Restore page below the run history (operators and admins): the guest list covers all clusters, grouped by cluster name, so one drill across clusters is one entry; everything is checked first and nothing is saved on a mistake. Below it, *Manually documented tests* lists the latest 20 across all clusters, so tests documented by hand stay visible. The cluster page keeps *Overview* and *Run*; a link ending in `#restore` opens *Overview*. The old address `/clusters/<slug>/restore-tests` still saves and now returns to the Restore page; the new `POST /restore/manual-tests` is an operator route like it.
+- **Datastore dialog: the PBS comes first in the headline.** *Run – <PBS name> / <datastore>* (as the diagram names the PBS box, the host when no name is known), so datastores with the same name on different PBS are not mixed up.
+
 ## [v3.35.0] - 2026-11-28
 
 ### Changed
