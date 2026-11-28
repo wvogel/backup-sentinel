@@ -3,6 +3,7 @@ the optional column gives way first and in steps: shrink to an icon before
 anything wraps, then dense cells, then a stacked date (only then may units
 wrap), then hide it, and only then show fewer days. The pieces live in three files and only work together."""
 
+import re
 import unittest
 from pathlib import Path
 
@@ -89,6 +90,25 @@ class OptionalColumns(unittest.TestCase):
         self.assertIn("display: none", media[media.index(".optional-hidden .col-optional") :])
         # Both forms are off by default: the phone layout shows the full content only.
         self.assertIn(".conductor-mini,\n.conductor-th-mini { display: none; }", css)
+
+
+class CompactHeaderStaysInItsRow(unittest.TestCase):
+    """The guest table's header cells are sticky and, from 1200 px on, have a
+    `top`. A compact-column rule that sets another `position` on its header
+    turns that `top` into a shift: the header lands on the first row."""
+
+    def test_no_rule_gives_the_optional_header_a_position(self):
+        css = (ROOT / "static" / "style.css").read_text()
+        for rule in re.findall(r"#vm-table[^{}]*th\.col-optional[^{}]*\{[^{}]*\}", css):
+            if "::after" in rule.split("{")[0]:
+                continue  # the arrow inside the cell may be positioned
+            self.assertNotRegex(rule, r"position\s*:", rule)
+
+    def test_the_plan_cell_itself_is_not_rounded(self):
+        css = (ROOT / "static" / "style.css").read_text()
+        rule = re.search(r"#vm-table td\.conductor-cell\.is-editable\s*\{[^{}]*\}", css).group(0)
+        self.assertNotIn("border-radius", rule)
+        self.assertNotIn("box-shadow", rule)
 
 
 if __name__ == "__main__":

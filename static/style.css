@@ -4538,15 +4538,10 @@ html[data-theme="dark"] .vol-s5 { background: #8fcbd6; }
 .conductor-plan { display: block; font-size: 0.74rem; }
 /* The plan cell is the edit button of a guest (admins): hover border like the cluster rows, no underline. */
 .conductor-edit-hint { margin: 0 0 8px; font-size: 0.78rem; }
-#vm-table td.conductor-cell.is-editable {
-  padding: 0;
-  border-radius: var(--radius-box);
-  transition: box-shadow 0.15s;
-}
-#vm-table td.conductor-cell.is-editable:hover,
-#vm-table td.conductor-cell.is-editable:focus-within {
-  box-shadow: inset 0 0 0 1px var(--accent);
-}
+/* No radius or shadow on the cell itself: the zebra background is painted per
+   cell, and a rounded cell shows as a box inside its striped row. The hover
+   border belongs to the button that fills the cell. */
+#vm-table td.conductor-cell.is-editable { padding: 0; }
 /* A real button fills the whole cell (the cell keeps its table role). */
 #vm-table td.conductor-cell .conductor-edit {
   display: block;
@@ -4565,8 +4560,14 @@ html[data-theme="dark"] .vol-s5 { background: #8fcbd6; }
   text-align: left;
   cursor: pointer;
 }
-#vm-table td.conductor-cell .conductor-edit:hover { transform: none; box-shadow: none; background: none; }
-#vm-table td.conductor-cell .conductor-edit:focus-visible { outline: none; }
+#vm-table td.conductor-cell .conductor-edit { transition: box-shadow 0.15s; }
+#vm-table td.conductor-cell .conductor-edit:hover,
+#vm-table td.conductor-cell .conductor-edit:focus-visible {
+  transform: none;
+  background: none;
+  outline: none;
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
 /* One guest: target, offsite and cadence side by side, fleecing and retention below. */
 .js-conductor-ids { display: none; }
 .conductor-dialog[data-mode="single"] .conductor-dialog-body {
@@ -4746,13 +4747,16 @@ button.topo-gear svg { width: 13px; height: 13px; }
   }
   /* The compact header stays one line: no idle sort glyph (the column is still
      sortable, aria-sort intact); the active direction sits small in the corner. */
-  #vm-table.optional-compact th.col-optional { position: relative; white-space: nowrap; }
+  /* No `position` here: the header cells are sticky (and from 1200 px on have
+     a `top`), which already anchors the arrow below; `relative` would turn that
+     `top` into a shift and drop this header onto the first row. */
+  #vm-table.optional-compact th.col-optional { white-space: nowrap; }
   #vm-table.optional-compact th.col-optional::after { content: none; }
   #vm-table.optional-compact th.col-optional[data-direction="asc"]::after,
   #vm-table.optional-compact th.col-optional[data-direction="desc"]::after {
     position: absolute;
     top: 50%;
-    right: 1px;
+    right: 6px; /* inside the cell's own padding: clear of the next header */
     transform: translateY(-50%);
     font-size: 0.7rem;
   }
