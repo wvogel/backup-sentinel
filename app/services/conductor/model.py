@@ -99,8 +99,9 @@ class Route:
     src: tuple[str, str, str]  # (pbs_host, store, ns)
     dst: tuple[str, str, str]
     window_open: bool
-    window_end: datetime | None
+    window_end: datetime | None  # None with window_open: open, end unknown
     cycle_start: datetime
+    longest_window_s: int | None = None  # longest window of the route; None = unknown
 
 
 @dataclass(frozen=True, slots=True)

@@ -91,6 +91,7 @@ def route(
     window_open=True,
     window_end=NOW + timedelta(hours=10),
     cycle_start=CYCLE_START,
+    longest_window_s=None,
 ):
     return Route(
         id=rid,
@@ -99,6 +100,7 @@ def route(
         window_open=window_open,
         window_end=window_end,
         cycle_start=cycle_start,
+        longest_window_s=longest_window_s,
     )
 
 

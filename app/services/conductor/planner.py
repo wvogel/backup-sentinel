@@ -208,7 +208,10 @@ def plan(state: State) -> list[Action]:
     _abort_syncs_at_window_end(ctx)
     _plan_syncs(ctx)
     _plan_verifies(ctx)
-    _plan_prunes(ctx)  # before GC: a prune takes seconds, GC would hold it for days
+    # Per datastore the order is backup -> sync -> (verify) -> prune -> GC: a
+    # prune takes seconds, a due GC must not hold pending prunes for days. GC
+    # then waits for the cycle after the prunes.
+    _plan_prunes(ctx)
     _plan_gcs(ctx)
     return list(ctx.actions)
 
@@ -336,7 +339,10 @@ def _abort_slow_verifies_for_backups(ctx: _Ctx) -> None:
 
 
 def _window_open(r: Route, now: datetime) -> bool:
-    return r.window_open and r.window_end is not None and r.window_end > now
+    """Only `window_open=False` or an end that has passed closes a window; an
+    open window with an unknown end stays open (an observer hiccup must not
+    abort a pull of many hours)."""
+    return r.window_open and (r.window_end is None or r.window_end > now)
 
 
 def _routes_of(ctx: _Ctx, t: Task) -> list[Route]:
@@ -413,11 +419,20 @@ def _line_free(ctx: _Ctx, src: DsKey, dst: DsKey) -> bool:
     ) < limits.get(src[0], 1)
 
 
-def _fits_window(ctx: _Ctx, g: Guest, r: Route) -> bool:
-    """A pull with a known estimate that will not fit the window is not started;
-    one without an estimate is."""
+def _too_long_for_any_window(ctx: _Ctx, g: Guest, r: Route) -> bool:
     estimate = _sync_estimate(ctx, g)
-    return estimate is None or estimate <= (r.window_end - ctx.state.now).total_seconds()
+    return estimate is not None and r.longest_window_s is not None and estimate > r.longest_window_s
+
+
+def _may_start_in_window(ctx: _Ctx, g: Guest, r: Route) -> bool:
+    """A pull with a known estimate that does not fit the rest of this window
+    waits for a window with enough room. One that fits no window at all is
+    started anyway (aborted at window end, resumed next time), and so is one
+    without an estimate or in a window whose end is unknown."""
+    estimate = _sync_estimate(ctx, g)
+    if estimate is None or r.window_end is None or _too_long_for_any_window(ctx, g, r):
+        return True
+    return estimate <= (r.window_end - ctx.state.now).total_seconds()
 
 
 def _plan_syncs(ctx: _Ctx) -> None:
@@ -426,7 +441,7 @@ def _plan_syncs(ctx: _Ctx) -> None:
         src, dst = (g.target[0], g.target[1]), (g.offsite[0], g.offsite[1])
         if not (_sync_end_ok(ctx, src) and _sync_end_ok(ctx, dst)):
             continue
-        if not _line_free(ctx, src, dst) or not _fits_window(ctx, g, r):
+        if not _line_free(ctx, src, dst) or not _may_start_in_window(ctx, g, r):
             continue
         ctx.emit(
             Action(
@@ -436,6 +451,7 @@ def _plan_syncs(ctx: _Ctx) -> None:
                 group=g.offsite[3],
                 cluster_id=g.cluster_id,
                 route_id=r.id,
+                reason="too_long_for_any_window" if _too_long_for_any_window(ctx, g, r) else "",
                 src=src,
             )
         )

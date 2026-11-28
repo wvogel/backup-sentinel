@@ -76,7 +76,6 @@ def test_not_outside_window():
     g = sguest(100)
     assert plan(sstate([g], routes=[route(window_open=False)])) == []
     assert plan(sstate([g], routes=[route(window_end=NOW)])) == []
-    assert plan(sstate([g], routes=[route(window_end=None)])) == []
     assert syncs(plan(sstate([g], routes=[route(window_end=NOW + timedelta(seconds=1))]))) == ["vm/100"]
 
 
@@ -280,3 +279,49 @@ def test_deterministic_and_inputs_not_mutated():
     first, second = plan(st), plan(st)
     assert first == second and len(first) == len(set(first))
     assert st == before
+
+
+# --- pulls longer than a window, open-ended windows ---
+
+
+def test_too_long_for_tonight_waits_for_a_longer_window():
+    g = sguest(100)
+    est = {g.offsite: 20 * 3600}  # 10 h left tonight
+    assert plan(sstate([g], sync_est_s=est, routes=[route(longest_window_s=61 * 3600)])) == []
+    assert plan(sstate([g], sync_est_s=est, routes=[route(longest_window_s=20 * 3600)])) == []  # fits exactly
+    assert plan(sstate([g], sync_est_s=est, routes=[route(longest_window_s=None)])) == []  # unknown: could fit
+
+
+def test_longer_than_any_window_starts_with_warning_reason():
+    g = sguest(100)
+    st = sstate([g], sync_est_s={g.offsite: 70 * 3600}, routes=[route(longest_window_s=61 * 3600)])
+    assert plan(st) == [
+        Action(
+            kind="start_sync",
+            ds=DS_B,
+            ns="",
+            group="vm/100",
+            cluster_id=1,
+            route_id=1,
+            src=DS_A,
+            reason="too_long_for_any_window",
+        )
+    ]
+
+
+def test_fitting_and_unknown_pulls_carry_no_reason():
+    g = sguest(100)
+    assert [a.reason for a in plan(sstate([g], routes=[route(longest_window_s=61 * 3600)]))] == [""]
+    fits = sstate([g], sync_est_s={g.offsite: 3600}, routes=[route(longest_window_s=61 * 3600)])
+    assert [a.reason for a in plan(fits)] == [""]
+
+
+def test_open_window_with_unknown_end_starts_and_never_aborts():
+    g = sguest(100)
+    open_ended = route(window_end=None)
+    long = {g.offsite: 100 * 3600}
+    assert syncs(plan(sstate([g], routes=[open_ended], sync_est_s=long))) == ["vm/100"]  # no fit check
+    running = sync_task(100, upid="UPID:s")
+    assert plan(sstate([], routes=[open_ended], tasks=[running])) == []
+    closed = route(window_open=False, window_end=None)
+    assert kinds(plan(sstate([], routes=[closed], tasks=[running])), "abort")
