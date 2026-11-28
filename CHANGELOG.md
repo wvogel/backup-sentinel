@@ -5,6 +5,12 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v3.32.0] - 2026-11-28
+
+### Changed
+- **Space per guest: counting is a matter of a second.** Counting the different chunks of a datastore took 16 to 20 s and up to 1.6 GB of memory at 16 million chunks, after every sync that read a new backup. Index files, the chunks per guest and the count now run on numpy (new dependency): 17 million chunks count in under a second, a snapshot of a guest with 11 million chunks is added in about a second. What is stored keeps its form.
+- **The PVE bootstrap role includes `VM.Config.Disk`.** With it PVE returns how much a VM's disks occupy, which the finish estimate of a running backup uses. There is no read-only privilege for this; the docs say what it allows and how to do without it. On a cluster set up earlier, run the bootstrap again or add the privilege to the role `BackupSentinelBackupList`.
+
 ## [v3.31.0] - 2026-11-28
 
 ### Changed

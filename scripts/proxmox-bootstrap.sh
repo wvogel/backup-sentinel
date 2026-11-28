@@ -62,9 +62,12 @@ fi
 # Read access everywhere. Listing backup volumes is not covered by it: PVE shows
 # a backup only with Datastore.Allocate on the storage, or Datastore.AllocateSpace
 # plus VM.Backup on the VM (check_volume_access in pve-storage). The custom role
-# takes the narrower second way: no storage config changes, no deleting VM disks.
+# takes the narrower second way: no storage config changes. VM.Config.Disk adds
+# the volume info of a VM's disks (GET …/storage/<id>/content/<volid>): how much
+# a disk occupies, for the finish estimate of a running backup. PVE has no
+# read-only privilege for it either; this one also allows changing a VM's disks.
 ROLE="BackupSentinelBackupList"
-ROLE_PRIVS="Datastore.AllocateSpace,VM.Backup"
+ROLE_PRIVS="Datastore.AllocateSpace,VM.Backup,VM.Config.Disk"
 if ! pveum role add "$ROLE" --privs "$ROLE_PRIVS" >/dev/null 2>&1; then
   pveum role modify "$ROLE" --privs "$ROLE_PRIVS"
 fi

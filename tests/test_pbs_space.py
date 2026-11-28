@@ -23,10 +23,10 @@ def didx(*chunks: int) -> bytes:
 
 
 def test_an_index_file_lists_its_chunks_once():
-    assert pbs_space.index_digests(fidx(7, 8, 7, 9)) == {7, 8, 9}
+    assert pbs_space.index_digests(fidx(7, 8, 7, 9)).tolist() == [7, 8, 9]
     # In a dynamic index the offsets are not taken for digests.
-    assert pbs_space.index_digests(didx(1000, 5, 5)) == {1000, 5}
-    assert pbs_space.index_digests(fidx()) == set()
+    assert pbs_space.index_digests(didx(1000, 5, 5)).tolist() == [5, 1000]
+    assert pbs_space.index_digests(fidx()).tolist() == []
 
 
 @pytest.mark.parametrize("data", [b"", b"x" * 5000, fidx(1)[:-1]])
@@ -70,10 +70,27 @@ def test_a_pruned_snapshot_takes_its_own_chunks_with_it():
     again = pbs_space.GroupChunks(digests, bitmaps)
     again.bitmaps.pop(200)
     again.compact()
-    assert sorted(again.digests) == [3, 4, 5]
+    assert sorted(again.digests.tolist()) == [3, 4, 5]
 
 
-def test_a_chunk_several_guests_share_counts_once(monkeypatch):
+def test_bitmaps_keep_their_stored_form():
+    """One bit per position, lowest first; a digest above 2**63 stays itself."""
+    top = 2**64 - 1
+    chunks = pbs_space.GroupChunks()
+    chunks.add(100, [5, top, 9])
+    chunks.add(200, [9, 7])
+    digests, count, bitmaps = chunks.stored()
+    assert struct.unpack("<4Q", digests) == (5, 9, top, 7) and count == 4
+    assert bitmaps == {100: bytes([0b0111]), 200: bytes([0b1010])}
+    # Nine chunks need a second byte; an older bitmap is filled up with zeros.
+    chunks.add(300, range(20, 25))
+    assert chunks.stored()[2][100] == bytes([0b0111, 0])
+    # A snapshot without chunks (no disk in the backup) is a bitmap of zeros.
+    chunks.add(400, [])
+    assert chunks.stored()[2][400] == bytes(2)
+
+
+def test_a_chunk_several_guests_share_counts_once():
     from array import array
 
     def raw(*values):
@@ -82,9 +99,6 @@ def test_a_chunk_several_guests_share_counts_once(monkeypatch):
     top = 2**64 - 1
     groups = {"a": raw(1, 2, 3, top), "b": raw(3, 4, 2**63), "c": raw(3, 2**63)}
     # Six different chunks in all: 1, 2, 3, top, 4 and 2**63.
-    assert pbs_space.different_chunks(groups) == 6
-    # The same when counted in slices of the digest range.
-    monkeypatch.setattr(pbs_space, "_COUNT_AT_ONCE", 2)
     assert pbs_space.different_chunks(groups) == 6
     assert pbs_space.different_chunks({}) == 0
 

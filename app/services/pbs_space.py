@@ -21,11 +21,11 @@ datastore (role DatastoreReader); with Audit alone PBS refuses the download.
 from __future__ import annotations
 
 import logging
-from array import array
-from bisect import bisect_left
-from itertools import compress
+from collections.abc import Iterable
 from typing import Any
 from urllib import parse
+
+import numpy as np
 
 from app import db
 from app.services.pbs import PBSSyncError, _pbs_get_bytes, _pbs_get_payload
@@ -37,8 +37,6 @@ Group = tuple[str, str, str, str]  # store, namespace, backup type, backup id
 # Index bytes downloaded per PBS and sync: the snapshots of a newly registered
 # PBS are worked off over several syncs instead of in one burst.
 INDEX_BYTES_PER_SYNC = 1024 * 1024 * 1024
-# Digests counted at a time when looking for shared chunks (bounds memory).
-_COUNT_AT_ONCE = 400_000
 
 # pbs-datastore/src/file_formats.rs
 FIDX_MAGIC = bytes([47, 127, 65, 237, 145, 253, 15, 205])
@@ -46,96 +44,103 @@ DIDX_MAGIC = bytes([28, 145, 78, 165, 25, 186, 179, 205])
 _HEADER = 4096
 _FIXED_CHUNK = 4 * 1024 * 1024
 
-_FLAGS = bytes.maketrans(b"01", b"\x00\x01")
+# A chunk is kept as the first 8 bytes of its digest, little-endian: in the
+# database (one after the other) and in memory (numpy, so a guest with ten
+# million chunks is a matter of a second and some hundred MB, not of minutes
+# and gigabytes).
+_DIGEST = np.dtype("<u8")
 
 
-def index_digests(data: bytes) -> set[int]:
-    """The chunks an index file lists, each as the first 8 bytes of its digest.
+def _digests(values: Iterable[int] | np.ndarray) -> np.ndarray:
+    """Digests sorted, each once (a plain sort: faster here than np.unique)."""
+    if not isinstance(values, np.ndarray):
+        values = np.fromiter(values, dtype=_DIGEST)
+    ordered = np.sort(values.astype(_DIGEST, copy=False))
+    if len(ordered) < 2:
+        return ordered
+    first = np.ones(len(ordered), dtype=bool)
+    first[1:] = ordered[1:] != ordered[:-1]
+    return ordered[first]
+
+
+def index_digests(data: bytes) -> np.ndarray:
+    """The chunks an index file lists, each once and sorted, as the first
+    8 bytes of its digest.
 
     .fidx: 4096 bytes header, then 32 bytes digest per chunk.
     .didx: 4096 bytes header, then per chunk 8 bytes end offset + 32 bytes digest.
     """
     if len(data) < _HEADER:
         raise ValueError("index file shorter than its header")
-    body = memoryview(data)[_HEADER:]
-    if data[:8] == FIDX_MAGIC and len(body) % 32 == 0:
-        return set(body.cast("Q")[::4])
-    if data[:8] == DIDX_MAGIC and len(body) % 40 == 0:
-        return set(body.cast("Q")[1::5])
+    length = len(data) - _HEADER
+    if data[:8] == FIDX_MAGIC and length % 32 == 0:
+        return _digests(np.frombuffer(data, dtype=_DIGEST, offset=_HEADER)[::4])
+    if data[:8] == DIDX_MAGIC and length % 40 == 0:
+        return _digests(np.frombuffer(data, dtype=_DIGEST, offset=_HEADER)[1::5])
     raise ValueError("not a PBS chunk index")
-
-
-def _marks(bitmap: int, length: int) -> bytes:
-    """A bitmap as one byte ("0"/"1") per position, lowest first."""
-    return bin(bitmap)[2:].zfill(length)[::-1].encode()
 
 
 class GroupChunks:
     """The chunks of one guest: every digest once, and per snapshot a bitmap
-    of the ones it uses — so a pruned snapshot can be taken out again."""
+    of the ones it uses — so a pruned snapshot can be taken out again.
+
+    A bitmap has one bit per position in `digests`, lowest bit first; one
+    written before the guest got more chunks is shorter (the rest is 0)."""
 
     def __init__(self, digests: bytes = b"", bitmaps: dict[int, bytes] | None = None) -> None:
-        self.digests = array("Q")
-        self.digests.frombytes(digests)
-        self.bitmaps = {time: int.from_bytes(raw, "little") for time, raw in (bitmaps or {}).items()}
-        self._position: dict[int, int] | None = None
+        self.digests = np.frombuffer(digests, dtype=_DIGEST)
+        self.bitmaps = {time: np.frombuffer(raw, dtype=np.uint8) for time, raw in (bitmaps or {}).items()}
 
-    def add(self, backup_time: int, digests: set[int]) -> None:
-        if self._position is None:
-            self._position = {digest: i for i, digest in enumerate(self.digests)}
-        for digest in digests - self._position.keys():
-            self._position[digest] = len(self.digests)
-            self.digests.append(digest)
-        marks = bytearray(b"0" * len(self.digests))
-        for digest in digests:
-            marks[self._position[digest]] = 49  # "1"
-        self.bitmaps[backup_time] = int(bytes(marks[::-1]), 2) if marks else 0
+    def add(self, backup_time: int, digests: Iterable[int] | np.ndarray) -> None:
+        wanted = _digests(digests)
+        known = len(self.digests)
+        # Which of the guest's chunks the snapshot uses: each looked up in the
+        # snapshot's sorted digests (the guest's own are in stored order).
+        marks = np.zeros(known, dtype=bool)
+        hit = np.zeros(len(wanted), dtype=bool)
+        if known and len(wanted):
+            at = np.searchsorted(wanted, self.digests)
+            np.minimum(at, len(wanted) - 1, out=at)
+            marks = wanted[at] == self.digests
+            hit[at[marks]] = True
+        new = wanted[~hit]  # chunks the guest did not have: appended, all used
+        self.digests = np.concatenate([self.digests, new])
+        self.bitmaps[backup_time] = np.packbits(
+            np.concatenate([marks, np.ones(len(new), dtype=bool)]), bitorder="little"
+        )
 
     def compact(self) -> None:
         """Drop the chunks no snapshot uses any more."""
         length = len(self.digests)
-        used = 0
+        used = np.zeros((length + 7) // 8, dtype=np.uint8)
         for bitmap in self.bitmaps.values():
-            used |= bitmap
-        if used.bit_count() == length:
+            used[: len(bitmap)] |= bitmap
+        keep = np.unpackbits(used, bitorder="little", count=length).astype(bool)
+        if keep.all():
             return
-        keep = _marks(used, length).translate(_FLAGS)
-        self.digests = array("Q", compress(self.digests, keep))
-        self._position = None
+        self.digests = self.digests[keep]
         for backup_time, bitmap in self.bitmaps.items():
-            marks = bytes(compress(_marks(bitmap, length), keep))
-            self.bitmaps[backup_time] = int(marks[::-1], 2) if marks else 0
+            marks = np.unpackbits(bitmap, bitorder="little", count=length)
+            self.bitmaps[backup_time] = np.packbits(marks[keep], bitorder="little")
 
     def stored(self) -> tuple[bytes, int, dict[int, bytes]]:
         size = (len(self.digests) + 7) // 8
         return (
             self.digests.tobytes(),
             len(self.digests),
-            {time: bitmap.to_bytes(size, "little") for time, bitmap in self.bitmaps.items()},
+            {time: bitmap.tobytes().ljust(size, b"\0") for time, bitmap in self.bitmaps.items()},
         )
 
 
 def different_chunks(groups: dict[Any, bytes]) -> int:
     """How many different chunks all guests use together, a chunk several
-    guests share counted once. Counted in slices of the digest range, so
-    memory stays bounded on a large datastore."""
-    digests: list[array] = []
-    for raw in groups.values():
-        values = array("Q")
-        values.frombytes(raw)
-        digests.append(array("Q", sorted(values)))
-    slices = max(1, sum(len(values) for values in digests) // _COUNT_AT_ONCE)
-    start = [0] * len(digests)
-    different = 0
-    for number in range(1, slices + 1):
-        bound = (number << 64) // slices
-        seen: set[int] = set()
-        for index, values in enumerate(digests):
-            end = len(values) if number == slices else bisect_left(values, bound, start[index])
-            seen.update(values[start[index] : end])
-            start[index] = end
-        different += len(seen)
-    return different
+    guests share counted once."""
+    parts = [np.frombuffer(raw, dtype=_DIGEST) for raw in groups.values() if raw]
+    if not parts:
+        return 0
+    merged = np.concatenate(parts)
+    merged.sort()
+    return int(np.count_nonzero(merged[1:] != merged[:-1])) + 1
 
 
 def canonical_ids(conns: list[dict[str, Any]]) -> dict[int, int]:
@@ -214,11 +219,12 @@ def collect(conn: dict[str, Any], listed: dict[tuple[str, str], list[dict[str, A
             if budget <= 0 or store in denied:
                 break
             try:
-                digests: set[int] = set()
+                digests = np.empty(0, dtype=_DIGEST)
                 for archive in row.get("archives") or []:
                     data = _download(conn, group, row["backup_time"], archive)
                     budget -= len(data)
-                    digests |= index_digests(data)
+                    digests = _digests(np.concatenate([digests, index_digests(data)]))
+                    del data
             except PBSSyncError as exc:
                 if exc.status in (401, 403):
                     denied.add(store)
