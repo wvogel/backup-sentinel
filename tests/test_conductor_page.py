@@ -132,6 +132,13 @@ class ConductorPageTestCase(unittest.TestCase):
         self.assertIn('action="/conductor/route/', html)
         self.assertIn("Slow datastore (only 1 heavy task at a time)", html)
 
+    def test_the_datastore_dialog_headline_names_the_pbs_before_the_datastore(self) -> None:
+        html = self.page(ADMIN)
+        dialogs = html.split('<dialog class="log-dialog conductor-dialog conductor-ds-dialog"')[1:]
+        dialog = next(d for d in dialogs if 'name="store" value="store-a"' in d)
+        self.assertIn('aria-label="Run – pbs-a / store-a"', dialog)
+        self.assertRegex(dialog, r'<h3 id="conductor-ds-title-[^"]*">Run – pbs-a / store-a</h3>')
+
     def test_the_header_and_row_cells_line_up(self) -> None:
         for headers, extra in ((ADMIN, 1), (VIEWER, 0)):
             html = self.page(headers)

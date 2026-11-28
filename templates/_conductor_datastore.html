@@ -2,9 +2,9 @@
     retention and its offsite routes. `d` is one entry of conductor.datastores. -#}
 {% macro dialog(dom_id, d, conductor, cluster) %}
 {%- set row = d.row %}
-<dialog class="log-dialog conductor-dialog conductor-ds-dialog" id="conductor-ds-{{ dom_id }}" aria-labelledby="conductor-ds-title-{{ dom_id }}">
+<dialog class="log-dialog conductor-dialog conductor-ds-dialog" id="conductor-ds-{{ dom_id }}" aria-label="{{ d.title }}" aria-labelledby="conductor-ds-title-{{ dom_id }}">
   <div class="log-dialog-head">
-    <h3 id="conductor-ds-title-{{ dom_id }}">{{ t('conductor.ds_title', store=d.store) }}</h3>
+    <h3 id="conductor-ds-title-{{ dom_id }}">{{ d.title }}</h3>
     <button type="button" class="log-dialog-btn" data-close-dialog title="{{ t('common.close') }}" aria-label="{{ t('common.close') }}">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
     </button>

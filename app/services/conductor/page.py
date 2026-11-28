@@ -132,7 +132,17 @@ def _datastores(
                     if (r["src_host"], r["src_store"]) == (host, store)
                     or (r["dst_host"], r["dst_store"]) == (host, store)
                 ]
-                result[ds["id"]] = {"host": host, "store": store, "row": row, "namespaces": namespaces, "routes": mine}
+                # The headline names the PBS first, as the diagram's box does (its name,
+                # the host when no name is known).
+                pbs_name = group.get("server") or host
+                result[ds["id"]] = {
+                    "host": host,
+                    "store": store,
+                    "title": t("conductor.ds_title", pbs=pbs_name, store=store),
+                    "row": row,
+                    "namespaces": namespaces,
+                    "routes": mine,
+                }
     return result
 
 

@@ -1566,6 +1566,8 @@ button.sync-icon-btn svg { width: 16px; height: 16px; }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* The datastore dialog's headline may wrap (at its spaces, never inside a word). */
+.conductor-ds-dialog .log-dialog-head h3 { white-space: normal; }
 .log-dialog-head #sync-log-status { font-size: 0.82rem; white-space: nowrap; }
 /* The log takes the focus on open (arrow keys scroll it), without a ring. */
 .log-dialog .sync-log-pre:focus { outline: none; }
