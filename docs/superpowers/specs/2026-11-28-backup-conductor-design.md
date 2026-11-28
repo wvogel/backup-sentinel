@@ -154,7 +154,10 @@ PBS** (destroys the dirty bitmap, every backup reads the whole disk) versus
 | Namespace of a datastore | two retention defaults: one for daily guests, one for weekly guests |
 | Offsite route (source PBS datastore/namespace → pulling PBS datastore/namespace) | allowed time windows; weekly cycle start; optional rate limit (default empty) |
 | Cluster (additional) | weekly backup day (default Friday); end of night / start of working day (default 07:00) |
-| PBS | maximum concurrent pulls per direction (default 1) |
+| PBS | maximum concurrent pulls per direction (default 1); defaults for all its datastores: GC interval, verify re-check age, retention for daily guests, weekly guests and offsite copies |
+| App (settings tab *Run*) | defaults of all of the above that have a built-in value: retention, GC interval, verify age, daily start, night end, weekly day, route windows and cycle, pulls per direction |
+
+**Inheritance.** What a level leaves empty it inherits: guest → namespace → PBS → app → built-in constant (retention); datastore → PBS → app → built-in (GC interval, verify re-check); cluster → app → built-in (times, weekly day); route → app → built-in (windows, cycle); PBS → app → built-in (pulls). The chain is one set of pure functions (`conductor/settings.py`) returning value and source; every empty field shows the inherited value in grey with its source as tooltip. The offsite retention (keep-last 4) applies to namespaces a sync writes into: namespace row → PBS `retention_offsite` → app → built-in.
 
 - A **backup target** is a PVE storage of type PBS (which fixes PBS, datastore
   and namespace). A guest has exactly one.

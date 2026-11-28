@@ -5,6 +5,19 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Added
+- **Run defaults are inherited, and you see where each one comes from.** The built-in numbers of the conductor (retention, GC interval, verify re-check age, start time, night end, weekly day, sync windows and weekly cycle, pulls per direction) are no longer constants only: they are the last link of a chain *guest → datastore/namespace → PBS → app → built-in*. An empty field inherits from the level above and shows the inherited value in grey; hover it and the tooltip names the source (*from PBS …*, *app default (Settings → Run)*, *built-in default*). A stored value that equals the inherited one still counts as stored. The cluster page, the dialogs and the dry-run observer resolve through the same functions, so what the page shows is what the planner uses.
+- **Settings → tab *Run*:** the app defaults in four boxes (retention for daily guests, weekly guests and offsite copies; GC interval and verify re-check age; daily start, night end and weekly day; sync windows, weekly cycle and pulls per direction), each saved on its own, audited, with *reset to built-in default*.
+- **A gear at each registered PBS box of the diagram** opens *Run – <PBS>*: pulls per direction, GC interval, verify re-check age and the retention of daily guests, weekly guests and offsite copies for all its datastores.
+- **Retention in the cluster's *Run* tab** (box *Retention*, below the defaults): a grid per namespace the cluster backs up into and per offsite destination namespace, the same rows and the same grid as the datastore window (one shared macro and save function; saving returns to the tab).
+- A route can inherit its windows and weekly cycle; the datastore window's GC interval and verify age can be left empty to inherit.
+
+### Changed
+- A guest's greyed retention fields (inline box and selection dialog) follow the chain and carry their source as tooltip. A namespace a sync writes into has one retention for the offsite copies (row *Offsite copies*, stored in both of its columns).
+- Cluster times, datastore GC interval and verify age, and a PBS's pull limit are stored empty (NULL) when they are not set: migration 24 turns stored numbers that equal the built-in value (18:30, 07:00, Friday, 7 days, 30 days, one pull) into *inherit* and keeps every other number, so no effective value changes. `conductor_pbs` gained `gc_interval_days`, `verify_recheck_days`, `retention_daily`, `retention_weekly` and `retention_offsite` (additive). The cluster's start time and night end are text fields (a time field cannot show a grey value).
+
 ## [v3.37.0] - 2026-11-28
 
 ### Added

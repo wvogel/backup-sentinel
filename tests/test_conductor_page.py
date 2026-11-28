@@ -666,6 +666,18 @@ class ConductorPageTestCase(unittest.TestCase):
             r'<label class="conductor-checkline" title="built-in default"><input type="checkbox" name="inherit_windows"[^>]*checked',
         )
 
+    def test_a_route_with_its_own_windows_is_not_ticked_and_still_names_what_inheriting_gives(self) -> None:
+        db.update_conductor_route(self.route, windows=[{"from": [1, "20:00"], "to": [2, "06:00"]}])
+        app_defaults.save("sync", {"windows": [{"from": [5, "10:00"], "to": [6, "10:00"]}]}, "tester")
+        self.addCleanup(app_defaults.reset, "sync", "tester")
+        html = self.page(ADMIN)
+        dialogs = html.split('<dialog class="log-dialog conductor-dialog conductor-ds-dialog"')[1:]
+        dialog = next(d for d in dialogs if 'name="store" value="store-a"' in d)
+        box = re.search(r'<label class="conductor-checkline" title="([^"]*)"><input[^>]*inherit_windows[^>]*>', dialog)
+        self.assertEqual(box.group(1), "app default (Settings → Run)")
+        self.assertNotIn("checked", box.group(0))
+        self.assertIn('name="win_from_time" value="20:00"', dialog)
+
     def test_the_pbs_gear_and_dialog_are_for_admins_only(self) -> None:
         html = self.page(ADMIN)
         self.assertIn('data-open-dialog="conductor-pbs-', html)

@@ -216,10 +216,10 @@ def _datastores(
                         "label": route_label(r, names),
                         "windows": r["windows"] or inherited_windows(inh),
                         "windows_inherited": not r["windows"],
-                        "windows_title": inh.label(chain.resolve_route_value("windows", r, inh.app).source),
+                        "windows_title": inh.label(chain.resolve_route_value("windows", None, inh.app).source),
                         "cycle": r["cycle_start"] or inherited_cycle(inh),
                         "cycle_inherited": not r["cycle_start"],
-                        "cycle_title": inh.label(chain.resolve_route_value("cycle_start", r, inh.app).source),
+                        "cycle_title": inh.label(chain.resolve_route_value("cycle_start", None, inh.app).source),
                         "rate_in": r["rate_in"],
                     }
                     for r in routes
