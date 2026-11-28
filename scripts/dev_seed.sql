@@ -2,7 +2,7 @@
 -- Covers: long node names (wrap testing), a yearly restore policy in WARNING,
 -- a quarterly restore policy in WARNING, and several "never tested" criticals,
 -- plus 31 days of backup events so the sparkline shows its whole 30 days.
-TRUNCATE clusters, conductor_route, conductor_datastore, conductor_namespace, conductor_pbs RESTART IDENTITY CASCADE;
+TRUNCATE clusters, scheduled_jobs, conductor_route, conductor_datastore, conductor_namespace, conductor_pbs RESTART IDENTITY CASCADE;
 
 INSERT INTO clusters (name, slug, api_url, enrollment_secret, registered_at, created_at,
                       last_pve_sync_at, last_pve_sync_ok, last_pve_sync_success_at)

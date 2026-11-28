@@ -511,6 +511,66 @@ class ConductorRoutesTestCase(unittest.TestCase):
         )
         self.assertEqual(db.get_conductor_node_fleecing(self.cid), {"node-a": ""})
 
+    # --- never over what the admin saved; routes and fleecing per cluster/node --
+
+    def test_take_over_never_replaces_what_a_saved_form_holds(self) -> None:
+        from app.services.conductor import page, proposal_store
+        from app.services.conductor.prefill import Proposal
+
+        rid = self.route_id()
+        route = {"src_host": "pbs-a.example.de", "src_store": "store-a", "src_ns": "", "dst_host": "pbs-c.example.de",
+                 "dst_store": "store-c", "dst_ns": "", "remote_name": "r"}  # fmt: skip
+        self.post(
+            "/clusters/a/conductor/cluster", {"default_storage": "pbs-a", "default_route": "", "default_fleecing": ""}
+        )
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT id FROM nodes WHERE cluster_id = %s AND name = 'node-a'", (self.cid,))
+            db.set_conductor_node(cur.fetchone()["id"], None)
+        proposal = Proposal("pbs-a", {}, [route], [], 0, "local-zfs", {"node-a": "ceph-vm"})
+        with mock.patch.object(proposal_store, "build", return_value=proposal):
+            self.post("/clusters/a/conductor/apply-proposal")
+            view = page.build(db.get_cluster_by_slug("a"), db.vm_governance_rows(self.cid), None, True)
+        row = db.get_conductor_cluster(self.cid)
+        self.assertEqual((row["default_offsite_route"], row["default_fleecing"]), (None, ""))
+        self.assertEqual(db.get_conductor_node_fleecing(self.cid), {"node-a": None})
+        self.assertFalse(view["proposal_pending"])  # nothing left to offer
+        self.assertIsNotNone(rid)
+
+    def test_a_route_of_another_cluster_is_refused_unless_it_is_in_use(self) -> None:
+        foreign = db.upsert_conductor_route(
+            src_host="pbs-z.example.de", src_store="store-z", src_ns="", dst_host="pbs-y.example.de", dst_store="store-y",
+            dst_ns="", remote_name="r",
+        )  # fmt: skip
+        ids = [str(self.ids[100])]
+        self.assertEqual(self.post("/clusters/a/conductor/cluster", {"default_route": str(foreign)}).status_code, 400)
+        self.assertEqual(
+            self.post("/clusters/a/conductor/guests", {"vm_ids": ids, "offsite": f"route:{foreign}"}).status_code, 400
+        )
+        db.upsert_guest_conductor(self.ids[100], c_offsite="route", c_route_id=foreign)  # in use by the posted guest
+        self.assertEqual(
+            self.post("/clusters/a/conductor/guests", {"vm_ids": ids, "offsite": f"route:{foreign}"}).status_code, 303
+        )
+        db.set_conductor_cluster(self.cid, default_offsite_route=foreign)
+        self.assertEqual(self.post("/clusters/a/conductor/cluster", {"default_route": str(foreign)}).status_code, 303)
+
+    def test_guest_fleecing_must_be_usable_on_the_guests_node(self) -> None:
+        # nfs-fleece is restricted to node-b; the guests live on node-a
+        ids = [str(self.ids[100])]
+        self.assertEqual(
+            self.post("/clusters/a/conductor/guests", {"vm_ids": ids, "fleecing": "nfs-fleece"}).status_code, 400
+        )
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute("UPDATE vms SET node_name = 'node-b' WHERE vmid = 100")
+            conn.commit()
+        self.assertEqual(
+            self.post("/clusters/a/conductor/guests", {"vm_ids": ids, "fleecing": "nfs-fleece"}).status_code, 303
+        )
+        # several guests: every one of them must be able to use it
+        both = [str(self.ids[100]), str(self.ids[101])]
+        self.assertEqual(
+            self.post("/clusters/a/conductor/guests", {"vm_ids": both, "fleecing": "nfs-fleece"}).status_code, 400
+        )
+
     # --- datastores --------------------------------------------------------
 
     def datastore(self, **extra) -> dict:

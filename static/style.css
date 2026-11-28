@@ -4524,15 +4524,34 @@ html[data-theme="dark"] .vol-s5 { background: #8fcbd6; }
 /* The plan cell is the edit button of a guest (admins): hover border like the cluster rows, no underline. */
 .conductor-edit-hint { margin: 0 0 8px; font-size: 0.78rem; }
 #vm-table td.conductor-cell.is-editable {
-  cursor: pointer;
+  padding: 0;
   border-radius: var(--radius-box);
   transition: box-shadow 0.15s;
 }
 #vm-table td.conductor-cell.is-editable:hover,
-#vm-table td.conductor-cell.is-editable:focus-visible {
+#vm-table td.conductor-cell.is-editable:focus-within {
   box-shadow: inset 0 0 0 1px var(--accent);
-  outline: none;
 }
+/* A real button fills the whole cell (the cell keeps its table role). */
+#vm-table td.conductor-cell .conductor-edit {
+  display: block;
+  width: 100%;
+  min-height: 100%;
+  margin: 0;
+  padding: 10px 10px 10px 6px;
+  border: 0;
+  border-radius: var(--radius-box);
+  background: none;
+  box-shadow: none;
+  transform: none;
+  color: inherit;
+  font: inherit;
+  font-weight: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+#vm-table td.conductor-cell .conductor-edit:hover { transform: none; box-shadow: none; background: none; }
+#vm-table td.conductor-cell .conductor-edit:focus-visible { outline: none; }
 /* One guest: target, offsite and cadence side by side, fleecing and retention below. */
 .js-conductor-ids { display: none; }
 .conductor-dialog[data-mode="single"] .conductor-dialog-body {
@@ -4542,6 +4561,14 @@ html[data-theme="dark"] .vol-s5 { background: #8fcbd6; }
   gap: 4px 16px;
 }
 .conductor-dialog[data-mode="single"] .conductor-more { grid-column: 1 / -1; }
+/* Wide enough: target and cadence side by side, the offsite (long route labels) on its own full row. */
+@media (min-width: 641px) {
+  .conductor-dialog[data-mode="single"] .conductor-dialog-body { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .conductor-dialog[data-mode="single"] [data-section="target"] { grid-row: 1; grid-column: 1; }
+  .conductor-dialog[data-mode="single"] [data-section="cadence"] { grid-row: 1; grid-column: 2; }
+  .conductor-dialog[data-mode="single"] [data-section="offsite"] { grid-row: 2; grid-column: 1 / -1; }
+  .conductor-dialog[data-mode="single"] .conductor-more { grid-row: 3; }
+}
 /* One dialog for one guest or several: what only fits the other mode stays out. */
 .conductor-dialog[data-mode="bulk"] .js-conductor-retention-title,
 .conductor-dialog[data-mode="single"] .js-conductor-retention-change,
@@ -4671,14 +4698,22 @@ button.topo-gear svg { width: 13px; height: 13px; }
   .optional-compact .conductor-th-full { display: none; }
   .optional-compact .conductor-mini,
   .optional-compact .conductor-th-mini { display: inline-flex; }
-  #vm-table.optional-compact th.col-optional,
-  #vm-table.optional-compact td.conductor-cell {
-    width: 32px;
+  /* Room for the icon, its warning marker and (header) the sort arrow, so the neighbours do not touch. */
+  #vm-table.optional-compact th.col-optional {
+    width: 52px;
     min-width: 0;
-    padding-left: 0;
-    padding-right: 0;
+    padding-left: 6px;
+    padding-right: 10px;
     text-align: center;
   }
+  #vm-table.optional-compact td.conductor-cell {
+    width: 52px;
+    min-width: 0;
+    padding-left: 0;
+    padding-right: 10px;
+    text-align: center;
+  }
+  #vm-table.optional-compact td.conductor-cell .conductor-edit { padding: 10px 0; text-align: center; }
   .optional-hidden .col-optional {
     display: none;
   }
@@ -4695,5 +4730,6 @@ button.topo-gear svg { width: 13px; height: 13px; }
 }
 .conductor-mini svg.conductor-icon,
 .conductor-th-mini svg { width: 16px; height: 16px; }
-.conductor-mini .conductor-warn { position: absolute; top: -3px; right: -5px; margin: 0; }
+.conductor-mini.is-none { opacity: 0.55; }
+.conductor-mini .conductor-warn { position: absolute; top: -4px; right: -3px; margin: 0; }
 .conductor-mini .conductor-warn svg { width: 12px; height: 12px; }

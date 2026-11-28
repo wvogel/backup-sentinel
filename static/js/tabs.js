@@ -34,7 +34,12 @@
 
     // The tab a hash points at: the tab itself or the one holding the element.
     function fromHash() {
-      const id = location.hash.length > 1 ? decodeURIComponent(location.hash.slice(1)) : "";
+      let id = "";
+      try {
+        id = location.hash.length > 1 ? decodeURIComponent(location.hash.slice(1)) : "";
+      } catch (_e) {
+        // a malformed % in the hash: open the default tab
+      }
       const own = tabs.find((tab) => tab.dataset.tab === id);
       const target = !own && id && document.getElementById(id);
       const panel = target && target.closest('[role="tabpanel"]');

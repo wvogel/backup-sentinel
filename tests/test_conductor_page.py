@@ -358,16 +358,65 @@ class ConductorPageTestCase(unittest.TestCase):
     def test_the_plan_cell_is_the_edit_button_for_admins(self) -> None:
         html = self.page(ADMIN)
         for vmid in (100, 103):
-            cell = re.search(r'<td class="conductor-cell[^>]*>', self.row(html, vmid)).group(0)
+            row = self.row(html, vmid)
+            cell = re.search(r'<td class="conductor-cell[^>]*>', row).group(0)
             self.assertIn("is-editable", cell)
-            self.assertIn('role="button" tabindex="0"', cell)
-            self.assertIn(f'data-conductor-edit="{self.ids[vmid]}"', cell)
+            self.assertNotIn("role=", cell)  # the cell keeps its table role
+            self.assertRegex(
+                row,
+                rf'<button type="button" class="conductor-edit" data-conductor-edit="{self.ids[vmid]}" aria-label="[^"]+">',
+            )
+
+    def test_the_compact_icon_tells_the_state_at_a_glance_and_the_tip_the_whole_plan(self) -> None:
+        html = self.page(ADMIN)
+        none = re.search(r'<span class="conductor-mini is-none"[^>]*>(.*?)</span>', self.row(html, 102), re.S)
+        self.assertIsNotNone(none)
+        self.assertIn("M6.5 17.5 17.5 6.5", none.group(1))  # crossed circle
+        with_offsite = re.search(r'<span class="conductor-mini"[^>]*>(.*?)</svg>', self.row(html, 101), re.S).group(1)
+        self.assertIn('<circle cx="18"', with_offsite)  # arrow into a target
+        plain = re.search(r'<span class="conductor-mini"[^>]*>(.*?)</svg>', self.row(html, 100), re.S).group(1)
+        self.assertIn('<circle cx="12" cy="12" r="3"/>', plain)
+        self.assertIn('data-tooltip="pbs-a · weekly → pbs-c.example.de/store-c"', self.row(html, 101))
+        self.assertIn('data-tooltip="no backup"', self.row(html, 102))
+
+    def test_the_run_tab_marker_comes_from_the_service(self) -> None:
+        from app.services.conductor import page
+
+        view = page.build(db.get_cluster_by_slug("a"), db.vm_governance_rows(self.cid), None, True)
+        self.assertTrue(view["run_attention"])  # guest 103 conflicts
+        view = page.build(db.get_cluster_by_slug("a"), db.vm_governance_rows(self.cid), None, False)
+        self.assertFalse(view["run_attention"])
+
+    def test_the_dialog_data_knows_each_guests_node_and_what_default_means_for_it(self) -> None:
+        self.give_storages()
+        db.set_conductor_cluster(self.cid, default_fleecing="local-zfs")
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT id FROM nodes WHERE cluster_id = %s AND name = 'node-a'", (self.cid,))
+            db.set_conductor_node(cur.fetchone()["id"], "ceph-vm")
+            cur.execute("UPDATE vms SET node_name = 'node-b' WHERE vmid = 103")
+            conn.commit()
+        data = self.data(self.page(ADMIN))
+        self.assertEqual(
+            (data["guests"][str(self.ids[100])]["node"], data["guests"][str(self.ids[100])]["fleecing_default"]),
+            ("node-a", "ceph-vm"),
+        )
+        self.assertEqual(
+            (data["guests"][str(self.ids[103])]["node"], data["guests"][str(self.ids[103])]["fleecing_default"]),
+            ("node-b", "local-zfs"),
+        )
+        self.assertEqual(
+            data["fleecing_by_node"],
+            {"node-a": ["ceph-vm", "local-zfs"], "node-b": ["ceph-vm", "local-zfs", "nfs-fleece"]},
+        )
 
     def test_the_plan_cell_is_plain_for_viewers(self) -> None:
         html = self.page(VIEWER)
-        cell = re.search(r'<td class="conductor-cell[^>]*>', self.row(html, 100)).group(0)
-        for word in ("is-editable", "role=", "tabindex", "data-conductor-edit"):
+        row = self.row(html, 100)
+        cell = re.search(r'<td class="conductor-cell[^>]*>', row).group(0)
+        for word in ("is-editable", "role=", "tabindex"):
             self.assertNotIn(word, cell)
+        for word in ("conductor-edit", "data-conductor-edit", "<button"):
+            self.assertNotIn(word, row)
         self.assertNotIn("conductor-data", html)
 
     def test_the_hint_above_the_table_shows_while_the_conductor_is_in_use(self) -> None:
@@ -391,7 +440,7 @@ class ConductorPageTestCase(unittest.TestCase):
         )
         guests = self.data(self.page(ADMIN))["guests"]
         self.assertEqual(guests[str(self.ids[100])], {
-            "vmid": 100, "name": "vm100", "target": "storage:pbs-b", "cadence": "daily", "offsite": "default",
+            "vmid": 100, "name": "vm100", "node": "node-a", "fleecing_default": "", "target": "storage:pbs-b", "cadence": "daily", "offsite": "default",
             "fleecing": "off", "keep": {"keep-daily": 9},
         })  # fmt: skip
         self.assertEqual(
@@ -399,6 +448,8 @@ class ConductorPageTestCase(unittest.TestCase):
             {
                 "vmid": 101,
                 "name": "vm101",
+                "node": "node-a",
+                "fleecing_default": "",
                 "target": "default",
                 "cadence": "weekly",
                 "offsite": f"route:{self.route}",

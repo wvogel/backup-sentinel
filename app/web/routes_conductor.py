@@ -105,8 +105,9 @@ async def update_cluster(request: Request, cluster_slug: str) -> RedirectRespons
             value = _text(form, "default_route")
             if value:
                 route_id = validate.number(value, 1, 2**62, "default_route")
-                if route_id not in {r["id"] for r in db.list_conductor_routes()}:
-                    raise Invalid("default_route: no such route")
+                in_use = {cluster_row.get("default_offsite_route")}
+                if route_id not in {r["id"] for r in proposal_store.cluster_routes(cluster["id"], in_use)}:
+                    raise Invalid("default_route: no such route for this cluster")
                 fields["default_offsite_route"] = route_id
             else:
                 fields["default_offsite_route"] = None
@@ -161,12 +162,15 @@ async def update_guests(request: Request, cluster_slug: str) -> RedirectResponse
         ids = [validate.number(v, 1, 2**62, "vm_ids") for v in [*form.getlist("vm_ids"), *form.getlist("vm_ids[]")]]
         if not ids:
             raise Invalid("vm_ids: no guest selected")
-        own = {g["id"]: g["vmid"] for g in db.list_cluster_guests(cluster["id"])}
+        guests = db.list_cluster_guests(cluster["id"])
+        own = {g["id"]: g["vmid"] for g in guests}
+        nodes_of = {g["id"]: g["node_name"] for g in guests}
         if any(i not in own for i in ids):
             raise HTTPException(status_code=404, detail="VM not found")
 
         fields: dict[str, Any] = {}
         policies = db.list_guest_conductor(cluster["id"])
+        cluster_default_route = db.get_conductor_cluster(cluster["id"]).get("default_offsite_route")
         target = _text(form, "target")
         if target:
             if target in ("default", "none"):
@@ -191,17 +195,21 @@ async def update_guests(request: Request, cluster_slug: str) -> RedirectResponse
                 if kind != "route":
                     raise Invalid("offsite: not default, none or route:<id>")
                 route_id = validate.number(raw_id or "0", 1, 2**62, "offsite")
-                if route_id not in {r["id"] for r in db.list_conductor_routes()}:
-                    raise Invalid("offsite: no such route")
+                in_use = {cluster_default_route} | {(policies.get(own[i]) or {}).get("c_route_id") for i in ids}
+                if route_id not in {r["id"] for r in proposal_store.cluster_routes(cluster["id"], in_use)}:
+                    raise Invalid("offsite: no such route for this cluster")
                 fields |= {"c_offsite": "route", "c_route_id": route_id}
         fleecing = _text(form, "fleecing")
         if fleecing:
-            fields["c_fleecing"] = _fleecing_value(
-                fleecing,
-                fleecing_candidates(db.list_pve_storages(cluster["id"])),
-                [(policies.get(own[i]) or {}).get("c_fleecing") for i in ids],
-                "fleecing",
-            )
+            # Each guest's storage must be usable on its own node.
+            pve_storages = db.list_pve_storages(cluster["id"])
+            value = None
+            for i in ids:
+                stored = (policies.get(own[i]) or {}).get("c_fleecing")
+                value = _fleecing_value(
+                    fleecing, fleecing_candidates(pve_storages, nodes_of[i]), [stored] if stored else [], "fleecing"
+                )
+            fields["c_fleecing"] = value
         if _text(form, "retention_change"):
             fields["c_retention"] = validate.retention({k: _text(form, k) for k in KEEP_KEYS})
         if not fields:

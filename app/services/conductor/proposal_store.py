@@ -83,28 +83,57 @@ def defaults(
     route_ids: Mapping[int, int | None],
     pve_storages: list[dict[str, Any]],
     node_names: Collection[str],
+    stored: bool = False,
 ) -> Defaults:
     fill: dict[str, Any] = {}
     storage = settings.get("default_storage")
     if not storage and proposal.cluster_default_storage in storages:
         storage = fill["default_storage"] = proposal.cluster_default_storage
+    # Once the cluster has a row of its own, every value in it is the admin's choice
+    # (off and none included): only the default target may still be filled in.
     route = settings.get("default_offsite_route")
     proposed_route = (
         route_ids.get(proposal.cluster_default_route) if proposal.cluster_default_route is not None else None
     )
-    if route is None and proposed_route is not None:
+    if not stored and route is None and proposed_route is not None:
         route = fill["default_offsite_route"] = proposed_route
     fleecing = settings.get("default_fleecing") or ""
-    if not fleecing and proposal.cluster_default_fleecing in fleecing_candidates(pve_storages):
+    if not stored and not fleecing and proposal.cluster_default_fleecing in fleecing_candidates(pve_storages):
         fleecing = fill["default_fleecing"] = proposal.cluster_default_fleecing
     node_fill = {
         node: value
         for node, value in proposal.node_fleecing.items()
-        if node in node_names
+        if not stored
+        and node in node_names
         and stored_nodes.get(node) is None
         and (value == "" or value in fleecing_candidates(pve_storages, node))
     }
     return Defaults(storage, route, fleecing, fill, node_fill)
+
+
+def target_host(target: Mapping[str, Any], hosts: Mapping[int, str]) -> str:
+    """The registered PBS behind a PVE storage, else the server the storage names."""
+    return hosts.get(target.get("pbs_id")) or job_view.pbs_host("//" + str(target.get("server") or ""))
+
+
+def cluster_routes(
+    cluster_id: int,
+    in_use: Collection[int | None] = (),
+    connections: list[dict[str, Any]] | None = None,
+    targets: list[dict[str, Any]] | None = None,
+    routes: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """The routes of this cluster: copies of a datastore it backs up to, plus
+    the routes in `in_use` (what the cluster default or a guest uses already).
+    Rows already read can be passed in."""
+    hosts = pbs_hosts(connections)
+    targets = db.list_pve_pbs_targets(cluster_id) if targets is None else targets
+    sources = {(target_host(t, hosts), t["datastore"]) for t in targets}
+    return [
+        r
+        for r in (db.list_conductor_routes() if routes is None else routes)
+        if (r["src_host"], r["src_store"]) in sources or r["id"] in in_use
+    ]
 
 
 _ROUTE_KEY = ("src_host", "src_store", "src_ns", "dst_host", "dst_store", "dst_ns")
@@ -164,6 +193,7 @@ class Applied:
 
 def apply(cluster_id: int) -> Applied:
     cluster = db.get_conductor_cluster(cluster_id)
+    stored = db.has_conductor_cluster(cluster_id)
     guests = {g["vmid"]: g for g in db.list_cluster_guests(cluster_id)}
     targets = db.list_pve_pbs_targets(cluster_id)
     storages = {t["storage_id"] for t in targets}
@@ -189,6 +219,7 @@ def apply(cluster_id: int) -> Applied:
         route_ids,
         db.list_pve_storages(cluster_id),
         nodes,
+        stored,
     )
     if chosen.fill:
         db.set_conductor_cluster(cluster_id, **chosen.fill)

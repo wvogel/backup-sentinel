@@ -129,11 +129,14 @@ class TabScriptTest(unittest.TestCase):
         base = (ROOT / "templates" / "base.html").read_text()
         self.assertLess(base.index("tabs.js"), base.index("tables.js"))  # the right panel is open before sizing
 
-    def test_the_plan_cell_does_not_expand_the_row_and_works_from_the_keyboard(self) -> None:
+    def test_the_plan_cell_does_not_expand_the_row(self) -> None:
         history = (ROOT / "static" / "js" / "vm-history.js").read_text()
+        self.assertIn("button", history[history.index("const INTERACTIVE") :][:200])
         self.assertIn("[data-conductor-edit]", history[history.index("const INTERACTIVE") :][:200])
-        conductor = (ROOT / "static" / "js" / "conductor.js").read_text()
-        self.assertIn('event.key === "Enter" || event.key === " "', conductor)
+
+    def test_a_malformed_hash_falls_back_to_the_default_tab(self) -> None:
+        shared = (ROOT / "static" / "js" / "tabs.js").read_text()
+        self.assertIn("try {", shared[shared.index("function fromHash") :][:300])
 
     def test_the_decide_link_switches_to_the_overview_and_opens_the_guest(self) -> None:
         conductor = (ROOT / "static" / "js" / "conductor.js").read_text()

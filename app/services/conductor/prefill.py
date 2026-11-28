@@ -247,16 +247,18 @@ _TRUE = {"1", "true", "yes", "on"}
 def parse_fleecing(value: Any) -> str:
     """The storage a job's `fleecing` setting names, "" when fleecing is off or
     the value says nothing usable. PVE writes it as a property string
-    (`enabled=1,storage=local-zfs`); a mapping is read the same way. Never raises."""
+    (`enabled=1,storage=local-zfs`, the key `enabled` may be left out of a leading `1,storage=x`); a mapping is read the same way. Never raises."""
     try:
         if isinstance(value, Mapping):
             props = {str(k).strip().lower(): str(v).strip() for k, v in value.items()}
         elif isinstance(value, str):
             props = {}
-            for part in value.split(","):
+            for index, part in enumerate(value.split(",")):
                 key, separator, text = part.partition("=")
                 if separator:
                     props[key.strip().lower()] = text.strip()
+                elif index == 0 and key.strip():
+                    props["enabled"] = key.strip()  # `enabled` is the default key: `1,storage=x`
         else:
             return ""
         return props.get("storage", "") if props.get("enabled", "").lower() in _TRUE else ""

@@ -415,3 +415,16 @@ class NamespaceTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class UnkeyedEnabledTests(unittest.TestCase):
+    def test_enabled_is_the_default_key_of_pves_property_string(self) -> None:
+        # PVE: `fleecing: [[enabled=]<1|0>][,storage=<id>]`
+        self.assertEqual(parse_fleecing("1,storage=local-zfs"), "local-zfs")
+        self.assertEqual(parse_fleecing("0,storage=local-zfs"), "")
+        self.assertEqual(parse_fleecing("enabled=1,storage=x"), "x")
+        self.assertEqual(parse_fleecing("storage=x"), "")  # enabled defaults to off
+        self.assertEqual(parse_fleecing("storage=x,1"), "")  # only a leading part is the default key
+        self.assertEqual(parse_fleecing("1"), "")
+        for bad in (",storage=x", "1,", "=,", "yes please,storage=x"):
+            self.assertEqual(parse_fleecing(bad), "", bad)

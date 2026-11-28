@@ -332,8 +332,7 @@ def sync_cluster_backups(cluster: dict) -> None:
             pve_log.append(ts("synclog.pruned", count=pruned))
         # Shared PBS and sync jobs can change other clusters' diagrams too.
         with step(ts("synclog.step_topology")):
-            topology_store.refresh_all()
-        record_conductor_routes(cluster)
+            refresh_topology(cluster)
     except Exception as exc:
         pve_log.append(ts("synclog.error", error=exc))
         logger.error("Sync failed for cluster %s: %s", cluster["name"], exc)
@@ -455,6 +454,13 @@ def record_sync_jobs(
             job["remote_pbs_id"] = match["id"] if match else None
     db.replace_pbs_sync_jobs(conn["id"], jobs)
     pbs_log.append(ts("synclog.sync_jobs", count=len(jobs)))
+
+
+def refresh_topology(cluster: dict) -> None:
+    """Rebuild the diagrams, then store the offsite routes their sync jobs give
+    (the routes need the fresh diagram; a failure there never fails the sync)."""
+    topology_store.refresh_all()
+    record_conductor_routes(cluster)
 
 
 def record_conductor_routes(cluster: dict) -> None:

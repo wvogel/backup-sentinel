@@ -18,9 +18,12 @@ class OptionalColumns(unittest.TestCase):
     def test_head_and_cells_carry_both_forms_of_the_column(self):
         template = (ROOT / "templates" / "cluster.html").read_text()
         for needle in ("conductor-th-full", "conductor-th-mini", "conductor-full", "conductor-mini"):
-            self.assertIn(f'class="{needle}"', template)
+            self.assertIn(f'class="{needle}', template)
         # The compact form says the whole plan in its tooltip and keeps the warning marker.
-        self.assertIn('<span class="conductor-mini" data-tooltip="{{ plan_tip }}">', template)
+        self.assertIn('data-tooltip="{{ plan_tip }}"><svg class="conductor-icon"', template)
+        # No backup, an offsite copy and the plain plan look different at a glance.
+        self.assertIn("{%- if not plan.backup %}<circle", template)
+        self.assertIn("{%- elif plan.offsite %}", template)
         self.assertIn("{{ warn }}</span>", template)
 
     def test_autosizer_compacts_then_hides_optional_columns_then_shortens_the_trend(self):
@@ -44,7 +47,7 @@ class OptionalColumns(unittest.TestCase):
         media = css[css.index("@media (min-width: 641px) {\n  .optional-compact .conductor-full") :]
         media = media[: media.index("\n}\n") + 3]
         self.assertIn(".optional-compact .conductor-mini", media)
-        self.assertIn("width: 32px", media)
+        self.assertIn("width: 52px", media)
         self.assertIn(".optional-hidden .col-optional", media)
         self.assertIn("display: none", media[media.index(".optional-hidden .col-optional") :])
         # Both forms are off by default: the phone layout shows the full content only.

@@ -7,7 +7,9 @@
   const dialog = document.getElementById("conductor-bulk");
   const form = dialog && dialog.querySelector("form");
   const dataBlock = document.getElementById("conductor-data");
-  const data = dataBlock ? JSON.parse(dataBlock.textContent) : { guests: {}, retention: {}, default_storage: null };
+  const data = dataBlock
+    ? JSON.parse(dataBlock.textContent)
+    : { guests: {}, retention: {}, default_storage: null, fleecing_by_node: {} };
   const rows = () => [...document.querySelectorAll(".js-conductor-row")];
   const selected = () => rows().filter((box) => box.checked);
   const single = () => dialog && dialog.dataset.mode === "single";
@@ -79,10 +81,33 @@
     for (const input of dialog.querySelectorAll(".conductor-keep input")) input.placeholder = shown[input.name] ?? "";
   }
 
+  // Fleecing storages are offered per node: what the guest's node can use (several
+  // guests: what all their nodes can use). "default" names what it means for the guest.
+  const fixedFleecing = ["", "default", "off"];
+  let allFleecing = null;
+  function setFleecing(nodes, defaultName) {
+    const select = field("fleecing");
+    allFleecing ??= [...select.options].filter((o) => !fixedFleecing.includes(o.value)).map((o) => o.value);
+    for (const option of [...select.options]) if (!fixedFleecing.includes(option.value)) option.remove();
+    let names = allFleecing;
+    for (const node of nodes) {
+      const usable = data.fleecing_by_node[node] || [];
+      names = names.filter((name) => usable.includes(name));
+    }
+    for (const name of names) select.append(new Option(name, name));
+    const standard = select.querySelector('option[value="default"]');
+    standard.dataset.base ??= standard.textContent;
+    standard.textContent =
+      defaultName === null
+        ? standard.dataset.base
+        : T("conductor.default_is").replace("{name}", defaultName || T("conductor.fleecing_off"));
+  }
+
   function resetDialog(mode) {
     form.reset();
     for (const option of dialog.querySelectorAll("option[data-stale]")) option.remove();
     dialog.dataset.mode = mode;
+    setFleecing([], null);
     // "unchanged" is a choice for several guests only.
     const unchanged = field("fleecing").querySelector('option[value=""]');
     unchanged.hidden = unchanged.disabled = mode === "single";
@@ -92,8 +117,9 @@
   function openBulk(section) {
     resetDialog("bulk");
     dialog.querySelector(".js-conductor-title").textContent = form.dataset.bulkTitle;
-    field("fleecing").value = "";
     updateBar();
+    setFleecing(selected().map((box) => (data.guests[box.value] || {}).node), null);
+    field("fleecing").value = "";
     showSection(section);
     dialog.showModal();
   }
@@ -109,6 +135,7 @@
     choose(field("target"), guest.target, guest.target.split(":")[1] || guest.target);
     choose(field("offsite"), guest.offsite, guest.offsite.split(":")[1] || guest.offsite);
     field("cadence").value = guest.cadence;
+    setFleecing([guest.node], guest.fleecing_default);
     choose(field("fleecing"), guest.fleecing, guest.fleecing);
     // One guest: its retention is always sent (empty fields = no override of its own).
     field("retention_change").checked = true;
@@ -128,14 +155,7 @@
     } else if (dialog && dialog.contains(el) && el.matches("select")) refreshPlaceholders();
   });
 
-  document.addEventListener("keydown", (event) => {
-    const cell = event.target.closest && event.target.closest("[data-conductor-edit]");
-    if (cell && cell === event.target && (event.key === "Enter" || event.key === " ")) {
-      event.preventDefault();
-      openGuest(cell.dataset.conductorEdit);
-    }
-  });
-
+  // The plan cell holds a real <button>: Enter and Space click it.
   document.addEventListener("click", (event) => {
     const target = event.target;
     const cell = target.closest("[data-conductor-edit]");

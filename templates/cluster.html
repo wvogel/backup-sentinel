@@ -66,7 +66,7 @@
 
 {#- The tabs: overview (where the backups go, the guests), run (conductor, scheduled
     jobs), restore. Same markup and script as the settings page (static/js/tabs.js). -#}
-{%- set run_marker = conductor and conductor.admin and (conductor.proposal_open or conductor.conflicts) %}
+{%- set run_marker = conductor and conductor.run_attention %}
 {%- set restore_marker = compliance_summary.restore_overdue %}
 <div class="node-filter-bar settings-tabs" role="tablist" data-scroll-target aria-label="{{ t('cluster.tabs') }}">
   <button type="button" class="node-filter-button" role="tab" id="tab-overview" data-tab="overview" aria-controls="panel-overview">{{ t('cluster.tab_overview') }}</button>
@@ -228,17 +228,21 @@
           {%- set warn_tip = t('conductor.conflict_tip', storages=plan.conflict|join(', ')) if plan.conflict else t('conductor.problem_' ~ plan.problem) %}
           <span class="conductor-warn" role="img" aria-label="{{ warn_tip }}" data-tooltip="{{ warn_tip }}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5 22 20.5H2z" fill="currentColor"/><path d="M12 9.5v5" stroke="var(--panel-alt)" stroke-width="2.2" stroke-linecap="round"/><circle cx="12" cy="17.6" r="1.25" fill="var(--panel-alt)"/></svg></span>
           {%- endif %}{% endset %}
-          {#- The whole plan as text, for the compact (icon only) form of the cell. #}
-          {%- if plan.conflict %}{% set plan_tip = t('conductor.conflict_tip', storages=plan.conflict|join(', ')) %}
-          {%- elif not plan.backup %}{% set plan_tip = t('conductor.no_backup') %}
-          {%- else %}{% set plan_tip = (plan.storage or '–') ~ (' · ' ~ t('conductor.weekly') if plan.weekly else '') ~ (' → ' ~ plan.offsite[0] ~ '/' ~ plan.offsite[1] if plan.offsite else '') ~ (' · ' ~ t('conductor.problem_' ~ plan.problem) if plan.problem else '') %}{% endif %}
-          <td class="conductor-cell col-optional{% if conductor.admin %} is-editable{% endif %}" data-label="{{ t('conductor.th_backup') }}" data-sort-value="{{ plan.storage or '' if plan.backup else '~' }}"
-              {%- if conductor.admin %} role="button" tabindex="0" data-conductor-edit="{{ row.id }}" aria-label="{{ t('conductor.edit_guest', name=row.vm_name) }}: {{ plan_tip }}"{% endif %}>
+          {%- set plan_tip = plan.tip %}
+          {%- set edit_label = t('conductor.edit_guest', name=row.vm_name) ~ ': ' ~ plan_tip %}
+          <td class="conductor-cell col-optional{% if conductor.admin %} is-editable{% endif %}" data-label="{{ t('conductor.th_backup') }}" data-sort-value="{{ plan.storage or '' if plan.backup else '~' }}">
+            {%- if conductor.admin %}<button type="button" class="conductor-edit" data-conductor-edit="{{ row.id }}" aria-label="{{ edit_label }}">{% endif %}
             <span class="conductor-full">
               {%- if not plan.backup %}{{ warn }}<span class="muted">{{ t('conductor.no_backup') }}</span>
               {%- else %}<span class="conductor-plan{% if plan.muted %} muted{% endif %}"><span class="conductor-line">{{ warn }}{{ plan.storage or '–' }}{% if plan.weekly %}&nbsp;·&nbsp;{{ t('conductor.weekly') }}{% endif %}</span>{% if plan.offsite %}<span class="conductor-line">→&nbsp;{{ plan.offsite[0] }}/{{ plan.offsite[1] }}</span>{% endif %}</span>{% endif -%}
             </span>
-            <span class="conductor-mini" data-tooltip="{{ plan_tip }}"><svg class="conductor-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h9M9 8l4 4-4 4"/><circle cx="18" cy="12" r="3.5"/></svg>{{ warn }}</span>
+            {#- Compact form: no backup = crossed circle, offsite copy = arrow into a target, else the plain target. #}
+            <span class="conductor-mini{% if not plan.backup %} is-none{% endif %}" data-tooltip="{{ plan_tip }}"><svg class="conductor-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              {%- if not plan.backup %}<circle cx="12" cy="12" r="8"/><path d="M6.5 17.5 17.5 6.5"/>
+              {%- elif plan.offsite %}<path d="M3 12h9M9 8l4 4-4 4"/><circle cx="18" cy="12" r="3.5"/>
+              {%- else %}<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/>{% endif -%}
+            </svg>{{ warn }}</span>
+            {%- if conductor.admin %}</button>{% endif %}
           </td>
           {%- endif %}
           {%- set _res = row.last_restore_run_result %}

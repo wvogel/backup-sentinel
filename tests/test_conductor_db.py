@@ -363,20 +363,39 @@ class AutoRoutesTestCase(unittest.TestCase):
         self.assertEqual((routes[0]["id"], routes[0]["windows"], routes[0]["rate_in"]), (first["id"], windows, "20MiB"))
         self.assertEqual(routes[0]["cycle_start"], [5, "19:00"])
 
-    def test_a_failure_is_logged_and_does_not_stop_the_sync(self) -> None:
+    def test_a_failure_is_logged_and_the_sync_step_carries_on(self) -> None:
         from unittest import mock
 
         from app.web import sync
 
         with (
             mock.patch("app.services.conductor.proposal_store.store_routes", side_effect=RuntimeError("boom")),
+            mock.patch.object(sync.topology_store, "refresh_all") as refresh,
             self.assertLogs("app.web.sync", level="WARNING") as logged,
         ):
-            sync.record_conductor_routes(self.cluster)  # must not raise
+            sync.refresh_topology(self.cluster)  # the step the sync runs: must not raise
+        refresh.assert_called_once()
         self.assertIn("boom", "".join(logged.output))
 
-    def test_the_sync_records_them_after_the_diagrams_are_rebuilt(self) -> None:
-        from pathlib import Path
+    def test_the_sync_step_stores_the_routes_after_the_diagrams_are_rebuilt(self) -> None:
+        from unittest import mock
 
-        source = Path("app/web/sync.py").read_text()
-        self.assertLess(source.index("topology_store.refresh_all()"), source.index("record_conductor_routes(cluster)"))
+        from app.web import sync
+
+        order: list[str] = []
+        with (
+            mock.patch.object(sync.topology_store, "refresh_all", side_effect=lambda: order.append("topology")),
+            mock.patch(
+                "app.services.conductor.proposal_store.store_routes", side_effect=lambda cid: order.append("routes")
+            ),
+        ):
+            sync.refresh_topology(self.cluster)
+        self.assertEqual(order, ["topology", "routes"])
+
+    def test_the_sync_runs_that_step_in_its_topology_stage(self) -> None:
+        # The stage of sync_cluster_backups calls the helper (the helper itself is tested above).
+        import inspect
+
+        from app.web import sync
+
+        self.assertIn("refresh_topology(cluster)", inspect.getsource(sync.sync_cluster_backups))

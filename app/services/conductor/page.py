@@ -8,7 +8,8 @@ from collections.abc import Mapping
 from typing import Any
 
 from app import db
-from app.services import job_view, topology_store
+from app.i18n import t
+from app.services import topology_store
 from app.services.conductor import proposal_store
 from app.services.conductor.prefill import KEEP_KEYS
 from app.services.conductor.settings import (
@@ -56,16 +57,35 @@ def _guest_plans(
         if kinds.get(row["vmid"], ("",))[0] == "conflict":
             proposed = proposal.guests[row["vmid"]]
             conflict = proposed["conflict"] or [proposed["storage"] or "–"]
+        offsite = (route["dst_host"], route["dst_store"]) if route else None
         plans[row["vmid"]] = {
             "backup": plan.backup,
             "storage": plan.storage,
             "weekly": plan.cadence == "weekly",
-            "offsite": (route["dst_host"], route["dst_store"]) if route else None,
+            "offsite": offsite,
             "problem": plan.problem,
             "conflict": conflict,
             "muted": not own,
+            "tip": _plan_tip(plan, offsite, conflict),
         }
     return plans
+
+
+def _plan_tip(plan: Any, offsite: tuple[str, str] | None, conflict: list[str]) -> str:
+    """The whole plan as one text (the compact form of the cell shows nothing else)."""
+    if conflict:
+        return t("conductor.conflict_tip", storages=", ".join(conflict))
+    if not plan.backup:
+        return t("conductor.no_backup")
+    parts = [plan.storage or "–"]
+    if plan.cadence == "weekly":
+        parts.append(t("conductor.weekly"))
+    text = " · ".join(parts)
+    if offsite:
+        text += f" → {offsite[0]}/{offsite[1]}"
+    if plan.problem:
+        text += f" · {t('conductor.problem_' + plan.problem)}"
+    return text
 
 
 def _datastores(
@@ -163,17 +183,11 @@ def _guest_values(policy: Mapping[str, Any] | None) -> dict[str, Any]:
     }
 
 
-def _target_host(target: Mapping[str, Any], hosts: Mapping[int, str]) -> str:
-    """The registered PBS behind a PVE storage, else the server the storage names."""
-    return hosts.get(target.get("pbs_id")) or job_view.pbs_host("//" + str(target.get("server") or ""))
-
-
 def _retention_defaults(
-    targets: list[dict[str, Any]], connections: list[dict[str, Any]]
+    targets: list[dict[str, Any]], hosts: Mapping[int, str]
 ) -> dict[str, dict[str, dict[str, int]]]:
     """What a guest keeps when it has no retention of its own, by target storage
     ("" = no target): the namespace's retention or the defaults, for daily and weekly guests."""
-    hosts = proposal_store.pbs_hosts(connections)
     ns_rows = {(n["pbs_host"], n["store"], n["ns"]): n for n in db.list_conductor_namespaces()}
 
     def kinds(row: Mapping[str, Any] | None) -> dict[str, dict[str, int]]:
@@ -181,7 +195,7 @@ def _retention_defaults(
 
     result = {"": kinds(None)}
     for target in targets:
-        key = (_target_host(target, hosts), target["datastore"], target.get("namespace") or "")
+        key = (proposal_store.target_host(target, hosts), target["datastore"], target.get("namespace") or "")
         result[target["storage_id"]] = kinds(ns_rows.get(key))
     return result
 
@@ -195,6 +209,8 @@ def build(
     if not admin and settings["mode"] == "off":
         return None
     stored = db.has_conductor_cluster(cid)
+    connections = db.list_pbs_connections()
+    hosts = proposal_store.pbs_hosts(connections)
     topology = topology if topology is not None else topology_store.load(cid)
     targets = db.list_pve_pbs_targets(cid)
     storages = {t["storage_id"] for t in targets}
@@ -207,7 +223,9 @@ def build(
     policies = db.list_guest_conductor(cid)
     stored_routes = {proposal_store.route_key(r): r["id"] for r in route_rows}
     route_ids = {i: stored_routes.get(proposal_store.route_key(r)) for i, r in enumerate(proposal.routes)}
-    chosen = proposal_store.defaults(settings, node_fleecing, proposal, storages, route_ids, pve_storages, node_ids)
+    chosen = proposal_store.defaults(
+        settings, node_fleecing, proposal, storages, route_ids, pve_storages, node_ids, stored
+    )
     kinds = proposal_store.classify(proposal, policies, storages, chosen.storage, chosen.route, route_ids)
     names = {row["vmid"]: row["vm_name"] for row in vm_rows}
     kinds = {vmid: k for vmid, k in kinds.items() if vmid in names}
@@ -237,22 +255,33 @@ def build(
         }
     )
     # The routes of this cluster: copies of a datastore it backs up to, and whatever it already uses.
-    hosts = proposal_store.pbs_hosts(db.list_pbs_connections())
-    sources = {(_target_host(t, hosts), t["datastore"]) for t in targets}
     used = {settings.get("default_offsite_route")} | {p.get("c_route_id") for p in policies.values()}
     route_choices = [
         {"id": r["id"], "label": route_label(r)}
-        for r in route_rows
-        if (r["src_host"], r["src_store"]) in sources or r["id"] in used
+        for r in proposal_store.cluster_routes(cid, used, connections, targets, route_rows)
     ]
     default_route = routes.get(settings.get("default_offsite_route"))
+    node_of = {row["id"]: row["node_name"] for row in vm_rows}
     guest_dialog = {
         "guests": {
-            str(row["id"]): {"vmid": row["vmid"], "name": row["vm_name"], **_guest_values(policies.get(row["vmid"]))}
+            str(row["id"]): {
+                "vmid": row["vmid"],
+                "name": row["vm_name"],
+                "node": row["node_name"],
+                # What "default" means for this guest: its node's override, else the cluster default.
+                "fleecing_default": (
+                    settings.get("default_fleecing") or ""
+                    if node_fleecing.get(row["node_name"]) is None
+                    else node_fleecing[row["node_name"]]
+                ),
+                **_guest_values(policies.get(row["vmid"])),
+            }
             for row in vm_rows
         },
-        "retention": _retention_defaults(targets, db.list_pbs_connections()),
+        "retention": _retention_defaults(targets, hosts),
         "default_storage": settings.get("default_storage"),
+        # Fleecing storages a guest on each node can use.
+        "fleecing_by_node": {node: fleecing_candidates(pve_storages, node) for node in {*node_ids, *node_of.values()}},
     }
     configured = stored or settings["mode"] != "off" or any(proposal_store.has_settings(p) for p in policies.values())
     return {
@@ -277,9 +306,10 @@ def build(
         "plans": plans,
         "conflicts": sorted(conflicts, key=lambda c: c["vmid"]),
         "proposal_open": len(open_guests),
+        "run_attention": bool(admin and (open_guests or conflicts)),
         "proposal_pending": bool(open_guests) or chosen.missing,
         "stale_default_storage": stale,
         "keep_keys": KEEP_KEYS,
         "defaults": {"daily": DAILY_DEFAULT, "weekly": WEEKLY_DEFAULT, "offsite": OFFSITE_DEFAULT},
-        "datastores": _datastores(topology, db.list_pbs_connections(), route_rows),
+        "datastores": _datastores(topology, connections, route_rows),
     }
