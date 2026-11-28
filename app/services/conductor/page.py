@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from app import db
-from app.services import topology_store
+from app.services import job_view, topology_store
 from app.services.conductor import proposal_store
 from app.services.conductor.prefill import KEEP_KEYS
 from app.services.conductor.settings import (
@@ -176,7 +176,9 @@ def _retention_defaults(
 
     result = {"": kinds(None)}
     for target in targets:
-        key = (hosts.get(target.get("pbs_id")), target["datastore"], target.get("namespace") or "")
+        # The registered PBS behind the storage, else the server the storage names.
+        host = hosts.get(target.get("pbs_id")) or job_view.pbs_host("//" + str(target.get("server") or ""))
+        key = (host, target["datastore"], target.get("namespace") or "")
         result[target["storage_id"]] = kinds(ns_rows.get(key))
     return result
 

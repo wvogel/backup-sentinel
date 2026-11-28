@@ -1,11 +1,26 @@
 // ── Conductor settings on the cluster page ───────────────────────────────────
-// Guest selection and the bar above the table, the dialog that edits the
-// selected guests, and the repeatable transfer windows of a route.
+// Guest selection and the bar above the table, the dialog that edits one guest
+// (a click on its plan cell) or the selected guests, and the repeatable transfer
+// windows of a route.
 (function () {
   const bar = document.querySelector(".js-conductor-bar");
   const dialog = document.getElementById("conductor-bulk");
+  const form = dialog && dialog.querySelector("form");
+  const dataBlock = document.getElementById("conductor-data");
+  const data = dataBlock ? JSON.parse(dataBlock.textContent) : { guests: {}, retention: {}, default_storage: null };
   const rows = () => [...document.querySelectorAll(".js-conductor-row")];
   const selected = () => rows().filter((box) => box.checked);
+  const single = () => dialog && dialog.dataset.mode === "single";
+
+  function hiddenIds(values) {
+    return values.map((value) => {
+      const input = document.createElement("input");
+      input.type = "hidden";
+      input.name = "vm_ids";
+      input.value = value;
+      return input;
+    });
+  }
 
   function updateBar() {
     if (!bar) return;
@@ -18,47 +33,88 @@
       const shown = rows().filter((box) => box.closest("tr").offsetParent !== null);
       all.checked = shown.length > 0 && shown.every((box) => box.checked);
     }
-    // The ids the form posts.
+    // The ids the form posts (the dialog of one guest brings its own).
     const ids = dialog && dialog.querySelector(".js-conductor-ids");
-    if (ids) {
-      ids.replaceChildren(
-        ...chosen.map((box) => {
-          const input = document.createElement("input");
-          input.type = "hidden";
-          input.name = "vm_ids";
-          input.value = box.value;
-          return input;
-        }),
-      );
+    if (ids && !single()) {
+      ids.replaceChildren(...hiddenIds(chosen.map((box) => box.value)));
       const count = dialog.querySelector(".js-conductor-count");
       if (count) count.textContent = "(" + chosen.length + ")";
     }
   }
 
-  // Only the fields of one section are active (disabled ones are not posted).
+  // Only the fields of the shown sections are active (disabled ones are not
+  // posted): one section for several guests, all of them for one guest.
   function showSection(name) {
     if (!dialog) return;
     for (const section of dialog.querySelectorAll("[data-section]")) {
-      const on = section.dataset.section === name;
+      const on = name === "all" || section.dataset.section === name;
       section.classList.toggle("hidden", !on);
       for (const field of section.querySelectorAll("input, select")) field.disabled = !on;
     }
-    toggleDependent();
   }
 
-  // The storage / route pickers only matter for "own target" / "route".
-  function toggleDependent() {
-    if (!dialog) return;
-    for (const [trigger, wanted, dependent] of [
-      [".js-conductor-backup", "storage", ".js-conductor-storage"],
-      [".js-conductor-offsite", "route", ".js-conductor-route"],
-    ]) {
-      const select = dialog.querySelector(trigger);
-      const box = dialog.querySelector(dependent);
-      const on = !select.disabled && select.value === wanted;
-      box.classList.toggle("hidden", !on);
-      box.querySelector("select").disabled = !on;
+  // Not form.elements[name]: the bar's "No backup" button belongs to the form, too, and is called "target".
+  const field = (name) => dialog.querySelector('[name="' + name + '"]');
+
+  // A value the choices no longer offer stays selectable, marked.
+  function choose(select, value, name) {
+    if (![...select.options].some((option) => option.value === value)) {
+      const option = document.createElement("option");
+      option.value = value;
+      option.dataset.stale = "1";
+      option.textContent = T("conductor.gone").replace("{name}", name);
+      select.append(option);
     }
+    select.value = value;
+  }
+
+  // What an empty retention field means for the guest, in grey: the namespace's
+  // retention (or the default) for the chosen target and cadence.
+  function refreshPlaceholders() {
+    if (!dialog) return;
+    const target = field("target").value;
+    const storage = target.startsWith("storage:") ? target.slice(8) : target === "default" ? data.default_storage : null;
+    const kinds = data.retention[storage] || data.retention[""] || {};
+    const shown = single() ? kinds[field("cadence").value] || {} : {};
+    for (const input of dialog.querySelectorAll(".conductor-keep input")) input.placeholder = shown[input.name] ?? "";
+  }
+
+  function resetDialog(mode) {
+    form.reset();
+    for (const option of dialog.querySelectorAll("option[data-stale]")) option.remove();
+    dialog.dataset.mode = mode;
+    // "unchanged" is a choice for several guests only.
+    const unchanged = field("fleecing").querySelector('option[value=""]');
+    unchanged.hidden = unchanged.disabled = mode === "single";
+    refreshPlaceholders();
+  }
+
+  function openBulk(section) {
+    resetDialog("bulk");
+    dialog.querySelector(".js-conductor-title").textContent = form.dataset.bulkTitle;
+    field("fleecing").value = "";
+    updateBar();
+    showSection(section);
+    dialog.showModal();
+  }
+
+  function openGuest(vmId) {
+    const guest = data.guests[vmId];
+    if (!guest || !dialog) return;
+    resetDialog("single");
+    dialog.querySelector(".js-conductor-title").textContent = guest.name + " (" + guest.vmid + ")";
+    dialog.querySelector(".js-conductor-count").textContent = "";
+    dialog.querySelector(".js-conductor-ids").replaceChildren(...hiddenIds([vmId]));
+    showSection("all");
+    choose(field("target"), guest.target, guest.target.split(":")[1] || guest.target);
+    choose(field("offsite"), guest.offsite, guest.offsite.split(":")[1] || guest.offsite);
+    field("cadence").value = guest.cadence;
+    choose(field("fleecing"), guest.fleecing, guest.fleecing);
+    // One guest: its retention is always sent (empty fields = no override of its own).
+    field("retention_change").checked = true;
+    for (const input of dialog.querySelectorAll(".conductor-keep input")) input.value = guest.keep[input.name] ?? "";
+    refreshPlaceholders();
+    dialog.showModal();
   }
 
   document.addEventListener("change", (event) => {
@@ -69,15 +125,27 @@
         if (box.closest("tr").offsetParent !== null) box.checked = el.checked;
       }
       updateBar();
-    } else if (dialog && dialog.contains(el) && el.matches("select")) toggleDependent();
+    } else if (dialog && dialog.contains(el) && el.matches("select")) refreshPlaceholders();
+  });
+
+  document.addEventListener("keydown", (event) => {
+    const cell = event.target.closest && event.target.closest("[data-conductor-edit]");
+    if (cell && cell === event.target && (event.key === "Enter" || event.key === " ")) {
+      event.preventDefault();
+      openGuest(cell.dataset.conductorEdit);
+    }
   });
 
   document.addEventListener("click", (event) => {
     const target = event.target;
+    const cell = target.closest("[data-conductor-edit]");
+    if (cell) {
+      openGuest(cell.dataset.conductorEdit);
+      return;
+    }
     const opener = target.closest("[data-conductor-section]");
     if (opener && dialog) {
-      showSection(opener.dataset.conductorSection);
-      dialog.showModal();
+      openBulk(opener.dataset.conductorSection);
       return;
     }
     if (target.closest("button[form='conductor-bulk-form']")) {
@@ -91,10 +159,12 @@
     }
     const decide = target.closest("[data-conductor-decide]");
     if (decide) {
-      const box = document.querySelector('.js-conductor-row[data-vmid="' + decide.dataset.conductorDecide + '"]');
-      if (box) {
-        box.checked = true;
-        updateBar();
+      event.preventDefault();
+      window.showTab?.("overview");
+      const row = document.getElementById("vm-row-" + decide.dataset.conductorDecide);
+      if (row) {
+        row.scrollIntoView({ block: "center" });
+        openGuest(row.dataset.vmId);
       }
       return;
     }
@@ -108,7 +178,15 @@
     if (remove) remove.closest(".conductor-window").remove();
   });
 
-  if (dialog) dialog.addEventListener("close", () => showSection(null));
+  if (dialog) {
+    dialog.addEventListener("close", () => {
+      resetDialog("bulk");
+      showSection(null);
+      updateBar();
+    });
+    resetDialog("bulk");
+    showSection(null);
+  }
   // The select-all box sits in a sortable header: neither its click nor its
   // keys (space) may sort the table.
   const all = document.querySelector(".js-conductor-all");

@@ -1,5 +1,6 @@
 """The conductor settings on the cluster page (gated: database tests truncate tables)."""
 
+import json
 import os
 import re
 import unittest
@@ -334,6 +335,129 @@ class ConductorPageTestCase(unittest.TestCase):
         self.assertEqual(selected("default_route"), [""])
         self.assertEqual(selected("default_fleecing"), ["ceph-vm"])
         self.assertNotIn("conductor-prefill", html)
+
+    # --- edit at the guest ---------------------------------------------------
+
+    def data(self, html: str) -> dict:
+        return json.loads(
+            re.search(r'<script type="application/json" id="conductor-data">(.*?)</script>', html, re.S).group(1)
+        )
+
+    def test_the_plan_cell_is_the_edit_button_for_admins(self) -> None:
+        html = self.page(ADMIN)
+        for vmid in (100, 103):
+            cell = re.search(r'<td class="conductor-cell[^>]*>', self.row(html, vmid)).group(0)
+            self.assertIn("is-editable", cell)
+            self.assertIn('role="button" tabindex="0"', cell)
+            self.assertIn(f'data-conductor-edit="{self.ids[vmid]}"', cell)
+
+    def test_the_plan_cell_is_plain_for_viewers(self) -> None:
+        html = self.page(VIEWER)
+        cell = re.search(r'<td class="conductor-cell[^>]*>', self.row(html, 100)).group(0)
+        for word in ("is-editable", "role=", "tabindex", "data-conductor-edit"):
+            self.assertNotIn(word, cell)
+        self.assertNotIn("conductor-data", html)
+
+    def test_the_hint_above_the_table_shows_while_the_conductor_is_in_use(self) -> None:
+        self.assertIn(
+            'class="muted conductor-edit-hint">Click &#34;Backup → Offsite&#34; to change one VM;', self.page(ADMIN)
+        )
+        self.assertNotIn("conductor-edit-hint", self.page(VIEWER))
+
+    def test_no_hint_while_the_mode_is_off_and_nothing_is_stored(self) -> None:
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute("DELETE FROM conductor_cluster")
+            cur.execute("UPDATE vm_policies SET c_backup = 'default', c_cadence = 'daily', c_offsite = 'default'")
+            conn.commit()
+        self.assertNotIn("conductor-edit-hint", self.page(ADMIN))
+        db.set_conductor_cluster(self.cid, mode="off")  # a row of its own: the cluster is configured
+        self.assertIn("conductor-edit-hint", self.page(ADMIN))
+
+    def test_the_dialog_data_carries_each_guests_stored_settings(self) -> None:
+        db.upsert_guest_conductor(
+            self.ids[100], c_backup="storage", c_storage="pbs-b", c_fleecing="", c_retention={"keep-daily": 9}
+        )
+        guests = self.data(self.page(ADMIN))["guests"]
+        self.assertEqual(guests[str(self.ids[100])], {
+            "vmid": 100, "name": "vm100", "target": "storage:pbs-b", "cadence": "daily", "offsite": "default",
+            "fleecing": "off", "keep": {"keep-daily": 9},
+        })  # fmt: skip
+        self.assertEqual(
+            guests[str(self.ids[101])],
+            {
+                "vmid": 101,
+                "name": "vm101",
+                "target": "default",
+                "cadence": "weekly",
+                "offsite": f"route:{self.route}",
+                "fleecing": "default",
+                "keep": {},
+            },
+        )
+        self.assertEqual(guests[str(self.ids[102])]["target"], "none")
+        self.assertEqual(guests[str(self.ids[103])]["target"], "default")
+
+    def test_the_dialog_data_resolves_the_retention_placeholders_per_target(self) -> None:
+        db.set_conductor_namespace("pbs-a.example.de", "store-a", "", {"keep-daily": 14}, None)
+        retention = self.data(self.page(ADMIN))["retention"]
+        self.assertEqual(retention["pbs-a"]["daily"], {"keep-daily": 14})  # the namespace's own
+        self.assertEqual(
+            retention["pbs-a"]["weekly"], {"keep-weekly": 5, "keep-monthly": 6}
+        )  # nothing stored for weekly
+        self.assertEqual(retention["pbs-b"]["daily"], {"keep-daily": 30, "keep-monthly": 6})
+        self.assertEqual(retention[""]["daily"], {"keep-daily": 30, "keep-monthly": 6})
+
+    def dialog(self, html: str) -> str:
+        return re.search(
+            r'<dialog class="log-dialog conductor-dialog" id="conductor-bulk".*?</dialog>', html, re.S
+        ).group(0)
+
+    def test_the_dialog_is_one_form_with_a_choice_per_field(self) -> None:
+        self.give_storages()
+        db.set_conductor_cluster(self.cid, default_fleecing="local-zfs")
+        dialog = self.dialog(self.page(ADMIN))
+        self.assertEqual(
+            self.options(dialog, "target"),
+            [
+                ("default", "default (= pbs-a)", True),
+                ("none", "no backup", False),
+                ("storage:pbs-a", "pbs-a", False),
+                ("storage:pbs-b", "pbs-b", False),
+            ],
+        )
+        self.assertEqual(
+            [o[:2] for o in self.options(dialog, "offsite")],
+            [
+                ("default", "default (= none)"),
+                ("none", "none"),
+                (f"route:{self.route}", "pbs-a.example.de/store-a → pbs-c.example.de/store-c"),
+            ],
+        )
+        self.assertEqual([o[:2] for o in self.options(dialog, "cadence")], [("daily", "daily"), ("weekly", "weekly")])
+        self.assertEqual(
+            [o[:2] for o in self.options(dialog, "fleecing")],
+            [
+                ("", "– unchanged –"),
+                ("default", "default (= local-zfs)"),
+                ("off", "off"),
+                ("ceph-vm", "ceph-vm"),
+                ("local-zfs", "local-zfs"),
+                ("nfs-fleece", "nfs-fleece"),
+            ],
+        )
+        self.assertEqual(len(re.findall(r'<input type="number"[^>]*name="keep-', dialog)), 6)
+        self.assertNotIn("<datalist", dialog)
+        self.assertIn("js-conductor-title", dialog)
+
+    def test_the_default_labels_show_the_resolved_defaults(self) -> None:
+        db.set_conductor_cluster(self.cid, default_offsite_route=self.route)
+        dialog = self.dialog(self.page(ADMIN))
+        self.assertIn("default (= pbs-a.example.de/store-a → pbs-c.example.de/store-c)", dialog)
+
+    def test_the_bar_offers_no_backup_as_a_target_value(self) -> None:
+        html = self.page(ADMIN)
+        self.assertIn('name="target" value="none"', html)
+        self.assertNotIn('name="backup" value="none"', html)
 
     def test_german_wording(self) -> None:
         set_language("de")

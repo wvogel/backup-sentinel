@@ -4521,6 +4521,32 @@ html[data-theme="dark"] .vol-s5 { background: #8fcbd6; }
 /* White space is the auto-sizer's (static/js/tables.js): this column gives way first. */
 #vm-table td.conductor-cell { overflow-wrap: normal; min-width: 7rem; }
 .conductor-plan { display: block; font-size: 0.74rem; }
+/* The plan cell is the edit button of a guest (admins): hover border like the cluster rows, no underline. */
+.conductor-edit-hint { margin: 0 0 8px; font-size: 0.78rem; }
+#vm-table td.conductor-cell.is-editable {
+  cursor: pointer;
+  border-radius: var(--radius-box);
+  transition: box-shadow 0.15s;
+}
+#vm-table td.conductor-cell.is-editable:hover,
+#vm-table td.conductor-cell.is-editable:focus-visible {
+  box-shadow: inset 0 0 0 1px var(--accent);
+  outline: none;
+}
+/* One guest: target, offsite and cadence side by side, fleecing and retention below. */
+.js-conductor-ids { display: none; }
+.conductor-dialog[data-mode="single"] .conductor-dialog-body {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  align-items: start;
+  gap: 4px 16px;
+}
+.conductor-dialog[data-mode="single"] .conductor-more { grid-column: 1 / -1; }
+/* One dialog for one guest or several: what only fits the other mode stays out. */
+.conductor-dialog[data-mode="bulk"] .js-conductor-retention-title,
+.conductor-dialog[data-mode="single"] .js-conductor-retention-change,
+.conductor-dialog[data-mode="single"] .js-conductor-hint-bulk,
+.conductor-dialog[data-mode="bulk"] .js-conductor-hint-single { display: none; }
 /* At most two lines: target (with the cadence), then the offsite. Names break
    only where a single one is longer than the cell. */
 .conductor-line { display: block; overflow-wrap: break-word; }
@@ -4585,8 +4611,15 @@ button.topo-gear svg { width: 13px; height: 13px; }
 .conductor-checkline input { width: auto; padding: 0; }
 .conductor-ns { margin-bottom: 10px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius-box); }
 .conductor-ns-name { display: block; margin-bottom: 4px; font-size: 0.85rem; }
-.conductor-keep { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 6px 8px; margin: 4px 0; }
-.conductor-keep label { flex: 1 1 64px; min-width: 60px; }
+.conductor-keep { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); align-items: end; gap: 6px 8px; margin: 4px 0; }
+.conductor-keep label { min-width: 0; }
+.conductor-keep label > span { white-space: nowrap; }
+.conductor-subhead { display: block; margin-bottom: 4px; font-size: 0.78rem; font-weight: 600; }
+.conductor-more { grid-template-columns: 1fr; }
+.conductor-retention { display: block; }
+@media (max-width: 640px) {
+  .conductor-keep { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
 .conductor-keep-kind { flex: 0 0 5.5rem; align-self: center; font-size: 0.78rem; }
 .conductor-route { margin: 0 0 12px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius-box); }
 .conductor-route-label { display: block; margin-bottom: 6px; font-size: 0.85rem; overflow-wrap: anywhere; }

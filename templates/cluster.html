@@ -143,6 +143,7 @@
       {{ t('cluster.only_problems') }} (<span class="js-problem-count">{{ vm_rows|selectattr('is_problem')|list|length }}</span>)
     </button>
   </div>
+  {% if conductor and conductor.admin and conductor.configured %}<p class="muted conductor-edit-hint">{{ t('conductor.edit_hint') }}</p>{% endif %}
   <div class="table-scroll vm-table-scroll">
     <table id="vm-table" class="js-sortable-table js-node-filter-table js-autosize-table">
       <thead>
@@ -351,7 +352,7 @@
     <button type="button" class="button-secondary" data-conductor-section="target">{{ t('conductor.set_target') }}</button>
     <button type="button" class="button-secondary" data-conductor-section="offsite">{{ t('conductor.set_offsite') }}</button>
     <button type="button" class="button-secondary" data-conductor-section="cadence">{{ t('conductor.set_cadence') }}</button>
-    <button type="submit" form="conductor-bulk-form" name="backup" value="none" class="button-secondary">{{ t('conductor.set_none') }}</button>
+    <button type="submit" form="conductor-bulk-form" name="target" value="none" class="button-secondary">{{ t('conductor.set_none') }}</button>
     <button type="button" class="button-secondary" data-conductor-section="more">{{ t('conductor.set_more') }}</button>
     <button type="button" class="button-secondary js-conductor-clear">{{ t('conductor.clear') }}</button>
   </div>

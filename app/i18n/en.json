@@ -1065,5 +1065,8 @@
   "conductor.nodes_title": "Fleecing per node",
   "conductor.nodes_hint": "Only set this where a node should differ from the default.",
   "conductor.default_is": "default (= {name})",
-  "conductor.prefilled": "prefilled from the existing jobs – not saved yet"
+  "conductor.prefilled": "prefilled from the existing jobs – not saved yet",
+  "conductor.edit_hint": "Click \"Backup → Offsite\" to change one VM; use the checkboxes to change several at once.",
+  "conductor.edit_guest": "{name}: change backup and offsite",
+  "conductor.unchanged": "– unchanged –"
 }

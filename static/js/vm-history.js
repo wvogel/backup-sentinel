@@ -3,7 +3,8 @@
   const table = document.getElementById("vm-table");
   if (!table) return;
   const slug = decodeURIComponent(location.pathname.split("/")[2] || "");
-  const INTERACTIVE = "a, button, select, input, textarea, label, form";
+  // [data-conductor-edit]: the plan cell opens the guest's edit dialog instead.
+  const INTERACTIVE = "a, button, select, input, textarea, label, form, [data-conductor-edit]";
 
   // Same rules as app/services/human_format.py: one decimal below 10, whole
   // numbers above, unit scaled below 1000, decimal comma in German.

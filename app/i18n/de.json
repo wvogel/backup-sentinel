@@ -1065,5 +1065,8 @@
   "conductor.nodes_title": "Fleecing je Node",
   "conductor.nodes_hint": "Nur dort eintragen, wo ein Node vom Standard abweichen soll.",
   "conductor.default_is": "Standard (= {name})",
-  "conductor.prefilled": "vorbelegt aus den vorhandenen Jobs – noch nicht gespeichert"
+  "conductor.prefilled": "vorbelegt aus den vorhandenen Jobs – noch nicht gespeichert",
+  "conductor.edit_hint": "Klick auf „Backup → Offsite“ ändert eine VM; mit den Häkchen mehrere auf einmal.",
+  "conductor.edit_guest": "{name}: Backup und Offsite ändern",
+  "conductor.unchanged": "– unverändert –"
 }

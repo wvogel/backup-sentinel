@@ -58,6 +58,16 @@ INSERT INTO pbs_connections (cluster_id, name, api_url, api_token_id, api_token_
 INSERT INTO pve_pbs_targets (cluster_id, storage_id, server, fingerprint, datastore, namespace) VALUES
  (1, 'pbs-berlin', 'pbs-berlin', 'aa:01', 'nas-b1', ''),
  (1, 'pbs-side', 'pbs-hamburg', 'ff:02', 'nas-pve-hamburg', 'berlin');
+-- The cluster's storages (the conductor offers the ones that hold images as
+-- fleecing storage): one local, one shared, one that only pve2-berlin can use,
+-- one without images, and the two PBS storages.
+INSERT INTO pve_storages (cluster_id, storage_id, type, content, nodes, shared, disabled) VALUES
+ (1, 'local-zfs', 'zfspool', '{images,rootdir}', '{}', false, false),
+ (1, 'ceph-vm', 'rbd', '{images}', '{}', true, false),
+ (1, 'nfs-fleece', 'nfs', '{images,iso}', '{pve2-berlin}', false, false),
+ (1, 'local', 'dir', '{iso,backup,vztmpl}', '{}', false, false),
+ (1, 'pbs-berlin', 'pbs', '{backup}', '{}', false, false),
+ (1, 'pbs-side', 'pbs', '{backup}', '{}', false, false);
 UPDATE backup_events SET storages = ARRAY['pbs-berlin'] WHERE started_at >= now() - interval '7 days';
 UPDATE backup_events SET storages = ARRAY['pbs-berlin', 'pbs-side']
 WHERE started_at >= now() - interval '7 days' AND vm_id = (SELECT id FROM vms WHERE vmid = 112);
@@ -88,6 +98,10 @@ INSERT INTO scheduled_jobs (owner_kind, owner_id, kind, job_id, store, ns, stora
  ('pbs', 1, 'prune', 'prune-a', 'nas-b1', 'ns-a', '', '', 'daily', true, '{}'),
  ('pbs', 1, 'sync', 'sync-a', 'nas-off', '', '', '', 'daily', true, '{}')
 ON CONFLICT DO NOTHING;
+
+-- One backup job with fleecing: the conductor box offers it as the default fleecing storage.
+UPDATE scheduled_jobs SET raw = '{"fleecing": "enabled=1,storage=local-zfs"}'::jsonb
+WHERE owner_kind = 'cluster' AND owner_id = 1 AND job_id = 'backup-a';
 
 INSERT INTO pbs_task_history (pbs_id, upid, kind, store, ns, grp, started_at, ended_at, ok) VALUES
  (1, 'seed:gc-a', 'gc', 'nas-b1', '', '', date_trunc('hour', now()) - interval '30 hours', date_trunc('hour', now()) - interval '28 hours', true),
