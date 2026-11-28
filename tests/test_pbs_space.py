@@ -431,3 +431,14 @@ def test_a_guest_with_huge_index_files_does_not_keep_the_others_waiting(tables, 
     assert pbs_space.collect(CONN, listed) == 3  # both small guests, then one snapshot of the large one
     known = {g["backup_id"]: g["known"] for g in pbs_space.usage(1, "nas-b1")["groups"]}
     assert known == {"101": 1, "102": 1, "103": 1}
+
+
+def test_a_snapshot_without_disks_counts_as_read_with_no_chunks(tables):
+    """Every disk excluded from the backup: no index file, nothing to wait for."""
+    tables["files"] = {("", "104", 100, "drive-scsi0.img.fidx"): fidx(1, 2)}
+    listed = {("nas-b1", ""): [snap(104, 100), snap(104, 200, archives=())]}
+    assert pbs_space.collect(CONN, listed) == 2
+    assert len(tables["requests"]) == 1  # nothing to download for the second
+    group = pbs_space.usage(1, "nas-b1")["groups"][0]
+    assert (group["snapshots"], group["known"], group["chunks"]) == (2, 2, 2)
+    assert pbs_space.collect(CONN, listed) == 0

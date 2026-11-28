@@ -5,6 +5,11 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v3.30.8] - 2026-11-28
+
+### Fixed
+- **Space per guest: a backup without disks no longer counts as "not read yet".** A snapshot whose disks are all excluded from the backup has no index file; the list waited for it forever ("12 of 16"). It now counts as read, with no chunks.
+
 ## [v3.30.7] - 2026-11-28
 
 ### Removed

@@ -194,7 +194,9 @@ def collect(conn: dict[str, Any], listed: dict[tuple[str, str], list[dict[str, A
     for (store, ns), rows in listed.items():
         for row in rows:
             group = (store, ns, row["backup_type"], row["backup_id"])
-            if row.get("archives") and (*group, row["backup_time"]) not in indexed:
+            # A finished snapshot without an index file (every disk excluded
+            # from the backup) is read too: it has no chunks.
+            if (*group, row["backup_time"]) not in indexed:
                 pending.setdefault(group, []).append(row)
 
     budget = INDEX_BYTES_PER_SYNC
@@ -220,7 +222,7 @@ def collect(conn: dict[str, Any], listed: dict[tuple[str, str], list[dict[str, A
                 break
             try:
                 digests: set[int] = set()
-                for archive in row["archives"]:
+                for archive in row.get("archives") or []:
                     data = _download(conn, group, row["backup_time"], archive)
                     budget -= len(data)
                     digests |= index_digests(data)
