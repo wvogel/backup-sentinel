@@ -5,6 +5,11 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v3.33.1] - 2026-11-28
+
+### Fixed
+- **Settings: the change log no longer runs out of its box.** Old and new values such as token names have no space to break at, so the longest one set the table's least width and in a narrower window the table stuck out to the right. In these two columns a value may now break anywhere; time, user and key keep their words whole.
+
 ## [v3.33.0] - 2026-11-28
 
 ### Added
