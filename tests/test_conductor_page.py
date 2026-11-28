@@ -572,6 +572,7 @@ class ConductorPageTestCase(unittest.TestCase):
         self.assertNotIn('name="backup" value="none"', html)
 
     def test_a_namespace_is_a_pull_target_when_a_sync_writes_into_it(self) -> None:
+        from app.services import pbs_topology
         from app.services.conductor import page as conductor_page
 
         pbs_id = db.list_pbs_connections(self.cid)[0]["id"]
@@ -598,7 +599,10 @@ class ConductorPageTestCase(unittest.TestCase):
                 {"to": "n1", "to_ns": "direct", "kind": "primary"},
             ],
         }
-        stores = conductor_page._datastores(topology, db.list_pbs_connections(), db.list_conductor_routes())
+        connections = db.list_pbs_connections()
+        stores = conductor_page._datastores(
+            topology, connections, db.list_conductor_routes(), pbs_topology.display_names(connections)
+        )
         pulls = {ns["ns"]: ns["pull"] for ns in stores["n1"]["namespaces"]}
         self.assertEqual(pulls, {"": True, "copy": True, "direct": False})
 

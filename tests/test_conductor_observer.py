@@ -737,6 +737,10 @@ class ObserverTestCase(unittest.TestCase):
         self.assertEqual(observer.observe(NOW).snaps[offsite][0].verified, at + timedelta(hours=2, minutes=15))
 
     def test_verify_waits_for_a_listing_with_verification(self) -> None:
+        # Datastore duties only: with the cluster in dry run, vm/100 is due and its
+        # chosen backup holds back any verify of its group (planner rule since task 10).
+        db.set_conductor_cluster(self.cid, mode="off")
+        self.history(self.pbs_a, "gc", "store-a", "", NOW - timedelta(days=1), 10, True)  # no GC due to outrank it
         db.set_conductor_datastore("pbs-a.example.de", "store-a", mode="dry_run")
         key = ("pbs-a.example.de", "store-a", "", "vm/100")
         self.snapshot(self.pbs_a, "store-a", "vm/100", NOW - timedelta(days=2))
@@ -764,6 +768,10 @@ class ObserverTestCase(unittest.TestCase):
             conn.commit()
 
     def test_verification_unknown_per_row_not_per_datastore(self) -> None:
+        # Datastore duties only: with the cluster in dry run, vm/100 is due and its
+        # chosen backup holds back any verify of its group (planner rule since task 10).
+        db.set_conductor_cluster(self.cid, mode="off")
+        self.history(self.pbs_a, "gc", "store-a", "", NOW - timedelta(days=1), 10, True)  # no GC due to outrank it
         db.set_conductor_datastore("pbs-a.example.de", "store-a", mode="dry_run")
         at = NOW - timedelta(days=2)
         self.snapshot(self.pbs_a, "store-a", "vm/100", at)  # resynced: listed, not verified

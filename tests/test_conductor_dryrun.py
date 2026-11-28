@@ -232,7 +232,9 @@ class DryRunTestCase(unittest.TestCase):
 
     def test_real_snapshot_of_the_day_makes_the_guest_not_due(self) -> None:
         key = (*DS, "", "vm/100")
-        self.feed(make_state(NOW, self.cid, snaps={key: (Snap(DAY_START + timedelta(hours=1), None, None, True),)}))
+        # Finished (ended set): a snapshot with ended None is in progress and counts for nothing.
+        today = Snap(DAY_START + timedelta(hours=1), DAY_START + timedelta(hours=2), None, True)
+        self.feed(make_state(NOW, self.cid, snaps={key: (today,)}))
         self.tick(NOW)
         self.assertEqual(self.decisions(), [])
 
