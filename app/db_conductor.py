@@ -228,6 +228,16 @@ def _upsert(table: str, key: dict[str, Any], fields: dict[str, Any]) -> None:
         conn.commit()
 
 
+def list_cluster_guests(cluster_id: int) -> list[dict[str, Any]]:
+    """The cluster's guests (id, vmid, name, node_name, guest_type, is_template), one query."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT id, vmid, name, node_name, guest_type, is_template FROM vms WHERE cluster_id = %s ORDER BY vmid",
+            (cluster_id,),
+        )
+        return [dict(row) for row in cur.fetchall()]
+
+
 def get_conductor_cluster(cluster_id: int) -> dict[str, Any]:
     with connect() as conn, conn.cursor() as cur:
         cur.execute("SELECT * FROM conductor_cluster WHERE cluster_id = %s", (cluster_id,))

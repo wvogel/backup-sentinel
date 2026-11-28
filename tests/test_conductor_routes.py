@@ -1,0 +1,331 @@
+"""Routes that edit the conductor settings (gated: database tests truncate tables)."""
+
+import os
+import unittest
+from unittest import mock
+from urllib.parse import parse_qs, urlsplit
+
+if os.environ.get("BSENTINEL_DB_TESTS") != "1":
+    raise unittest.SkipTest("set BSENTINEL_DB_TESTS=1 to run database tests (they truncate all tables)")
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from app import db
+from app.web import auth
+from app.web.routes_conductor import router
+
+ADMIN = {"x-forwarded-email": "alice@example.com"}
+OPERATOR = {"x-forwarded-email": "carol@example.com", "x-forwarded-groups": "it-operations"}
+VIEWER = {"x-forwarded-email": "bob@example.com"}
+
+
+def setUpModule() -> None:
+    db.init_db()
+
+
+def _job(job_id: str, storage: str, vmids: list[int], schedule: str = "21:00") -> dict:
+    return {"kind": "backup", "job_id": job_id, "storage": storage, "schedule": schedule, "vmids": vmids}
+
+
+class ConductorRoutesTestCase(unittest.TestCase):
+    def setUp(self) -> None:
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "TRUNCATE clusters, scheduled_jobs, conductor_datastore, conductor_namespace, conductor_route,"
+                " conductor_pbs RESTART IDENTITY CASCADE"
+            )
+            conn.commit()
+        db.create_cluster("A", "a", "https://pve-a.example.de:8006", "secret")
+        db.create_cluster("B", "b", "https://pve-b.example.de:8006", "secret")
+        self.cid = db.get_cluster_by_slug("a")["id"]
+        other = db.get_cluster_by_slug("b")["id"]
+        with db.connect() as conn, conn.cursor() as cur:
+            for cluster_id, vmid in [(self.cid, 100), (self.cid, 101), (self.cid, 102), (other, 900)]:
+                cur.execute(
+                    "INSERT INTO vms (cluster_id, node_name, vmid, name, backup_kind) VALUES (%s, 'node-a', %s, %s, 'daily')",
+                    (cluster_id, vmid, f"vm{vmid}"),
+                )
+            conn.commit()
+        self.ids = {g["vmid"]: g["id"] for g in db.list_cluster_guests(self.cid)}
+        self.foreign = db.list_cluster_guests(other)[0]["id"]
+        db.upsert_pbs_connection(
+            self.cid,
+            {"name": "pbs-a", "api_url": "https://pbs-a.example.de:8007", "api_token_id": "t", "api_token_secret": "s"},
+        )
+        db.replace_pve_pbs_targets(
+            self.cid,
+            [
+                {"storage_id": s, "server": "pbs-a.example.de", "fingerprint": "x", "datastore": d, "namespace": ""}
+                for s, d in (("pbs-a", "store-a"), ("pbs-b", "store-b"))
+            ],
+        )
+        patches = [
+            mock.patch.object(auth, "ADMINS", auth.parse_names("alice@example.com")),
+            mock.patch.object(auth, "OPERATORS", auth.parse_names("it-operations")),
+        ]
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+        app = FastAPI()
+        app.add_middleware(auth.RoleMiddleware)
+        app.include_router(router)
+        self.client = TestClient(app, follow_redirects=False)
+
+    def post(self, path: str, data: dict | None = None, headers: dict | None = None):
+        return self.client.post(path, data=data or {}, headers=headers or ADMIN)
+
+    def policies(self) -> dict:
+        return db.list_guest_conductor(self.cid)
+
+    def route_id(self) -> int:
+        return db.upsert_conductor_route(
+            src_host="pbs-a.example.de", src_store="store-a", src_ns="", dst_host="pbs-c.example.de",
+            dst_store="store-c", dst_ns="", remote_name="r",
+        )  # fmt: skip
+
+    # --- roles -------------------------------------------------------------
+
+    def test_viewer_and_operator_get_403_everywhere(self) -> None:
+        rid = self.route_id()
+        for path in (
+            "/clusters/a/conductor/cluster",
+            "/clusters/a/conductor/guests",
+            "/clusters/a/conductor/apply-proposal",
+            "/conductor/datastore",
+            f"/conductor/route/{rid}",
+        ):
+            for headers in (VIEWER, OPERATOR):
+                self.assertEqual(self.post(path, {"mode": "dry_run"}, headers).status_code, 403, path)
+        self.assertEqual(db.get_conductor_cluster(self.cid)["mode"], "off")
+
+    # --- cluster -----------------------------------------------------------
+
+    def test_cluster_settings_are_saved(self) -> None:
+        rid = self.route_id()
+        response = self.post(
+            "/clusters/a/conductor/cluster",
+            {
+                "mode": "dry_run", "start_time": "19:15", "night_end": "06:30", "weekly_day": "5",
+                "default_storage": "pbs-a", "default_route": str(rid), "default_fleecing": "local-lvm",
+            },
+        )  # fmt: skip
+        self.assertEqual(response.status_code, 303)
+        self.assertEqual(response.headers["location"], "/clusters/a#conductor")
+        row = db.get_conductor_cluster(self.cid)
+        self.assertEqual(
+            (row["mode"], str(row["start_time"]), str(row["night_end"]), row["weekly_day"]),
+            ("dry_run", "19:15:00", "06:30:00", 5),
+        )
+        self.assertEqual(
+            (row["default_storage"], row["default_offsite_route"], row["default_fleecing"]), ("pbs-a", rid, "local-lvm")
+        )
+        # Empty again: no default.
+        self.post("/clusters/a/conductor/cluster", {"default_storage": "", "default_route": "", "default_fleecing": ""})
+        row = db.get_conductor_cluster(self.cid)
+        self.assertEqual(
+            (row["default_storage"], row["default_offsite_route"], row["default_fleecing"]), (None, None, "")
+        )
+
+    def test_cluster_rejects_bad_values(self) -> None:
+        for data in (
+            {"mode": "active"},
+            {"mode": "on"},
+            {"default_storage": "not-a-storage"},
+            {"default_route": "999"},
+            {"start_time": "25:00"},
+            {"night_end": "7"},
+            {"weekly_day": "7"},
+        ):
+            self.assertEqual(self.post("/clusters/a/conductor/cluster", data).status_code, 400, data)
+        self.assertEqual(db.get_conductor_cluster(self.cid)["mode"], "off")
+        self.assertEqual(self.post("/clusters/zz/conductor/cluster", {"mode": "off"}).status_code, 404)
+
+    # --- guests ------------------------------------------------------------
+
+    def test_bulk_update_touches_exactly_the_posted_guests(self) -> None:
+        response = self.post(
+            "/clusters/a/conductor/guests",
+            {"vm_ids": [str(self.ids[100]), str(self.ids[101])], "backup": "storage", "storage": "pbs-b", "cadence": "weekly"},
+        )  # fmt: skip
+        self.assertEqual(response.status_code, 303)
+        policies = self.policies()
+        self.assertEqual(set(policies), {100, 101})
+        for vmid in (100, 101):
+            self.assertEqual(
+                (policies[vmid]["c_backup"], policies[vmid]["c_storage"], policies[vmid]["c_cadence"]),
+                ("storage", "pbs-b", "weekly"),
+            )
+
+    def test_bulk_update_sets_only_what_is_posted(self) -> None:
+        self.post("/clusters/a/conductor/guests", {"vm_ids": [str(self.ids[100])], "cadence": "weekly"})
+        self.post("/clusters/a/conductor/guests", {"vm_ids": [str(self.ids[100])], "backup": "none"})
+        policy = self.policies()[100]
+        self.assertEqual((policy["c_backup"], policy["c_cadence"], policy["c_offsite"]), ("none", "weekly", "default"))
+
+    def test_bulk_update_offsite_fleecing_and_retention(self) -> None:
+        rid = self.route_id()
+        ids = [str(self.ids[102])]
+        self.post("/clusters/a/conductor/guests", {"vm_ids": ids, "offsite": "route", "route_id": str(rid)})
+        self.post("/clusters/a/conductor/guests", {"vm_ids": ids, "fleecing": "off"})
+        self.post(
+            "/clusters/a/conductor/guests",
+            {"vm_ids": ids, "retention_change": "1", "keep-daily": "14", "keep-monthly": "0", "keep-weekly": ""},
+        )
+        policy = self.policies()[102]
+        self.assertEqual((policy["c_offsite"], policy["c_route_id"], policy["c_fleecing"]), ("route", rid, ""))
+        self.assertEqual(policy["c_retention"], {"keep-daily": 14})
+        # Empty retention with the box ticked: no override; "default" fleecing: follow the node.
+        self.post("/clusters/a/conductor/guests", {"vm_ids": ids, "retention_change": "1", "fleecing": "default"})
+        policy = self.policies()[102]
+        self.assertEqual((policy["c_retention"], policy["c_fleecing"]), (None, None))
+        self.post("/clusters/a/conductor/guests", {"vm_ids": ids, "offsite": "none"})
+        self.assertEqual(self.policies()[102]["c_offsite"], "none")
+
+    def test_bulk_update_rejects_bad_values_and_changes_nothing(self) -> None:
+        one = str(self.ids[100])
+        for data, expected in (
+            ({"vm_ids": [one], "backup": "storage", "storage": "nope"}, 400),
+            ({"vm_ids": [one], "storage": "nope"}, 400),
+            ({"vm_ids": [one], "backup": "storage"}, 400),
+            ({"vm_ids": [one], "backup": "sometimes"}, 400),
+            ({"vm_ids": [one], "cadence": "hourly"}, 400),
+            ({"vm_ids": [one], "offsite": "elsewhere"}, 400),
+            ({"vm_ids": [one], "offsite": "route"}, 400),
+            ({"vm_ids": [one], "offsite": "route", "route_id": "999"}, 400),
+            ({"vm_ids": [one], "retention_change": "1", "keep-daily": "1000"}, 400),
+            ({"vm_ids": [one], "retention_change": "1", "keep-daily": "x"}, 400),
+            ({"vm_ids": [one], "fleecing": "no spaces"}, 400),
+            ({"vm_ids": [one]}, 400),
+            ({"backup": "none"}, 400),
+            ({"vm_ids": [one, str(self.foreign)], "backup": "none"}, 404),
+        ):
+            self.assertEqual(self.post("/clusters/a/conductor/guests", data).status_code, expected, data)
+        self.assertEqual(self.policies(), {})
+
+    # --- proposal ----------------------------------------------------------
+
+    def test_apply_proposal_skips_conflicted_guests_and_reports_them(self) -> None:
+        db.replace_scheduled_jobs(
+            ("cluster", self.cid),
+            [
+                _job("j1", "pbs-a", [100, 101]),
+                _job("j2", "pbs-b", [101], "sat 03:00"),  # 101: two storages → conflict
+                _job("j3", "pbs-b", [102]),
+                _job("j4", "pbs-a", [102]),  # 102: two daily storages → conflict
+            ],
+        )
+        response = self.post("/clusters/a/conductor/apply-proposal")
+        self.assertEqual(response.status_code, 303)
+        location = urlsplit(response.headers["location"])
+        self.assertEqual(parse_qs(location.query), {"applied": ["1"], "conflicts": ["2"], "kept": ["0"]})
+        self.assertEqual(db.get_conductor_cluster(self.cid)["default_storage"], "pbs-a")
+        # The conflicted guests got nothing; the other follows the new default.
+        self.assertTrue({101, 102}.isdisjoint(self.policies()))
+
+    def test_apply_proposal_keeps_guests_with_settings_and_an_existing_default(self) -> None:
+        db.set_conductor_cluster(self.cid, default_storage="pbs-b")
+        db.upsert_guest_conductor(self.ids[100], c_backup="none")
+        db.replace_scheduled_jobs(
+            ("cluster", self.cid), [_job("j1", "pbs-a", [100, 101]), _job("j2", "pbs-b", [102], "sat 03:00")]
+        )
+        response = self.post("/clusters/a/conductor/apply-proposal")
+        self.assertEqual(parse_qs(urlsplit(response.headers["location"]).query)["kept"], ["1"])
+        self.assertEqual(db.get_conductor_cluster(self.cid)["default_storage"], "pbs-b")
+        policies = self.policies()
+        self.assertEqual(policies[100]["c_backup"], "none")
+        self.assertEqual((policies[101]["c_backup"], policies[101]["c_storage"]), ("storage", "pbs-a"))
+        self.assertEqual(policies[102]["c_cadence"], "weekly")
+        self.assertEqual(policies[102]["c_backup"], "default")
+
+    # --- datastores --------------------------------------------------------
+
+    def datastore(self, **extra) -> dict:
+        return {"pbs_host": "pbs-a.example.de", "store": "store-a", "mode": "dry_run", **extra}
+
+    def test_datastore_settings_and_namespace_retention_are_saved(self) -> None:
+        response = self.post(
+            "/conductor/datastore",
+            self.datastore(
+                slow="1",
+                gc_interval_days="14",
+                verify_recheck_days="60",
+                next="/clusters/a",
+                ns=["", "ns-a"],
+            )
+            | {"ret.0.daily.keep-daily": "30", "ret.0.daily.keep-monthly": "6", "ret.1.weekly.keep-weekly": "5"},
+        )
+        self.assertEqual((response.status_code, response.headers["location"]), (303, "/clusters/a"))
+        row = db.get_conductor_datastore("pbs-a.example.de", "store-a")
+        self.assertEqual(
+            (row["mode"], row["slow"], row["gc_interval_days"], row["verify_recheck_days"]), ("dry_run", True, 14, 60)
+        )
+        root = db.get_conductor_namespace("pbs-a.example.de", "store-a", "")
+        self.assertEqual(
+            (root["retention_daily"], root["retention_weekly"]), ({"keep-daily": 30, "keep-monthly": 6}, None)
+        )
+        child = db.get_conductor_namespace("pbs-a.example.de", "store-a", "ns-a")
+        self.assertEqual((child["retention_daily"], child["retention_weekly"]), (None, {"keep-weekly": 5}))
+        # Unticked slow flag: not slow.
+        self.post("/conductor/datastore", self.datastore())
+        self.assertFalse(db.get_conductor_datastore("pbs-a.example.de", "store-a")["slow"])
+
+    def test_datastore_rejects_bad_values(self) -> None:
+        for data, expected in (
+            (self.datastore(mode="active"), 400),
+            (self.datastore(gc_interval_days="0"), 400),
+            (self.datastore(gc_interval_days="91"), 400),
+            (self.datastore(verify_recheck_days="366"), 400),
+            (self.datastore(ns=["../x"]), 400),
+            (self.datastore(ns=[""]) | {"ret.0.daily.keep-daily": "1000"}, 400),
+            (self.datastore(store="bad store"), 400),
+            (self.datastore(pbs_host="unknown.example.de"), 404),
+        ):
+            self.assertEqual(self.post("/conductor/datastore", data).status_code, expected, data)
+        self.assertEqual(db.list_conductor_datastores(), [])
+
+    def test_next_must_be_a_path_on_this_server(self) -> None:
+        for target, expected in (
+            ("/clusters/a#x", "/clusters/a#x"),
+            ("https://evil.example/", "/"),
+            ("//evil.example/", "/"),
+            ("clusters/a", "/"),
+            ("/\\evil.example", "/"),
+            ("", "/"),
+        ):
+            response = self.post("/conductor/datastore", self.datastore(next=target))
+            self.assertEqual(response.headers["location"], expected, target)
+
+    # --- routes ------------------------------------------------------------
+
+    def test_route_windows_cycle_and_rate_are_saved(self) -> None:
+        rid = self.route_id()
+        response = self.post(
+            f"/conductor/route/{rid}",
+            {
+                "win_from_day": ["4", "0", ""], "win_from_time": ["18:00", "18:30", ""],
+                "win_to_day": ["0", "1", ""], "win_to_time": ["07:00", "07:00", ""],
+                "cycle_day": "4", "cycle_time": "18:00", "rate_in": "50MiB", "next": "/clusters/a",
+            },
+        )  # fmt: skip
+        self.assertEqual((response.status_code, response.headers["location"]), (303, "/clusters/a"))
+        route = next(r for r in db.list_conductor_routes() if r["id"] == rid)
+        self.assertEqual(
+            route["windows"], [{"from": [4, "18:00"], "to": [0, "07:00"]}, {"from": [0, "18:30"], "to": [1, "07:00"]}]
+        )
+        self.assertEqual((route["cycle_start"], route["rate_in"]), ([4, "18:00"], "50MiB"))
+
+    def test_route_rejects_bad_values(self) -> None:
+        rid = self.route_id()
+        good = {"win_from_day": ["4"], "win_from_time": ["18:00"], "win_to_day": ["0"], "win_to_time": ["07:00"]}
+        for data, expected in (
+            ({**good, "win_from_day": ["7"]}, 400),
+            ({**good, "win_to_time": ["7am"]}, 400),
+            ({**good, "rate_in": "fast"}, 400),
+            ({**good, "cycle_day": "4"}, 400),
+            ({"win_from_day": [""], "win_from_time": [""], "win_to_day": [""], "win_to_time": [""]}, 400),
+            ({}, 400),
+        ):
+            self.assertEqual(self.post(f"/conductor/route/{rid}", data).status_code, expected, data)
+        self.assertEqual(self.post("/conductor/route/9999", good).status_code, 404)
+        self.assertIsNone(next(r for r in db.list_conductor_routes() if r["id"] == rid)["windows"])
