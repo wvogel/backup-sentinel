@@ -5,6 +5,11 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v3.34.2] - 2026-11-28
+
+### Fixed
+- **Cluster page: the guest table keeps its 30-day trend.** Since v3.34.0 the new column *Backup → Offsite* took room, and in a window of about 1000 px the table made up for it by showing only 7 days of the bar chart. The trend is now the last thing to give way: first names wrap, then the *Backup → Offsite* column is hidden (the selection bar still edits those settings), and only when that is not enough are fewer days shown.
+
 ## [v3.34.1] - 2026-11-28
 
 ### Changed
