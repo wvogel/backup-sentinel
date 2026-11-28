@@ -188,3 +188,98 @@ def test_two_passes_on_different_days_are_fine():
         event(100, "pve-node-1", 24 * 60, 24 * 60 + 60, storage="store-b"),
     ]
     assert run([], events) == []
+
+
+def _bk(start, end, vmid, node):
+    return task("backup", start, end, group=f"vm/{vmid}"), event(vmid, node, start, end)
+
+
+def _pair(*items):
+    return [t for t, _ in items], [e for _, e in items]
+
+
+def test_writers_handoff_at_same_timestamp_stays_one_interval():
+    tasks, events = _pair(
+        _bk(0, 60, 100, "pve-node-1"),
+        _bk(0, 60, 101, "pve-node-2"),
+        _bk(0, 3, 102, "pve-node-3"),
+        _bk(3, 6, 103, "pve-node-4"),
+    )
+    cs = run(tasks, events)
+    assert kinds(cs) == ["writers"]
+    assert (cs[0].start, cs[0].end) == (m(0), m(6))
+
+
+def test_pair_at_limit_with_handoff_does_not_collide():
+    tasks, events = _pair(_bk(0, 30, 100, "pve-node-1"), _bk(30, 60, 101, "pve-node-2"), _bk(0, 60, 102, "pve-node-3"))
+    assert run(tasks, events) == []
+
+
+def test_writers_boundary_five_minutes():
+    t, e = _pair(_bk(0, 30, 100, "pve-node-1"), _bk(0, 30, 101, "pve-node-2"), _bk(25, 55, 102, "pve-node-3"))
+    assert kinds(run(t, e)) == ["writers"]
+    t, e = _pair(_bk(0, 30, 100, "pve-node-1"), _bk(0, 30, 101, "pve-node-2"), _bk(25.02, 55, 102, "pve-node-3"))
+    assert run(t, e) == []
+
+
+def test_writers_growing_from_three_to_four_is_one_collision():
+    t, e = _pair(
+        _bk(0, 60, 100, "pve-node-1"),
+        _bk(0, 60, 101, "pve-node-2"),
+        _bk(0, 60, 102, "pve-node-3"),
+        _bk(20, 40, 103, "pve-node-4"),
+    )
+    cs = run(t, e)
+    assert kinds(cs) == ["writers"]
+    assert cs[0].detail["writers"] == 4
+
+
+def test_prune_exactly_at_gc_start_counts():
+    assert kinds(run([task("gc", 0, 60), task("prune", 0, 5)])) == ["prune_during_gc"]
+
+
+def test_same_gc_verify_through_two_registrations_is_one_collision():
+    gc = task("gc", 0, 60, pbs=1)
+    verify = task("verify", 30, 90, pbs=1)
+    tasks = [gc, verify, dict(gc, pbs_id=2), dict(verify, pbs_id=2)]
+    cs = run(tasks, same_pbs=lambda pid: "host-a")
+    assert kinds(cs) == ["gc_verify"]
+    assert cs[0].pbs_id == 1
+
+
+def test_node_join_picks_closest_event():
+    # vm/100 ran at node-1 (closest) and, 8 min off, at node-2: picking node-2 would give 2 nodes only.
+    tasks = [
+        task("backup", 10, 40, group="vm/100"),
+        task("backup", 10, 40, group="vm/101"),
+        task("backup", 10, 40, group="vm/102"),
+    ]
+    events = [
+        event(100, "pve-node-2", 2, 20),
+        event(100, "pve-node-1", 9, 20),
+        event(101, "pve-node-2", 10, 20),
+        event(102, "pve-node-3", 10, 20),
+    ]
+    cs = run(tasks, events)
+    assert kinds(cs) == ["writers"]
+    assert cs[0].detail["writers"] == 3
+
+
+def test_node_join_outside_window_is_unknown_writer():
+    tasks = [
+        task("backup", 0, 30, group="vm/100"),
+        task("backup", 0, 30, group="vm/101"),
+        task("backup", 0, 30, group="vm/102"),
+    ]
+    events = [event(100, "pve-node-1", 11, 30), event(101, "pve-node-1", 0, 30), event(102, "pve-node-2", 0, 30)]
+    # in window, vm/100 would be node-1 like vm/101 (2 writers); outside it is its own writer (3)
+    cs = run(tasks, events)
+    assert kinds(cs) == ["writers"]
+    events[0] = event(100, "pve-node-1", 10, 30)
+    assert run(tasks, events) == []
+
+
+def test_event_without_start_is_ignored():
+    tasks = [task("backup", 0, 30, group=f"vm/{100 + i}") for i in range(3)]
+    events = [dict(event(100, "pve-node-1", 0, 30), started=None)]
+    assert kinds(run(tasks, events)) == ["writers"]

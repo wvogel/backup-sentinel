@@ -65,6 +65,8 @@ def _node_of(task: dict[str, Any], by_vmid: dict[int, list[dict[str, Any]]]) -> 
         return None
     best: tuple[timedelta, str] | None = None
     for ev in by_vmid.get(vmid, []):
+        if not ev.get("started"):
+            continue
         delta = abs(ev["started"] - task["started"])
         if delta <= NODE_JOIN_WINDOW and ev.get("node") and (best is None or delta < best[0]):
             best = (delta, str(ev["node"]))
@@ -101,13 +103,19 @@ def _writer_intervals(spans: list[tuple[datetime, datetime, str]], limit: int) -
     out: list[tuple[datetime, datetime, int]] = []
     open_start: datetime | None = None
     peak = 0
-    for when, is_start, writer in points:
-        if is_start:
-            active[writer] += 1
-        else:
-            active[writer] -= 1
-            if not active[writer]:
-                del active[writer]
+    i = 0
+    while i < len(points):
+        when = points[i][0]
+        # Apply every endpoint of one timestamp before judging: a handoff at `when` is no gap.
+        while i < len(points) and points[i][0] == when:
+            _, is_start, writer = points[i]
+            i += 1
+            if is_start:
+                active[writer] += 1
+            else:
+                active[writer] -= 1
+                if not active[writer]:
+                    del active[writer]
         over = len(active) > limit
         if over and open_start is None:
             open_start, peak = when, len(active)
@@ -161,7 +169,9 @@ def find_collisions(
 ) -> list[Collision]:
     """All collisions, sorted by start. `same_pbs` maps a pbs_id to a canonical key so
     one physical store registered twice is merged (duplicate upids dropped) before counting;
-    `Collision.pbs_id` is then the smallest pbs_id seen for that store."""
+    `Collision.pbs_id` is then the smallest pbs_id seen for that store, and `slow()` is called
+    with that representative pbs_id. `node_two_passes` start/end span from the first to the
+    last run of that node and backup day."""
     by_vmid: dict[int, list[dict[str, Any]]] = defaultdict(list)
     for ev in backup_events:
         try:
