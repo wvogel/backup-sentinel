@@ -5,7 +5,7 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## [v3.35.0] - 2026-11-28
 
 ### Changed
 - **Cluster page: three tabs.** *Overview* (the diagram, the alert about unencrypted guests, the guest table), *Run* (the conductor box, the *Scheduled jobs* box) and *Restore* (latest restore tests, manual documentation). The heading and the stat tiles stay above. The tab is in the address (`#overview`, `#run`, `#restore`), saving returns to the same tab, and a dot marks a tab that needs attention (open decisions in *Run*, due restore tests in *Restore*). The tab script now serves the settings page and the cluster page alike.
