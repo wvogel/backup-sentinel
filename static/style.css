@@ -231,6 +231,7 @@ aside {
 }
 
 .logout-link,
+.header-nav-area,
 .header-nav-link {
   color: var(--header-nav);
   padding: .35rem .45rem;
@@ -248,6 +249,7 @@ aside {
   to { transform: rotate(360deg); }
 }
 .logout-link:hover,
+.header-nav-area:hover,
 .header-nav-link:hover {
   color: var(--header-link);
   background: var(--header-chip);
@@ -257,19 +259,48 @@ aside {
   border: 1px solid var(--header-chip-border);
   color: var(--header-link);
 }
+/* Labelled main areas (Backup / Restore / Reports): icon + label, the active
+   one marked by a 2px bar under it. */
+.header-nav-area {
+  gap: .4rem;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  border-bottom: 2px solid transparent;
+  border-radius: var(--radius-tag) var(--radius-tag) 0 0;
+}
+.header-nav-area.is-active {
+  color: var(--header-link);
+  border-bottom-color: currentColor;
+}
+.header-nav-sep {
+  width: 1px;
+  height: 18px;
+  background: var(--header-chip-border);
+}
 /* Restore-queue state on the /restore nav icon. Defined AFTER is-active/hover so
    it wins even on the active page; bright values that read on the dark header in
    both themes, with a thicker stroke so the colour is clearly perceptible. */
 .header-nav-link.queue-idle,
-.header-nav-link.queue-idle:hover { color: #7dd0a8; }
+.header-nav-link.queue-idle:hover,
+.header-nav-area.queue-idle,
+.header-nav-area.queue-idle:hover { color: #7dd0a8; }
 .header-nav-link.queue-paused,
-.header-nav-link.queue-paused:hover { color: #e8c17a; }
+.header-nav-link.queue-paused:hover,
+.header-nav-area.queue-paused,
+.header-nav-area.queue-paused:hover { color: #e8c17a; }
 .header-nav-link.queue-down,
-.header-nav-link.queue-down:hover { color: #f4a3ad; }
+.header-nav-link.queue-down:hover,
+.header-nav-area.queue-down,
+.header-nav-area.queue-down:hover { color: #f4a3ad; }
 .header-nav-link.queue-running,
-.header-nav-link.queue-running:hover { color: #89abcf; }
-.header-nav-link[class*="queue-"] .queue-icon { stroke-width: 2.8; }
-.header-nav-link.queue-running .queue-icon {
+.header-nav-link.queue-running:hover,
+.header-nav-area.queue-running,
+.header-nav-area.queue-running:hover { color: #89abcf; }
+.header-nav-link[class*="queue-"] .queue-icon,
+.header-nav-area[class*="queue-"] .queue-icon { stroke-width: 2.8; }
+.header-nav-link.queue-running .queue-icon,
+.header-nav-area.queue-running .queue-icon {
   transform-origin: 50% 55%;
   animation: queue-spin 1.6s linear infinite;
 }
@@ -4421,3 +4452,13 @@ html[data-theme="dark"] .vol-s5 { background: #8fcbd6; }
 .form-contents { display: contents; }
 .form-inline { display: inline; }
 .button-small { padding: 3px 10px; font-size: 0.8rem; }
+
+/* Below 720px the area labels hide; the icons remain. */
+@media (max-width: 720px) {
+  .header-nav-area .nav-label {
+    display: none;
+  }
+  .header-nav-sep {
+    display: none;
+  }
+}

@@ -1,6 +1,8 @@
 {
   "header.home": "Overview",
   "header.settings": "Settings",
+  "header.backup": "Backup",
+  "header.restore": "Restore",
   "header.reports": "Reports",
   "header.logout": "Sign out",
   "header.main_nav": "Main navigation",
