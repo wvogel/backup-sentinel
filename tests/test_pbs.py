@@ -467,3 +467,120 @@ class MaintenanceTasksTests(unittest.TestCase):
         with mock.patch.object(pbs, "_pbs_get_payload", return_value={"data": rows}):
             self.assertEqual(pbs.last_run_seconds(CONN, "verificationjob", "store-a:v-daily"), 7800)
             self.assertIsNone(pbs.last_run_seconds(CONN, "garbage_collection", "store-a"))
+
+
+class JobConfigTests(unittest.TestCase):
+    def _fetch(self, answers: dict[str, object], failed: dict[str, str] | None = None) -> list[dict]:
+        def fake(base_url, path, token_id, token_secret, **kwargs):
+            answer = answers[path.removeprefix("/api2/json")]
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        with mock.patch.object(pbs, "_pbs_get_json", side_effect=fake):
+            return pbs.fetch_pbs_job_configs(CONN, failed)
+
+    def test_gc_schedule_becomes_job(self) -> None:
+        jobs = self._fetch(
+            {
+                "/config/prune": [],
+                "/config/verify": [],
+                "/config/sync": [],
+                "/config/datastore": [{"name": "store-a", "gc-schedule": "sat 02:00"}, {"name": "store-b"}],
+            }
+        )
+        self.assertEqual(len(jobs), 1)
+        self.assertEqual(jobs[0]["kind"], "gc")
+        self.assertEqual(jobs[0]["job_id"], "gc:store-a")
+        self.assertEqual(jobs[0]["store"], "store-a")
+        self.assertEqual(jobs[0]["schedule"], "sat 02:00")
+        self.assertIs(jobs[0]["enabled"], True)
+
+    def test_disabled_prune_job(self) -> None:
+        jobs = self._fetch(
+            {
+                "/config/prune": [{"id": "p1", "store": "store-a", "ns": "ns1", "schedule": "daily", "disable": 1}],
+                "/config/verify": [{"id": "v1", "store": "store-a", "schedule": "mon 03:00", "comment": "c"}],
+                "/config/sync": [{"id": "s1", "store": "store-a", "schedule": "hourly"}],
+                "/config/datastore": [],
+            }
+        )
+        by_kind = {j["kind"]: j for j in jobs}
+        self.assertIs(by_kind["prune"]["enabled"], False)
+        self.assertEqual(by_kind["prune"]["ns"], "ns1")
+        self.assertIs(by_kind["verify"]["enabled"], True)
+        self.assertEqual(by_kind["verify"]["comment"], "c")
+        self.assertEqual(by_kind["sync"]["job_id"], "s1")
+
+    def test_failing_endpoint_does_not_stop_the_others(self) -> None:
+        failed: dict[str, str] = {}
+        jobs = self._fetch(
+            {
+                "/config/prune": pbs.PBSSyncError("HTTP 403"),
+                "/config/verify": [{"id": "v1", "store": "store-a", "schedule": "daily"}],
+                "/config/sync": [],
+                "/config/datastore": [],
+            },
+            failed,
+        )
+        self.assertEqual([j["kind"] for j in jobs], ["verify"])
+        self.assertEqual(list(failed), ["prune"])
+
+
+class TaskHistoryTests(unittest.TestCase):
+    def test_task_history_parses_worker_ids(self) -> None:
+        def row(upid, worker_type, worker_id, **kw):
+            return {
+                "upid": upid,
+                "worker_type": worker_type,
+                "worker_id": worker_id,
+                "starttime": 1_760_000_000,
+                "user": "u@pbs",
+                **kw,
+            }
+
+        rows = [
+            row("u1", "backup", "store-a:vm/100", endtime=1_760_000_100, status="OK"),
+            row("u2", "verify_group", "store-a:ns1/vm/100", endtime=1_760_000_100, status="WARNINGS: 1"),
+            row("u3", "verify_group", "store-a:ns1/ns2/ct/7", endtime=1_760_000_100, status="verify failed"),
+            row("u4", "garbage_collection", "store-a", endtime=1_760_000_100, status="OK"),
+            row("u5", "sync", "store-a:remote:store-r:vm/100", endtime=1_760_000_100, status="OK"),
+            row("u6", "syncjob", "store-a:remote:store-r::job1", endtime=1_760_000_100, status="OK"),
+            row("u7", "backup", "store-a:host/box"),
+            row("u8", "prunejob", "store-a:job1", endtime=1_760_000_100, status="OK"),
+            row("u9", "logrotate", "", endtime=1_760_000_100, status="OK"),
+        ]
+        with mock.patch.object(pbs, "_pbs_get_payload", return_value={"data": rows}) as payload:
+            tasks = {t["upid"]: t for t in pbs.fetch_pbs_task_history(CONN, datetime(2025, 10, 1, tzinfo=UTC))}
+        self.assertEqual(
+            payload.call_args.kwargs["query"]["since"], str(int(datetime(2025, 10, 1, tzinfo=UTC).timestamp()))
+        )
+        self.assertNotIn("u9", tasks)
+        self.assertEqual(
+            (tasks["u1"]["kind"], tasks["u1"]["store"], tasks["u1"]["ns"], tasks["u1"]["group"]),
+            ("backup", "store-a", "", "vm/100"),
+        )
+        self.assertIs(tasks["u1"]["ok"], True)
+        self.assertEqual(tasks["u1"]["user"], "u@pbs")
+        self.assertEqual((tasks["u2"]["kind"], tasks["u2"]["ns"], tasks["u2"]["group"]), ("verify", "ns1", "vm/100"))
+        self.assertIs(tasks["u2"]["ok"], True)
+        self.assertEqual((tasks["u3"]["ns"], tasks["u3"]["group"]), ("ns1/ns2", "ct/7"))
+        self.assertIs(tasks["u3"]["ok"], False)
+        self.assertEqual((tasks["u4"]["kind"], tasks["u4"]["group"]), ("gc", ""))
+        self.assertEqual(tasks["u5"]["kind"], "sync")
+        self.assertEqual(tasks["u6"]["kind"], "sync")
+        self.assertEqual(tasks["u6"]["group"], "")
+        self.assertEqual(tasks["u7"]["group"], "host/box")
+        self.assertIsNone(tasks["u7"]["ended"])
+        self.assertIsNone(tasks["u7"]["ok"])
+        self.assertEqual(tasks["u8"]["kind"], "prune")
+
+    def test_task_history_pages_until_a_short_page(self) -> None:
+        full = [
+            {"upid": f"u{i}", "worker_type": "backup", "worker_id": "store-a:vm/1", "starttime": 1_760_000_000}
+            for i in range(500)
+        ]
+        with mock.patch.object(pbs, "_pbs_get_payload", side_effect=[{"data": full}, {"data": full[:3]}]) as payload:
+            tasks = pbs.fetch_pbs_task_history(CONN, datetime(2025, 10, 1, tzinfo=UTC))
+        self.assertEqual(len(tasks), 503)
+        self.assertEqual([c.kwargs["query"]["start"] for c in payload.call_args_list], ["0", "500"])

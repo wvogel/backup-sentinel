@@ -142,6 +142,16 @@ def set_cluster_report_since(cluster_id: int, month: date | None) -> None:
 
 def delete_cluster(cluster_slug: str) -> bool:
     with connect() as conn, conn.cursor() as cur:
+        # Scheduled jobs belong to a cluster or PBS by id, without a foreign key.
+        cur.execute(
+            """
+            DELETE FROM scheduled_jobs WHERE
+                (owner_kind = 'cluster' AND owner_id IN (SELECT id FROM clusters WHERE slug = %s))
+                OR (owner_kind = 'pbs' AND owner_id IN (
+                    SELECT p.id FROM pbs_connections p JOIN clusters c ON c.id = p.cluster_id WHERE c.slug = %s))
+            """,
+            (cluster_slug, cluster_slug),
+        )
         cur.execute("DELETE FROM clusters WHERE slug = %s", (cluster_slug,))
         deleted = cur.rowcount > 0
         conn.commit()
@@ -488,6 +498,7 @@ def update_pbs_settings(cluster_id: int, conn_id: int, namespace: str, aliases: 
 
 def delete_pbs_connection(conn_id: int) -> bool:
     with connect() as conn, conn.cursor() as cur:
+        cur.execute("DELETE FROM scheduled_jobs WHERE owner_kind = 'pbs' AND owner_id = %s", (conn_id,))
         cur.execute("DELETE FROM pbs_connections WHERE id = %s", (conn_id,))
         deleted = cur.rowcount > 0
         conn.commit()

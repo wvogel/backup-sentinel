@@ -404,6 +404,46 @@ def init_db() -> None:
                 );
                 """
             )
+            # Every scheduled job the backup conductor looks at (PVE backup jobs,
+            # PBS prune/verify/sync jobs, GC schedules) and the PBS task history.
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS scheduled_jobs (
+                    owner_kind TEXT NOT NULL,
+                    owner_id BIGINT NOT NULL,
+                    kind TEXT NOT NULL,
+                    job_id TEXT NOT NULL,
+                    store TEXT NOT NULL DEFAULT '',
+                    ns TEXT NOT NULL DEFAULT '',
+                    storage TEXT NOT NULL DEFAULT '',
+                    node TEXT NOT NULL DEFAULT '',
+                    schedule TEXT NOT NULL DEFAULT '',
+                    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+                    comment TEXT NOT NULL DEFAULT '',
+                    vmids INTEGER[] NOT NULL DEFAULT '{}',
+                    raw JSONB NOT NULL DEFAULT '{}',
+                    PRIMARY KEY (owner_kind, owner_id, kind, job_id)
+                );
+                """
+            )
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS pbs_task_history (
+                    pbs_id BIGINT NOT NULL REFERENCES pbs_connections(id) ON DELETE CASCADE,
+                    upid TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    store TEXT NOT NULL DEFAULT '',
+                    ns TEXT NOT NULL DEFAULT '',
+                    grp TEXT NOT NULL DEFAULT '',
+                    started_at TIMESTAMPTZ NOT NULL,
+                    ended_at TIMESTAMPTZ,
+                    ok BOOLEAN,
+                    task_user TEXT NOT NULL DEFAULT '',
+                    PRIMARY KEY (pbs_id, upid)
+                );
+                """
+            )
+            cur.execute("CREATE INDEX IF NOT EXISTS pbs_task_history_started ON pbs_task_history (pbs_id, started_at)")
             cur.execute("ALTER TABLE pbs_sync_jobs ADD COLUMN IF NOT EXISTS remote_pbs_id BIGINT")
             cur.execute("ALTER TABLE pbs_sync_jobs ADD COLUMN IF NOT EXISTS running_since TIMESTAMPTZ")
             cur.execute("ALTER TABLE pbs_sync_jobs ADD COLUMN IF NOT EXISTS running_upid TEXT")

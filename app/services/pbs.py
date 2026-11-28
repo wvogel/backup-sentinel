@@ -662,3 +662,129 @@ def assess_datastore_usage(
     if pct >= 80 or (days_left is not None and days_left <= 60):
         return "warning"
     return "ok"
+
+
+# (kind, config endpoint) of the jobs PBS runs on a schedule. Garbage
+# collection has no job of its own: it is a schedule on the datastore.
+_JOB_CONFIGS = (
+    ("prune", "/api2/json/config/prune"),
+    ("verify", "/api2/json/config/verify"),
+    ("sync", "/api2/json/config/sync"),
+    ("gc", "/api2/json/config/datastore"),
+)
+
+
+def fetch_pbs_job_configs(conn: dict[str, Any], failed: dict[str, str] | None = None) -> list[dict[str, Any]]:
+    """Scheduled jobs on this PBS: prune, verify and sync jobs, and one
+    pseudo-job ("gc:<store>") per datastore with a gc-schedule. Each is
+    {"kind", "job_id", "store", "ns", "schedule", "enabled", "comment", "raw"}.
+
+    An endpoint that cannot be read (missing rights, an old PBS) does not
+    stop the others; its kind and the error go into `failed`."""
+    base_url = conn["api_url"].rstrip("/")
+    jobs: list[dict[str, Any]] = []
+    for kind, path in _JOB_CONFIGS:
+        try:
+            rows = _pbs_get_json(base_url, path, conn["api_token_id"], conn["api_token_secret"], retries=1)
+        except PBSSyncError as exc:
+            if failed is not None:
+                failed[kind] = str(exc)
+            continue
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            if kind == "gc":
+                if not row.get("name") or not row.get("gc-schedule"):
+                    continue
+                job_id, store, ns = f"gc:{row['name']}", str(row["name"]), ""
+                schedule = str(row["gc-schedule"])
+            else:
+                if not row.get("id"):
+                    continue
+                job_id, store, ns = str(row["id"]), str(row.get("store") or ""), str(row.get("ns") or "")
+                schedule = str(row.get("schedule") or "")
+            jobs.append(
+                {
+                    "kind": kind,
+                    "job_id": job_id,
+                    "store": store,
+                    "ns": ns,
+                    "schedule": schedule,
+                    "enabled": str(row.get("disable", 0)).lower() not in {"1", "true"},
+                    "comment": str(row.get("comment") or ""),
+                    "raw": row,
+                }
+            )
+    return jobs
+
+
+# Task types of the history, as PBS names them, and what they work on:
+# "group" ones carry "[ns/]type/id[/time]" after the datastore.
+TASK_KINDS = {
+    "backup": "backup",
+    "sync": "sync",
+    "syncjob": "sync",
+    "prune": "prune",
+    "prunejob": "prune",
+    **MAINTENANCE_TYPES,
+}
+_GROUP_TASKS = {"backup", "prune", "verify_group", "verify_snapshot"}
+_GROUP_TYPES = {"vm", "ct", "host"}
+TASK_PAGE = 500
+
+
+def _task_target(worker_type: str, worker_id: str) -> tuple[str, str, str]:
+    """(store, namespace, group) from a task's worker id: "store",
+    "store:vm/100", "store:ns1/ns2/ct/7[/time]"."""
+    store, _, rest = worker_id.partition(":")
+    if worker_type not in _GROUP_TASKS:
+        return store, "", ""
+    parts = [p for p in rest.split("/") if p]
+    for i in range(len(parts) - 2, -1, -1):
+        if parts[i] in _GROUP_TYPES:
+            return store, "/".join(parts[:i]), f"{parts[i]}/{parts[i + 1]}"
+    return store, "", ""
+
+
+def fetch_pbs_task_history(conn: dict[str, Any], since: datetime) -> list[dict[str, Any]]:
+    """Finished and running tasks since `since` (paged): {"upid", "kind"
+    (backup/sync/verify/gc/prune), "store", "ns", "group" ("vm/100" or ""),
+    "started", "ended" (None while running), "ok" (None while running), "user"}.
+    Tasks of other kinds (logins, log rotation …) are left out."""
+    tasks: list[dict[str, Any]] = []
+    start = 0
+    while True:
+        payload = _pbs_get_payload(
+            conn,
+            "/api2/json/nodes/localhost/tasks",
+            query={"since": str(int(since.timestamp())), "limit": str(TASK_PAGE), "start": str(start)},
+            retries=1,
+        )
+        rows = payload.get("data")
+        rows = rows if isinstance(rows, list) else []
+        for row in rows:
+            worker_type = str(row.get("worker_type") or "")
+            kind = TASK_KINDS.get(worker_type)
+            upid = str(row.get("upid") or "")
+            started = _timestamp(row.get("starttime")) or _upid_start(upid)
+            if not kind or not upid or not started:
+                continue
+            store, ns, group = _task_target(worker_type, str(row.get("worker_id") or ""))
+            ended = _timestamp(row.get("endtime"))
+            status = str(row.get("status") or "")
+            tasks.append(
+                {
+                    "upid": upid,
+                    "kind": kind,
+                    "store": store,
+                    "ns": ns,
+                    "group": group,
+                    "started": started,
+                    "ended": ended,
+                    "ok": (status == "OK" or status.startswith("WARNINGS")) if ended else None,
+                    "user": str(row.get("user") or ""),
+                }
+            )
+        if len(rows) < TASK_PAGE:
+            return tasks
+        start += len(rows)

@@ -34,6 +34,8 @@ class ProxmoxInventory:
     nodes: list[dict[str, str]]
     vms: list[dict[str, Any]]
     backup_events: list[dict[str, Any]]
+    # The cluster's backup jobs as PVE lists them (/cluster/backup).
+    backup_jobs: list[dict[str, Any]] = field(default_factory=list)
     # Storages/nodes that could not be queried — backup data is incomplete.
     fetch_errors: list[str] = field(default_factory=list)
     # PBS storages of the cluster (where PVE backs up to); None when the
@@ -188,6 +190,7 @@ def fetch_cluster_inventory(
         nodes=dedupe_nodes(nodes),
         vms=sorted(vms, key=lambda item: (item["node_name"], item["vmid"])),
         backup_events=backup_events,
+        backup_jobs=[j for j in backup_jobs if isinstance(j, dict)],
         fetch_errors=fetch_errors,
         pbs_targets=pbs_storage_targets(storage_config) if storage_config is not None else None,
         qdevice=fetch_qdevice(base_url, auth_header, timeout=timeout),

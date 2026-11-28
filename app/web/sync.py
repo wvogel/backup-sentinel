@@ -22,6 +22,7 @@ from app.i18n import ts
 from app.services import email_assets, pbs_space, topology_store, weekly_report
 from app.services.backup_location import CachedLookups, assign_pbs_servers, match_pbs_connection
 from app.services.backup_status import assess_slow_backup
+from app.services.job_inventory import normalise_pve_jobs
 from app.services.notifications import (
     channel_enabled,
     notify_backup_critical,
@@ -41,7 +42,9 @@ from app.services.pbs import (
     assess_datastore_usage,
     fetch_all_pbs_backups,
     fetch_datastore_usage,
+    fetch_pbs_job_configs,
     fetch_pbs_sync_jobs,
+    fetch_pbs_task_history,
 )
 from app.services.proxmox import fetch_cluster_inventory, fetch_finished_backup_tasks
 from app.services.proxmox_progress import running_backup_progress_cached
@@ -178,6 +181,9 @@ def sync_cluster_backups(cluster: dict) -> None:
         pve_log.append(f"Nodes: {len(inventory.nodes)}, VMs: {len(inventory.vms)}")
         with step(ts("synclog.step_database")):
             db.sync_cluster_inventory(cluster["id"], inventory.nodes, inventory.vms)
+            db.replace_scheduled_jobs(
+                ("cluster", cluster["id"]), normalise_pve_jobs(inventory.backup_jobs, inventory.vms)
+            )
             if inventory.qdevice is not None:  # unknown: keep the last known state
                 db.update_cluster_qdevice(cluster["id"], inventory.qdevice)
             if inventory.ha is not None:
@@ -263,6 +269,7 @@ def sync_cluster_backups(cluster: dict) -> None:
                         record_datastore_usage(cluster, conn, pbs_log)
                     with step(ts("synclog.step_pbs_jobs", name=conn.get("name"))):
                         record_sync_jobs(conn, pbs_log, lookups)
+                        record_job_configs(conn, pbs_log)
                     with step(ts("synclog.step_pbs_space", name=conn.get("name"))):
                         record_backup_space(conn, listing, pbs_log)
                 except PBSSyncError as exc:
@@ -442,6 +449,34 @@ def record_sync_jobs(
             job["remote_pbs_id"] = match["id"] if match else None
     db.replace_pbs_sync_jobs(conn["id"], jobs)
     pbs_log.append(ts("synclog.sync_jobs", count=len(jobs)))
+
+
+def record_job_configs(conn: dict, pbs_log: list[str]) -> None:
+    """Store every scheduled job of this PBS and its task history for the
+    backup conductor (best effort like record_sync_jobs: what cannot be read
+    is logged and its old rows stay)."""
+    failed: dict[str, str] = {}
+    try:
+        jobs = fetch_pbs_job_configs(conn, failed)
+        db.replace_scheduled_jobs(("pbs", conn["id"]), jobs, kinds={"prune", "verify", "sync", "gc"} - failed.keys())
+    except Exception as exc:
+        failed = {"all": str(exc)}
+        logger.warning("Job configs failed for PBS %s: %s", conn.get("name"), exc)
+    if failed:
+        pbs_log.append(ts("synclog.job_configs_failed", error="; ".join(f"{k}: {v}" for k, v in failed.items())))
+    now = datetime.now(UTC)
+    try:
+        last = db.last_pbs_task_start(conn["id"])
+        since = max(last - timedelta(days=1), now - timedelta(days=8)) if last else now - timedelta(days=8)
+        db.upsert_pbs_tasks(conn["id"], fetch_pbs_task_history(conn, since))
+        db.prune_pbs_tasks(now - timedelta(days=PBS_TASK_KEEP_DAYS))
+    except Exception as exc:
+        pbs_log.append(ts("synclog.job_configs_failed", error=f"tasks: {exc}"))
+        logger.warning("Task history failed for PBS %s: %s", conn.get("name"), exc)
+
+
+# How long the PBS task history is kept.
+PBS_TASK_KEEP_DAYS = 35
 
 
 # A replication starting or ending between two syncs: the PBS feeding a

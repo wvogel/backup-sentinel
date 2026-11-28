@@ -452,6 +452,7 @@
   "synclog.datastore_usage_failed": "  Datastore-Belegung nicht abrufbar: {error}",
   "synclog.sync_jobs": "  Sync-Jobs: {count}",
   "synclog.sync_jobs_failed": "  Sync-Jobs nicht abrufbar: {error}",
+  "synclog.job_configs_failed": "  Geplante Jobs nicht vollständig abrufbar: {error}",
   "notify.datastore_full_title": "Datastore fast voll: {store}",
   "notify.datastore_used": "{store}: {pct} % belegt",
   "notify.datastore_full_at": "Voraussichtlich voll am {date}",

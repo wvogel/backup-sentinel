@@ -452,6 +452,7 @@
   "synclog.datastore_usage_failed": "  Datastore usage unavailable: {error}",
   "synclog.sync_jobs": "  Sync jobs: {count}",
   "synclog.sync_jobs_failed": "  Sync jobs unavailable: {error}",
+  "synclog.job_configs_failed": "  Scheduled jobs incomplete: {error}",
   "notify.datastore_full_title": "Datastore nearly full: {store}",
   "notify.datastore_used": "{store}: {pct}% used",
   "notify.datastore_full_at": "Expected to be full on {date}",
