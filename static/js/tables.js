@@ -189,8 +189,9 @@ for (const tileGroup of document.querySelectorAll(".js-stat-filter-tiles")) {
 
 // ── Auto-fit column widths (minimize wrapping) ───────────────────────────────
 // Sizes every column to its natural single-line width. Only when the table is
-// wider than its container do we let designated columns wrap — the ones with the
-// lowest `data-wrappable` priority give way first — so as little wraps as needed.
+// wider than its container something gives way: first the optional column goes
+// compact (an icon), then designated columns wrap — the ones with the lowest
+// `data-wrappable` priority first — so rows stay one line as long as possible.
 function setColumnWrap(table, shouldWrap) {
   for (const row of table.rows) {
     const cells = row.cells;
@@ -200,7 +201,7 @@ function setColumnWrap(table, shouldWrap) {
   }
 }
 
-const SPARK_STEP = 6; // 4 px bar + 2 px gap per day (matches style.css)
+const SPARK_STEP = 6; // 4 px bar + 2 px gap per day (matches style.css); 4 when dense (3 px + 1 px)
 const SPARK_MIN_DAYS = 8;
 
 // Show only the most recent `days` bars (null = all). Narrow screens get fewer
@@ -221,10 +222,15 @@ function setSparkDays(table, days) {
 }
 
 // Set on a table whose optional columns (th/td.col-optional) give way to make
-// room: first they shrink to an icon (COMPACT: CSS swaps their content), only
-// when even that does not fit they are hidden.
+// room: first they shrink to an icon (COMPACT: CSS swaps their content) before
+// anything wraps; only when wrapping does not help either they are hidden.
 const OPTIONAL_COMPACT = "optional-compact";
 const OPTIONAL_HIDDEN = "optional-hidden";
+// The two steps between "compact" and "hide": thinner bars, smaller cell
+// padding and a narrower plan column (DENSE); date and time of the last backup
+// on two lines, which also lets the other units wrap at their boundaries (STACKED).
+const DENSE = "is-dense";
+const STACKED = "date-stacked";
 
 function autosizeTable(table) {
   const wrapper = table.closest(".table-scroll") || table.parentElement;
@@ -236,6 +242,7 @@ function autosizeTable(table) {
   // On phones the table is restyled into stacked cards (see CSS); column sizing
   // is meaningless there, so clear any inline wrapping styles and bail.
   if (window.matchMedia && window.matchMedia("(max-width: 640px)").matches) {
+    table.classList.remove(OPTIONAL_COMPACT, OPTIONAL_HIDDEN, DENSE, STACKED);
     setColumnWrap(table, () => true);
     setSparkDays(table, null);
     return;
@@ -263,28 +270,35 @@ function autosizeTable(table) {
   };
 
   // Start with everything on a single line so the browser sizes each column to
-  // its natural width.
-  table.classList.remove(OPTIONAL_COMPACT, OPTIONAL_HIDDEN);
+  // its natural width (the optional column in its full form).
+  table.classList.remove(OPTIONAL_COMPACT, OPTIONAL_HIDDEN, DENSE, STACKED);
   setColumnWrap(table, () => false);
   setSparkDays(table, null);
   if (fits()) {
-    return; // fits already — no wrapping needed
+    return; // step 0: nothing wrapped, the optional column in full
   }
 
-  // Too wide. The 30-day trend is the last thing to give way: a wrapped name
-  // costs a line, an extra column can be had elsewhere, a shorter trend costs
-  // the picture of the month. So: wrap; then shrink the optional columns to an
-  // icon (CSS, on the table's class) and start over; then hide them; only then
-  // fewer days.
-  if (wrapUntilFits()) {
-    return;
-  }
-  if (table.querySelector(".col-optional")) {
+  // Too wide. What gives way, in this order, each step only if the one before
+  // does not fit: 1 the optional column shrinks to an icon; 2 dense (thinner
+  // bars, less padding); 3 date and time on two lines, and only then may units
+  // wrap at their boundaries (name | markers); 4 the optional column is hidden;
+  // 5 fewer days of the trend, the very last: it is the picture of the month.
+  const optional = table.querySelector(".col-optional");
+  if (optional) {
     table.classList.add(OPTIONAL_COMPACT);
-    setColumnWrap(table, () => false);
-    if (fits() || wrapUntilFits()) {
+    if (fits()) {
       return;
     }
+  }
+  table.classList.add(DENSE);
+  if (fits()) {
+    return;
+  }
+  table.classList.add(STACKED);
+  if (fits() || wrapUntilFits()) {
+    return;
+  }
+  if (optional) {
     table.classList.add(OPTIONAL_HIDDEN);
     setColumnWrap(table, () => false);
     if (fits() || wrapUntilFits()) {
@@ -298,7 +312,8 @@ function autosizeTable(table) {
   if (spark) {
     const excess = table.scrollWidth - wrapper.clientWidth;
     const total = spark.children.length;
-    setSparkDays(table, Math.max(SPARK_MIN_DAYS, total - Math.ceil(excess / SPARK_STEP)));
+    const step = table.classList.contains(DENSE) ? SPARK_STEP - 2 : SPARK_STEP;
+    setSparkDays(table, Math.max(SPARK_MIN_DAYS, total - Math.ceil(excess / step)));
     if (table.scrollWidth <= wrapper.clientWidth + 1) {
       return;
     }

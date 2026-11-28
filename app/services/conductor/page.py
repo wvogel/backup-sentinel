@@ -9,7 +9,7 @@ from typing import Any
 
 from app import db
 from app.i18n import t
-from app.services import topology_store
+from app.services import pbs_topology, topology_store
 from app.services.conductor import proposal_store
 from app.services.conductor.prefill import KEEP_KEYS
 from app.services.conductor.settings import (
@@ -25,11 +25,14 @@ from app.services.conductor.storages import fleecing_candidates
 DEFAULT_CYCLE = [4, "18:00"]  # Friday evening
 
 
-def route_label(route: Mapping[str, Any]) -> str:
-    def side(host: str, store: str, ns: str) -> str:
-        return f"{host}/{store}" + (f"/{ns}" if ns else "")
+def _side(names: Mapping[str, str], host: str, store: str, ns: str) -> str:
+    """`<PBS name>/<store>[/<ns>]`: the name the diagram shows, the host when none is known."""
+    return f"{names.get(host) or host}/{store}" + (f"/{ns}" if ns else "")
 
-    return f"{side(route['src_host'], route['src_store'], route['src_ns'])} → {side(route['dst_host'], route['dst_store'], route['dst_ns'])}"
+
+def route_label(route: Mapping[str, Any], names: Mapping[str, str]) -> str:
+    src = _side(names, route["src_host"], route["src_store"], route["src_ns"])
+    return f"{src} → {_side(names, route['dst_host'], route['dst_store'], route['dst_ns'])}"
 
 
 def _hhmm(value: Any) -> str:
@@ -45,6 +48,7 @@ def _guest_plans(
     routes: dict[int, dict[str, Any]],
     kinds: dict[int, tuple[str, dict[str, Any]]],
     proposal: Any,
+    names: Mapping[str, str],
 ) -> dict[int, dict[str, Any]]:
     plans = {}
     for row in vm_rows:
@@ -57,7 +61,7 @@ def _guest_plans(
         if kinds.get(row["vmid"], ("",))[0] == "conflict":
             proposed = proposal.guests[row["vmid"]]
             conflict = proposed["conflict"] or [proposed["storage"] or "–"]
-        offsite = (route["dst_host"], route["dst_store"]) if route else None
+        offsite = _side(names, route["dst_host"], route["dst_store"], route["dst_ns"]) if route else None
         plans[row["vmid"]] = {
             "backup": plan.backup,
             "storage": plan.storage,
@@ -71,7 +75,7 @@ def _guest_plans(
     return plans
 
 
-def _plan_tip(plan: Any, offsite: tuple[str, str] | None, conflict: list[str]) -> str:
+def _plan_tip(plan: Any, offsite: str | None, conflict: list[str]) -> str:
     """The whole plan as one text (the compact form of the cell shows nothing else)."""
     if conflict:
         return t("conductor.conflict_tip", storages=", ".join(conflict))
@@ -82,14 +86,17 @@ def _plan_tip(plan: Any, offsite: tuple[str, str] | None, conflict: list[str]) -
         parts.append(t("conductor.weekly"))
     text = " · ".join(parts)
     if offsite:
-        text += f" → {offsite[0]}/{offsite[1]}"
+        text += f" → {offsite}"
     if plan.problem:
         text += f" · {t('conductor.problem_' + plan.problem)}"
     return text
 
 
 def _datastores(
-    topology: Mapping[str, Any], connections: list[dict[str, Any]], routes: list[dict[str, Any]]
+    topology: Mapping[str, Any],
+    connections: list[dict[str, Any]],
+    routes: list[dict[str, Any]],
+    names: Mapping[str, str],
 ) -> dict[str, dict[str, Any]]:
     """Per datastore of the diagram that sits on a PBS of this cluster: its
     settings, the namespaces backups or pulls arrive in, and its routes."""
@@ -123,7 +130,7 @@ def _datastores(
                 mine = [
                     {
                         "id": r["id"],
-                        "label": route_label(r),
+                        "label": route_label(r, names),
                         "windows": r["windows"] or DEFAULT_WINDOWS,
                         "cycle": r["cycle_start"] or DEFAULT_CYCLE,
                         "rate_in": r["rate_in"],
@@ -221,6 +228,7 @@ def build(
     stored = db.has_conductor_cluster(cid)
     connections = db.list_pbs_connections()
     hosts = proposal_store.pbs_hosts(connections)
+    pbs_names = pbs_topology.display_names(connections)
     topology = topology if topology is not None else topology_store.load(cid)
     targets = db.list_pve_pbs_targets(cid)
     storages = {t["storage_id"] for t in targets}
@@ -239,7 +247,7 @@ def build(
     kinds = proposal_store.classify(proposal, policies, storages, chosen.storage, chosen.route, route_ids)
     names = {row["vmid"]: row["vm_name"] for row in vm_rows}
     kinds = {vmid: k for vmid, k in kinds.items() if vmid in names}
-    plans = _guest_plans(vm_rows, policies, settings, node_fleecing, storages, routes, kinds, proposal)
+    plans = _guest_plans(vm_rows, policies, settings, node_fleecing, storages, routes, kinds, proposal, pbs_names)
     conflicts = [
         {"vmid": vmid, "name": names[vmid], "storages": plan["conflict"]}
         for vmid, plan in plans.items()
@@ -267,7 +275,7 @@ def build(
     # The routes of this cluster: copies of a datastore it backs up to, and whatever it already uses.
     used = {settings.get("default_offsite_route")} | {p.get("c_route_id") for p in policies.values()}
     route_choices = [
-        {"id": r["id"], "label": route_label(r)}
+        {"id": r["id"], "label": route_label(r, pbs_names)}
         for r in proposal_store.cluster_routes(cid, used, connections, targets, route_rows)
     ]
     default_route = routes.get(settings.get("default_offsite_route"))
@@ -309,7 +317,7 @@ def build(
         "fleecing": _fleecing(pve_storages, list(node_ids), shown["fleecing"], shown["nodes"]),
         "default_labels": {
             "target": settings.get("default_storage"),
-            "offsite": route_label(default_route) if default_route else None,
+            "offsite": route_label(default_route, pbs_names) if default_route else None,
             "fleecing": settings.get("default_fleecing") or None,
         },
         "dialog": guest_dialog,
@@ -321,5 +329,5 @@ def build(
         "stale_default_storage": stale,
         "keep_keys": KEEP_KEYS,
         "defaults": {"daily": DAILY_DEFAULT, "weekly": WEEKLY_DEFAULT, "offsite": OFFSITE_DEFAULT},
-        "datastores": _datastores(topology, connections, route_rows),
+        "datastores": _datastores(topology, connections, route_rows, pbs_names),
     }

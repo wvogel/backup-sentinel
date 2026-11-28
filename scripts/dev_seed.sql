@@ -1,5 +1,7 @@
 -- Sample data for local browser testing. Idempotent: wipes and re-seeds.
--- Covers: long node names (wrap testing), a yearly restore policy in WARNING,
+-- Covers: long, realistic names (hyphenated node, guest and storage names, a
+-- long PBS host with a short display name: the guest table's layout is checked
+-- with these), a yearly restore policy in WARNING,
 -- a quarterly restore policy in WARNING, and several "never tested" criticals,
 -- plus 31 days of backup events so the sparkline shows its whole 30 days.
 TRUNCATE clusters, scheduled_jobs, conductor_route, conductor_datastore, conductor_namespace, conductor_pbs RESTART IDENTITY CASCADE;
@@ -10,17 +12,30 @@ VALUES ('pve-berlin', 'pve-berlin', 'https://pve.example:8006', 'secret', now(),
         now(), true, now());
 
 INSERT INTO nodes (cluster_id, name, status) VALUES
- (1, 'pve1-berlin', 'online'),
- (1, 'pve2-berlin', 'online'),
- (1, 'pve3-berlin', 'online');
+ (1, 'pve01-frankfurt', 'online'),
+ (1, 'pve02-frankfurt', 'online'),
+ (1, 'pve03-frankfurt', 'online'),
+ (1, 'pve04-frankfurt', 'online'),
+ (1, 'pve05-frankfurt', 'online'),
+ (1, 'pve06-frankfurt', 'online');
 
 INSERT INTO vms (cluster_id, node_name, vmid, name, backup_kind, last_backup_at) VALUES
- (1, 'pve1-berlin', 112,  'fw1-berlin', 'daily', now() - interval '1 day'),
- (1, 'pve3-berlin', 113,  'fw2-berlin', 'daily', now() - interval '6 hours'),
- (1, 'pve2-berlin', 1104, 'APP02',    'daily', now() - interval '5 hours'),
- (1, 'pve3-berlin', 1401, 'APP03',    'daily', now() - interval '5 hours'),
- (1, 'pve2-berlin', 1105, 'REF',      'daily', now() - interval '4 hours'),
- (1, 'pve3-berlin', 1102, 'TMS01',    'daily', now() - interval '5 hours');
+ (1, 'pve01-frankfurt', 112,  'TS-APP1-ADM',           'daily', now() - interval '1 day'),
+ (1, 'pve03-frankfurt', 113,  'optic-cm-ber',         'daily', now() - interval '6 hours'),
+ (1, 'pve02-frankfurt', 1104, 'app01-frankfurt---HA', 'daily', now() - interval '5 hours'),
+ (1, 'pve04-frankfurt', 1401, 'APP03',                'daily', now() - interval '5 hours'),
+ (1, 'pve05-frankfurt', 1105, 'REF',                  'daily', now() - interval '4 hours'),
+ (1, 'pve06-frankfurt', 1102, 'TMS01',                'daily', now() - interval '5 hours');
+
+-- Disks (sizes like "200 GB ·3") and one HA-managed guest.
+INSERT INTO vm_disks (vm_id, ordinal, dev, storage, size_bytes)
+SELECT v.id, d.ordinal, d.dev, 'ceph-vm', d.gb::bigint * 1000000000
+FROM vms v JOIN (VALUES (112, 0, 'scsi0', 100), (112, 1, 'scsi1', 60), (112, 2, 'scsi2', 40),
+                        (113, 0, 'scsi0', 80), (1104, 0, 'scsi0', 500), (1104, 1, 'scsi1', 1500),
+                        (1401, 0, 'scsi0', 60), (1105, 0, 'scsi0', 32), (1102, 0, 'scsi0', 120))
+     AS d(vmid, ordinal, dev, gb) ON d.vmid = v.vmid;
+UPDATE vms SET disk_bytes = (SELECT sum(size_bytes) FROM vm_disks WHERE vm_id = vms.id);
+UPDATE vms SET ha = '{"state": "started", "placement": null, "nodes": []}'::jsonb WHERE vmid = 1104;
 
 -- vmid 113 -> yearly (365d), vmid 1104 -> quarterly (90d), rest -> default
 INSERT INTO vm_policies (vm_id, owner_name, criticality, restore_interval_days, restore_required, rpo_hours, notes)
@@ -45,58 +60,59 @@ FROM vms v, generate_series(0, 30) g;
 -- Containers next to VMs (guest type icons).
 UPDATE vms SET guest_type = 'lxc' WHERE vmid IN (1105, 1102);
 
--- Topology: PVE backs up to pbs-berlin/nas-b1; nas-b1 is copied locally to
--- nas-off and pulled by pbs-hamburg into namespace "berlin"; pbs-hamburg pushes
--- to an unregistered offsite PBS whose last run failed.
+-- Topology: PVE backs up to pbs-frankfurt/nas-x1-volume1; that store is copied
+-- locally to nas-x1-volume2 and pulled by the offsite PBS (long host name, short
+-- display name "pbs-cologne") into namespace "frankfurt"; the offsite PBS pushes
+-- to an unregistered PBS whose last run failed.
 INSERT INTO pbs_connections (cluster_id, name, api_url, api_token_id, api_token_secret, fingerprint, namespace,
                              last_sync_at, last_sync_ok, created_at) VALUES
- (1, 'pbs-berlin', 'https://pbs-berlin:8007', 'x', 'y', 'AA:01', '', now(), true, now()),
- (1, 'pbs-hamburg',   'https://pbs-hamburg:8007',   'x', 'y', 'FF:02', 'berlin', now(), true, now());
+ (1, 'pbs-frankfurt', 'https://pbs-frankfurt:8007', 'x', 'y', 'AA:01', '', now(), true, now()),
+ (1, 'pbs-cologne', 'https://pbs-cologne-main.int.example.de:8007', 'x', 'y', 'FF:02', 'frankfurt', now(), true, now());
 
 -- One guest also backs up directly into the store that holds the pull copy
 -- (a minor primary target that is a replica at the same time).
 INSERT INTO pve_pbs_targets (cluster_id, storage_id, server, fingerprint, datastore, namespace) VALUES
- (1, 'pbs-berlin', 'pbs-berlin', 'aa:01', 'nas-b1', ''),
- (1, 'pbs-side', 'pbs-hamburg', 'ff:02', 'nas-pve-hamburg', 'berlin');
+ (1, 'pbs-frankfurt.nas-x1-volume1', 'pbs-frankfurt', 'aa:01', 'nas-x1-volume1', ''),
+ (1, 'pbs-frankfurt.nas-x1-volume2', 'pbs-frankfurt', 'aa:01', 'nas-x1-volume2', '');
 -- The cluster's storages (the conductor offers the ones that hold images as
--- fleecing storage): one local, one shared, one that only pve2-berlin can use,
+-- fleecing storage): one local, one shared, one that only pve02-frankfurt can use,
 -- one without images, and the two PBS storages.
 INSERT INTO pve_storages (cluster_id, storage_id, type, content, nodes, shared, disabled) VALUES
  (1, 'local-zfs', 'zfspool', '{images,rootdir}', '{}', false, false),
  (1, 'ceph-vm', 'rbd', '{images}', '{}', true, false),
- (1, 'nfs-fleece', 'nfs', '{images,iso}', '{pve2-berlin}', false, false),
+ (1, 'nfs-fleece', 'nfs', '{images,iso}', '{pve02-frankfurt}', false, false),
  (1, 'local', 'dir', '{iso,backup,vztmpl}', '{}', false, false),
- (1, 'pbs-berlin', 'pbs', '{backup}', '{}', false, false),
- (1, 'pbs-side', 'pbs', '{backup}', '{}', false, false);
-UPDATE backup_events SET storages = ARRAY['pbs-berlin'] WHERE started_at >= now() - interval '7 days';
-UPDATE backup_events SET storages = ARRAY['pbs-berlin', 'pbs-side']
+ (1, 'pbs-frankfurt.nas-x1-volume1', 'pbs', '{backup}', '{}', false, false),
+ (1, 'pbs-frankfurt.nas-x1-volume2', 'pbs', '{backup}', '{}', false, false);
+UPDATE backup_events SET storages = ARRAY['pbs-frankfurt.nas-x1-volume1'] WHERE started_at >= now() - interval '7 days';
+UPDATE backup_events SET storages = ARRAY['pbs-frankfurt.nas-x1-volume1', 'pbs-frankfurt.nas-x1-volume2']
 WHERE started_at >= now() - interval '7 days' AND vm_id = (SELECT id FROM vms WHERE vmid = 112);
 
 INSERT INTO pbs_datastore_usage (pbs_id, store, total_bytes, used_bytes, avail_bytes, estimated_full_at, updated_at) VALUES
- (1, 'nas-b1', 71441000000000, 59296000000000, 12145000000000, now() + interval '195 days', now()),
- (1, 'nas-off', 71441000000000, 7858000000000, 63583000000000, NULL, now()),
- (2, 'nas-pve-hamburg', 71441000000000, 54295000000000, 17146000000000, NULL, now()),
- (2, 'nas-offsite-hamburg', 71441000000000, 12859000000000, 58582000000000, NULL, now());
+ (1, 'nas-x1-volume1', 71441000000000, 59296000000000, 12145000000000, now() + interval '195 days', now()),
+ (1, 'nas-x1-volume2', 71441000000000, 7858000000000, 63583000000000, NULL, now()),
+ (2, 'nas-off', 71441000000000, 54295000000000, 17146000000000, NULL, now()),
+ (2, 'nas-offsite-cologne', 71441000000000, 12859000000000, 58582000000000, NULL, now());
 
 INSERT INTO pbs_sync_jobs (pbs_id, job_id, direction, store, ns, remote_name, remote_host, remote_fingerprint,
                            remote_store, remote_ns, schedule, last_run_state, last_run_at, next_run_at) VALUES
- (1, 's-local-off', 'pull', 'nas-off', '', '', '', '', 'nas-b1', '', 'daily', 'OK',
+ (1, 's-local-off', 'pull', 'nas-x1-volume2', '', '', '', '', 'nas-x1-volume1', '', 'daily', 'OK',
   now() - interval '3 hours', now() + interval '21 hours'),
- (2, 's-berlin', 'pull', 'nas-pve-hamburg', 'berlin', 'berlin', 'pbs-berlin.int.example.de', 'AA:01', 'nas-b1', '',
+ (2, 's-frankfurt', 'pull', 'nas-off', 'frankfurt', 'frankfurt', 'pbs-frankfurt.int.example.de', 'AA:01', 'nas-x1-volume1', '',
   'daily', 'OK', now() - interval '5 hours', now() + interval '19 hours'),
- (2, 's-offsite', 'push', 'nas-pve-hamburg', 'berlin', 'vault', 'backup.offsite.example.org', 'EE:99', 'vault', 'tenant',
+ (2, 's-offsite', 'push', 'nas-off', 'frankfurt', 'vault', 'backup.offsite.example.org', 'EE:99', 'vault', 'tenant',
   'sat 02:00', 'connection refused', now() - interval '4 days', now() + interval '2 days');
 
 -- Scheduled jobs and PBS task history: one collision of each kind for the
 -- cluster (GC with verify, prune during GC, three writers, a node in two passes).
 INSERT INTO scheduled_jobs (owner_kind, owner_id, kind, job_id, store, ns, storage, node, schedule, enabled, vmids) VALUES
- ('cluster', 1, 'backup', 'backup-a', '', '', 'pbs-berlin', '', '21:00', true, ARRAY[112, 113, 1104]),
- ('cluster', 1, 'backup', 'backup-b', '', '', 'pbs-side', 'pve1-berlin', '23:30', true, ARRAY[112]),
- ('cluster', 1, 'backup', 'backup-c', '', '', 'pbs-berlin', '', '', false, ARRAY[1105]),
- ('pbs', 1, 'gc', 'gc-a', 'nas-b1', '', '', '', 'sat 03:00', true, '{}'),
- ('pbs', 1, 'verify', 'verify-a', 'nas-b1', '', '', '', 'sat 03:30', true, '{}'),
- ('pbs', 1, 'prune', 'prune-a', 'nas-b1', 'ns-a', '', '', 'daily', true, '{}'),
- ('pbs', 1, 'sync', 'sync-a', 'nas-off', '', '', '', 'daily', true, '{}')
+ ('cluster', 1, 'backup', 'backup-a', '', '', 'pbs-frankfurt.nas-x1-volume1', '', '21:00', true, ARRAY[112, 113, 1104]),
+ ('cluster', 1, 'backup', 'backup-b', '', '', 'pbs-frankfurt.nas-x1-volume2', 'pve01-frankfurt', '23:30', true, ARRAY[112]),
+ ('cluster', 1, 'backup', 'backup-c', '', '', 'pbs-frankfurt.nas-x1-volume1', '', '', false, ARRAY[1105]),
+ ('pbs', 1, 'gc', 'gc-a', 'nas-x1-volume1', '', '', '', 'sat 03:00', true, '{}'),
+ ('pbs', 1, 'verify', 'verify-a', 'nas-x1-volume1', '', '', '', 'sat 03:30', true, '{}'),
+ ('pbs', 1, 'prune', 'prune-a', 'nas-x1-volume1', 'ns-a', '', '', 'daily', true, '{}'),
+ ('pbs', 1, 'sync', 'sync-a', 'nas-x1-volume2', '', '', '', 'daily', true, '{}')
 ON CONFLICT DO NOTHING;
 
 -- One backup job with fleecing: the conductor box offers it as the default fleecing storage.
@@ -104,35 +120,35 @@ UPDATE scheduled_jobs SET raw = '{"fleecing": "enabled=1,storage=local-zfs"}'::j
 WHERE owner_kind = 'cluster' AND owner_id = 1 AND job_id = 'backup-a';
 
 INSERT INTO pbs_task_history (pbs_id, upid, kind, store, ns, grp, started_at, ended_at, ok) VALUES
- (1, 'seed:gc-a', 'gc', 'nas-b1', '', '', date_trunc('hour', now()) - interval '30 hours', date_trunc('hour', now()) - interval '28 hours', true),
- (1, 'seed:verify-a', 'verify', 'nas-b1', '', '', date_trunc('hour', now()) - interval '29 hours', date_trunc('hour', now()) - interval '27 hours', true),
- (1, 'seed:prune-a', 'prune', 'nas-b1', '', 'vm/112', date_trunc('hour', now()) - interval '29 hours', date_trunc('hour', now()) - interval '29 hours' + interval '1 minute', true),
- (1, 'seed:w1', 'backup', 'nas-b1', '', 'vm/112', date_trunc('hour', now()) - interval '12 hours', date_trunc('hour', now()) - interval '11 hours', true),
- (1, 'seed:w2', 'backup', 'nas-b1', '', 'vm/113', date_trunc('hour', now()) - interval '12 hours', date_trunc('hour', now()) - interval '11 hours', true),
- (1, 'seed:w3', 'backup', 'nas-b1', '', 'vm/1104', date_trunc('hour', now()) - interval '12 hours', date_trunc('hour', now()) - interval '11 hours', true)
+ (1, 'seed:gc-a', 'gc', 'nas-x1-volume1', '', '', date_trunc('hour', now()) - interval '30 hours', date_trunc('hour', now()) - interval '28 hours', true),
+ (1, 'seed:verify-a', 'verify', 'nas-x1-volume1', '', '', date_trunc('hour', now()) - interval '29 hours', date_trunc('hour', now()) - interval '27 hours', true),
+ (1, 'seed:prune-a', 'prune', 'nas-x1-volume1', '', 'vm/112', date_trunc('hour', now()) - interval '29 hours', date_trunc('hour', now()) - interval '29 hours' + interval '1 minute', true),
+ (1, 'seed:w1', 'backup', 'nas-x1-volume1', '', 'vm/112', date_trunc('hour', now()) - interval '12 hours', date_trunc('hour', now()) - interval '11 hours', true),
+ (1, 'seed:w2', 'backup', 'nas-x1-volume1', '', 'vm/113', date_trunc('hour', now()) - interval '12 hours', date_trunc('hour', now()) - interval '11 hours', true),
+ (1, 'seed:w3', 'backup', 'nas-x1-volume1', '', 'vm/1104', date_trunc('hour', now()) - interval '12 hours', date_trunc('hour', now()) - interval '11 hours', true)
 ON CONFLICT DO NOTHING;
 
 -- Nodes of the three writers and a node's second pass to another storage.
 UPDATE backup_events be SET started_at = date_trunc('hour', now()) - interval '12 hours',
-       finished_at = date_trunc('hour', now()) - interval '11 hours', storages = ARRAY['pbs-berlin']
+       finished_at = date_trunc('hour', now()) - interval '11 hours', storages = ARRAY['pbs-frankfurt.nas-x1-volume1']
 FROM vms v WHERE be.vm_id = v.id AND v.vmid IN (112, 113, 1104) AND be.started_at = (
   SELECT max(started_at) FROM backup_events WHERE vm_id = be.vm_id);
 INSERT INTO backup_events (vm_id, started_at, finished_at, duration_seconds, size_bytes, encrypted, status, source, storages)
 SELECT id, date_trunc('hour', now()) - interval '9 hours', date_trunc('hour', now()) - interval '8 hours', 3600, 5000000000,
-       true, 'ok', 'pbs', ARRAY['pbs-side']
+       true, 'ok', 'pbs', ARRAY['pbs-frankfurt.nas-x1-volume2']
 FROM vms WHERE vmid = 1401
 ON CONFLICT DO NOTHING;
 
 -- Backup conductor settings (dry run): a default target, one weekly guest
 -- (1105), one "no backup" guest (1102), the guest with a conflict (112: its
 -- jobs write daily to two storages) and one offsite route, used by 113.
-INSERT INTO conductor_cluster (cluster_id, mode, default_storage) VALUES (1, 'dry_run', 'pbs-berlin');
+INSERT INTO conductor_cluster (cluster_id, mode, default_storage) VALUES (1, 'dry_run', 'pbs-frankfurt.nas-x1-volume1');
 INSERT INTO conductor_route (src_host, src_store, src_ns, dst_host, dst_store, dst_ns, remote_name)
-VALUES ('pbs-berlin', 'nas-b1', '', 'pbs-hamburg', 'nas-pve-hamburg', 'berlin', 'berlin');
+VALUES ('pbs-frankfurt', 'nas-x1-volume1', '', 'pbs-cologne-main.int.example.de', 'nas-off', 'frankfurt', 'frankfurt');
 UPDATE vm_policies SET c_cadence = 'weekly' WHERE vm_id = (SELECT id FROM vms WHERE vmid = 1105);
 UPDATE vm_policies SET c_backup = 'none' WHERE vm_id = (SELECT id FROM vms WHERE vmid = 1102);
 UPDATE vm_policies SET c_offsite = 'route', c_route_id = (SELECT min(id) FROM conductor_route)
 WHERE vm_id = (SELECT id FROM vms WHERE vmid = 113);
-INSERT INTO conductor_datastore (pbs_host, store, mode, slow) VALUES ('pbs-hamburg', 'nas-pve-hamburg', 'dry_run', true);
+INSERT INTO conductor_datastore (pbs_host, store, mode, slow) VALUES ('pbs-cologne-main.int.example.de', 'nas-off', 'dry_run', true);
 INSERT INTO conductor_namespace (pbs_host, store, ns, retention_daily) VALUES
- ('pbs-berlin', 'nas-b1', '', '{"keep-daily": 14, "keep-monthly": 3}');
+ ('pbs-frankfurt', 'nas-x1-volume1', '', '{"keep-daily": 14, "keep-monthly": 3}');

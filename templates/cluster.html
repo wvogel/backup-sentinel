@@ -181,7 +181,9 @@
               {%- else %}<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>{% endif -%}
             </span>
           </td>
-          <td class="vm-name-cell" data-label="{{ t('common.vm') }}" data-sort-value="{{ row.vm_name }}"><span class="vm-expand-icon" aria-hidden="true">▶</span>{{ row.vm_name }}
+          <td class="vm-name-cell" data-label="{{ t('common.vm') }}" data-sort-value="{{ row.vm_name }}"><span class="nowrap-name"><span class="vm-expand-icon" aria-hidden="true">▶</span>{{ row.vm_name }}</span>
+            {#- Only the markers (w, TPL, HA, gone) wrap away from the name, and together; the name never breaks. #}
+            {{ ' ' }}<span class="vm-markers">
             {%- if not row.vm_gone and row.status_backup_kind in ['weekly', 'none'] %} <span class="kind-tag" data-tooltip="{{ t('cluster.backup_frequency') }}: {{ row.backup_kind_label }}">{{ row.backup_kind_short }}</span>{% endif %}
             {%- if row.is_template %} <span class="kind-tag tpl-tag" data-tooltip="{{ t('cluster.template_tooltip') }}">TPL</span>{% endif %}
             {%- if row.ha %}
@@ -191,12 +193,12 @@
             {%- if row.ha.placement %}{% set _ = ha_lines.append(t('cluster.ha_' ~ row.ha.placement, nodes=row.ha.nodes|join(', '))) %}{% else %}{% set _ = ha_lines.append(t('cluster.ha_any')) %}{% endif %}
             <span class="kind-tag ha-tag{% if row.ha.placement in ['only', 'never'] %} is-restricted{% endif %}" data-tooltip="{{ ha_lines|join('\n') }}">HA</span>
             {%- endif %}
-            {%- if row.vm_gone %} <span class="badge unknown vm-gone-badge">{{ t('cluster.vm_gone') }}</span>{% endif %}</td>
-          <td class="muted node-cell" data-label="{{ t('common.node') }}" data-sort-value="{{ row.node_name }}">{{ row.node_name }}</td>
+            {%- if row.vm_gone %} <span class="badge unknown vm-gone-badge">{{ t('cluster.vm_gone') }}</span>{% endif %}</span></td>
+          <td class="muted node-cell" data-label="{{ t('common.node') }}" data-sort-value="{{ row.node_name }}"><span class="nowrap-name">{{ row.node_name }}</span></td>
           <td class="col-right muted" data-label="VMID" data-sort-value="{{ row.vmid }}">{{ row.vmid }}</td>
           <td class="col-right vm-size-cell" data-label="{{ t('cluster.th_size') }}" data-sort-value="{{ row.disk_bytes or 0 }}">{{ vol.total(row.disk_bytes, row.disks) }}</td>
           <td data-label="{{ t('cluster.th_last_backup') }}" data-sort-value="{{ row.last_backup_at.isoformat() if row.last_backup_at else '' }}">
-            {%- if row.last_backup_at %}<span class="last-backup-date">{{ row.last_backup_at|datetime_local }}</span>
+            {%- if row.last_backup_at %}<span class="last-backup-date"><span class="lb-day">{{ row.last_backup_at|datetime_local('%d.%m.%Y') }}</span> <span class="lb-time">{{ row.last_backup_at|datetime_local('%H:%M') }}</span></span>
             {%- else %}<span class="muted">{{ t('cluster.no_backup') }}</span>{% endif -%}
           </td>
           <td class="sparkline-cell" data-label="{{ t('cluster.th_30days') }}">
@@ -230,7 +232,7 @@
             {%- if conductor.admin %}<button type="button" class="conductor-edit" data-conductor-edit="{{ row.id }}" aria-label="{{ edit_label }}">{% endif %}
             <span class="conductor-full">
               {%- if not plan.backup %}{{ warn }}<span class="muted">{{ t('conductor.no_backup') }}</span>
-              {%- else %}<span class="conductor-plan{% if plan.muted %} muted{% endif %}"><span class="conductor-line">{{ warn }}{{ plan.storage or '–' }}{% if plan.weekly %}&nbsp;·&nbsp;{{ t('conductor.weekly') }}{% endif %}</span>{% if plan.offsite %}<span class="conductor-line">→&nbsp;{{ plan.offsite[0] }}/{{ plan.offsite[1] }}</span>{% endif %}</span>{% endif -%}
+              {%- else %}<span class="conductor-plan{% if plan.muted %} muted{% endif %}"><span class="conductor-line">{{ warn }}{{ plan.storage or '–' }}{% if plan.weekly %}&nbsp;·&nbsp;{{ t('conductor.weekly') }}{% endif %}</span>{% if plan.offsite %}<span class="conductor-line">→&nbsp;{{ plan.offsite }}</span>{% endif %}</span>{% endif -%}
             </span>
             {#- Compact form: no backup = crossed circle, offsite copy = arrow into a target, else the plain target. #}
             <span class="conductor-mini{% if not plan.backup %} is-none{% endif %}" data-tooltip="{{ plan_tip }}"><svg class="conductor-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">

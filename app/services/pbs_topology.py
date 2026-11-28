@@ -167,6 +167,20 @@ class _Servers:
         return key
 
 
+def display_names(connections: list[Mapping[str, Any]]) -> dict[str, str]:
+    """Lower-cased API host (and alias) of every registered connection → the PBS's
+    name as the diagram's box shows it (connections of one PBS share one name)."""
+    servers = _Servers(connections)
+    names: dict[str, str] = {}
+    for conn in connections:
+        name = servers.name[servers.key_of_conn[conn["id"]]]
+        host = urlsplit(str(conn.get("api_url") or "")).hostname or ""
+        for ident in (host, *[str(a) for a in conn.get("aliases") or []]):
+            if ident and name:
+                names.setdefault(ident.lower(), name)
+    return names
+
+
 def build_topology(
     cluster_id: int,
     targets: Iterable[Mapping[str, Any]],

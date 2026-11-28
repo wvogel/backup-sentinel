@@ -2868,6 +2868,12 @@ details[open] > .encryption-alert-summary::before {
 @keyframes running-flash { from { box-shadow: inset 0 0 0 999px var(--running-fill); } }
 
 .last-backup-date { white-space: nowrap; }
+/* Step "stacked date" of the auto-sizer (tables.js): date and time on two
+   lines, the one deliberate break of this cell. Not on phones (cards). */
+@media (min-width: 641px) {
+  #vm-table.date-stacked .lb-day,
+  #vm-table.date-stacked .lb-time { display: block; }
+}
 
 /* Running backups above the VM table: tiles only, no frame of their own. */
 .running-banner { margin-bottom: var(--gap); }
@@ -3559,6 +3565,13 @@ html[data-theme="dark"] .space-dialog {
 .guest-icon.status-gone { color: var(--unknown); opacity: 0.55; }
 
 .vm-name-cell { font-weight: 600; }
+/* A VM or node name is the unit of wrapping: it never breaks at a hyphen (the
+   markers — w, TPL, HA — wrap away from it, together). When even that does not
+   fit, the table's container scrolls. Phones (cards) may break a name. */
+@media (min-width: 641px) {
+  .nowrap-name,
+  .vm-markers { white-space: nowrap; overflow-wrap: normal; word-break: keep-all; hyphens: none; }
+}
 /* PVE template: marked, but quietly. */
 .kind-tag.tpl-tag { opacity: 0.6; font-weight: 600; }
 /* PVE HA-managed guest; outlined when it may run only on (or never on) certain nodes. */
@@ -4576,9 +4589,14 @@ html[data-theme="dark"] .vol-s5 { background: #8fcbd6; }
 .conductor-dialog[data-mode="single"] .js-conductor-retention-change,
 .conductor-dialog[data-mode="single"] .js-conductor-hint-bulk,
 .conductor-dialog[data-mode="bulk"] .js-conductor-hint-single { display: none; }
-/* At most two lines: target (with the cadence), then the offsite. Names break
-   only where a single one is longer than the cell. */
+/* At most two lines: target (with the cadence), then the offsite. A line never
+   wraps on the desktop: the column shows its full form only when the whole
+   table fits (the auto-sizer, tables.js), else as a symbol. On phones the
+   cards give every value the room it needs, so a long name may break there. */
 .conductor-line { display: block; overflow-wrap: break-word; }
+@media (min-width: 641px) {
+  .conductor-line { white-space: nowrap; overflow-wrap: normal; }
+}
 /* Own narrow column for the selection boxes. */
 #vm-table .col-select,
 #vm-table .select-cell { width: 1%; padding: 0 0 0 12px; text-align: center; vertical-align: middle; }
@@ -4688,6 +4706,24 @@ button.topo-gear svg { width: 13px; height: 13px; }
   #vm-table .select-cell { display: none; }
 }
 
+/* Step "dense" of the auto-sizer (tables.js): thinner bars (3 px + 1 px gap, the
+   30 days stay), less padding between the cells and a narrower plan column. */
+@media (min-width: 641px) {
+  #vm-table.is-dense .sparkline { gap: 1px; }
+  #vm-table.is-dense .spark-day { width: 3px; }
+  #vm-table.is-dense th:not(.col-select),
+  #vm-table.is-dense td:not(.select-cell) { padding-right: 7px; }
+  #vm-table.is-dense th:first-child,
+  #vm-table.is-dense td:first-child { padding-left: 12px; }
+  #vm-table.is-dense th:last-child,
+  #vm-table.is-dense td:last-child { padding-right: 12px; }
+  #vm-table.is-dense .col-status,
+  #vm-table.is-dense .status-cell { padding-right: 4px; }
+  #vm-table.is-dense td.sparkline-cell { padding-left: 4px; padding-right: 4px; }
+  #vm-table.is-dense.optional-compact th.col-optional,
+  #vm-table.is-dense.optional-compact td.conductor-cell { width: 40px; padding-right: 6px; }
+}
+
 /* The table auto-sizer (tables.js) gives optional columns way when the table
    would otherwise have to shorten the 30-day trend: first they shrink to a small
    icon (the full content and the icon sit in the same cell, one of them
@@ -4708,6 +4744,20 @@ button.topo-gear svg { width: 13px; height: 13px; }
     padding-right: 10px;
     text-align: center;
   }
+  /* The compact header stays one line: no idle sort glyph (the column is still
+     sortable, aria-sort intact); the active direction sits small in the corner. */
+  #vm-table.optional-compact th.col-optional { position: relative; white-space: nowrap; }
+  #vm-table.optional-compact th.col-optional::after { content: none; }
+  #vm-table.optional-compact th.col-optional[data-direction="asc"]::after,
+  #vm-table.optional-compact th.col-optional[data-direction="desc"]::after {
+    position: absolute;
+    top: 50%;
+    right: 1px;
+    transform: translateY(-50%);
+    font-size: 0.7rem;
+  }
+  #vm-table.optional-compact th.col-optional[data-direction="asc"]::after { content: "↑"; }
+  #vm-table.optional-compact th.col-optional[data-direction="desc"]::after { content: "↓"; }
   #vm-table.optional-compact td.conductor-cell {
     width: 52px;
     min-width: 0;

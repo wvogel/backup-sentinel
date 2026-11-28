@@ -4,6 +4,7 @@ import json
 import os
 import re
 import unittest
+from pathlib import Path
 from unittest import mock
 
 if os.environ.get("BSENTINEL_DB_TESTS") != "1":
@@ -275,6 +276,47 @@ class ConductorPageTestCase(unittest.TestCase):
         self.give_storages()
         self.assertIn('<details class="conductor-nodes">', self.page(ADMIN))
 
+    def test_offsite_label_and_tooltip_use_the_pbs_display_name_else_the_host(self) -> None:
+        # pbs-c is not registered: the host stands in for its name (the source, pbs-a, shows its name).
+        weekly = self.row(self.page(ADMIN), 101)
+        self.assertIn('<span class="conductor-line">→&nbsp;pbs-c.example.de/store-c</span>', weekly)
+        self.assertIn('data-tooltip="pbs-a · weekly → pbs-c.example.de/store-c"', weekly)
+        # Registered under a short name, the label and the tooltip show that name.
+        db.upsert_pbs_connection(
+            self.cid,
+            {
+                "name": "offsite-c",
+                "api_url": "https://pbs-c.example.de:8007",
+                "api_token_id": "t",
+                "api_token_secret": "s",
+            },
+        )
+        html = self.page(ADMIN)
+        weekly = self.row(html, 101)
+        self.assertIn('<span class="conductor-line">→&nbsp;offsite-c/store-c</span>', weekly)
+        self.assertIn('data-tooltip="pbs-a · weekly → offsite-c/store-c"', weekly)
+        self.assertNotIn("→&nbsp;pbs-c.example.de", weekly)
+        # One route reads the same in the selects and the dialogs.
+        self.assertIn(
+            (str(self.route), "pbs-a/store-a → offsite-c/store-c", False), self.options(html, "default_route")
+        )
+        self.assertIn(f'<option value="route:{self.route}">pbs-a/store-a → offsite-c/store-c</option>', html)
+        self.assertIn('class="conductor-route-label">pbs-a/store-a → offsite-c/store-c</strong>', html)
+
+    def test_name_spans_carry_the_no_break_class(self) -> None:
+        row = self.row(self.page(ADMIN), 100)
+        self.assertRegex(
+            row,
+            r'<td class="vm-name-cell"[^>]*><span class="nowrap-name"><span class="vm-expand-icon"[^>]*>▶</span>vm100</span>',
+        )
+        self.assertIn('<span class="vm-markers">', row)  # markers wrap together, away from the name
+        self.assertRegex(row, r'<td class="muted node-cell"[^>]*><span class="nowrap-name">node-a</span></td>')
+        css = (Path(__file__).resolve().parents[1] / "static" / "style.css").read_text()
+        rule = css[css.index(".nowrap-name,") :]
+        rule = rule[: rule.index("}")]
+        for needle in ("white-space: nowrap", "overflow-wrap: normal", "word-break: keep-all", "hyphens: none"):
+            self.assertIn(needle, rule)
+
     def test_default_offsite_offers_every_route(self) -> None:
         other = db.upsert_conductor_route(
             src_host="pbs-a.example.de", src_store="store-b", src_ns="x", dst_host="pbs-c.example.de",
@@ -286,8 +328,8 @@ class ConductorPageTestCase(unittest.TestCase):
             self.options(html, "default_route"),
             [
                 ("", "none", False),
-                (str(self.route), "pbs-a.example.de/store-a → pbs-c.example.de/store-c", False),
-                (str(other), "pbs-a.example.de/store-b/x → pbs-c.example.de/store-d/y", True),
+                (str(self.route), "pbs-a/store-a → pbs-c.example.de/store-c", False),
+                (str(other), "pbs-a/store-b/x → pbs-c.example.de/store-d/y", True),
             ],
         )
         self.assertNotIn("conductor-routes-hint", html)
@@ -500,7 +542,7 @@ class ConductorPageTestCase(unittest.TestCase):
             [
                 ("default", "default (= none)"),
                 ("none", "none"),
-                (f"route:{self.route}", "pbs-a.example.de/store-a → pbs-c.example.de/store-c"),
+                (f"route:{self.route}", "pbs-a/store-a → pbs-c.example.de/store-c"),
             ],
         )
         self.assertEqual([o[:2] for o in self.options(dialog, "cadence")], [("daily", "daily"), ("weekly", "weekly")])
@@ -522,7 +564,7 @@ class ConductorPageTestCase(unittest.TestCase):
     def test_the_default_labels_show_the_resolved_defaults(self) -> None:
         db.set_conductor_cluster(self.cid, default_offsite_route=self.route)
         dialog = self.dialog(self.page(ADMIN))
-        self.assertIn("default (= pbs-a.example.de/store-a → pbs-c.example.de/store-c)", dialog)
+        self.assertIn("default (= pbs-a/store-a → pbs-c.example.de/store-c)", dialog)
 
     def test_the_bar_offers_no_backup_as_a_target_value(self) -> None:
         html = self.page(ADMIN)
