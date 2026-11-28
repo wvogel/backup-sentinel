@@ -285,6 +285,18 @@ class ConductorPageTestCase(unittest.TestCase):
         )
         self.assertNotIn("conductor-routes-hint", html)
 
+    def test_routes_of_other_datastores_are_not_offered_unless_in_use(self) -> None:
+        foreign = db.upsert_conductor_route(
+            src_host="pbs-z.example.de", src_store="store-z", src_ns="", dst_host="pbs-y.example.de", dst_store="store-y",
+            dst_ns="", remote_name="r",
+        )  # fmt: skip
+        offered = [o[0] for o in self.options(self.page(ADMIN), "default_route")]
+        self.assertEqual(offered, ["", str(self.route)])
+        db.upsert_guest_conductor(
+            self.ids[100], c_offsite="route", c_route_id=foreign
+        )  # a guest uses it: stays visible
+        self.assertIn(str(foreign), [o[0] for o in self.options(self.page(ADMIN), "default_route")])
+
     def test_without_routes_the_offsite_choice_says_why(self) -> None:
         with db.connect() as conn, conn.cursor() as cur:
             cur.execute("TRUNCATE conductor_route RESTART IDENTITY CASCADE")

@@ -5,6 +5,16 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Changed
+- **Cluster page: three tabs.** *Overview* (the diagram, the alert about unencrypted guests, the guest table), *Run* (the conductor box, the *Scheduled jobs* box) and *Restore* (latest restore tests, manual documentation). The heading and the stat tiles stay above. The tab is in the address (`#overview`, `#run`, `#restore`), saving returns to the same tab, and a dot marks a tab that needs attention (open decisions in *Run*, due restore tests in *Restore*). The tab script now serves the settings page and the cluster page alike.
+- **Conductor: fleecing is a choice.** The default fleecing is a select of *off* and the storages that hold guest images (not PBS, not disabled); *Fleecing per node* offers each node *default (= …)*, *off* and the storages it can use. The same choice is in the guest dialog. A stored value that no longer exists stays selectable and is marked.
+- **Conductor: offsite is a choice, and the routes exist without taking anything over.** The offsite routes of the pull sync jobs are stored at the end of every sync (windows and rate you edited stay). The default offsite and each guest offer every known route; without one the box says why.
+- **Conductor: prefilled from the existing jobs.** As long as a cluster has no conductor settings stored, the selects show what the jobs imply (target, offsite, fleecing, fleecing of a node whose jobs differ) with a note; nothing is saved until you save. *Take over from jobs* also fills in the defaults that are not set yet.
+- **Guest table: the *Backup → Offsite* cell edits the guest.** A click on the cell (admins) opens a dialog titled with the guest and showing its stored target, offsite, cadence, fleecing and retention (grey placeholders from the namespace). "Default" entries name what they mean now. The selection bar keeps editing several guests at once. A hint above the table says so.
+- **Guest table: the column shrinks to an icon before it disappears.** When the window is too narrow for the 30-day trend, the *Backup → Offsite* column first becomes a small icon (tooltip with the whole plan, warning sign kept, click still edits); only if that does not fit is it hidden, and the trend is still shortened last.
+
 ## [v3.34.2] - 2026-11-28
 
 ### Fixed

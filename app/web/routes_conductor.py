@@ -129,6 +129,8 @@ async def update_cluster(request: Request, cluster_slug: str) -> RedirectRespons
             node = key.removeprefix(_NODE_FLEECING)
             if node not in nodes:
                 raise Invalid(f"{key}: no such node")
+            if not isinstance(form.get(key), str):
+                raise Invalid(f"{key}: not a text value")
             node_fleecing[node] = _fleecing_value(
                 _text(form, key),
                 fleecing_candidates(pve_storages, node),

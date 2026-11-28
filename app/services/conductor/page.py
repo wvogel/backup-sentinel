@@ -163,6 +163,11 @@ def _guest_values(policy: Mapping[str, Any] | None) -> dict[str, Any]:
     }
 
 
+def _target_host(target: Mapping[str, Any], hosts: Mapping[int, str]) -> str:
+    """The registered PBS behind a PVE storage, else the server the storage names."""
+    return hosts.get(target.get("pbs_id")) or job_view.pbs_host("//" + str(target.get("server") or ""))
+
+
 def _retention_defaults(
     targets: list[dict[str, Any]], connections: list[dict[str, Any]]
 ) -> dict[str, dict[str, dict[str, int]]]:
@@ -176,9 +181,7 @@ def _retention_defaults(
 
     result = {"": kinds(None)}
     for target in targets:
-        # The registered PBS behind the storage, else the server the storage names.
-        host = hosts.get(target.get("pbs_id")) or job_view.pbs_host("//" + str(target.get("server") or ""))
-        key = (host, target["datastore"], target.get("namespace") or "")
+        key = (_target_host(target, hosts), target["datastore"], target.get("namespace") or "")
         result[target["storage_id"]] = kinds(ns_rows.get(key))
     return result
 
@@ -233,7 +236,15 @@ def build(
             "nodes": node_fleecing,
         }
     )
-    route_choices = [{"id": r["id"], "label": route_label(r)} for r in route_rows]
+    # The routes of this cluster: copies of a datastore it backs up to, and whatever it already uses.
+    hosts = proposal_store.pbs_hosts(db.list_pbs_connections())
+    sources = {(_target_host(t, hosts), t["datastore"]) for t in targets}
+    used = {settings.get("default_offsite_route")} | {p.get("c_route_id") for p in policies.values()}
+    route_choices = [
+        {"id": r["id"], "label": route_label(r)}
+        for r in route_rows
+        if (r["src_host"], r["src_store"]) in sources or r["id"] in used
+    ]
     default_route = routes.get(settings.get("default_offsite_route"))
     guest_dialog = {
         "guests": {
