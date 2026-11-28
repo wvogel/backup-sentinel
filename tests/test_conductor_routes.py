@@ -60,6 +60,10 @@ class ConductorRoutesTestCase(unittest.TestCase):
                 for s, d in (("pbs-a", "store-a"), ("pbs-b", "store-b"))
             ],
         )
+        self.audit_before = {
+            e: self.audit_count(f"conductor.{e}") for e in ("cluster", "guests", "apply_proposal", "datastore", "route")
+        }
+        self.audit_before = {f"conductor.{e}": n for e, n in self.audit_before.items()}
         patches = [
             mock.patch.object(auth, "ADMINS", auth.parse_names("alice@example.com")),
             mock.patch.object(auth, "OPERATORS", auth.parse_names("it-operations")),
@@ -84,6 +88,15 @@ class ConductorRoutesTestCase(unittest.TestCase):
             dst_store="store-c", dst_ns="", remote_name="r",
         )  # fmt: skip
 
+    def audit_count(self, event: str) -> int:
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT count(*) AS n FROM settings_audit_log WHERE key = %s", (event,))
+            return cur.fetchone()["n"]
+
+    def audited(self, event: str) -> int:
+        """Entries written since setUp (the log is never truncated)."""
+        return self.audit_count(event) - self.audit_before[event]
+
     # --- roles -------------------------------------------------------------
 
     def test_viewer_and_operator_get_403_everywhere(self) -> None:
@@ -98,6 +111,20 @@ class ConductorRoutesTestCase(unittest.TestCase):
             for headers in (VIEWER, OPERATOR):
                 self.assertEqual(self.post(path, {"mode": "dry_run"}, headers).status_code, 403, path)
         self.assertEqual(db.get_conductor_cluster(self.cid)["mode"], "off")
+        self.assertEqual(self.audited("conductor.cluster"), 0)
+
+    def test_every_change_is_audited(self) -> None:
+        rid = self.route_id()
+        self.post("/clusters/a/conductor/cluster", {"mode": "dry_run"})
+        self.post("/clusters/a/conductor/guests", {"vm_ids": [str(self.ids[100])], "cadence": "weekly"})
+        self.post("/clusters/a/conductor/apply-proposal")
+        self.post("/conductor/datastore", {"pbs_host": "pbs-a.example.de", "store": "store-a"})
+        self.post(
+            f"/conductor/route/{rid}",
+            {"win_from_day": ["4"], "win_from_time": ["18:00"], "win_to_day": ["0"], "win_to_time": ["07:00"]},
+        )
+        for event in ("cluster", "guests", "apply_proposal", "datastore", "route"):
+            self.assertEqual(self.audited(f"conductor.{event}"), 1, event)
 
     # --- cluster -----------------------------------------------------------
 
@@ -141,6 +168,18 @@ class ConductorRoutesTestCase(unittest.TestCase):
         self.assertEqual(db.get_conductor_cluster(self.cid)["mode"], "off")
         self.assertEqual(self.post("/clusters/zz/conductor/cluster", {"mode": "off"}).status_code, 404)
 
+    def test_a_stale_default_target_may_stay_but_a_new_unknown_one_is_refused(self) -> None:
+        db.set_conductor_cluster(self.cid, default_storage="gone")
+        self.assertEqual(
+            self.post("/clusters/a/conductor/cluster", {"default_storage": "gone", "mode": "off"}).status_code, 303
+        )
+        self.assertEqual(db.get_conductor_cluster(self.cid)["default_storage"], "gone")
+        self.assertEqual(self.post("/clusters/a/conductor/cluster", {"default_storage": "other-gone"}).status_code, 400)
+
+    def test_unicode_digits_are_refused(self) -> None:
+        self.assertEqual(self.post("/clusters/a/conductor/cluster", {"start_time": "١٩:٣٠"}).status_code, 400)
+        self.assertEqual(self.post("/conductor/datastore", self.datastore(gc_interval_days="١٤")).status_code, 400)
+
     # --- guests ------------------------------------------------------------
 
     def test_bulk_update_touches_exactly_the_posted_guests(self) -> None:
@@ -180,7 +219,7 @@ class ConductorRoutesTestCase(unittest.TestCase):
         policy = self.policies()[102]
         self.assertEqual((policy["c_retention"], policy["c_fleecing"]), (None, None))
         self.post("/clusters/a/conductor/guests", {"vm_ids": ids, "offsite": "none"})
-        self.assertEqual(self.policies()[102]["c_offsite"], "none")
+        self.assertEqual((self.policies()[102]["c_offsite"], self.policies()[102]["c_route_id"]), ("none", None))
 
     def test_bulk_update_rejects_bad_values_and_changes_nothing(self) -> None:
         one = str(self.ids[100])
@@ -218,9 +257,9 @@ class ConductorRoutesTestCase(unittest.TestCase):
         response = self.post("/clusters/a/conductor/apply-proposal")
         self.assertEqual(response.status_code, 303)
         location = urlsplit(response.headers["location"])
-        self.assertEqual(parse_qs(location.query), {"applied": ["1"], "conflicts": ["2"], "kept": ["0"]})
+        self.assertEqual(parse_qs(location.query), {"applied": ["0"], "conflicts": ["2"], "kept": ["0"]})
         self.assertEqual(db.get_conductor_cluster(self.cid)["default_storage"], "pbs-a")
-        # The conflicted guests got nothing; the other follows the new default.
+        # The conflicted guests got nothing; guest 100 already is what the new default says (nothing to write).
         self.assertTrue({101, 102}.isdisjoint(self.policies()))
 
     def test_apply_proposal_keeps_guests_with_settings_and_an_existing_default(self) -> None:
@@ -237,6 +276,52 @@ class ConductorRoutesTestCase(unittest.TestCase):
         self.assertEqual((policies[101]["c_backup"], policies[101]["c_storage"]), ("storage", "pbs-a"))
         self.assertEqual(policies[102]["c_cadence"], "weekly")
         self.assertEqual(policies[102]["c_backup"], "default")
+
+    def test_second_apply_writes_nothing_and_the_offer_is_gone(self) -> None:
+        from app.services.conductor import page
+
+        db.replace_scheduled_jobs(("cluster", self.cid), [_job("j1", "pbs-a", [100, 101])])
+        guests = db.vm_governance_rows(self.cid)
+        self.post("/clusters/a/conductor/apply-proposal")
+        first = db.get_conductor_cluster(self.cid)
+        self.assertEqual(first["default_storage"], "pbs-a")
+        view = page.build(db.get_cluster_by_slug("a"), guests, None, True)
+        self.assertEqual((view["proposal_open"], view["proposal_pending"]), (0, False))
+        before = self.policies()
+        response = self.post("/clusters/a/conductor/apply-proposal")
+        self.assertEqual(parse_qs(urlsplit(response.headers["location"]).query)["applied"], ["0"])
+        self.assertEqual(self.policies(), before)
+
+    def test_a_proposed_storage_that_is_no_pbs_storage_is_a_conflict_on_the_page(self) -> None:
+        from app.services.conductor import page
+
+        db.replace_scheduled_jobs(("cluster", self.cid), [_job("j1", "local-dir", [100])])
+        view = page.build(db.get_cluster_by_slug("a"), db.vm_governance_rows(self.cid), None, True)
+        self.assertEqual([(c["vmid"], c["storages"]) for c in view["conflicts"]], [(100, ["local-dir"])])
+        self.assertEqual(view["proposal_open"], 0)
+
+    def test_apply_fills_a_namespace_row_without_retention(self) -> None:
+        from unittest import mock as m
+
+        db.set_conductor_namespace("pbs-a.example.de", "store-a", "", None, None)
+        pbs_id = db.list_pbs_connections(self.cid)[0]["id"]
+        db.replace_scheduled_jobs(
+            ("pbs", pbs_id),
+            [
+                {
+                    "kind": "prune",
+                    "job_id": "p",
+                    "store": "store-a",
+                    "ns": "",
+                    "schedule": "daily",
+                    "raw": {"keep-daily": 9},
+                }
+            ],
+        )
+        with m.patch("app.services.conductor.proposal_store.db.list_scheduled_jobs", wraps=db.list_scheduled_jobs):
+            self.post("/clusters/a/conductor/apply-proposal")
+        row = db.get_conductor_namespace("pbs-a.example.de", "store-a", "")
+        self.assertEqual(row["retention_daily"], {"keep-daily": 9})
 
     # --- datastores --------------------------------------------------------
 
@@ -266,6 +351,14 @@ class ConductorRoutesTestCase(unittest.TestCase):
         )
         child = db.get_conductor_namespace("pbs-a.example.de", "store-a", "ns-a")
         self.assertEqual((child["retention_daily"], child["retention_weekly"]), (None, {"keep-weekly": 5}))
+        # An unsent mode stays; a namespace without any retention gets no row.
+        self.post("/conductor/datastore", self.datastore(ns=["empty"]) | {"mode": "off"})
+        self.post("/conductor/datastore", {"pbs_host": "pbs-a.example.de", "store": "store-a"})
+        self.assertEqual(db.get_conductor_datastore("pbs-a.example.de", "store-a")["mode"], "off")
+        self.assertIsNone(db.get_conductor_namespace("pbs-a.example.de", "store-a", "empty"))
+        self.post("/conductor/datastore", self.datastore())
+        self.post("/conductor/datastore", {"pbs_host": "pbs-a.example.de", "store": "store-a"})
+        self.assertEqual(db.get_conductor_datastore("pbs-a.example.de", "store-a")["mode"], "dry_run")
         # Unticked slow flag: not slow.
         self.post("/conductor/datastore", self.datastore())
         self.assertFalse(db.get_conductor_datastore("pbs-a.example.de", "store-a")["slow"])

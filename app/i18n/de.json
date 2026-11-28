@@ -1047,5 +1047,8 @@
   "conductor.day_3": "Donnerstag",
   "conductor.day_4": "Freitag",
   "conductor.day_5": "Samstag",
-  "conductor.day_6": "Sonntag"
+  "conductor.day_6": "Sonntag",
+  "conductor.gone": "{name} (nicht mehr vorhanden)",
+  "conductor.fleecing_choices": "default / off / Storage",
+  "conductor.proposal_default": "Das Standard-Ziel lässt sich aus den vorhandenen Jobs übernehmen."
 }

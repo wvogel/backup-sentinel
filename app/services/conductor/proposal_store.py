@@ -7,6 +7,7 @@ settings of their own.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -47,9 +48,57 @@ def build(
     )
 
 
+_ROUTE_KEY = ("src_host", "src_store", "src_ns", "dst_host", "dst_store", "dst_ns")
+
+
+def route_key(route: Mapping[str, Any]) -> tuple:
+    return tuple(route[k] for k in _ROUTE_KEY)
+
+
+def guest_fields(
+    proposed: Mapping[str, Any], default_storage: str | None, default_route: int | None, route_id: int | None
+) -> dict[str, Any]:
+    """What taking the proposal over changes for one guest (empty: it already is so).
+    `route_id` is the stored id of the proposed route (None: none proposed, or not stored yet)."""
+    fields: dict[str, Any] = {}
+    if proposed["storage"] != default_storage:
+        fields |= {"c_backup": "storage", "c_storage": proposed["storage"]}
+    if proposed["cadence"] != "daily":
+        fields["c_cadence"] = proposed["cadence"]
+    if proposed["route"] is not None:
+        if route_id != default_route or route_id is None:
+            fields |= {"c_offsite": "route", "c_route_id": route_id}
+    elif default_route is not None:
+        fields["c_offsite"] = "none"
+    return fields
+
+
+def classify(
+    proposal: Proposal,
+    policies: Mapping[int, dict[str, Any]],
+    storages: set[str],
+    default_storage: str | None,
+    default_route: int | None,
+    route_ids: Mapping[int, int | None],
+) -> dict[int, tuple[str, dict[str, Any]]]:
+    """vmid -> (kind, fields): "kept" (own settings), "conflict" (several or
+    no PBS storage), "open" (apply would write `fields`) or "done" (already so)."""
+    result: dict[int, tuple[str, dict[str, Any]]] = {}
+    for vmid, proposed in proposal.guests.items():
+        if has_settings(policies.get(vmid)):
+            result[vmid] = ("kept", {})
+        elif proposed["conflict"] or proposed["storage"] not in storages:
+            result[vmid] = ("conflict", {})
+        else:
+            route_id = route_ids.get(proposed["route"]) if proposed["route"] is not None else None
+            fields = guest_fields(proposed, default_storage, default_route, route_id)
+            result[vmid] = ("open" if fields else "done", fields)
+    return result
+
+
 @dataclass(frozen=True)
 class Applied:
-    applied: int  # guests taken over (or already as proposed)
+    applied: int  # guests written
     conflicts: int  # skipped: the jobs write to several storages (or one that is no PBS storage)
     kept: int  # skipped: the guest has settings of its own
 
@@ -71,31 +120,22 @@ def apply(cluster_id: int) -> Applied:
     route_ids = {index: db.upsert_conductor_route(**route) for index, route in enumerate(proposal.routes)}
     for ns in proposal.namespaces:
         host = host_of.get(ns["pbs_id"])
-        if host and db.get_conductor_namespace(host, ns["store"], ns["ns"]) is None:
+        if not host:
+            continue
+        row = db.get_conductor_namespace(host, ns["store"], ns["ns"])
+        if row is None or not (row["retention_daily"] or row["retention_weekly"]):
             db.set_conductor_namespace(host, ns["store"], ns["ns"], ns["retention"], None)
 
-    default_route = cluster.get("default_offsite_route")
+    kinds = classify(proposal, policies, storages, default_storage, cluster.get("default_offsite_route"), route_ids)
     applied = conflicts = kept = 0
-    for vmid, proposed in proposal.guests.items():
+    for vmid, (kind, fields) in kinds.items():
         if vmid not in guests:
             continue
-        if has_settings(policies.get(vmid)):
+        if kind == "kept":
             kept += 1
-            continue
-        if proposed["conflict"] or proposed["storage"] not in storages:
+        elif kind == "conflict":
             conflicts += 1
-            continue
-        fields: dict[str, Any] = {}
-        if proposed["storage"] != default_storage:
-            fields |= {"c_backup": "storage", "c_storage": proposed["storage"]}
-        if proposed["cadence"] != "daily":
-            fields["c_cadence"] = proposed["cadence"]
-        route_id = route_ids.get(proposed["route"]) if proposed["route"] is not None else None
-        if route_id is not None and route_id != default_route:
-            fields |= {"c_offsite": "route", "c_route_id": route_id}
-        elif route_id is None and default_route is not None:
-            fields["c_offsite"] = "none"
-        if fields:
+        elif kind == "open":
             db.upsert_guest_conductor(guests[vmid]["id"], **fields)
-        applied += 1
+            applied += 1
     return Applied(applied, conflicts, kept)

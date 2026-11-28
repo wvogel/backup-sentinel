@@ -134,7 +134,8 @@
     <table id="vm-table" class="js-sortable-table js-node-filter-table js-autosize-table">
       <thead>
         <tr>
-          <th aria-sort="none" class="sortable col-status" data-sort-type="number" role="button" tabindex="0" aria-label="{{ t('cluster.th_status') }}">{% if conductor and conductor.admin %}<input type="checkbox" class="conductor-check-all js-conductor-all" aria-label="{{ t('conductor.select_all') }}">{% endif %}</th>
+          {%- if conductor and conductor.admin %}<th class="col-status" aria-label="{{ t('cluster.th_status') }}"><input type="checkbox" class="conductor-check-all js-conductor-all" aria-label="{{ t('conductor.select_all') }}"></th>
+          {%- else %}<th aria-sort="none" class="sortable col-status" data-sort-type="number" role="button" tabindex="0" aria-label="{{ t('cluster.th_status') }}"></th>{% endif %}
           <th aria-sort="none" class="sortable" data-sort-type="text" data-wrappable="2" role="button" tabindex="0">{{ t('common.vm') }}</th>
           <th aria-sort="none" class="sortable" data-sort-type="text" data-wrappable="1" role="button" tabindex="0">{{ t('common.node') }}</th>
           <th aria-sort="none" class="sortable col-right" data-sort-type="number" role="button" tabindex="0">VMID</th>
@@ -143,7 +144,7 @@
           <th class="js-spark-head">{{ t('cluster.th_30days') }}</th>
           <th aria-sort="none" class="sortable" data-sort-type="text" role="button" tabindex="0">{{ t('cluster.th_protection') }}</th>
           {%- if conductor %}
-          <th aria-sort="none" class="sortable col-conductor" data-sort-type="text" data-wrappable="1" role="button" tabindex="0">{{ t('conductor.th_backup') }}</th>
+          <th aria-sort="none" class="sortable col-conductor" data-sort-type="text" data-wrappable="0.5" role="button" tabindex="0">{{ t('conductor.th_backup') }}</th>
           {%- endif %}
           <th aria-sort="none" class="sortable" data-sort-type="number" role="button" tabindex="0">{{ t('cluster.th_restore_test') }}</th>
         </tr>
@@ -161,7 +162,7 @@
           {%- elif row.verify_status == 'warning' %}{% set _ = protect_lines.append(t('cluster.verify_stale_tooltip', date=row.last_verified_at|datetime_local('%d.%m.%Y') if row.last_verified_at else t('common.never'))) %}
           {%- elif row.verify_status == 'ok' %}{% set _ = protect_lines.append(t('cluster.verify_ok_tooltip', date=row.last_verified_at|datetime_local('%d.%m.%Y'))) %}{% endif -%}
           {%- set protect_tip = protect_lines|join('\n') %}
-          <td class="status-cell" data-label="{{ t('cluster.th_status') }}" data-sort-value="{{ {'critical': 0, 'warning': 1, 'info': 2, 'ok': 3, 'gone': 4}[row.status_level] }}">
+          <td class="status-cell{% if conductor and conductor.admin %} has-select{% endif %}" data-label="{{ t('cluster.th_status') }}" data-sort-value="{{ {'critical': 0, 'warning': 1, 'info': 2, 'ok': 3, 'gone': 4}[row.status_level] }}">
             {%- if conductor and conductor.admin %}<input type="checkbox" class="conductor-check js-conductor-row" value="{{ row.id }}" data-vmid="{{ row.vmid }}" aria-label="{{ t('conductor.select_row', name=row.vm_name) }}">{% endif %}
             {%- set guest_label = t('cluster.guest_ct') if row.guest_type == 'lxc' else t('cluster.guest_vm') %}
             <span class="guest-icon status-{{ row.status_level }}" role="img" aria-label="{{ guest_label }} · {{ t('cluster.vm_gone') if row.vm_gone else severity_labels.get(row.status_level) }}"
@@ -210,12 +211,12 @@
           {%- if conductor %}
           {%- set plan = conductor.plans[row.vmid] %}
           <td class="conductor-cell" data-label="{{ t('conductor.th_backup') }}" data-sort-value="{{ plan.storage or '' if plan.backup else '~' }}">
-            {%- if plan.conflict or plan.problem %}
+            {%- set warn %}{%- if plan.conflict or plan.problem %}
             {%- set warn_tip = t('conductor.conflict_tip', storages=plan.conflict|join(', ')) if plan.conflict else t('conductor.problem_' ~ plan.problem) %}
             <span class="conductor-warn" role="img" aria-label="{{ warn_tip }}" data-tooltip="{{ warn_tip }}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5 22 20.5H2z" fill="currentColor"/><path d="M12 9.5v5" stroke="var(--panel-alt)" stroke-width="2.2" stroke-linecap="round"/><circle cx="12" cy="17.6" r="1.25" fill="var(--panel-alt)"/></svg></span>
-            {%- endif %}
-            {%- if not plan.backup %}<span class="muted">{{ t('conductor.no_backup') }}</span>
-            {%- else %}<span class="conductor-plan{% if plan.muted %} muted{% endif %}">{{ plan.storage or '–' }}{% if plan.weekly %} · {{ t('conductor.weekly') }}{% endif %}{% if plan.offsite %} → {{ plan.offsite }}{% endif %}</span>{% endif -%}
+            {%- endif %}{% endset %}
+            {%- if not plan.backup %}{{ warn }}<span class="muted">{{ t('conductor.no_backup') }}</span>
+            {%- else %}<span class="conductor-plan{% if plan.muted %} muted{% endif %}"><span class="conductor-line">{{ warn }}{{ plan.storage or '–' }}{% if plan.weekly %}&nbsp;·&nbsp;{{ t('conductor.weekly') }}{% endif %}</span>{% if plan.offsite %}<span class="conductor-line">→&nbsp;{{ plan.offsite[0] }}/{{ plan.offsite[1] }}</span>{% endif %}</span>{% endif -%}
           </td>
           {%- endif %}
           {%- set _res = row.last_restore_run_result %}

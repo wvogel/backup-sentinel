@@ -72,6 +72,7 @@ async def update_cluster(request: Request, cluster_slug: str) -> RedirectRespons
     def handle() -> RedirectResponse:
         cluster = _cluster(cluster_slug)
         storages = {t["storage_id"] for t in db.list_pve_pbs_targets(cluster["id"])}
+        cluster_row = db.get_conductor_cluster(cluster["id"])
         fields: dict[str, Any] = {}
         if "mode" in form:
             fields["mode"] = validate.choice(_text(form, "mode"), validate.MODES, "mode")
@@ -83,7 +84,10 @@ async def update_cluster(request: Request, cluster_slug: str) -> RedirectRespons
             fields["weekly_day"] = validate.weekday(_text(form, "weekly_day"), "weekly_day")
         if "default_storage" in form:
             value = _text(form, "default_storage")
-            fields["default_storage"] = validate.choice(value, storages, "default_storage") if value else None
+            # An unchanged stale value (no longer a PBS storage) may stay; a new one must exist.
+            if value and value != cluster_row.get("default_storage"):
+                validate.choice(value, storages, "default_storage")
+            fields["default_storage"] = value or None
         if "default_route" in form:
             value = _text(form, "default_route")
             if value:
@@ -135,7 +139,9 @@ async def update_guests(request: Request, cluster_slug: str) -> RedirectResponse
         offsite = _text(form, "offsite")
         if offsite:
             fields["c_offsite"] = validate.choice(offsite, _GUEST_OFFSITE, "offsite")
-            if offsite == "route":
+            if offsite != "route":
+                fields["c_route_id"] = None
+            else:
                 route_id = validate.number(_text(form, "route_id") or "0", 1, 2**62, "route_id")
                 if route_id not in {r["id"] for r in db.list_conductor_routes()}:
                     raise Invalid("route_id: no such route")
@@ -202,10 +208,9 @@ async def update_datastore(request: Request) -> RedirectResponse:
         validate.storage_name(store, "store")
         if host not in proposal_store.pbs_hosts().values():
             raise HTTPException(status_code=404, detail="PBS not found")
-        fields: dict[str, Any] = {
-            "mode": validate.choice(_text(form, "mode") or "off", validate.MODES, "mode"),
-            "slow": bool(_text(form, "slow")),
-        }
+        fields: dict[str, Any] = {"slow": bool(_text(form, "slow"))}
+        if "mode" in form:
+            fields["mode"] = validate.choice(_text(form, "mode"), validate.MODES, "mode")
         if "gc_interval_days" in form:
             fields["gc_interval_days"] = validate.number(_text(form, "gc_interval_days"), 1, 90, "gc_interval_days")
         if "verify_recheck_days" in form:
@@ -215,7 +220,9 @@ async def update_datastore(request: Request) -> RedirectResponse:
         namespaces = _namespaces(form)
         db.set_conductor_datastore(host, store, **fields)
         for ns, daily, weekly in namespaces:
-            db.set_conductor_namespace(host, store, ns, daily, weekly)
+            # No row of nothing: it would keep apply-proposal from filling the namespace in.
+            if daily or weekly or db.get_conductor_namespace(host, store, ns) is not None:
+                db.set_conductor_namespace(host, store, ns, daily, weekly)
         _audit(
             request,
             "conductor.datastore",

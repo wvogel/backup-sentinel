@@ -40,6 +40,7 @@ def _guest_plans(
     node_fleecing: dict[str, str | None],
     storages: set[str],
     routes: dict[int, dict[str, Any]],
+    kinds: dict[int, tuple[str, dict[str, Any]]],
     proposal: Any,
 ) -> dict[int, dict[str, Any]]:
     plans = {}
@@ -49,12 +50,15 @@ def _guest_plans(
         plan = resolve_guest({"is_template": row.get("is_template")}, policy, settings, node, storages)
         route = routes.get(plan.route_id) if plan.route_id else None
         own = proposal_store.has_settings(policy)
-        conflict = [] if own else (proposal.guests.get(row["vmid"]) or {}).get("conflict") or []
+        conflict = []
+        if kinds.get(row["vmid"], ("",))[0] == "conflict":
+            proposed = proposal.guests[row["vmid"]]
+            conflict = proposed["conflict"] or [proposed["storage"] or "–"]
         plans[row["vmid"]] = {
             "backup": plan.backup,
             "storage": plan.storage,
             "weekly": plan.cadence == "weekly",
-            "offsite": f"{route['dst_host']}/{route['dst_store']}" if route else None,
+            "offsite": (route["dst_host"], route["dst_store"]) if route else None,
             "problem": plan.problem,
             "conflict": conflict,
             "muted": not own,
@@ -81,7 +85,7 @@ def _datastores(
                 continue
             for ds in group["stores"]:
                 store = ds["store"]
-                row = stored.get((host, store)) or db.get_conductor_datastore(host, store)
+                row = stored.get((host, store)) or db.datastore_defaults(host, store)
                 namespaces = [
                     {
                         "ns": ns,
@@ -121,18 +125,30 @@ def build(
     routes = {r["id"]: r for r in route_rows}
     proposal = proposal_store.build(cid, vm_rows, targets, topology)
     policies = db.list_guest_conductor(cid)
-    plans = _guest_plans(vm_rows, policies, settings, db.get_conductor_node_fleecing(cid), storages, routes, proposal)
+    stored_routes = {proposal_store.route_key(r): r["id"] for r in route_rows}
+    route_ids = {i: stored_routes.get(proposal_store.route_key(r)) for i, r in enumerate(proposal.routes)}
+    default_storage = settings.get("default_storage")
+    default_missing = not default_storage and proposal.cluster_default_storage in storages
+    kinds = proposal_store.classify(
+        proposal,
+        policies,
+        storages,
+        default_storage or (proposal.cluster_default_storage if default_missing else None),
+        settings.get("default_offsite_route"),
+        route_ids,
+    )
     names = {row["vmid"]: row["vm_name"] for row in vm_rows}
+    kinds = {vmid: k for vmid, k in kinds.items() if vmid in names}
+    plans = _guest_plans(
+        vm_rows, policies, settings, db.get_conductor_node_fleecing(cid), storages, routes, kinds, proposal
+    )
     conflicts = [
-        {"vmid": vmid, "name": names.get(vmid, ""), "storages": plan["conflict"]}
+        {"vmid": vmid, "name": names[vmid], "storages": plan["conflict"]}
         for vmid, plan in plans.items()
         if plan["conflict"]
     ]
-    open_guests = [
-        vmid
-        for vmid, g in proposal.guests.items()
-        if vmid in names and not g["conflict"] and not proposal_store.has_settings(policies.get(vmid))
-    ]
+    open_guests = [vmid for vmid, (kind, _) in kinds.items() if kind == "open"]
+    stale = settings.get("default_storage") if settings.get("default_storage") not in (None, *storages) else None
     return {
         "admin": admin,
         "settings": {
@@ -145,6 +161,8 @@ def build(
         "plans": plans,
         "conflicts": sorted(conflicts, key=lambda c: c["vmid"]),
         "proposal_open": len(open_guests),
+        "proposal_pending": bool(open_guests) or default_missing,
+        "stale_default_storage": stale,
         "keep_keys": KEEP_KEYS,
         "defaults": {"daily": DAILY_DEFAULT, "weekly": WEEKLY_DEFAULT, "offsite": OFFSITE_DEFAULT},
         "datastores": _datastores(topology, db.list_pbs_connections(), route_rows),

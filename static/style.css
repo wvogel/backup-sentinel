@@ -4502,8 +4502,16 @@ html[data-theme="dark"] .vol-s5 { background: #8fcbd6; }
 .conductor-hint { margin: 0 0 8px; font-size: 0.78rem; }
 
 /* The guest column wraps inside its cell: it never widens the table. */
-#vm-table td.conductor-cell { white-space: normal !important; min-width: 8rem; max-width: 15rem; }
-.conductor-plan { font-size: 0.85rem; }
+/* White space is the auto-sizer's (static/js/tables.js): this column gives way first. */
+#vm-table td.conductor-cell { overflow-wrap: normal; min-width: 7rem; }
+.conductor-plan { display: block; font-size: 0.74rem; }
+/* At most two lines: target (with the cadence), then the offsite. Names break
+   only where a single one is longer than the cell. */
+.conductor-line { display: block; overflow-wrap: break-word; }
+/* Checkbox and guest icon on one line, vertically centred. */
+#vm-table td.status-cell.has-select { white-space: nowrap; }
+#vm-table td.status-cell.has-select .guest-icon { display: inline-block; vertical-align: middle; }
+#vm-table td.status-cell.has-select .conductor-check { margin: 0 4px 0 0; }
 .conductor-warn { display: inline-flex; vertical-align: -2px; margin-right: 4px; color: var(--warn); cursor: default; }
 .conductor-warn svg { width: 14px; height: 14px; }
 input.conductor-check,
@@ -4573,7 +4581,7 @@ button.topo-gear svg { width: 13px; height: 13px; }
 .conductor-pair select,
 .conductor-pair input { width: auto; flex: 1 1 0; min-width: 0; }
 @media (max-width: 640px) {
-  #vm-table td.conductor-cell { min-width: 0; max-width: none; }
+  #vm-table td.conductor-cell { min-width: 0; }
 }
 
 /* Change log: old and new values are tokens, URLs or CSS without a space to

@@ -292,11 +292,15 @@ def list_guest_conductor(cluster_id: int) -> dict[int, dict[str, Any]]:
         return {row.pop("vmid"): dict(row) for row in cur.fetchall()}
 
 
+def datastore_defaults(pbs_host: str, store: str) -> dict[str, Any]:
+    return {"pbs_host": pbs_host, "store": store, **_DATASTORE_DEFAULTS}
+
+
 def get_conductor_datastore(pbs_host: str, store: str) -> dict[str, Any]:
     with connect() as conn, conn.cursor() as cur:
         cur.execute("SELECT * FROM conductor_datastore WHERE pbs_host = %s AND store = %s", (pbs_host, store))
         row = cur.fetchone()
-    return dict(row) if row else {"pbs_host": pbs_host, "store": store, **_DATASTORE_DEFAULTS}
+    return dict(row) if row else datastore_defaults(pbs_host, store)
 
 
 def set_conductor_datastore(pbs_host: str, store: str, **fields: Any) -> None:

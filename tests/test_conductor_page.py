@@ -97,10 +97,19 @@ class ConductorPageTestCase(unittest.TestCase):
         self.assertIn("<legend>Run</legend>", html)
         self.assertIn("Backup → Offsite", html)
         self.assertEqual(html.count('class="conductor-check js-conductor-row"'), 4)
+        # Own, non-sortable header cell for the select-all box; the checkbox shares the icon's line.
+        self.assertRegex(html, r'<th class="col-status"[^>]*><input type="checkbox" class="conductor-check-all')
+        self.assertIn('class="status-cell has-select"', html)
         plain = self.row(html, 100)
-        self.assertRegex(plain, r'conductor-plan muted">pbs-a</span>')  # follows the cluster default
+        self.assertIn(
+            'conductor-plan muted"><span class="conductor-line">pbs-a</span></span>', plain
+        )  # follows the cluster default
         weekly = self.row(html, 101)
-        self.assertRegex(weekly, r'conductor-plan">pbs-a · weekly → pbs-c.example.de/store-c</span>')
+        self.assertIn(
+            '<span class="conductor-line">pbs-a&nbsp;·&nbsp;weekly</span>'
+            '<span class="conductor-line">→&nbsp;pbs-c.example.de/store-c</span>',
+            weekly,
+        )
         self.assertIn("no backup", self.row(html, 102))
         conflicted = self.row(html, 103)
         self.assertIn("conductor-warn", conflicted)
@@ -136,6 +145,10 @@ class ConductorPageTestCase(unittest.TestCase):
             self.page(ADMIN, "?applied=2&conflicts=1&kept=0"),
         )
         self.assertNotIn("js-save-status", self.page(ADMIN, "?applied=x"))
+
+    def test_a_stale_default_target_stays_visible_in_the_select(self) -> None:
+        db.set_conductor_cluster(self.cid, default_storage="gone")
+        self.assertIn('<option value="gone" selected>gone (no longer exists)</option>', self.page(ADMIN))
 
     def test_german_wording(self) -> None:
         set_language("de")

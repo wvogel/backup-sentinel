@@ -15,8 +15,8 @@ from app.services.conductor.prefill import KEEP_KEYS
 MODES = ("off", "dry_run")  # "active" does not exist in this stage
 CADENCES = ("daily", "weekly")
 
-_HHMM = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
-_BYTE_SIZE = re.compile(r"^\d+(\.\d+)?(B|[KMGT](i?B)?)?$")
+_HHMM = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$", re.ASCII)
+_BYTE_SIZE = re.compile(r"^\d+(\.\d+)?(B|[KMGT](i?B)?)?$", re.ASCII)
 _ID = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]*$")
 _NAMESPACE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]*(/[A-Za-z0-9_][A-Za-z0-9._-]*)*$")
 
@@ -33,7 +33,10 @@ def choice(value: str, allowed: Iterable[str], name: str) -> str:
 
 def number(value: str, low: int, high: int, name: str) -> int:
     try:
-        result = int(str(value).strip())
+        text = str(value).strip()
+        if not text.isascii():
+            raise ValueError(text)
+        result = int(text)
     except ValueError:
         raise Invalid(f"{name}: not a whole number") from None
     if not low <= result <= high:

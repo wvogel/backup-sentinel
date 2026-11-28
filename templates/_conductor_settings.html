@@ -24,6 +24,7 @@
     <label><span>{{ t('conductor.default_target') }}</span>
       <select name="default_storage">
         <option value="">{{ t('conductor.none') }}</option>
+        {% if conductor.stale_default_storage %}<option value="{{ conductor.stale_default_storage }}" selected>{{ t('conductor.gone', name=conductor.stale_default_storage) }}</option>{% endif %}
         {% for storage in conductor.storages %}<option value="{{ storage }}" {% if cs.default_storage == storage %}selected{% endif %}>{{ storage }}</option>{% endfor %}
       </select>
     </label>
@@ -38,9 +39,9 @@
   </form>
 
   <h4 class="conductor-sub">{{ t('conductor.proposal_title') }}</h4>
-  {% if conductor.proposal_open %}
+  {% if conductor.proposal_pending %}
   <form action="/clusters/{{ cluster.slug }}/conductor/apply-proposal" method="post" class="conductor-proposal">
-    <span>{{ t('conductor.proposal_open_one' if conductor.proposal_open == 1 else 'conductor.proposal_open_other', count=conductor.proposal_open) }}</span>
+    <span>{% if conductor.proposal_open %}{{ t('conductor.proposal_open_one' if conductor.proposal_open == 1 else 'conductor.proposal_open_other', count=conductor.proposal_open) }}{% else %}{{ t('conductor.proposal_default') }}{% endif %}</span>
     <button type="submit" class="button-secondary">{{ t('conductor.proposal_apply') }}</button>
   </form>
   {% else %}
@@ -104,7 +105,7 @@
       </div>
       <div class="conductor-fields" data-section="more">
         <label><span>{{ t('conductor.fleecing') }}</span>
-          <input name="fleecing" list="conductor-fleecing-options" placeholder="default / off / storage" disabled>
+          <input name="fleecing" list="conductor-fleecing-options" placeholder="{{ t('conductor.fleecing_choices') }}" disabled>
           <datalist id="conductor-fleecing-options"><option value="default"><option value="off"></datalist>
         </label>
         <p class="muted conductor-hint">{{ t('conductor.fleecing_hint') }}</p>

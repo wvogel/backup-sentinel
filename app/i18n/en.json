@@ -1047,5 +1047,8 @@
   "conductor.day_3": "Thursday",
   "conductor.day_4": "Friday",
   "conductor.day_5": "Saturday",
-  "conductor.day_6": "Sunday"
+  "conductor.day_6": "Sunday",
+  "conductor.gone": "{name} (no longer exists)",
+  "conductor.fleecing_choices": "default / off / storage",
+  "conductor.proposal_default": "The default target can be taken over from the existing jobs."
 }

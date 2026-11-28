@@ -54,3 +54,13 @@ def test_relative_path_only():
     assert validate.relative_path("/clusters/a?x=1#y") == "/clusters/a?x=1#y"
     for bad in ("https://evil.example", "//evil.example", "evil", "/\\evil", "/a\nb", "/javascript:x"):
         assert validate.relative_path(bad) == "/"
+
+
+def test_only_ascii_digits_count():
+    for call in (
+        lambda: validate.number("١٤", 1, 90, "x"),
+        lambda: validate.hhmm("١٩:٣٠"),
+        lambda: validate.rate_in("٥٠MiB"),
+    ):
+        with pytest.raises(Invalid):
+            call()
