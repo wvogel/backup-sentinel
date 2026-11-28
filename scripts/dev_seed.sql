@@ -4,7 +4,7 @@
 -- with these), a yearly restore policy in WARNING,
 -- a quarterly restore policy in WARNING, and several "never tested" criticals,
 -- plus 31 days of backup events so the sparkline shows its whole 30 days.
-TRUNCATE clusters, scheduled_jobs, conductor_route, conductor_datastore, conductor_namespace, conductor_pbs RESTART IDENTITY CASCADE;
+TRUNCATE clusters, scheduled_jobs, conductor_route, conductor_datastore, conductor_namespace, conductor_pbs, conductor_decisions RESTART IDENTITY CASCADE;
 
 INSERT INTO clusters (name, slug, api_url, enrollment_secret, registered_at, created_at,
                       last_pve_sync_at, last_pve_sync_ok, last_pve_sync_success_at)
@@ -142,13 +142,64 @@ ON CONFLICT DO NOTHING;
 -- Backup conductor settings (dry run): a default target, one weekly guest
 -- (1105), one "no backup" guest (1102), the guest with a conflict (112: its
 -- jobs write daily to two storages) and one offsite route, used by 113.
-INSERT INTO conductor_cluster (cluster_id, mode, default_storage) VALUES (1, 'dry_run', 'pbs-frankfurt.nas-x1-volume1');
+INSERT INTO conductor_cluster (cluster_id, mode, default_storage, dry_run_since)
+VALUES (1, 'dry_run', 'pbs-frankfurt.nas-x1-volume1', now() - interval '26 hours');
 INSERT INTO conductor_route (src_host, src_store, src_ns, dst_host, dst_store, dst_ns, remote_name)
 VALUES ('pbs-frankfurt', 'nas-x1-volume1', '', 'pbs-cologne-main.int.example.de', 'nas-off', 'frankfurt', 'frankfurt');
 UPDATE vm_policies SET c_cadence = 'weekly' WHERE vm_id = (SELECT id FROM vms WHERE vmid = 1105);
 UPDATE vm_policies SET c_backup = 'none' WHERE vm_id = (SELECT id FROM vms WHERE vmid = 1102);
 UPDATE vm_policies SET c_offsite = 'route', c_route_id = (SELECT min(id) FROM conductor_route)
 WHERE vm_id = (SELECT id FROM vms WHERE vmid = 113);
-INSERT INTO conductor_datastore (pbs_host, store, mode, slow) VALUES ('pbs-cologne-main.int.example.de', 'nas-off', 'dry_run', true);
+INSERT INTO conductor_datastore (pbs_host, store, mode, slow, dry_run_since) VALUES
+ ('pbs-cologne-main.int.example.de', 'nas-off', 'dry_run', true, now() - interval '26 hours'),
+ ('pbs-frankfurt', 'nas-x1-volume1', 'dry_run', false, now() - interval '26 hours');
 INSERT INTO conductor_namespace (pbs_host, store, ns, retention_daily) VALUES
  ('pbs-frankfurt', 'nas-x1-volume1', '', '{"keep-daily": 14, "keep-monthly": 3}');
+
+-- Dry run: what the loop would have recorded in the last day, next to the real
+-- tasks above (every kind; two backups and a sync running "now"; a verify
+-- aborted for a backup; a virtual backup that overlaps the real one of vm/113 in
+-- the same lane; a real verify still running and one that failed).
+INSERT INTO pbs_task_history (pbs_id, upid, kind, store, ns, grp, started_at, ended_at, ok) VALUES
+ (1, 'seed:verify-run', 'verify', 'nas-x1-volume1', '', 'vm/1401', now() - interval '40 minutes', NULL, NULL),
+ (1, 'seed:verify-bad', 'verify', 'nas-x1-volume1', '', 'vm/1105', now() - interval '16 hours', now() - interval '15 hours 50 minutes', false),
+ (1, 'seed:w4', 'backup', 'nas-x1-volume1', '', 'vm/1401', now() - interval '9 hours', now() - interval '8 hours 5 minutes', true),
+ (1, 'seed:w5', 'backup', 'nas-x1-volume1', '', 'vm/1105', now() - interval '8 hours 50 minutes', now() - interval '8 hours 47 minutes', true),
+ (2, 'seed:pull-a', 'sync', 'nas-off', 'frankfurt', '', now() - interval '5 hours', now() - interval '4 hours 20 minutes', true),
+ (2, 'seed:gc-off', 'gc', 'nas-off', '', '', now() - interval '20 hours', now() - interval '18 hours 30 minutes', true)
+ON CONFLICT DO NOTHING;
+
+INSERT INTO conductor_decisions (id, decided_at, cluster_id, pbs_host, store, ns, grp, node, kind, reason,
+                                 virtual_start, virtual_end, aborted_at, src_host, src_store, upid)
+VALUES
+ (1, now() - interval '12 hours 30 minutes', 1, 'pbs-frankfurt', 'nas-x1-volume1', '', 'vm/113', 'pve03-frankfurt', 'start_backup', 'due_daily',
+    now() - interval '12 hours 30 minutes', now() - interval '11 hours 20 minutes', NULL, '', '', ''),
+ (2, now() - interval '12 hours 30 minutes', 1, 'pbs-frankfurt', 'nas-x1-volume1', '', 'vm/112', 'pve01-frankfurt', 'start_backup', 'due_daily',
+    now() - interval '12 hours 30 minutes', now() - interval '12 hours 5 minutes', NULL, '', '', ''),
+ (3, now() - interval '9 hours', 1, 'pbs-frankfurt', 'nas-x1-volume1', '', 'vm/1401', 'pve04-frankfurt', 'start_backup', 'retry',
+    now() - interval '9 hours', now() - interval '8 hours 40 minutes', NULL, '', '', ''),
+ (4, now() - interval '8 hours 50 minutes', 1, 'pbs-frankfurt', 'nas-x1-volume1', '', 'vm/1105', 'pve05-frankfurt', 'start_backup', 'due_weekly',
+    now() - interval '8 hours 50 minutes', now() - interval '8 hours 48 minutes', NULL, '', '', ''),
+ (5, now() - interval '7 hours', 1, 'pbs-cologne-main.int.example.de', 'nas-off', 'frankfurt', 'vm/113', '', 'start_sync', '',
+    now() - interval '7 hours', now() - interval '6 hours', NULL, 'pbs-frankfurt', 'nas-x1-volume1', ''),
+ (6, now() - interval '6 hours 30 minutes', NULL, 'pbs-frankfurt', 'nas-x1-volume1', '', 'vm/112', '', 'prune', '',
+    now() - interval '6 hours 30 minutes', now() - interval '6 hours 30 minutes', NULL, '', '', ''),
+ (7, now() - interval '26 hours', NULL, 'pbs-frankfurt', 'nas-x1-volume1', '', '', '', 'start_gc', '',
+    now() - interval '26 hours', now() - interval '24 hours 40 minutes', NULL, '', '', ''),
+ (8, now() - interval '3 hours', NULL, 'pbs-cologne-main.int.example.de', 'nas-off', 'frankfurt', 'vm/113', '', 'start_verify', '',
+    now() - interval '3 hours', now() - interval '2 hours 40 minutes', now() - interval '2 hours 40 minutes', '', '', ''),
+ (9, now() - interval '5 hours 30 minutes', NULL, 'pbs-frankfurt', 'nas-x1-volume1', '', 'vm/1104', '', 'start_verify', '',
+    now() - interval '5 hours 30 minutes', now() - interval '4 hours 50 minutes', NULL, '', '', ''),
+ (10, now() - interval '20 minutes', 1, 'pbs-frankfurt', 'nas-x1-volume1', '', 'vm/1104', 'pve02-frankfurt', 'start_backup', 'due_daily',
+    now() - interval '20 minutes', now() + interval '40 minutes', NULL, '', '', ''),
+ (11, now() - interval '10 minutes', 1, 'pbs-frankfurt', 'nas-x1-volume1', '', 'vm/1401', 'pve04-frankfurt', 'start_backup', 'due_daily',
+    now() - interval '10 minutes', now() + interval '30 minutes', NULL, '', '', ''),
+ (12, now() - interval '30 minutes', 1, 'pbs-cologne-main.int.example.de', 'nas-off', 'frankfurt', 'vm/1104', '', 'start_sync', 'unknown_estimate',
+    now() - interval '30 minutes', now() + interval '30 minutes', NULL, 'pbs-frankfurt', 'nas-x1-volume1', '');
+-- The abort of the verify: it names the virtual task it ended.
+INSERT INTO conductor_decisions (id, decided_at, cluster_id, pbs_host, store, ns, grp, node, kind, reason,
+                                 virtual_start, virtual_end, upid)
+VALUES (13, now() - interval '2 hours 40 minutes', NULL, 'pbs-cologne-main.int.example.de', 'nas-off', 'frankfurt', 'vm/113', '', 'abort', 'backup_due',
+        now() - interval '2 hours 40 minutes', now() - interval '2 hours 40 minutes', 'virtual:8');
+UPDATE conductor_decisions SET ended = (virtual_end <= now());
+SELECT setval(pg_get_serial_sequence('conductor_decisions', 'id'), 100);
