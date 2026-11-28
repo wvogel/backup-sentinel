@@ -435,3 +435,15 @@ def test_a_snapshot_without_disks_counts_as_read_with_no_chunks(tables):
     group = pbs_space.usage(1, "nas-b1")["groups"][0]
     assert (group["snapshots"], group["known"], group["chunks"]) == (2, 2, 2)
     assert pbs_space.collect(CONN, listed) == 0
+
+
+def test_the_refused_note_goes_when_nothing_is_left_to_read(tables):
+    """The snapshots that were refused are pruned: no index file will ever clear the note."""
+    tables["refuse"] = True
+    assert pbs_space.collect(CONN, {("nas-b1", ""): [snap(104, 100)]}) == 0
+    assert pbs_space.usage(1, "nas-b1")["denied"] is True
+    # Still refused and still something to read: the note stays.
+    pbs_space.collect(CONN, {("nas-b1", ""): [snap(104, 100)]})
+    assert pbs_space.usage(1, "nas-b1")["denied"] is True
+    pbs_space.collect(CONN, {("nas-b1", ""): []})
+    assert pbs_space.usage(1, "nas-b1")["denied"] is False

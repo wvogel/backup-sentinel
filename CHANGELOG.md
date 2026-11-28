@@ -5,6 +5,11 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v3.30.10] - 2026-11-28
+
+### Fixed
+- **Space per guest: "the token may not read" no longer outlives its reason.** The note was only cleared by the first index file read, so a datastore without backups left to read (emptied, or only backups without disks) kept it. It now also goes when nothing is left to read.
+
 ## [v3.30.9] - 2026-11-28
 
 ### Removed

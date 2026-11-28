@@ -193,6 +193,7 @@ def collect(conn: dict[str, Any], listed: dict[tuple[str, str], list[dict[str, A
 
     budget = INDEX_BYTES_PER_SYNC
     read = 0
+    waiting = {group[0] for group in pending}  # datastores with something left to read
     denied: set[str] = set()
     readable: set[str] = set()
     changed = {group[0] for group in recount}
@@ -229,7 +230,8 @@ def collect(conn: dict[str, Any], listed: dict[tuple[str, str], list[dict[str, A
                 logger.warning("PBS %s: index of %s/%s: %s", conn.get("name"), group, row["backup_time"], exc)
                 continue
             chunks.add(row["backup_time"], digests)
-            readable.add(store)
+            if row.get("archives"):
+                readable.add(store)
             added = True
             read += 1
         if added or group in recount:
@@ -239,7 +241,9 @@ def collect(conn: dict[str, Any], listed: dict[tuple[str, str], list[dict[str, A
 
     stores = sorted({store for store, _ns in listed})
     for store in stores:
-        state = True if store in denied else (False if store in readable else None)
+        # Refused stays refused until an index file is read — or nothing is
+        # left to read, so the note cannot outlive its reason.
+        state = True if store in denied else (False if store in readable or store not in waiting else None)
         db.save_pbs_store_space(pbs_id, store, *_gc_counts(conn, store), state)
         # Counted again when a guest's chunks changed — or never were in full.
         if store in changed or (db.get_pbs_store_space(pbs_id, store) or {}).get("counted_chunks") is None:
