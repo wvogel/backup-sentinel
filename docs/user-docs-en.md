@@ -78,6 +78,17 @@ The *conductor* is meant to start backups, sync, prune, GC and verify itself lat
 
 Routes and datastores belong to no cluster: changing them from one cluster applies in every cluster whose diagram shows them.
 
+### Dry run (what the conductor would do)
+
+Set *Mode* to *dry run* in the *Run* box (for the cluster) or in a datastore's window (the gear in the diagram). From then on Sentinel plans every minute as if it were in charge and writes down what it **would** start. **Nothing is started, stopped or changed anywhere**: your scheduled jobs run as before, and the dry run only looks at what is going on (it reads, it never writes). The box *Dry run* in the *Run* tab, right below the settings, shows it to everybody who may see the cluster. A cluster in dry run also shows a muted line on the start page under its row (*Dry run: would now be running 2 backups and 1 sync*) that opens this tab; the *Backup* area in the navigation carries a small ring while any dry run is on.
+
+- **The headline** says what Sentinel would be running right now (*Sentinel would now be running 2 backups and 1 sync.* or *At the moment Sentinel would not start anything.*) and since when the dry run records.
+- **The timeline** shows the last 24 hours and the next 12 hours, time running left to right with a tick every 3 hours in local time, the date at midnight and a red line for *now*. There is one lane per node of the cluster and one per datastore of its diagram (named *PBS / datastore*, a slow datastore is marked). Each lane has two rows: *Jobs today* in filled bars shows what your scheduled jobs really did (a backup, a sync, a verify, a garbage collection, a prune as a thin tick), *Sentinel* in hatched bars shows what Sentinel would have started at that moment, in the colour of the kind. A bar that ends with a red cut is a task Sentinel would have aborted. A red filled bar is a task that failed. A backup of Sentinel is drawn on the node and on the datastore; a sync on its target and, when the diagram shows it, its source. Hover a bar or tab to it for the tooltip: the guest, what, from when to when and how long (for Sentinel's bars *estimated*, as no run exists) and **why** Sentinel would start it, as a sentence.
+- **The table** *Latest decisions* lists the last 30 decisions, newest first, with the same sentences, readable without hovering.
+- **Notes** above the chart say what is missing: that no decision has been made yet (the first round runs within a minute after switching on), that a PBS cannot be read (its datastores are not planned until it can: *no right to list its tasks* means the token lacks the right *Sys.Audit*, see the admin guide), that a node's or the cluster's running backups cannot be read, that the verify state of a datastore was not read yet (after the next sync), or that only datastores are planned because the cluster itself is off.
+
+The dry run compares with reality as it goes: what it would have started is counted as done for its own next decision (so it does not decide the same backup every minute) until the real data shows the same or something else. It is therefore a good picture of *when* Sentinel would act, not a promise of the exact result later.
+
 ### Stat Tiles
 
 Interactive stat tiles show node count, VM count, critical/warning counts, encryption percentage and restore-due count. Click a tile to filter the VM table below to matching rows only (from the *Run* tab it switches to *Overview* first).

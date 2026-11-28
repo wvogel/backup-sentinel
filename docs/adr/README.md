@@ -14,3 +14,4 @@ Each ADR follows the format:
 - [ADR-0003](0003-no-javascript-framework.md) — No JavaScript framework
 - [ADR-0004](0004-inline-svgs-instead-of-icon-font.md) — Inline SVGs instead of icon font
 - [ADR-0005](0005-server-side-i18n.md) — Server-side i18n with contextvars
+- [ADR-0006](0006-sentinel-may-conduct-production.md) — Sentinel may conduct production (opt-in)

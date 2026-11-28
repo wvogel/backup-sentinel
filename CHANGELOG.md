@@ -5,6 +5,16 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Added
+- **Dry run: you see what Sentinel would do, next to what your jobs really do.** With a cluster or a datastore in *dry run*, the *Run* tab of the cluster page gets the box *Dry run* (below the settings, visible to everybody, read-only). It says what Sentinel would be running right now (*Sentinel would now be running 2 backups and 1 sync.*) and since when it records, then draws the last 24 and the next 12 hours: one lane per node and per datastore of the diagram, each with a row *Jobs today* (filled bars: backup, sync, verify, GC, prune as a tick; failed ones red) and a row *Sentinel* (hatched bars in the same colours: what Sentinel would have started, a red cut where it would have aborted). Hover or tab to a bar for the tooltip: guest, kind, from–to and how long, and for Sentinel's bars the reason as a sentence (*The daily backup is due.*, *A backup takes precedence on a slow datastore.*, …) with *estimated* for the end. Below the chart, a table lists the latest 30 decisions with the same sentences. Notes say what is missing: no decision yet (the first round runs within a minute), a PBS that cannot be read and why (for example the token lacks `Sys.Audit`), a node or cluster whose running backups cannot be read, a datastore whose verify state was not read yet. Nothing is started: the dry run only reads. The box refreshes itself once a minute while the tab is open; `GET /clusters/<slug>/conductor/run-fragment` serves it on its own.
+- **Start page: a muted line under each cluster in dry run** (*Dry run: would now be running 2 backups and 1 sync*) that opens its *Run* tab. One query for all clusters.
+- **ADR-0006** *Sentinel may conduct production (opt-in)*: why the conductor is opt-in per cluster and datastore (off, dry run, active), and what the later active mode needs.
+
+### Changed
+- The cluster and the datastore settings remember since when they are in dry run (`dry_run_since`, additive); the box says *Recording since …*.
+
 ## [v3.35.3] - 2026-11-28
 
 ### Fixed
