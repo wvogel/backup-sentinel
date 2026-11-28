@@ -1066,7 +1066,7 @@
   "conductor.edit_guest": "{name}: Backup-Einstellungen öffnen",
   "conductor.guest_box": "Backup-Einstellungen",
   "conductor.guest_box_error": "Die Backup-Einstellungen konnten nicht geladen werden.",
-  "conductor.cadence_detected": "erkannt: {kind}",
+  "conductor.cadence_detected": "automatisch (erkannt: {kind})",
   "conductor.guest_saved_title": "Gespeichert",
   "conductor.guest_saved": "Die Backup-Einstellungen von {name} sind gespeichert.",
   "conductor.retention_default": "Standard",

@@ -358,12 +358,12 @@ def _guest_form(
     stored values the choices no longer offer."""
     values = _guest_values(policy)
     override = (policy or {}).get("backup_policy_override")
-    # No cadence of its own anywhere: the first choice is what the jobs say, and it stays unpinned.
-    detected = _inferred_kind(vm) if override is None and values["cadence"] == "daily" else None
-    cadence = "inferred" if detected else override if override in validate.CADENCES else values["cadence"]
+    # "Automatic" (what the jobs say) is chosen unless the guest has an explicit expected kind.
+    detected = _inferred_kind(vm)
+    cadence = override if override in validate.CADENCES else "inferred"
     node = vm["node_name"]
     online = {n["name"] for n in nodes if n.get("status") == "online"}
-    options = fleecing_candidates(pve_storages, node if node in online else None)
+    options = fleecing_candidates(pve_storages, node if node in online else None)  # as the route accepts them
     fleecing_default = (
         settings.get("default_fleecing") or "" if node_fleecing.get(node) is None else node_fleecing[node]
     )
@@ -410,7 +410,12 @@ def _summary(guest: Mapping[str, Any], labels: Mapping[str, Any], routes: list[d
     keep = ", ".join(f"{t('conductor.' + key)} {guest['keep'][key]}" for key in KEEP_KEYS if key in guest["keep"])
     return [
         {"label": t("conductor.target"), "value": target_text},
-        {"label": t("conductor.cadence"), "value": t("conductor.cadence_" + (guest["detected"] or guest["cadence"]))},
+        {
+            "label": t("conductor.cadence"),
+            "value": t(
+                "conductor.cadence_" + (guest["detected"] if guest["cadence"] == "inferred" else guest["cadence"])
+            ),
+        },
         {"label": t("conductor.offsite"), "value": offsite_text},
         {"label": t("conductor.fleecing"), "value": fleecing_text},
         {"label": t("conductor.retention"), "value": keep or t("conductor.retention_default")},
@@ -461,6 +466,8 @@ def guest_settings(cluster: dict[str, Any], vm: Mapping[str, Any], admin: bool) 
         "guest": guest,
         "retention": retention,
         "default_storage": settings.get("default_storage"),
-        "placeholders": (retention.get(storage) or retention[""])[guest["detected"] or guest["cadence"]],
+        "placeholders": (retention.get(storage) or retention[""])[
+            guest["detected"] if guest["cadence"] == "inferred" else guest["cadence"]
+        ],
         "summary": _summary(guest, labels, routes),
     }

@@ -315,7 +315,8 @@ class ConductorRoutesTestCase(unittest.TestCase):
         ids = [str(self.ids[100])]
         self.post("/clusters/a/conductor/guests", {"vm_ids": ids, "cadence": "weekly"})
         self.post("/clusters/a/conductor/guests", {"vm_ids": ids, "cadence": "inferred", "target": "default"})
-        self.assertEqual((self.policies()[100]["c_cadence"], self.override(100)), ("weekly", None))
+        # Automatic: no override, the conductor cadence is what the jobs say.
+        self.assertEqual((self.policies()[100]["c_cadence"], self.override(100)), ("daily", None))
         # Untouched guest: saving "as the jobs say" writes no cadence at all.
         other = [str(self.ids[101])]
         self.post("/clusters/a/conductor/guests", {"vm_ids": other, "cadence": "inferred", "offsite": "default"})
@@ -326,7 +327,7 @@ class ConductorRoutesTestCase(unittest.TestCase):
         self.post("/clusters/a/conductor/guests", {"vm_ids": ids, "cadence": "weekly"})
         response = self.post("/clusters/a/conductor/guests", {"vm_ids": ids, "cadence": "inferred"})
         self.assertEqual(response.status_code, 303)
-        self.assertEqual((self.policies()[100]["c_cadence"], self.override(100)), ("weekly", None))
+        self.assertEqual((self.policies()[100]["c_cadence"], self.override(100)), ("daily", None))
 
     def test_the_audit_entry_names_what_monitoring_expects(self) -> None:
         self.post("/clusters/a/conductor/guests", {"vm_ids": [str(self.ids[100])], "cadence": "weekly"})
@@ -335,6 +336,103 @@ class ConductorRoutesTestCase(unittest.TestCase):
                 "SELECT new_value FROM settings_audit_log WHERE key = 'conductor.guests' ORDER BY id DESC LIMIT 1"
             )
             self.assertIn("expected_kind=weekly", cur.fetchone()["new_value"])
+
+    def conductor_state(self, vmid: int) -> tuple:
+        policy = self.policies().get(vmid) or {"c_backup": "default", "c_cadence": "daily"}
+        return (policy["c_backup"], policy["c_cadence"], self.override(vmid) if vmid in self.policies() else None)
+
+    def prepare(self, state: str, vmid: int = 100) -> None:
+        """auto / daily / weekly / none: the stored states a form can start from; the jobs say weekly."""
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute("UPDATE vms SET backup_kind = 'weekly' WHERE vmid = %s", (vmid,))
+            conn.commit()
+        ids = [str(self.ids[vmid])]
+        if state in ("daily", "weekly"):
+            self.post("/clusters/a/conductor/guests", {"vm_ids": ids, "cadence": state})
+        elif state == "none":
+            self.post("/clusters/a/conductor/guests", {"vm_ids": ids, "target": "none"})
+        else:
+            self.post("/clusters/a/conductor/guests", {"vm_ids": ids, "offsite": "default"})  # a row, no kind
+
+    def form(self, vmid: int = 100, **changes: str) -> dict:
+        """What the guest's form posts for the stored state (nothing touched), with `changes` applied."""
+        policy = self.policies()[vmid]
+        override = policy["backup_policy_override"]
+        data = {
+            "vm_ids": str(self.ids[vmid]), "open": str(self.ids[vmid]), "retention_change": "1",
+            "target": policy["c_backup"] if policy["c_backup"] != "storage" else f"storage:{policy['c_storage']}",
+            "cadence": override if override in ("daily", "weekly") else "inferred",
+            "offsite": "default", "fleecing": "default",
+        }  # fmt: skip
+        return {**data, **changes}
+
+    def test_saving_an_untouched_form_changes_no_expected_kind_in_any_state(self) -> None:
+        for state in ("auto", "daily", "weekly", "none"):
+            with self.subTest(state=state):
+                self.prepare(state)
+                before = self.conductor_state(100)
+                response = self.post("/clusters/a/conductor/guests", self.form())
+                self.assertEqual(response.status_code, 303)
+                self.assertEqual(self.conductor_state(100), before)
+                with db.connect() as conn, conn.cursor() as cur:
+                    cur.execute("DELETE FROM vm_policies")
+                    conn.commit()
+
+    def test_a_guest_without_backup_gets_one_again_with_the_expected_kind_still_detected(self) -> None:
+        self.prepare("none")
+        self.assertEqual(self.override(100), "none")
+        self.post("/clusters/a/conductor/guests", self.form(target="storage:pbs-b"))
+        policy = self.policies()[100]
+        self.assertEqual((policy["c_backup"], policy["c_storage"], policy["c_cadence"]), ("storage", "pbs-b", "weekly"))
+        self.assertIsNone(self.override(100))  # the jobs say weekly: monitoring keeps expecting that
+
+    def test_explicit_weekly_back_to_automatic_clears_the_override(self) -> None:
+        self.prepare("weekly")
+        self.post("/clusters/a/conductor/guests", self.form(cadence="inferred"))
+        self.assertEqual((self.override(100), self.policies()[100]["c_cadence"]), (None, "weekly"))  # detected weekly
+        self.post("/clusters/a/conductor/guests", self.form(cadence="daily"))
+        self.assertEqual((self.override(100), self.policies()[100]["c_cadence"]), ("daily", "daily"))
+
+    def test_only_a_changed_cadence_or_no_backup_changes_the_expected_kind(self) -> None:
+        ids = [str(self.ids[100]), str(self.ids[101])]
+        rid = self.route_id()
+        for state in ("auto", "daily", "weekly", "none"):
+            for other in (
+                {"fleecing": "off"},
+                {"offsite": f"route:{rid}"},
+                {"retention_change": "1", "keep-daily": "9"},
+            ):
+                with self.subTest(state=state, other=other):
+                    self.prepare(state)
+                    self.prepare(state, 101)
+                    before = [self.conductor_state(100)[::2], self.conductor_state(101)[::2]]  # backup, override
+                    self.post("/clusters/a/conductor/guests", {"vm_ids": ids, **other})  # the bar
+                    inline = {k: v for k, v in self.form().items() if k in ("vm_ids", "open")}
+                    self.post("/clusters/a/conductor/guests", {**self.form(), **other, **inline})  # the row
+                    self.assertEqual([self.conductor_state(100)[::2], self.conductor_state(101)[::2]], before)
+                    with db.connect() as conn, conn.cursor() as cur:
+                        cur.execute("DELETE FROM vm_policies")
+                        conn.commit()
+
+    def test_fleecing_follows_the_offer_for_an_unknown_or_offline_node(self) -> None:
+        db.replace_pve_storages(self.cid, [self.storage("local-zfs"), self.storage("nfs-fleece", nodes=["node-b"])])
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute("UPDATE vms SET node_name = 'node-gone' WHERE vmid = 100")
+            cur.execute("UPDATE nodes SET status = 'offline' WHERE name = 'node-b'")
+            cur.execute("UPDATE vms SET node_name = 'node-b' WHERE vmid = 101")
+            conn.commit()
+        for vmid in (100, 101):  # unknown node, offline node: the cluster's storages
+            response = self.post(
+                "/clusters/a/conductor/guests", {"vm_ids": str(self.ids[vmid]), "fleecing": "nfs-fleece"}
+            )
+            self.assertEqual(response.status_code, 303, vmid)
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute("UPDATE nodes SET status = 'online' WHERE name = 'node-b'")
+            cur.execute("UPDATE vms SET node_name = 'node-a' WHERE vmid = 102")
+            conn.commit()
+        # A known online node: only what it can use.
+        response = self.post("/clusters/a/conductor/guests", {"vm_ids": str(self.ids[102]), "fleecing": "nfs-fleece"})
+        self.assertEqual(response.status_code, 400)
 
     # --- the guest's expanded row ------------------------------------------------
 

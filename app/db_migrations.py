@@ -245,6 +245,10 @@ MIGRATIONS: list[tuple[int, str, list[str]]] = [
         [
             "UPDATE vm_policies SET c_cadence = 'weekly' WHERE backup_policy_override = 'weekly' AND c_cadence = 'daily'",
             "UPDATE vm_policies SET c_backup = 'none' WHERE backup_policy_override = 'none' AND c_backup = 'default'",
+            # And the other way: "no backup" or a weekly cadence set at the conductor settings (v3.34/v3.35) is
+            # what monitoring expects, too. A daily cadence cannot be told from the default: it stays "as detected".
+            "UPDATE vm_policies SET backup_policy_override = 'none' WHERE backup_policy_override IS NULL AND c_backup = 'none'",
+            "UPDATE vm_policies SET backup_policy_override = 'weekly' WHERE backup_policy_override IS NULL AND c_cadence = 'weekly'",
         ],
     ),
 ]

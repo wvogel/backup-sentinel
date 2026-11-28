@@ -3799,6 +3799,8 @@ html[data-theme="dark"] .space-dialog {
   gap: 10px 16px;
   align-items: end;
 }
+/* The offsite carries long route labels: two columns wide (a row of its own with fewer columns, below). */
+.conductor-guest-grid > :nth-child(3) { grid-column: span 2; }
 .conductor-guest-form label { font-size: 0.78rem; font-weight: 600; gap: 4px; min-width: 0; }
 .conductor-guest-form select,
 .conductor-guest-form input[type="number"] { height: 32px; padding: 3px 8px; font-size: 0.85rem; }
@@ -3807,7 +3809,9 @@ html[data-theme="dark"] .space-dialog {
 .conductor-summary { margin: 4px 0 0; font-size: 0.85rem; }
 .conductor-sum-item strong { font-weight: 600; }
 @media (max-width: 1150px) {
+  /* Fewer columns: the offsite has a row of its own. */
   .conductor-guest-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .conductor-guest-grid > :nth-child(3) { grid-column: 1 / -1; }
 }
 @media (max-width: 640px) {
   .conductor-guest-grid { grid-template-columns: minmax(0, 1fr); }

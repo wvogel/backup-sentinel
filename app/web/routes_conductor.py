@@ -170,6 +170,9 @@ async def update_guests(request: Request, cluster_slug: str) -> RedirectResponse
         guests = db.list_cluster_guests(cluster["id"])
         own = {g["id"]: g["vmid"] for g in guests}
         nodes_of = {g["id"]: g["node_name"] for g in guests}
+        detected = {g["id"]: "weekly" if g["backup_kind"] == "weekly" else "daily" for g in guests}
+        # The form offers the cluster's storages for a guest whose node is unknown or offline.
+        online = {n["name"] for n in db.list_nodes(cluster["id"]) if n.get("status") == "online"}
         if any(i not in own for i in ids):
             raise HTTPException(status_code=404, detail="VM not found")
 
@@ -191,8 +194,6 @@ async def update_guests(request: Request, cluster_slug: str) -> RedirectResponse
         cadence = _text(form, "cadence")
         if cadence:
             validate.choice(cadence, validate.CADENCE_CHOICES, "cadence")
-            if cadence != _INFERRED:  # "as the jobs say" pins nothing
-                fields["c_cadence"] = cadence
         offsite = _text(form, "offsite")
         if offsite:
             if offsite in ("default", "none"):
@@ -214,7 +215,10 @@ async def update_guests(request: Request, cluster_slug: str) -> RedirectResponse
             for i in ids:
                 stored = (policies.get(own[i]) or {}).get("c_fleecing")
                 value = _fleecing_value(
-                    fleecing, fleecing_candidates(pve_storages, nodes_of[i]), [stored] if stored else [], "fleecing"
+                    fleecing,
+                    fleecing_candidates(pve_storages, nodes_of[i] if nodes_of[i] in online else None),
+                    [stored] if stored else [],
+                    "fleecing",
                 )
             fields["c_fleecing"] = value
         if _text(form, "retention_change"):
@@ -226,23 +230,33 @@ async def update_guests(request: Request, cluster_slug: str) -> RedirectResponse
         if open_id is not None and open_id not in ids:
             raise Invalid("open: not one of the posted guests")
 
-        # What monitoring expects of each guest from now on (only where the form says something about it).
-        expected: dict[int, str | None] = {}
-        if "c_backup" in fields or cadence:
-            for i in ids:
-                stored = policies.get(own[i]) or {}
-                if fields.get("c_backup", stored.get("c_backup") or "default") == "none":
-                    expected[i] = "none"
-                elif cadence:
-                    expected[i] = None if cadence == _INFERRED else cadence
-                elif stored.get("backup_policy_override") == "none":
-                    expected[i] = None  # a target again: no longer "never"
-        if not fields and not expected:
+        # What each guest gets besides the common fields. The expected backup kind (monitoring) and the
+        # conductor's cadence change only where the form changed something about them relative to the
+        # STORED state (the cadence shown, "no backup" switched on or off): saving anything else never
+        # touches them.
+        per_guest: dict[int, dict[str, Any]] = {}
+        for i in ids:
+            stored = policies.get(own[i]) or {}
+            override = stored.get("backup_policy_override")
+            shown_cadence = override if override in validate.CADENCES else _INFERRED
+            stored_none = (stored.get("c_backup") or "default") == "none"
+            switched = bool(target) and (target == "none") != stored_none
+            changed = bool(cadence) and cadence != shown_cadence
+            extra: dict[str, Any] = {}
+            if changed or switched:
+                if (target == "none") if target else stored_none:
+                    extra["backup_policy_override"] = "none"
+                else:
+                    extra["backup_policy_override"] = None if cadence in ("", _INFERRED) else cadence
+            if cadence and (changed or switched or (cadence != _INFERRED and cadence != stored.get("c_cadence"))):
+                extra["c_cadence"] = detected[i] if cadence == _INFERRED else cadence
+            per_guest[i] = extra
+        expected = {i: e["backup_policy_override"] for i, e in per_guest.items() if "backup_policy_override" in e}
+        if not fields and not any(per_guest.values()):
             raise Invalid("nothing to change")
 
         for vm_id in ids:
-            extra = {"backup_policy_override": expected[vm_id]} if vm_id in expected else {}
-            db.upsert_guest_conductor(vm_id, **fields, **extra)
+            db.upsert_guest_conductor(vm_id, **fields, **per_guest[vm_id])
         shown = ", ".join(f"{k}={v}" for k, v in fields.items())
         if expected:
             shown += ("; " if shown else "") + "expected_kind=" + ",".join(sorted({str(v) for v in expected.values()}))

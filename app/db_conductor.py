@@ -240,10 +240,10 @@ def _upsert(table: str, key: dict[str, Any], fields: dict[str, Any]) -> None:
 
 
 def list_cluster_guests(cluster_id: int) -> list[dict[str, Any]]:
-    """The cluster's guests (id, vmid, name, node_name, guest_type, is_template), one query."""
+    """The cluster's guests (id, vmid, name, node_name, guest_type, is_template, backup_kind), one query."""
     with connect() as conn, conn.cursor() as cur:
         cur.execute(
-            "SELECT id, vmid, name, node_name, guest_type, is_template FROM vms WHERE cluster_id = %s ORDER BY vmid",
+            "SELECT id, vmid, name, node_name, guest_type, is_template, backup_kind FROM vms WHERE cluster_id = %s ORDER BY vmid",
             (cluster_id,),
         )
         return [dict(row) for row in cur.fetchall()]

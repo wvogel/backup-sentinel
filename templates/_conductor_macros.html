@@ -33,13 +33,13 @@
 </label>
 {%- endmacro %}
 
-{#- Cadence: for a guest without a cadence of its own the first choice is what the jobs say (selected, so
-    saving the form pins nothing). -#}
+{#- Cadence: the first choice is "automatic" = what the jobs say; it is selected unless the guest has an explicit
+    expected kind, so saving the form unchanged pins nothing. -#}
 {% macro cadence_field(view, guest) -%}
 {%- set current = guest.cadence if guest else 'daily' %}
 <label><span>{{ t('conductor.cadence') }}</span>
   <select name="cadence">
-    {%- if guest and guest.detected %}
+    {%- if guest %}
     <option value="inferred" data-kind="{{ guest.detected }}"{% if current == 'inferred' %} selected{% endif %}>{{ t('conductor.cadence_detected', kind=t('conductor.cadence_' ~ guest.detected)) }}</option>
     {%- endif %}
     <option value="daily"{% if current == 'daily' %} selected{% endif %}>{{ t('conductor.cadence_daily') }}</option>

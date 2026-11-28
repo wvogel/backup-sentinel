@@ -247,7 +247,7 @@ def vm_backup_settings(request: Request, cluster_slug: str, vm_id: int) -> HTMLR
         settings = conductor_page.guest_settings(cluster, vm, admin)
     except Exception:
         logger.exception("Backup settings of VM %s in cluster %s could not be read", vm_id, cluster_slug)
-        settings = None
+        settings = {"error": True} if admin else None
     context = {"cluster": cluster, "settings": settings}
     return templates.TemplateResponse(request, "_vm_backup_settings.html", common_context(request) | context)
 

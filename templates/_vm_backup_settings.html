@@ -2,7 +2,9 @@
     _conductor_macros.html, saved through the conductor's guests route), for the other roles the same values
     as one line. `settings` comes from app/services/conductor/page.py guest_settings (empty: nothing to show). -#}
 {% from "_conductor_macros.html" import target_field, cadence_field, offsite_field, fleecing_field, retention_fields %}
-{%- if settings and settings.admin %}
+{%- if settings and settings.error %}
+<p class="muted">{{ t('conductor.guest_box_error') }}</p>
+{%- elif settings and settings.admin %}
 {%- set guest = settings.guest %}
 <form action="/clusters/{{ cluster.slug }}/conductor/guests" method="post" class="conductor-guest-form js-guest-form" data-retention="{{ settings.retention|tojson|forceescape }}" data-default-storage="{{ settings.default_storage or '' }}">
   <input type="hidden" name="vm_ids" value="{{ settings.vm_id }}">

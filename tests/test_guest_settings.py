@@ -39,6 +39,11 @@ def storage(name: str, **fields) -> dict:
 
 
 class GuestSettingsTestCase(ClusterPageCase):
+    def setUp(self) -> None:
+        super().setUp()
+        # What the migration makes of the fixture's weekly guest: monitoring expects weekly, too.
+        db.upsert_guest_conductor(self.ids[101], backup_policy_override="weekly")
+
     def fragment(self, vmid: int, headers: dict = ADMIN) -> str:
         response = self.client.get(f"/clusters/a/vms/{self.ids[vmid]}/backup-settings", headers=headers)
         self.assertEqual(response.status_code, 200)
@@ -67,7 +72,7 @@ class GuestSettingsTestCase(ClusterPageCase):
             ],
         )
         self.assertEqual([o for o in options(html, "cadence") if o[2]], [("weekly", "weekly", True)])
-        self.assertEqual([o[0] for o in options(html, "cadence")], ["daily", "weekly"])  # an own cadence: no "detected"
+        self.assertEqual([o[0] for o in options(html, "cadence")], ["inferred", "daily", "weekly"])  # always three
         self.assertEqual([o for o in options(self.fragment(102), "target") if o[2]], [("none", "no backup", True)])
 
     def test_one_form_posts_to_the_guests_route_for_this_guest_only(self) -> None:
@@ -84,19 +89,19 @@ class GuestSettingsTestCase(ClusterPageCase):
         html = self.fragment(100)
         self.assertEqual(
             options(html, "cadence"),
-            [("inferred", "detected: daily", True), ("daily", "daily", False), ("weekly", "weekly", False)],
+            [("inferred", "automatic (detected: daily)", True), ("daily", "daily", False), ("weekly", "weekly", False)],
         )
         with db.connect() as conn, conn.cursor() as cur:
             cur.execute("UPDATE vms SET backup_kind = 'weekly' WHERE vmid = 100")
             conn.commit()
-        self.assertEqual(options(self.fragment(100), "cadence")[0], ("inferred", "detected: weekly", True))
+        self.assertEqual(options(self.fragment(100), "cadence")[0], ("inferred", "automatic (detected: weekly)", True))
 
     def test_a_cadence_chosen_in_the_old_place_counts_as_own(self) -> None:
         # Monitoring's override alone (the migration copies it, but the form must not lose it either).
         db.upsert_guest_conductor(self.ids[100], backup_policy_override="weekly")
         options_ = options(self.fragment(100), "cadence")
         self.assertEqual([o for o in options_ if o[2]], [("weekly", "weekly", True)])
-        self.assertNotIn("inferred", [o[0] for o in options_])
+        self.assertIn("inferred", [o[0] for o in options_])  # the way back is always there
 
     def test_saving_an_untouched_form_pins_nothing(self) -> None:
         html = self.fragment(100)
@@ -252,7 +257,7 @@ class GuestSettingsTestCase(ClusterPageCase):
     def test_german_wording(self) -> None:
         set_language("de")
         html = self.fragment(100)
-        self.assertEqual(options(html, "cadence")[0][:2], ("inferred", "erkannt: täglich"))
+        self.assertEqual(options(html, "cadence")[0][:2], ("inferred", "automatisch (erkannt: täglich)"))
         self.assertIn("Standard (= pbs-a)", html)
         self.assertIn("kein Backup", html)
         self.assertIn("Speichern", html)
@@ -310,6 +315,16 @@ class GuestSettingsTestCase(ClusterPageCase):
 
     # --- the migration --------------------------------------------------------------------
 
+    def test_a_fragment_that_cannot_be_built_says_so_to_admins(self) -> None:
+        from unittest import mock
+
+        with mock.patch("app.services.conductor.page.guest_settings", side_effect=RuntimeError("boom")):
+            with self.assertLogs("app.web.routes_clusters", level="ERROR"):
+                html = self.fragment(100)
+            self.assertIn("The backup settings could not be loaded.", html)
+            self.assertNotIn("<form", html)
+            self.assertEqual(self.fragment(100, VIEWER).strip(), "")
+
     def test_the_migration_carries_the_old_choice_into_the_conductor_fields_once(self) -> None:
         version, _, statements = next(m for m in MIGRATIONS if m[0] == 21)
         ids = self.ids
@@ -343,3 +358,24 @@ class GuestSettingsTestCase(ClusterPageCase):
             self.assertEqual(after[102], ("daily", "default", "daily"))
             self.assertEqual(after[103], ("weekly", "storage", "weekly"))  # its cadence was a default: copied
         self.assertEqual(version, 21)
+
+    def test_the_migration_also_carries_conductor_choices_to_monitoring(self) -> None:
+        _, _, statements = next(m for m in MIGRATIONS if m[0] == 21)
+        ids = self.ids
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute("DELETE FROM vm_policies")
+            conn.commit()
+        db.upsert_guest_conductor(ids[100], c_backup="none", c_cadence="weekly")  # both: "no backup" wins
+        db.upsert_guest_conductor(ids[101], c_cadence="weekly")
+        db.upsert_guest_conductor(ids[102], c_cadence="daily", c_offsite="none")  # default cadence: stays detected
+        db.upsert_guest_conductor(ids[103], c_cadence="weekly", backup_policy_override="daily")  # explicit: kept
+
+        def state() -> dict:
+            return {v: p["backup_policy_override"] for v, p in db.list_guest_conductor(self.cid).items()}
+
+        for _ in range(2):
+            with db.connect() as conn, conn.cursor() as cur:
+                for statement in statements:
+                    cur.execute(statement)
+                conn.commit()
+            self.assertEqual(state(), {100: "none", 101: "weekly", 102: None, 103: "daily"})
