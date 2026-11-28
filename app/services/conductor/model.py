@@ -1,0 +1,127 @@
+"""What the conductor's planner sees and decides (pure data, no I/O).
+
+The observer builds a complete `State` every cycle; `planner.plan(state)`
+returns the `Action`s to take now. All datetimes are timezone-aware UTC.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from datetime import datetime
+
+from app.services.conductor.settings import GuestPlan
+
+DsKey = tuple[str, str]  # (pbs_host, store)
+GroupKey = tuple[str, str, str, str]  # (pbs_host, store, ns, "vm/100")
+
+
+@dataclass(frozen=True, slots=True)
+class Task:
+    """A task running on a PBS or PVE node, started by us or anyone else."""
+
+    kind: str  # backup | sync | verify | gc | prune | restore
+    ds: DsKey
+    ns: str
+    group: str
+    node: str  # PVE node; "" unless backup
+    src: DsKey | None  # sync source
+    started: datetime
+    ours: bool = True
+    cluster_id: int | None = None
+    upid: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class Snap:
+    time: datetime
+    ended: datetime | None  # None = end unknown
+    verified: datetime | None
+    encrypted: bool
+
+
+@dataclass(frozen=True, slots=True)
+class Guest:
+    cluster_id: int
+    vmid: int
+    group: str  # "vm/100"
+    node: str
+    plan: GuestPlan
+    target: GroupKey | None  # None: no usable target (plan.problem says why)
+    offsite: GroupKey | None
+    route_id: int | None
+    est_incremental_s: int
+    est_full_s: int
+    bitmap_intact: bool
+    attempts: int  # failures in the current backup day
+    needs_attention: bool
+
+
+@dataclass(frozen=True, slots=True)
+class Datastore:
+    key: DsKey
+    mode: str  # off | dry_run | active (prune/GC/verify by Sentinel)
+    slow: bool
+    gc_interval_days: int
+    verify_recheck_days: int
+    last_gc_end: datetime | None
+    known: bool  # reachable and observed this cycle
+
+
+@dataclass(frozen=True, slots=True)
+class Cluster:
+    id: int
+    mode: str  # off | dry_run | active
+    day_start: datetime  # start of the current backup day (UTC)
+    week_start: datetime  # start of the current backup week (UTC)
+    pause_until: datetime | None
+    stopped: bool
+
+
+@dataclass(frozen=True, slots=True)
+class Node:
+    cluster_id: int
+    name: str
+    online: bool
+    maintenance_until: datetime | None
+
+
+@dataclass(frozen=True, slots=True)
+class Route:
+    id: int
+    src: tuple[str, str, str]  # (pbs_host, store, ns)
+    dst: tuple[str, str, str]
+    window_open: bool
+    window_end: datetime | None
+    cycle_start: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class State:
+    now: datetime
+    clusters: tuple[Cluster, ...] = ()
+    nodes: tuple[Node, ...] = ()
+    guests: tuple[Guest, ...] = ()
+    datastores: tuple[Datastore, ...] = ()
+    snaps: Mapping[GroupKey, tuple[Snap, ...]] = field(default_factory=dict)
+    last_prune: Mapping[GroupKey, datetime] = field(default_factory=dict)
+    routes: tuple[Route, ...] = ()
+    tasks: tuple[Task, ...] = ()
+    pbs_maintenance: Mapping[str, datetime] = field(default_factory=dict)  # pbs_host -> until
+    pulls_per_direction: Mapping[str, int] = field(default_factory=dict)  # pbs_host -> limit
+    sync_est_s: Mapping[GroupKey, int] = field(default_factory=dict)
+    global_pause_until: datetime | None = None
+    global_stopped: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class Action:
+    kind: str  # start_backup | start_sync | start_verify | start_gc | prune | abort
+    ds: DsKey | None
+    ns: str = ""
+    group: str = ""
+    node: str = ""
+    cluster_id: int | None = None
+    route_id: int | None = None
+    upid: str = ""  # for abort
+    reason: str = ""  # i18n key suffix, e.g. "due_daily"
