@@ -7,7 +7,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent / "app" / "services"
 WRITERS = {"api_send", "api_upload", "_send_body"}
 # What the observer and the dry run read through: GET helpers only.
-READ_PATHS = ["conductor/observer.py", "pbs.py", "proxmox.py", "proxmox_progress.py"]
+READ_PATHS = ["conductor/observer.py", "conductor/dryrun.py", "pbs.py", "proxmox.py", "proxmox_progress.py"]
 PURE = ["conductor/model.py", "conductor/planner.py", "conductor/settings.py"]
 
 

@@ -1,0 +1,463 @@
+"""The conductor's dry run: virtual tasks over the observed state, decisions
+recorded once, never a write to PVE or PBS."""
+
+import asyncio
+import json
+import os
+import unittest
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from unittest import mock
+
+from app.services.conductor import dryrun
+from app.services.conductor.model import Cluster, Datastore, Guest, Node, Snap, State
+from app.services.conductor.settings import GuestPlan
+
+NOW = datetime(2026, 11, 28, 12, 0, tzinfo=UTC)
+DAY_START = datetime(2026, 11, 27, 17, 30, tzinfo=UTC)
+DS = ("pbs-a.example.de", "store-a")
+PLAN = GuestPlan(True, "pbs-a", "daily", None, "", None, None)
+
+
+def guest(vmid: int, node: str = "pve1", cid: int = 1, **kw) -> Guest:
+    fields = {
+        "cluster_id": cid,
+        "vmid": vmid,
+        "group": f"vm/{vmid}",
+        "node": node,
+        "plan": PLAN,
+        "target": (*DS, "", f"vm/{vmid}"),
+        "offsite": None,
+        "route_id": None,
+        "est_incremental_s": 600,
+        "est_full_s": 3000,
+        "bitmap_intact": True,
+        "attempts": 0,
+        "needs_attention": False,
+    } | kw
+    return Guest(**fields)
+
+
+def make_state(now: datetime, cid: int = 1, guests=None, *, slow=False, ds_mode="off", snaps=None, **kw) -> State:
+    guests = [guest(100, cid=cid)] if guests is None else guests
+    return State(
+        now=now,
+        clusters=(Cluster(cid, "dry_run", DAY_START, DAY_START - timedelta(days=1), None, False),),
+        nodes=(Node(cid, "pve1", True, None), Node(cid, "pve2", True, None)),
+        guests=tuple(guests),
+        datastores=(Datastore(DS, ds_mode, slow, 7, 30, kw.pop("last_gc_end", now), True),),
+        snaps=snaps or {},
+        **kw,
+    )
+
+
+def row(i: int, kind: str, start: datetime, end: datetime, **kw) -> dict:
+    return {
+        "id": i,
+        "decided_at": start,
+        "cluster_id": 1,
+        "pbs_host": DS[0],
+        "store": DS[1],
+        "ns": "",
+        "grp": "vm/100",
+        "node": "pve1",
+        "kind": kind,
+        "reason": "",
+        "virtual_start": start,
+        "virtual_end": end,
+        "mode": "dry_run",
+        "upid": "",
+        "route_id": None,
+        "aborted_at": None,
+        "ended": end <= NOW,
+        "src_host": "",
+        "src_store": "",
+    } | kw
+
+
+class OverlayTests(unittest.TestCase):
+    """The virtual state on top of the observed one (pure)."""
+
+    KEY = (*DS, "", "vm/100")
+
+    def test_running_virtual_task_is_ours(self) -> None:
+        state = dryrun.overlay(
+            make_state(NOW), [row(7, "start_backup", NOW - timedelta(minutes=5), NOW + timedelta(minutes=5))]
+        )
+        (task,) = state.tasks
+        self.assertEqual(
+            (task.kind, task.ours, task.upid, task.node, task.cluster_id), ("backup", True, "virtual:7", "pve1", 1)
+        )
+
+    def test_finished_virtual_backup_is_a_virtual_snapshot(self) -> None:
+        real = Snap(NOW - timedelta(days=1), None, None, True)
+        start, end = NOW - timedelta(hours=2), NOW - timedelta(hours=1)
+        state = dryrun.overlay(make_state(NOW, snaps={self.KEY: (real,)}), [row(1, "start_backup", start, end)])
+        self.assertEqual(state.tasks, ())
+        self.assertEqual(state.snaps[self.KEY], (real, Snap(start, end, None, True)))
+
+    def test_real_snapshot_supersedes_the_virtual_one(self) -> None:
+        start, end = NOW - timedelta(hours=3), NOW - timedelta(hours=2)
+        real = Snap(NOW - timedelta(hours=1), None, None, False)
+        state = dryrun.overlay(make_state(NOW, snaps={self.KEY: (real,)}), [row(1, "start_backup", start, end)])
+        self.assertEqual(state.snaps[self.KEY], (real,))
+
+    def test_finished_verify_sync_gc_prune(self) -> None:
+        old = Snap(NOW - timedelta(days=2), None, None, True)
+        offsite = ("pbs-b.example.de", "store-b", "", "vm/100")
+        rows = [
+            row(1, "start_verify", NOW - timedelta(hours=3), NOW - timedelta(hours=2), node=""),
+            row(
+                2,
+                "start_sync",
+                NOW - timedelta(hours=3),
+                NOW - timedelta(hours=1),
+                node="",
+                pbs_host="pbs-b.example.de",
+                store="store-b",
+                src_host=DS[0],
+                src_store=DS[1],
+            ),
+            row(3, "start_gc", NOW - timedelta(hours=5), NOW - timedelta(hours=4), node="", grp=""),
+            row(4, "prune", NOW - timedelta(minutes=30), NOW - timedelta(minutes=30), node=""),
+        ]
+        state = dryrun.overlay(make_state(NOW, snaps={self.KEY: (old,)}, last_gc_end=NOW - timedelta(days=9)), rows)
+        self.assertEqual(state.snaps[self.KEY][0].verified, NOW - timedelta(hours=2))
+        self.assertEqual(state.last_sync[offsite], NOW - timedelta(hours=1))
+        self.assertEqual(state.datastores[0].last_gc_end, NOW - timedelta(hours=4))
+        self.assertEqual(state.last_prune[self.KEY], NOW - timedelta(minutes=30))
+
+    def test_aborted_and_old_effects_are_ignored(self) -> None:
+        rows = [
+            row(
+                1,
+                "start_backup",
+                NOW - timedelta(hours=2),
+                NOW - timedelta(hours=1),
+                aborted_at=NOW - timedelta(hours=1),
+            ),
+            row(2, "start_backup", NOW - timedelta(days=9), NOW - timedelta(days=9) + timedelta(hours=1)),
+        ]
+        state = dryrun.overlay(make_state(NOW), rows)
+        self.assertEqual((state.tasks, dict(state.snaps)), ((), {}))
+
+
+if os.environ.get("BSENTINEL_DB_TESTS") != "1":
+    raise unittest.SkipTest("set BSENTINEL_DB_TESTS=1 to run database tests (they truncate all tables)")
+
+from app import db
+from app.services.conductor import observer
+from app.services.proxmox import PowerTasks
+from app.web import sync
+
+
+def setUpModule() -> None:
+    db.init_db()
+
+
+class DryRunTestCase(unittest.TestCase):
+    def setUp(self) -> None:
+        observer.reset()
+        dryrun.reset()
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "TRUNCATE clusters, conductor_route, conductor_datastore, conductor_namespace, conductor_pbs,"
+                " conductor_decisions RESTART IDENTITY CASCADE"
+            )
+            conn.commit()
+        db.create_cluster("pve-berlin", "pve-berlin", "https://pve-berlin.example.de:8006", "secret")
+        self.cid = db.get_cluster_by_slug("pve-berlin")["id"]
+        db.set_conductor_cluster(self.cid, mode="dry_run")
+        self.states: list[State] = []
+        self.observed: list[datetime] = []
+
+    def feed(self, *states: State) -> None:
+        """observe_full returns these states one per tick (the last one repeats)."""
+        self.states = list(states)
+
+    def fake_observe(self, now: datetime) -> observer.Observation:
+        self.observed.append(now)
+        state = self.states.pop(0) if len(self.states) > 1 else self.states[0]
+        return observer.Observation(replace(state, now=now))
+
+    def tick(self, now: datetime) -> None:
+        with mock.patch.object(dryrun.observer, "observe_full", side_effect=self.fake_observe):
+            dryrun.tick(now)
+
+    def decisions(self) -> list[dict]:
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT * FROM conductor_decisions ORDER BY id")
+            return list(cur.fetchall())
+
+    def test_tick_records_decision_once(self) -> None:
+        self.feed(make_state(NOW, self.cid))
+        self.tick(NOW)
+        self.tick(NOW + timedelta(minutes=1))
+        (d,) = self.decisions()
+        self.assertEqual(
+            (d["kind"], d["grp"], d["node"], d["reason"], d["mode"]),
+            ("start_backup", "vm/100", "pve1", "due_daily", "dry_run"),
+        )
+        self.assertEqual((d["virtual_start"], d["virtual_end"]), (NOW, NOW + timedelta(seconds=600)))
+
+    def test_virtual_backup_occupies_slot_next_tick(self) -> None:
+        guests = [guest(100, cid=self.cid), guest(101, node="pve2", cid=self.cid, est_incremental_s=1200)]
+        self.feed(make_state(NOW, self.cid, guests, slow=True))
+        self.tick(NOW)
+        self.tick(NOW + timedelta(minutes=1))
+        self.assertEqual([d["grp"] for d in self.decisions()], ["vm/100"])
+        # Once the virtual backup has ended the slot is free, and vm/100 is not due again.
+        self.tick(NOW + timedelta(minutes=11))
+        self.tick(NOW + timedelta(minutes=12))
+        self.assertEqual([d["grp"] for d in self.decisions()], ["vm/100", "vm/101"])
+
+    def test_virtual_completion_lets_gc_start_after_virtual_prunes(self) -> None:
+        db.set_conductor_cluster(self.cid, mode="off")
+        db.set_conductor_datastore(*DS, mode="dry_run")
+        key = (*DS, "", "vm/100")
+        snaps = {key: (Snap(NOW - timedelta(hours=5), NOW - timedelta(hours=4), NOW - timedelta(hours=3), True),)}
+        state = make_state(NOW, self.cid, [], ds_mode="dry_run", snaps=snaps, last_gc_end=NOW - timedelta(days=8))
+        self.feed(replace(state, clusters=()))
+        for minute in range(4):
+            self.tick(NOW + timedelta(minutes=minute))
+        self.assertEqual([d["kind"] for d in self.decisions()], ["prune", "start_gc"])
+
+    def test_real_snapshot_of_the_day_makes_the_guest_not_due(self) -> None:
+        key = (*DS, "", "vm/100")
+        self.feed(make_state(NOW, self.cid, snaps={key: (Snap(DAY_START + timedelta(hours=1), None, None, True),)}))
+        self.tick(NOW)
+        self.assertEqual(self.decisions(), [])
+
+    def test_abort_ends_a_virtual_task(self) -> None:
+        db.set_conductor_datastore(*DS, mode="dry_run")
+        key = (*DS, "", "vm/100")
+        today = {key: (Snap(DAY_START + timedelta(hours=1), DAY_START + timedelta(hours=2), None, True),)}
+        not_due = make_state(NOW, self.cid, slow=True, ds_mode="dry_run", snaps=today)
+        due = replace(
+            not_due,
+            snaps={key: (Snap(DAY_START - timedelta(hours=2), DAY_START - timedelta(hours=1), None, True),)},
+            last_prune={key: NOW},
+        )
+        self.feed(replace(not_due, last_prune={key: NOW}), due)
+        self.tick(NOW)  # the snapshot is unverified: a verify starts
+        self.tick(NOW + timedelta(minutes=1))  # the guest is due: the backup takes the slow datastore
+        rows = {d["kind"]: d for d in self.decisions()}
+        self.assertEqual(sorted(rows), ["abort", "start_backup", "start_verify"])
+        verify = rows["start_verify"]
+        self.assertEqual(verify["aborted_at"], NOW + timedelta(minutes=1))
+        self.assertEqual(verify["virtual_end"], NOW + timedelta(minutes=1))
+        self.assertEqual(rows["abort"]["upid"], f"virtual:{verify['id']}")
+        self.tick(NOW + timedelta(minutes=2))  # no second abort
+        self.assertEqual(len(self.decisions()), 3)
+
+    def test_mode_off_records_nothing_and_asks_nothing(self) -> None:
+        db.set_conductor_cluster(self.cid, mode="off")
+        self.feed(make_state(NOW, self.cid))
+        with mock.patch.object(observer, "fetch_running_tasks", side_effect=AssertionError("API call")):
+            self.tick(NOW)
+        self.assertEqual((self.observed, self.decisions()), ([], []))
+
+    def test_scope_of_each_switch(self) -> None:
+        """A cluster in dry run records backups, never the duties of a datastore that is off."""
+        key = (*DS, "", "vm/100")
+        snaps = {key: (Snap(NOW - timedelta(days=3), None, None, True),)}
+        self.feed(make_state(NOW, self.cid, ds_mode="active", snaps=snaps, last_gc_end=NOW - timedelta(days=9)))
+        self.tick(NOW)
+        self.assertEqual([d["kind"] for d in self.decisions()], ["start_backup"])
+
+    def test_old_rows_are_deleted(self) -> None:
+        db.insert_conductor_decisions(
+            [{**row(0, "prune", NOW - timedelta(days=15), NOW - timedelta(days=15)), "cluster_id": self.cid}]
+        )
+        self.feed(make_state(NOW, self.cid, []))
+        self.tick(NOW)
+        self.assertEqual(self.decisions(), [])
+
+
+class NoWriteTests(unittest.TestCase):
+    """The real observer with its read calls patched; any write call fails the test."""
+
+    def setUp(self) -> None:
+        observer.reset()
+        dryrun.reset()
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute("TRUNCATE clusters, conductor_decisions RESTART IDENTITY CASCADE")
+            conn.commit()
+        db.create_cluster("pve-berlin", "pve-berlin", "https://pve-berlin.example.de:8006", "secret")
+        db.finalize_cluster_registration(
+            {"cluster_slug": "pve-berlin", "api_user": "u@pve", "token_id": "t", "token_secret": "s", "fingerprint": ""}
+        )
+        self.cid = db.get_cluster_by_slug("pve-berlin")["id"]
+        db.sync_cluster_inventory(
+            self.cid,
+            [{"name": "pve1", "status": "online"}],
+            [{"node_name": "pve1", "vmid": 100, "name": "vm100", "backup_kind": "daily", "last_backup_at": None}],
+        )
+        db.upsert_pbs_connection(
+            self.cid,
+            {"name": "pbs-a", "api_url": "https://pbs-a.example.de:8007", "api_token_id": "t", "api_token_secret": "s"},
+        )
+        pbs_id = db.list_pbs_connections(self.cid)[0]["id"]
+        db.replace_pve_pbs_targets(
+            self.cid,
+            [
+                {
+                    "storage_id": "pbs-a",
+                    "server": "pbs-a.example.de",
+                    "fingerprint": "",
+                    "datastore": "store-a",
+                    "namespace": "",
+                    "pbs_id": pbs_id,
+                }
+            ],
+        )
+        db.set_conductor_cluster(self.cid, mode="dry_run", default_storage="pbs-a")
+        db.set_conductor_datastore(*DS, mode="dry_run")
+
+    def test_no_api_send_called(self) -> None:
+        forbidden = AssertionError("write call to PVE/PBS")
+        with (
+            mock.patch("app.services.api_client.api_send", side_effect=forbidden),
+            mock.patch("app.services.api_client.api_upload", side_effect=forbidden),
+            mock.patch("app.services.api_client._send_body", side_effect=forbidden),
+            mock.patch.object(observer, "fetch_running_tasks", return_value=[]),
+            mock.patch.object(observer, "may_list_all_tasks", return_value=True),
+            mock.patch.object(observer, "running_backup_progress_cached", return_value=({}, True)),
+            mock.patch.object(observer, "fetch_guest_power_tasks", return_value=PowerTasks({}, None)),
+        ):
+            dryrun.tick(NOW)
+            dryrun.tick(NOW + timedelta(minutes=1))
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT kind, grp FROM conductor_decisions ORDER BY id")
+            # The GC is due too, but the (virtual) backup keeps the datastore busy.
+            self.assertEqual([tuple(r.values()) for r in cur.fetchall()], [("start_backup", "vm/100")])
+
+
+class LoopTests(unittest.TestCase):
+    def setUp(self) -> None:
+        sync._conductor_failure = None
+
+    def test_a_raising_tick_does_not_kill_the_loop(self) -> None:
+        ticks = []
+
+        def boom(now: datetime) -> None:
+            ticks.append(now)
+            raise RuntimeError("observer exploded")
+
+        sleeps = []
+
+        async def fake_sleep(seconds: float) -> None:
+            sleeps.append(seconds)
+            if len(sleeps) > 3:
+                raise asyncio.CancelledError
+
+        with (
+            mock.patch.object(sync.dryrun, "tick", side_effect=boom),
+            mock.patch.object(sync.asyncio, "sleep", side_effect=fake_sleep),
+            self.assertLogs(sync.logger, "ERROR") as logs,
+        ):
+            with self.assertRaises(asyncio.CancelledError):
+                asyncio.run(sync.conductor_loop())
+        self.assertEqual(len(ticks), 3)
+        self.assertEqual(len(logs.output), 1)  # the same failure is logged once, not every minute
+        self.assertEqual(sleeps[1:], [sync.CONDUCTOR_TICK_SECONDS] * 3)
+
+
+class TimelineTests(unittest.TestCase):
+    def setUp(self) -> None:
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute("TRUNCATE clusters, conductor_decisions RESTART IDENTITY CASCADE")
+            conn.commit()
+        db.create_cluster("pve-berlin", "pve-berlin", "https://pve-berlin.example.de:8006", "secret")
+        self.cid = db.get_cluster_by_slug("pve-berlin")["id"]
+        db.sync_cluster_inventory(
+            self.cid,
+            [{"name": "pve1", "status": "online"}, {"name": "pve2", "status": "online"}],
+            [{"node_name": "pve1", "vmid": 100, "name": "vm100", "backup_kind": "daily", "last_backup_at": None}],
+        )
+        for cluster_id, name in ((self.cid, "pbs-a"), (self.cid, "pbs-a-again")):
+            db.upsert_pbs_connection(
+                cluster_id,
+                {
+                    "name": name,
+                    "api_url": f"https://pbs-a.example.de:{8007 if name == 'pbs-a' else 8008}",
+                    "api_token_id": "t",
+                    "api_token_secret": "s",
+                },
+            )
+        conns = db.list_pbs_connections(self.cid)
+        self.pbs_id = conns[0]["id"]
+        topology = {
+            "columns": [[{"conn_id": self.pbs_id, "stores": [{"id": "ds1", "store": "store-a"}]}]],
+            "edges": [],
+        }
+        db.save_cluster_topology(self.cid, json.dumps(topology))
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO backup_events (vm_id, started_at, finished_at, status, source)"
+                " SELECT id, %s, %s, 'ok', 'pbs' FROM vms WHERE vmid = 100",
+                (NOW - timedelta(hours=10), NOW - timedelta(hours=9)),
+            )
+            conn.commit()
+        for pbs_id in (c["id"] for c in conns):  # the same task, seen through both registrations
+            db.upsert_pbs_tasks(
+                pbs_id,
+                [
+                    {
+                        "upid": "UPID:gc",
+                        "kind": "gc",
+                        "store": "store-a",
+                        "ns": "",
+                        "group": "",
+                        "started": NOW - timedelta(hours=5),
+                        "ended": NOW - timedelta(hours=4),
+                        "ok": True,
+                    }
+                ],
+            )
+        db.insert_conductor_decisions(
+            [
+                {
+                    **row(0, "start_backup", NOW - timedelta(hours=1), NOW + timedelta(hours=1)),
+                    "cluster_id": self.cid,
+                    "reason": "due_daily",
+                },
+                {
+                    **row(0, "start_verify", NOW - timedelta(hours=2), NOW - timedelta(hours=1)),
+                    "cluster_id": None,
+                    "node": "",
+                    "aborted_at": NOW - timedelta(hours=1),
+                },
+                {**row(0, "start_backup", NOW - timedelta(days=3), NOW - timedelta(days=3)), "cluster_id": self.cid},
+            ]
+        )
+
+    def test_timeline_shape(self) -> None:
+        data = dryrun.timeline(self.cid, NOW - timedelta(hours=24), NOW + timedelta(hours=12), now=NOW)
+        self.assertEqual(set(data), {"now", "since", "until", "lanes", "real", "virtual"})
+        self.assertEqual(
+            [(lane["id"], lane["kind"], lane["label"]) for lane in data["lanes"]],
+            [
+                ("node:pve1", "node", "pve1"),
+                ("node:pve2", "node", "pve2"),
+                ("ds:pbs-a.example.de/store-a", "datastore", "pbs-a.example.de/store-a"),
+            ],
+        )
+        real = sorted((r["lane"], r["kind"], r["group"], r["guest"], r["ok"]) for r in data["real"])
+        self.assertEqual(
+            real,
+            [("ds:pbs-a.example.de/store-a", "gc", "", None, True), ("node:pve1", "backup", "vm/100", "vm100", True)],
+        )
+        virtual = sorted((v["lane"], v["kind"], v["guest"], v["reason"], v["aborted"]) for v in data["virtual"])
+        self.assertEqual(
+            virtual,
+            [
+                ("ds:pbs-a.example.de/store-a", "backup", "vm100", "due_daily", False),
+                ("ds:pbs-a.example.de/store-a", "verify", "vm100", "", True),
+                ("node:pve1", "backup", "vm100", "due_daily", False),
+            ],
+        )
+        bar = next(v for v in data["virtual"] if v["lane"] == "node:pve1")
+        self.assertEqual(
+            (bar["start"], bar["end"], bar["group"]), (NOW - timedelta(hours=1), NOW + timedelta(hours=1), "vm/100")
+        )

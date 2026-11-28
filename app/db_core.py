@@ -543,6 +543,38 @@ def init_db() -> None:
                 );
                 """
             )
+            # What the conductor's dry run decided (app.services.conductor.dryrun):
+            # one row per decision; a start is a virtual task until virtual_end.
+            # Rows older than 14 days are deleted by the dry run itself.
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS conductor_decisions (
+                    id BIGSERIAL PRIMARY KEY,
+                    decided_at TIMESTAMPTZ NOT NULL,
+                    cluster_id BIGINT REFERENCES clusters(id) ON DELETE CASCADE,
+                    pbs_host TEXT NOT NULL DEFAULT '',
+                    store TEXT NOT NULL DEFAULT '',
+                    ns TEXT NOT NULL DEFAULT '',
+                    grp TEXT NOT NULL DEFAULT '',
+                    node TEXT NOT NULL DEFAULT '',
+                    kind TEXT NOT NULL,
+                    reason TEXT NOT NULL DEFAULT '',
+                    virtual_start TIMESTAMPTZ NOT NULL,
+                    virtual_end TIMESTAMPTZ NOT NULL,
+                    mode TEXT NOT NULL DEFAULT 'dry_run',
+                    upid TEXT NOT NULL DEFAULT '',
+                    route_id BIGINT,
+                    aborted_at TIMESTAMPTZ,
+                    ended BOOLEAN NOT NULL DEFAULT FALSE,
+                    src_host TEXT NOT NULL DEFAULT '',
+                    src_store TEXT NOT NULL DEFAULT ''
+                );
+                """
+            )
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_conductor_decisions_end ON conductor_decisions (virtual_end)")
+            cur.execute(
+                "CREATE INDEX IF NOT EXISTS idx_conductor_decisions_decided ON conductor_decisions (decided_at)"
+            )
             cur.execute("ALTER TABLE pbs_sync_jobs ADD COLUMN IF NOT EXISTS remote_pbs_id BIGINT")
             cur.execute("ALTER TABLE pbs_sync_jobs ADD COLUMN IF NOT EXISTS running_since TIMESTAMPTZ")
             cur.execute("ALTER TABLE pbs_sync_jobs ADD COLUMN IF NOT EXISTS running_upid TEXT")

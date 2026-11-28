@@ -22,7 +22,7 @@ from app.i18n import ts
 from app.services import email_assets, pbs_space, topology_store, weekly_report
 from app.services.backup_location import CachedLookups, assign_pbs_servers, match_pbs_connection
 from app.services.backup_status import assess_slow_backup
-from app.services.conductor import proposal_store
+from app.services.conductor import dryrun, proposal_store
 from app.services.job_inventory import normalise_pve_jobs
 from app.services.notifications import (
     channel_enabled,
@@ -62,6 +62,7 @@ sync_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="sync")
 restore_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="restore")
 _restore_future: Any = None
 RESTORE_QUEUE_TICK_SECONDS = 45  # short-cadence queue self-heal (auto-sync is hourly)
+CONDUCTOR_TICK_SECONDS = 60  # the conductor's dry run looks once a minute
 
 
 class SyncLogHandler(logging.Handler):
@@ -837,6 +838,36 @@ async def restore_queue_loop() -> None:
         except Exception as exc:
             logger.error("restore queue watchdog failed: %s", exc)
         await asyncio.sleep(RESTORE_QUEUE_TICK_SECONDS)
+
+
+_conductor_failure: str | None = None
+
+
+def conductor_tick() -> None:
+    """One dry-run cycle of the conductor. A failure is logged once (with its
+    traceback) and again only when it changes; it never reaches the loop."""
+    global _conductor_failure
+    try:
+        dryrun.tick(datetime.now(UTC))
+    except Exception as exc:
+        failure = f"{type(exc).__name__}: {exc}"
+        if failure != _conductor_failure:
+            logger.exception("Conductor dry run failed")
+        _conductor_failure = failure
+        return
+    if _conductor_failure is not None:
+        logger.info("Conductor dry run works again")
+        _conductor_failure = None
+
+
+async def conductor_loop() -> None:
+    """Third loop next to auto_sync_loop and restore_queue_loop: the
+    conductor's dry run every minute, on the sync workers. Without a cluster
+    or datastore in dry run a tick is one small query."""
+    await asyncio.sleep(15)
+    while True:
+        await asyncio.get_event_loop().run_in_executor(sync_executor, conductor_tick)
+        await asyncio.sleep(CONDUCTOR_TICK_SECONDS)
 
 
 def reconcile_and_resume_restores() -> None:

@@ -1,0 +1,325 @@
+"""The conductor's dry run: every minute, plan as if Sentinel were in charge
+and record what it would start — nothing is started or changed anywhere.
+
+`tick(now)`: observe → overlay the virtual state → `plan()` → record the new
+decisions. Each recorded start is a *virtual task* (`ours=True`, upid
+`virtual:<id>`) until its estimated end; once ended, its effect (a snapshot,
+a verification, a pull, a GC, a prune) is laid over what is observed until
+real data supersedes it, so the next plan moves on instead of deciding the
+same thing every minute. The real scheduled jobs keep running meanwhile: the
+dry run shows what Sentinel would start at each moment, given reality so far.
+
+`timeline(...)` gives the cluster page what it needs to draw both side by side.
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+from collections.abc import Iterable, Mapping
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from app import db
+from app.services import job_view, topology_store
+from app.services.conductor import observer, proposal_store
+from app.services.conductor.model import Action, GroupKey, Snap, State, Task
+from app.services.conductor.planner import expected_backup_s, plan
+
+logger = logging.getLogger(__name__)
+
+# An end no history estimates (sync, verify, GC): one hour.
+UNKNOWN_S = 3600
+# Virtual effects older than this are ignored; rows older than KEEP_DAYS go.
+EFFECT_DAYS = 8
+KEEP_DAYS = 14
+
+TASK_KIND = {
+    "start_backup": "backup",
+    "start_sync": "sync",
+    "start_verify": "verify",
+    "start_gc": "gc",
+    "prune": "prune",
+}
+_CLUSTER_KINDS = ("start_backup", "start_sync")  # gated by the cluster's switch; the rest by the datastore's
+VIRTUAL_PREFIX = "virtual:"
+
+_lock = threading.Lock()  # one tick at a time, whoever calls it
+
+
+def reset() -> None:
+    """Nothing is cached between ticks (kept for symmetry with observer.reset)."""
+
+
+# --- the virtual state (pure) ---
+
+
+def _key(row: Mapping[str, Any]) -> GroupKey:
+    return (row["pbs_host"], row["store"], row["ns"], row["grp"])
+
+
+def overlay(state: State, rows: Iterable[Mapping[str, Any]]) -> State:
+    """The observed state with the dry run's virtual tasks on top: the ones
+    still running occupy their node and slots; the ended ones (at most
+    EFFECT_DAYS old, not aborted) leave their effect until real data
+    supersedes it. A prune counts from its decision on."""
+    now = state.now
+    horizon = now - timedelta(days=EFFECT_DAYS)
+    running: list[Task] = []
+    snaps = {k: list(v) for k, v in state.snaps.items()}
+    real_newest = {k: max((s.time for s in v), default=None) for k, v in state.snaps.items()}
+    last_sync = dict(state.last_sync)
+    last_prune = dict(state.last_prune)
+    gc_end: dict[tuple[str, str], datetime] = {}
+    verified: list[tuple[GroupKey, datetime, datetime]] = []
+    for row in sorted(rows, key=lambda r: r["id"]):
+        kind = TASK_KIND.get(row["kind"])
+        if kind is None:  # an abort row: its effect is on the aborted row
+            continue
+        key = _key(row)
+        if row["aborted_at"] is None and row["virtual_end"] > now and kind != "prune":
+            src = (row["src_host"], row["src_store"]) if row["src_host"] else None
+            running.append(
+                Task(
+                    kind=kind,
+                    ds=(row["pbs_host"], row["store"]),
+                    ns=row["ns"],
+                    group=row["grp"],
+                    node=row["node"],
+                    src=src,
+                    started=row["virtual_start"],
+                    ours=True,
+                    cluster_id=row["cluster_id"],
+                    upid=f"{VIRTUAL_PREFIX}{row['id']}",
+                )
+            )
+            continue
+        if row["aborted_at"] is not None or row["virtual_end"] < horizon:
+            continue
+        if kind == "backup":
+            newest = real_newest.get(key)
+            if newest is not None and newest >= row["virtual_start"]:
+                continue  # a real backup since: reality supersedes the virtual one
+            real = [s for s in state.snaps.get(key, ()) if s.time == newest]
+            snaps.setdefault(key, []).append(
+                Snap(row["virtual_start"], row["virtual_end"], None, bool(real and real[0].encrypted))
+            )
+        elif kind == "verify":
+            verified.append((key, row["virtual_start"], row["virtual_end"]))
+        elif kind == "sync":
+            last_sync[key] = max(last_sync.get(key, row["virtual_end"]), row["virtual_end"])
+        elif kind == "gc":
+            ds = (row["pbs_host"], row["store"])
+            gc_end[ds] = max(gc_end.get(ds, row["virtual_end"]), row["virtual_end"])
+        elif kind == "prune":
+            last_prune[key] = max(last_prune.get(key, row["decided_at"]), row["decided_at"])
+    for key, started, ended in verified:  # after the virtual snapshots: they are verified too
+        snaps[key] = [
+            replace(s, verified=ended) if s.time <= started and (s.verified is None or s.verified < ended) else s
+            for s in snaps.get(key, ())
+        ]
+    datastores = tuple(
+        replace(d, last_gc_end=max(gc_end[d.key], d.last_gc_end or gc_end[d.key])) if d.key in gc_end else d
+        for d in state.datastores
+    )
+    return replace(
+        state,
+        tasks=state.tasks + tuple(running),
+        snaps={k: tuple(sorted(v, key=lambda s: s.time)) for k, v in snaps.items() if v},
+        last_sync=last_sync,
+        last_prune=last_prune,
+        datastores=datastores,
+    )
+
+
+def _in_dry_run(action: Action, state: State) -> bool:
+    """Whether the switch that gates the action is in dry run (an abort ends
+    one of the dry run's own virtual tasks, so it always is)."""
+    if action.kind == "abort":
+        return action.upid.startswith(VIRTUAL_PREFIX)
+    if action.kind in _CLUSTER_KINDS:
+        return any(c.id == action.cluster_id and c.mode == "dry_run" for c in state.clusters)
+    return any(d.key == action.ds and d.mode == "dry_run" for d in state.datastores)
+
+
+def _seconds(action: Action, state: State, obs: observer.Observation) -> int:
+    """How long the virtual task will take (a prune: no time)."""
+    group = (*action.ds, action.ns, action.group) if action.ds else None
+    if action.kind == "start_backup":
+        guest = next(
+            (g for g in state.guests if g.cluster_id == action.cluster_id and g.target == group),
+            None,
+        )
+        return expected_backup_s(guest) if guest else UNKNOWN_S
+    if action.kind == "start_sync":
+        return state.sync_est_s.get(group) or UNKNOWN_S
+    if action.kind == "start_verify":
+        return obs.verify_est_s.get(group) or UNKNOWN_S
+    if action.kind == "start_gc":
+        return obs.gc_est_s.get(action.ds) or UNKNOWN_S
+    return 0
+
+
+def _row(action: Action, now: datetime, seconds: int) -> dict[str, Any]:
+    ds = action.ds or ("", "")
+    src = action.src or ("", "")
+    return {
+        "decided_at": now,
+        "cluster_id": action.cluster_id,
+        "pbs_host": ds[0],
+        "store": ds[1],
+        "ns": action.ns,
+        "grp": action.group,
+        "node": action.node,
+        "kind": action.kind,
+        "reason": action.reason,
+        "virtual_start": now,
+        "virtual_end": now + timedelta(seconds=seconds),
+        "mode": "dry_run",
+        "upid": action.upid,
+        "route_id": action.route_id,
+        "aborted_at": None,
+        "ended": seconds == 0,
+        "src_host": src[0],
+        "src_store": src[1],
+    }
+
+
+def _same(row: Mapping[str, Any], new: Mapping[str, Any]) -> bool:
+    fields = ("kind", "cluster_id", "pbs_host", "store", "ns", "grp", "node")
+    return all(row[f] == new[f] for f in fields)
+
+
+def tick(now: datetime) -> None:
+    """One cycle of the dry run (see the module docstring). Nothing happens —
+    no observation, no API call — while no cluster and no datastore is in dry run."""
+    with _lock:
+        if not db.conductor_dry_run_active():
+            return
+        obs = observer.observe_full(now)
+        rows = db.list_conductor_decisions(now - timedelta(days=EFFECT_DAYS))
+        state = overlay(obs.state, rows)
+        running = [r for r in rows if r["aborted_at"] is None and r["virtual_end"] > now and r["kind"] in TASK_KIND]
+        new: list[dict[str, Any]] = []
+        for action in plan(state):
+            if not _in_dry_run(action, state):
+                continue
+            if action.kind == "abort":
+                db.abort_conductor_decision(int(action.upid.removeprefix(VIRTUAL_PREFIX)), now)
+                new.append(_row(action, now, 0))
+                continue
+            candidate = _row(action, now, _seconds(action, state, obs))
+            if any(_same(r, candidate) for r in running):  # already running virtually (belt and braces)
+                continue
+            new.append(candidate)
+        db.insert_conductor_decisions(new)
+        db.finish_conductor_decisions(now, now - timedelta(days=KEEP_DAYS))
+        if new:
+            logger.debug("Conductor dry run: %d decision(s) recorded", len(new))
+
+
+# --- the timeline (data only; the cluster page draws it) ---
+
+
+def _lanes(cluster_id: int) -> tuple[list[dict[str, Any]], set[tuple[str, str]]]:
+    lanes = [{"id": f"node:{n['name']}", "kind": "node", "label": n["name"]} for n in db.list_nodes(cluster_id)]
+    hosts = proposal_store.pbs_hosts()
+    stores: list[tuple[str, str]] = []
+    for column in topology_store.load(cluster_id).get("columns", []):
+        for group in column:
+            host = hosts.get(group.get("conn_id"))
+            for ds in group.get("stores", []) if host else ():
+                if (host, ds["store"]) not in stores:
+                    stores.append((host, ds["store"]))
+    lanes += [{"id": f"ds:{h}/{s}", "kind": "datastore", "label": f"{h}/{s}", "host": h, "store": s} for h, s in stores]
+    return lanes, set(stores)
+
+
+def timeline(cluster_id: int, since: datetime, until: datetime, now: datetime | None = None) -> dict[str, Any]:
+    """What ran and what the dry run would have run between `since` and
+    `until`, per lane (one per node of the cluster, one per datastore of its
+    diagram). Bars: {"lane", "kind", "group", "guest", "start", "end", ...};
+    real ones carry "ok" (None: still running, `end` None), virtual ones
+    "reason", "aborted" and "id". A backup has a bar in its node's lane and
+    in its datastore's lane."""
+    now = now or datetime.now(UTC)
+    lanes, stores = _lanes(cluster_id)
+    lane_ids = {lane["id"] for lane in lanes}
+    names = {
+        f"{'ct' if g['guest_type'] == 'lxc' else 'vm'}/{g['vmid']}": g["name"]
+        for g in db.list_cluster_guests(cluster_id)
+    }
+
+    def ds_lane(host: str, store: str) -> str | None:
+        lane = f"ds:{host}/{store}"
+        return lane if lane in lane_ids else None
+
+    real: list[dict[str, Any]] = []
+    for run in db.list_cluster_backup_runs(cluster_id, since, until):
+        end = run["finished_at"] or (
+            run["started_at"] + timedelta(seconds=run["duration_seconds"]) if run["duration_seconds"] else None
+        )
+        if (end is not None and end < since) or f"node:{run['node']}" not in lane_ids:
+            continue
+        group = f"{'ct' if run['guest_type'] == 'lxc' else 'vm'}/{run['vmid']}"
+        real.append(
+            {
+                "lane": f"node:{run['node']}",
+                "kind": "backup",
+                "group": group,
+                "guest": run["name"],
+                "start": run["started_at"],
+                "end": end,
+                "ok": None if run["status"] not in ("ok", "failed") else run["status"] == "ok",
+            }
+        )
+    connections = db.list_pbs_connections()
+    host_of = {c["id"]: job_view.pbs_host(c["api_url"]) for c in connections}
+    pbs_ids = [i for i, h in host_of.items() if h in {s[0] for s in stores}]
+    seen: set[tuple[str, str]] = set()
+    for task in db.list_pbs_tasks(pbs_ids, since - timedelta(days=2)):
+        host = host_of[task["pbs_id"]]
+        lane = ds_lane(host, task["store"])
+        if lane is None or (host, task["upid"]) in seen or task["started"] >= until:
+            continue
+        if task["ended"] is not None and task["ended"] < since:
+            continue
+        seen.add((host, task["upid"]))
+        real.append(
+            {
+                "lane": lane,
+                "kind": task["kind"],
+                "group": task["group"],
+                "guest": names.get(task["group"]) if task["group"] else None,
+                "start": task["started"],
+                "end": task["ended"],
+                "ok": task["ok"],
+            }
+        )
+
+    virtual: list[dict[str, Any]] = []
+    for row in db.list_conductor_decisions(since):
+        kind = TASK_KIND.get(row["kind"])
+        if kind is None or row["virtual_start"] >= until:
+            continue
+        mine = row["cluster_id"] == cluster_id
+        if not mine and (row["cluster_id"] is not None or (row["pbs_host"], row["store"]) not in stores):
+            continue
+        bar = {
+            "id": row["id"],
+            "kind": kind,
+            "group": row["grp"],
+            "guest": names.get(row["grp"]) if row["grp"] else None,
+            "start": row["virtual_start"],
+            "end": row["virtual_end"],
+            "reason": row["reason"],
+            "aborted": row["aborted_at"] is not None,
+        }
+        targets = [ds_lane(row["pbs_host"], row["store"])]
+        if kind == "backup":
+            targets.append(f"node:{row['node']}" if f"node:{row['node']}" in lane_ids else None)
+        if kind == "sync" and row["src_host"]:
+            targets.append(ds_lane(row["src_host"], row["src_store"]))
+        virtual += [{**bar, "lane": lane} for lane in targets if lane]
+    return {"now": now, "since": since, "until": until, "lanes": lanes, "real": real, "virtual": virtual}
