@@ -19,6 +19,7 @@
   let loaded = false;
   let busy = false;
 
+  const placeholder = () => host.querySelector(".rt-loading");
   const visible = () => !document.hidden && (!panel || !panel.hidden);
   const idle = () => !host.matches(":hover") && !host.contains(document.activeElement);
 
@@ -30,10 +31,10 @@
       .filter((bars) => bars.length);
   }
   function stop(bar) {
-    host.querySelectorAll(".rt-bar").forEach((b) => (b.tabIndex = b === bar ? 0 : -1));
+    host.querySelectorAll(".rt-lane .rt-bar").forEach((b) => (b.tabIndex = b === bar ? 0 : -1));
   }
   function decorate() {
-    host.querySelectorAll(".rt-bar").forEach((bar) => {
+    host.querySelectorAll(".rt-lane .rt-bar").forEach((bar) => {
       bar.setAttribute("role", "img");
       bar.setAttribute("aria-label", (bar.dataset.tooltip || "").replace(/\n/g, " · "));
     });
@@ -55,7 +56,7 @@
     return next.reduce((best, b) => (Math.abs(xOf(b) - xOf(bar)) < Math.abs(xOf(best) - xOf(bar)) ? b : best));
   }
   host.addEventListener("keydown", (event) => {
-    const bar = event.target.closest && event.target.closest(".rt-bar");
+    const bar = event.target.closest && event.target.closest(".rt-lane .rt-bar");
     if (!bar || event.altKey || event.ctrlKey || event.metaKey) return;
     if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
     const to = move(bar, event.key);
@@ -66,9 +67,16 @@
     }
   });
   host.addEventListener("focusin", (event) => {
-    const bar = event.target.closest && event.target.closest(".rt-bar");
+    const bar = event.target.closest && event.target.closest(".rt-lane .rt-bar");
     if (bar) stop(bar);
   });
+
+  // A failed first load says so (the text comes with the placeholder); a failed
+  // refresh keeps the old content. The next round tries again.
+  function failed() {
+    const note = placeholder();
+    if (!loaded && note && note.dataset.failed) note.textContent = note.dataset.failed;
+  }
 
   // — loading —
   async function refresh() {
@@ -80,7 +88,7 @@
     try {
       const response = await fetch(host.dataset.runFragment, { cache: "no-store", credentials: "same-origin" });
       if (response.status === 204) {
-        host.replaceChildren(); // nothing is in dry run any more
+        host.replaceChildren(); // nothing is in dry run any more: no placeholder, no box
         loaded = true;
       } else if (response.ok) {
         const scroller = host.querySelector(".rt-scroll");
@@ -90,9 +98,11 @@
         if (again) again.scrollLeft = left;
         decorate();
         loaded = true;
-      } // any other answer: the old content stays
+      } else {
+        failed(); // any other answer
+      }
     } catch (_e) {
-      // offline or restarting: the old content stays, the next round tries again
+      failed(); // offline or restarting
     } finally {
       busy = false;
     }

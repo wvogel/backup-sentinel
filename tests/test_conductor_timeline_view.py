@@ -298,7 +298,7 @@ class WordsTests(ViewTestCase):
         )
         self.assertEqual(build(data())["headline"], "At the moment Sentinel would not start anything.")
         self.assertEqual(tv.dashboard_line({"backup": 3}), "Dry run: Sentinel would now be running 3 backups.")
-        self.assertEqual(tv.dashboard_line({}), "Dry run: At the moment Sentinel would not start anything.")
+        self.assertEqual(tv.dashboard_line({}), "Dry run: at the moment Sentinel would not start anything.")
 
     def test_since_is_told_in_local_time(self) -> None:
         view = build(data(), since=datetime(2026, 11, 28, 17, 30, tzinfo=UTC))
@@ -392,15 +392,32 @@ class LargeClusterTests(ViewTestCase):
             )
         return data(real=real_tasks, decisions=decisions, lanes=lanes)
 
+    def nearest_150_limit(self, virtual: bool) -> float:
+        """The distance of the 150th nearest bar to now, computed from the unfiltered fixture."""
+        data_ = self.fixture()
+        view = build(data_)
+        centre = float(view["now"]["x"])
+        since, until = data_["since"], data_["until"]
+        source = data_["virtual"] if virtual else data_["real"]
+        distances = []
+        for src in source:
+            if src["lane"] != DS:
+                continue
+            x = tv._pct(src["start"], since, until)
+            w = max(tv.MIN_PCT, tv._pct(src["end"], since, until) - x)
+            distances.append(abs(float(tv._num(min(x, 100 - w))) + float(tv._num(w)) / 2 - centre))
+        return sorted(distances)[tv.MAX_BARS - 1] + 1e-6
+
     def test_a_row_holds_at_most_150_bars_the_nearest_to_now_and_says_how_many_more(self) -> None:
         view = build(self.fixture())
         ds = next(lane for lane in view["lanes"] if lane["kind"] == "datastore")
         for row in ds["rows"]:
             self.assertEqual(len(row["bars"]), tv.MAX_BARS)
             self.assertEqual(row["more"], f"+{self.GUESTS - tv.MAX_BARS} more")
+            # exactly the 150 bars nearest to now are kept
             centre = float(view["now"]["x"])
-            kept = max(abs(float(b["x"]) - centre) for b in row["bars"])
-            self.assertLess(kept, 40)  # the far end was dropped, not the middle
+            kept = sorted(abs(float(b["x"]) + float(b["w"]) / 2 - centre) for b in row["bars"])
+            self.assertLessEqual(kept[-1], self.nearest_150_limit(row["virtual"]))
         for lane in view["lanes"]:
             if lane["kind"] == "node":  # 30 per node: nothing is cut
                 self.assertTrue(all(row["more"] == "" for row in lane["rows"]))

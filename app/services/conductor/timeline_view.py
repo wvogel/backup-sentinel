@@ -123,7 +123,12 @@ def headline(counts: Mapping[str, int]) -> str:
 
 def dashboard_line(counts: Mapping[str, int]) -> str:
     """The start page's line: the headline of the box, behind a short label."""
-    return f"{t('conductor.rt_dash_prefix')} {headline(counts)}"
+    sentence = headline(counts)
+    # After the colon a sentence goes on in lower case where the language does so
+    # (not for the name Sentinel).
+    if t("conductor.rt_dash_lower") == "1" and not sentence.startswith("Sentinel"):
+        sentence = sentence[:1].lower() + sentence[1:]
+    return f"{t('conductor.rt_dash_prefix')} {sentence}"
 
 
 def reason_text(kind: str, reason: str) -> str:

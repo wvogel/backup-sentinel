@@ -233,6 +233,33 @@ class RunBoxTest(ClusterPageCase):
         ):
             self.assertIn(needle, script)
 
+    def test_the_legend_is_not_part_of_the_chart(self) -> None:
+        html = self.box()
+        legend = html[html.index('class="rt-legend"') :]
+        self.assertNotIn('class="rt-bar', legend)  # the keyboard script selects .rt-lane .rt-bar only
+        swatches = re.findall(r"<rect[^>]*rt-swatch[^>]*>", legend)
+        self.assertGreaterEqual(len(swatches), 8)
+        for swatch in swatches:
+            self.assertIn('aria-hidden="true"', swatch)
+            self.assertNotIn("tabindex", swatch)
+            self.assertNotIn("role=", swatch)
+        script = (ROOT / "static/js/run-box.js").read_text()
+        self.assertNotIn('querySelectorAll(".rt-bar")', script.replace('svg.querySelectorAll(".rt-bar")', ""))
+        self.assertNotIn('closest(".rt-bar")', script)
+
+    def test_the_placeholder_says_when_it_cannot_load_and_needs_js(self) -> None:
+        page = self.page(ADMIN)
+        self.assertIn('data-failed="The dry run could not be loaded. Trying again in a minute."', page)
+        self.assertIn('<noscript><p class="muted">The dry run needs JavaScript.</p></noscript>', page)
+        script = (ROOT / "static/js/run-box.js").read_text()
+        self.assertIn("dataset.failed", script)
+        self.assertIn("!loaded", script)  # a failed refresh keeps the old content
+        from app.i18n import set_language
+
+        set_language("de")
+        self.assertIn("Der Trockenlauf konnte nicht geladen werden. Neuer Versuch in einer Minute.", self.page(ADMIN))
+        self.assertIn("Für den Trockenlauf wird JavaScript benötigt.", self.page(ADMIN))
+
     def test_grid_lines_are_drawn_once_and_used_by_every_row(self) -> None:
         html = self.box()
         self.assertEqual(html.count('id="rt-grid"'), 1)

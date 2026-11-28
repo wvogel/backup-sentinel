@@ -70,12 +70,12 @@
 
   <ul class="rt-legend" aria-label="{{ t('conductor.rt_chart_label') }}">
     {% for item in run.legend %}
-    <li><svg width="16" height="10" aria-hidden="true"><rect class="rt-bar is-real is-{{ item.kind }}" x="1" y="1" width="14" height="8" rx="2"/></svg>{{ item.label }}</li>
+    <li><svg width="16" height="10" aria-hidden="true"><rect aria-hidden="true" class="rt-swatch is-real is-{{ item.kind }}" x="1" y="1" width="14" height="8" rx="2"/></svg>{{ item.label }}</li>
     {% endfor %}
-    <li><svg width="16" height="10" aria-hidden="true"><rect class="rt-bar is-real is-ink" x="1" y="1" width="14" height="8" rx="2"/></svg>{{ t('conductor.rt_legend_real') }}</li>
-    <li><svg width="16" height="10" aria-hidden="true"><rect class="rt-bar is-virtual is-ink" x="1" y="1" width="14" height="8" rx="2"/></svg>{{ t('conductor.rt_legend_virtual') }}</li>
-    <li><svg width="16" height="12" aria-hidden="true"><rect class="rt-bar is-virtual is-ink" x="1" y="2" width="8" height="8" rx="2"/><line class="rt-cut" x1="9.5" x2="9.5" y1="0" y2="12"/></svg>{{ t('conductor.rt_legend_cut') }}</li>
-    <li><svg width="16" height="10" aria-hidden="true"><rect class="rt-bar is-real is-ink is-failed" x="1" y="1" width="14" height="8" rx="2"/></svg>{{ t('conductor.rt_legend_failed') }}</li>
+    <li><svg width="16" height="10" aria-hidden="true"><rect aria-hidden="true" class="rt-swatch is-real is-ink" x="1" y="1" width="14" height="8" rx="2"/></svg>{{ t('conductor.rt_legend_real') }}</li>
+    <li><svg width="16" height="10" aria-hidden="true"><rect aria-hidden="true" class="rt-swatch is-virtual is-ink" x="1" y="1" width="14" height="8" rx="2"/></svg>{{ t('conductor.rt_legend_virtual') }}</li>
+    <li><svg width="16" height="12" aria-hidden="true"><rect aria-hidden="true" class="rt-swatch is-virtual is-ink" x="1" y="2" width="8" height="8" rx="2"/><line class="rt-cut" x1="9.5" x2="9.5" y1="0" y2="12"/></svg>{{ t('conductor.rt_legend_cut') }}</li>
+    <li><svg width="16" height="10" aria-hidden="true"><rect aria-hidden="true" class="rt-swatch is-real is-ink is-failed" x="1" y="1" width="14" height="8" rx="2"/></svg>{{ t('conductor.rt_legend_failed') }}</li>
   </ul>
 
   {% if run.decisions %}

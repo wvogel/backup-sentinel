@@ -1152,5 +1152,8 @@
   "conductor.rt_result_ok": "ok",
   "conductor.rt_result_failed": "failed",
   "conductor.rt_result_running": "running",
-  "conductor.rt_dash_prefix": "Dry run:"
+  "conductor.rt_dash_prefix": "Dry run:",
+  "conductor.rt_load_failed": "The dry run could not be loaded. Trying again in a minute.",
+  "conductor.rt_needs_js": "The dry run needs JavaScript.",
+  "conductor.rt_dash_lower": "1"
 }

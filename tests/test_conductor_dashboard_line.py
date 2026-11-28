@@ -50,7 +50,7 @@ class DashboardLineTest(ClusterPageCase):
 
     def test_the_line_says_what_would_run_and_links_to_the_run_tab(self) -> None:
         self.assertEqual(
-            self.line(self.start_page()), "/clusters/a#run|Dry run: At the moment Sentinel would not start anything."
+            self.line(self.start_page()), "/clusters/a#run|Dry run: at the moment Sentinel would not start anything."
         )
         running = (self.now - timedelta(minutes=5), self.now + timedelta(hours=1))
         db.insert_conductor_decisions(
