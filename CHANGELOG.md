@@ -5,7 +5,7 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## [v3.34.0] - 2026-11-28
 
 ### Added
 - **Cluster page: backup conductor settings (admins).** A box *Run* sets the mode (off or dry run), the daily start (18:30), the night end (7:00), the weekday of weekly guests, the default target, the default offsite route and the default fleecing; *Take over from jobs* fills in targets, cadence, offsite, routes and the namespaces' retention from the existing PVE backup jobs and PBS prune and sync jobs, skipping guests with a conflict or settings of their own. The guest table gets one column *Backup → Offsite* with what applies to each guest (muted while it only follows the default, a warning sign for a conflict or a missing target), a checkbox per row and a bar to set target, offsite, cadence, fleecing or retention, or no backup, for exactly the selected guests. A gear at each datastore of a registered PBS in the diagram opens a window for the slow flag, the GC interval, the verify re-check, the mode, the namespaces' retention and the offsite routes (windows, weekly cycle start, rate limit). Nothing is started yet; only `off` and `dry_run` are accepted, the settings routes are admin-only and audit-logged.
