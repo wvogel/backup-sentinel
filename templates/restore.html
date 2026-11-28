@@ -13,6 +13,10 @@
 </p>
 {% endif %}
 
+{% if manual_saved %}
+<div class="js-save-status" hidden data-ok="1" data-title="{{ t('restore.manual_saved_title') }}" data-msg="{{ t('restore.manual_saved_one') if manual_saved == 1 else t('restore.manual_saved_other', count=manual_saved) }}"></div>
+{% endif %}
+
 {% if not configured %}
 <section class="table-card">
   <p class="muted">{{ t('restore.not_configured') }}</p>
@@ -284,4 +288,98 @@
   {% endif %}
 </fieldset>
 {% endif %}
+
+{% set recovery_type_labels = {"full": t('cluster.recovery_full'), "partial": t('cluster.recovery_partial'), "file": t('cluster.recovery_file')} %}
+{% set recovery_type_icons = {"full": "●", "partial": "◐", "file": "▤"} %}
+{# Tests documented by hand (a restore done outside the automation, or a drill):
+   the form (operators and admins) and the latest 20 of every cluster. #}
+{% if role != 'viewer' %}
+<fieldset class="dash-section">
+  <legend>{{ t('cluster.document_restore') }}</legend>
+  {# Compact: guest list left, the short fields stacked right; the note full width
+     below, the save button bottom right. #}
+  <form action="/restore/manual-tests" method="post" class="restore-doc-form">
+    <label class="restore-doc-vms">
+      <span>{{ t('common.vm') }} <span class="muted">({{ t('cluster.restore_multi_hint') }})</span></span>
+      <select name="vm_id" required multiple size="6">
+        {% for group in guest_groups %}
+        <optgroup label="{{ group.name }}">
+          {% for guest in group.guests %}
+          <option value="{{ guest.id }}">{{ guest.name }} (#{{ guest.vmid }})</option>
+          {% endfor %}
+        </optgroup>
+        {% endfor %}
+      </select>
+    </label>
+    <label>
+      <span>{{ t('cluster.test_date') }}</span>
+      <input type="date" name="tested_at" required>
+    </label>
+    <label>
+      <span>{{ t('cluster.result') }}</span>
+      <select name="result" required>
+        <option value="passed">{{ t('cluster.result_passed') }}</option>
+        <option value="limited">{{ t('cluster.result_limited') }}</option>
+        <option value="failed">{{ t('cluster.result_failed') }}</option>
+      </select>
+    </label>
+    <label>
+      <span>{{ t('cluster.recovery_type') }}</span>
+      <select name="recovery_type" required>
+        <option value="full">{{ t('cluster.recovery_full') }}</option>
+        <option value="partial">{{ t('cluster.recovery_partial') }}</option>
+        <option value="file">{{ t('cluster.recovery_file') }}</option>
+      </select>
+    </label>
+    <label>
+      <span>{{ t('cluster.duration_minutes') }}</span>
+      <input type="number" name="duration_minutes" min="0" required>
+    </label>
+    <label class="restore-doc-note">
+      <span>{{ t('cluster.evidence_note') }}</span>
+      <textarea name="evidence_note" rows="3" placeholder="{{ t('cluster.evidence_placeholder') }}"></textarea>
+    </label>
+    <div class="restore-doc-actions">
+      <button type="submit" class="button-primary">{{ t('cluster.save_restore_test') }}</button>
+    </div>
+  </form>
+</fieldset>
+{% endif %}
+
+<fieldset class="dash-section">
+  <legend>{{ t('restore.manual_title') }}</legend>
+  {% if manual_tests %}
+  <div class="table-scroll">
+  <table class="evidence-table">
+    <thead><tr>
+      <th>{{ t('common.vm') }}</th><th>{{ t('restore.col_cluster') }}</th><th>{{ t('restore.col_started') }}</th><th>{{ t('dashboard.evidence_end') }}</th>
+      <th class="col-right">{{ t('restore.col_size') }}</th>
+      <th>{{ t('restore.col_duration') }}</th><th>{{ t('restore.col_status') }}</th><th>{{ t('dashboard.evidence_checks') }}</th>
+    </tr></thead>
+    <tbody>
+    {% for test in manual_tests %}
+    {%- set _secs = test.run_duration_seconds if test.run_duration_seconds is not none else test.duration_minutes * 60 %}
+    {%- set _icon = {'passed': '✓', 'failed': '✗', 'limited': '◐'}.get(test.result, '•') %}
+    <tr>
+      <td><a href="/clusters/{{ test.cluster_slug }}?vm={{ test.vm_id }}"><strong>{{ test.vm_name }}</strong></a> <span class="restore-type-icon" title="{{ recovery_type_labels.get(test.recovery_type, test.recovery_type) }}">{{ recovery_type_icons.get(test.recovery_type, "•") }}</span></td>
+      <td><a href="/clusters/{{ test.cluster_slug }}">{{ test.cluster_name }}</a></td>
+      <td>{{ test.run_started_at|datetime_local('%d.%m. %H:%M') if test.run_started_at else test.tested_at|datetime_local('%d.%m.%Y') }}</td>
+      <td>{{ test.run_finished_at|datetime_local('%d.%m. %H:%M') if test.run_finished_at else '–' }}</td>
+      <td class="col-right">{{ vol.total(test.disk_bytes, test.disks) }}</td>
+      <td>{{ _secs // 3600 }}:{{ '%02d'|format((_secs % 3600) // 60) }}</td>
+      <td><span class="status-icon status-{{ test.result }}">{{ _icon }}</span> {{ t('cluster.result_' ~ test.result) }}</td>
+      <td>
+        {%- if test.evidence_note %}<a href="#" class="restore-log-link" data-log="{{ test.evidence_note }}" data-log-title="{{ t('cluster.evidence_note') }} – {{ test.vm_name }}">{{ t('cluster.show_log') }}</a>
+        {%- else %}<span class="muted">{{ t('dashboard.evidence_manual') }}</span>{% endif -%}
+      </td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}
+  <p class="muted">{{ t('restore.manual_none') }}</p>
+  {% endif %}
+</fieldset>
+{% include "_log_dialog.html" %}
 {% endblock %}

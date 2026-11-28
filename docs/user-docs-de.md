@@ -66,7 +66,7 @@ Im Reiter *Ablauf*, unter der Conductor-Box (für Admins), listet die Box *Gepla
 
 ### Reiter
 
-Unter der Überschrift und den Kennzahlen hat die Seite drei Reiter, gebaut wie die Reiter der Einstellungen: *Übersicht* (das Schaubild *Backup-Ziele und Replikation*, der Hinweis auf unverschlüsselte Gäste und die Gäste-Tabelle), *Ablauf* (die Conductor-Box für Admins, darunter die Box *Geplante Jobs*) und *Restore* (die letzten Restore-Tests und das Formular für manuell dokumentierte). Der Reiter steht in der Adresse (`#overview`, `#run`, `#restore`): ein Link oder ein Neuladen öffnet denselben Reiter, und nach dem Speichern eines Formulars geht es zurück in den Reiter, aus dem man kam. Ein kleiner Punkt am Reiter heißt: hier gibt es etwas zu tun – bei *Ablauf*, solange der Vorschlag aus den Jobs offene Gäste oder Konflikte hat (Admins), bei *Restore*, solange Restore-Tests fällig sind.
+Unter der Überschrift und den Kennzahlen hat die Seite zwei Reiter, gebaut wie die Reiter der Einstellungen: *Übersicht* (das Schaubild *Backup-Ziele und Replikation*, der Hinweis auf unverschlüsselte Gäste und die Gäste-Tabelle) und *Ablauf* (die Conductor-Box für Admins, darunter die Box *Geplante Jobs*). Der Reiter steht in der Adresse (`#overview`, `#run`): ein Link oder ein Neuladen öffnet denselben Reiter, und nach dem Speichern eines Formulars geht es zurück in den Reiter, aus dem man kam. Ein kleiner Punkt am Reiter *Ablauf* heißt: hier gibt es etwas zu tun – der Vorschlag aus den Jobs hat offene Gäste oder Konflikte (Admins). Restore-Tests haben hier keinen Reiter; die Kachel *Restore fällig* in der Kopfzeile führt in den Restore-Bereich (`/restore`).
 
 ### Ablauf (Einstellungen für den Backup-Conductor)
 
@@ -80,7 +80,7 @@ Routen und Datastores gehören keinem Cluster: ändert man sie von einem Cluster
 
 ### Statistik-Kacheln
 
-Interaktive Statistik-Kacheln zeigen Node-Anzahl, VM-Anzahl, Kritisch/Warnung-Zähler, Verschlüsselungsgrad und Restore-fällig-Anzahl. Klicken Sie auf eine Kachel, um die VM-Tabelle darunter auf passende Zeilen zu filtern.
+Statistik-Kacheln zeigen Node-Anzahl, VM-Anzahl, Kritisch/Warnung-Zähler, Verschlüsselungsgrad und Restore-fällig-Anzahl. Ein Klick auf die Kachel *Kritisch* oder *Warnungen* filtert die VM-Tabelle darunter auf passende Zeilen; die Kachel *Restore fällig* öffnet den Restore-Bereich.
 
 ### Warnung bei unverschlüsselten Backups
 
@@ -129,23 +129,18 @@ Die Zeilen sind abwechselnd hinterlegt. **Ein Klick auf eine Zeile** (erkennbar 
 
 **Mobile Ansicht** -- Auf schmalen Bildschirmen (Smartphone) wird die Tabelle automatisch in Karten umgewandelt: pro VM eine Karte mit beschrifteten Feldern, sodass nichts horizontal weggescrollt werden muss.
 
-### Restore-Test-Formular
+### Restore-Tests von Hand dokumentieren (Restore-Bereich)
 
-Unterhalb der VM-Tabelle kann ein neuer Restore-Test dokumentiert werden:
+Restore-Tests, die nicht die Automatik gefahren hat (eine Restore-Übung, eine von Hand zurückgespielte Datei), werden auf der Seite **Restore** (`/restore`) dokumentiert, in der Box *Manuelle Restore-Tests dokumentieren* unter dem Verlauf der Läufe. Operatoren und Admins sehen sie, Viewer nicht.
 
-1. VM aus dem Dropdown auswählen.
+1. Einen oder mehrere Gäste auswählen. Die Liste enthält die Gäste aller Cluster, nach Clustername gruppiert (Mehrfachauswahl mit Strg/⌘); eine Übung über mehrere Cluster ist so ein einziger Eintrag.
 2. Testdatum wählen.
-3. Recovery-Typ auswählen: **Vollständig** (komplette VM-Wiederherstellung), **Teilweise** (partielle Daten) oder **Datei** (einzelne Datei-Recovery).
-4. Ergebnis auswählen: **Bestanden**, **Eingeschränkt** (teilweise erfolgreich) oder **Fehlgeschlagen**.
-5. Dauer in Minuten eingeben.
-6. Optionale Notizen hinzufügen.
-7. Absenden.
+3. Ergebnis auswählen: **Bestanden**, **Eingeschränkt** (teilweise erfolgreich) oder **Fehlgeschlagen**.
+4. Recovery-Art auswählen: **Vollständig** (komplette VM-Wiederherstellung), **Teilweise** (partielle Daten) oder **Dateibasiert** (einzelne Datei).
+5. Dauer in Minuten eingeben und optional einen Nachweis bzw. ein Log notieren.
+6. Speichern.
 
-Der Restore-Test wird in der Datenbank gespeichert und sofort in der VM-Tabelle, den KPI-Karten und den Monatsberichten reflektiert.
-
-### Restore-Test-Verlauf
-
-Eine Tabelle unterhalb des Formulars zeigt die jüngsten Restore-Tests für diesen Cluster, einschließlich VM-Name, Datum, Typ, Ergebnis, Dauer und durchführender Person.
+Jeder Gast bekommt einen eigenen Test; die Eingabe wird zuerst als Ganzes geprüft, ein Fehler speichert also nichts. Jeder gespeicherte Test steht im Audit-Log und zählt sofort in den VM-Tabellen, Kacheln und Berichten. Die Box *Manuell dokumentierte Tests* unter dem Formular listet die letzten 20 über alle Cluster (VM, Cluster, Datum, Größe, Dauer, Status, Notiz); was die Automatik gefahren hat, steht im Verlauf darüber.
 
 ---
 

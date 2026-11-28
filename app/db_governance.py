@@ -468,8 +468,11 @@ def vm_disk_rows(vm_id: int) -> list[dict[str, Any]]:
         return [dict(r) for r in cur.fetchall()]
 
 
-def recent_restore_tests(cluster_id: int | None = None) -> list[RestoreTestRow]:
+def recent_restore_tests(
+    cluster_id: int | None = None, *, manual_only: bool = False, limit: int = 50
+) -> list[RestoreTestRow]:
     # The automated run behind a test (if any) carries start, end and checks.
+    # manual_only: only the tests somebody documented by hand (no restore run behind them).
     query = """
         SELECT rt.*, v.name AS vm_name, v.vmid, c.name AS cluster_name, c.slug AS cluster_slug,
                v.disk_bytes,
@@ -494,10 +497,16 @@ def recent_restore_tests(cluster_id: int | None = None) -> list[RestoreTestRow]:
         ) rr ON TRUE
     """
     params: list[Any] = []
+    conditions: list[str] = []
     if cluster_id is not None:
-        query += " WHERE v.cluster_id = %s"
+        conditions.append("v.cluster_id = %s")
         params.append(cluster_id)
-    query += " ORDER BY rt.tested_at DESC, rt.created_at DESC LIMIT 50"
+    if manual_only:
+        conditions.append("NOT EXISTS (SELECT 1 FROM restore_runs x WHERE x.restore_test_id = rt.id)")
+    if conditions:
+        query += " WHERE " + " AND ".join(conditions)
+    query += " ORDER BY rt.tested_at DESC, rt.created_at DESC LIMIT %s"
+    params.append(limit)
     with connect() as conn, conn.cursor() as cur:
         cur.execute(query, params)
         return list(cur.fetchall())

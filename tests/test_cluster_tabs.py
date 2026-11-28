@@ -1,10 +1,9 @@
-"""The cluster page's three tabs (gated: database tests truncate tables)."""
+"""The cluster page's two tabs (gated: database tests truncate tables)."""
 
 import os
 import re
 import unittest
 from pathlib import Path
-from unittest import mock
 
 if os.environ.get("BSENTINEL_DB_TESTS") != "1":
     raise unittest.SkipTest("set BSENTINEL_DB_TESTS=1 to run database tests (they truncate all tables)")
@@ -28,18 +27,16 @@ def panel(html: str, name: str) -> str:
 
 
 class ClusterTabsTest(ClusterPageCase):
-    def test_three_tabs_in_the_settings_markup_with_stable_ids(self) -> None:
+    def test_two_tabs_in_the_settings_markup_with_stable_ids(self) -> None:
         html = self.page(ADMIN)
         bar = re.search(r'<div class="node-filter-bar settings-tabs" role="tablist".*?</div>', html, re.S).group(0)
         keys = re.findall(r'role="tab" id="tab-(\w+)" data-tab="(\w+)" aria-controls="panel-(\w+)"', bar)
-        self.assertEqual(
-            keys, [("overview", "overview", "overview"), ("run", "run", "run"), ("restore", "restore", "restore")]
-        )
-        for key in ("overview", "run", "restore"):
+        self.assertEqual(keys, [("overview", "overview", "overview"), ("run", "run", "run")])
+        for key in ("overview", "run"):
             self.assertRegex(html, rf'<div class="settings-tab-panel"[^>]*id="panel-{key}"[^>]*role="tabpanel"')
         self.assertIn(">Overview<", bar)
         self.assertIn(">Run<", bar)
-        self.assertIn(">Restore<", bar)
+        self.assertNotIn("Restore", bar)
 
     def test_heading_and_tiles_stay_above_the_tabs(self) -> None:
         html = self.page(ADMIN)
@@ -53,8 +50,7 @@ class ClusterTabsTest(ClusterPageCase):
         overview = panel(html, "overview")
         for needle in ("data-topology", 'id="vm-table"', "Backup targets and replication"):
             self.assertIn(needle, overview)
-        for other in ("run", "restore"):
-            self.assertNotIn('id="vm-table"', panel(html, other))
+        self.assertNotIn('id="vm-table"', panel(html, "run"))
         self.assertNotIn("data-topology", html[html.index('role="tablist"') :].split('id="panel-run"')[1])
 
     def test_run_has_the_conductor_box_and_the_scheduled_jobs(self) -> None:
@@ -65,10 +61,29 @@ class ClusterTabsTest(ClusterPageCase):
         self.assertNotIn("conductor-box", panel(html, "overview"))
         self.assertNotIn("jobs-box", panel(html, "overview"))
 
-    def test_restore_has_the_tests_and_the_manual_form(self) -> None:
-        restore = panel(self.page(ADMIN), "restore")
-        self.assertIn("Recent restore tests", restore)
-        self.assertIn("restore-doc-form", restore)
+    def test_no_restore_tab_panel_form_or_list(self) -> None:
+        for headers in (ADMIN, VIEWER):
+            html = self.page(headers)
+            for needle in (
+                "panel-restore",
+                "tab-restore",
+                "restore-doc-form",
+                "<legend>Recent restore tests",
+                "<legend>Document manual restore tests",
+                "/restore-tests",
+            ):
+                self.assertNotIn(needle, html)
+
+    def test_the_restore_due_tile_links_to_the_restore_area(self) -> None:
+        html = self.page(ADMIN)
+        tile = re.search(r'<a class="cluster-stat[^"]*" href="/restore"[^>]*>.*?</a>', html, re.S)
+        self.assertIsNotNone(tile)
+        self.assertIn("restore due", tile.group(0))
+
+    def test_a_restore_hash_opens_the_default_tab(self) -> None:
+        # No tab "restore" any more: tabs.js falls back to the first tab for an unknown hash.
+        shared = (ROOT / "static" / "js" / "tabs.js").read_text()
+        self.assertIn("(own || holder || tabs[0])", shared)
 
     def test_a_viewer_gets_no_conductor_form_in_the_run_tab(self) -> None:
         html = self.page(VIEWER)
@@ -86,7 +101,7 @@ class ClusterTabsTest(ClusterPageCase):
         bar = re.search(r'role="tablist".*?</div>', html, re.S).group(0)
         return {
             key: bool(re.search(rf'data-tab="{key}"[^>]*>[^<]*<span class="tab-marker"', bar))
-            for key in ("overview", "run", "restore")
+            for key in ("overview", "run")
         }
 
     def test_run_tab_is_marked_for_admins_while_the_proposal_has_open_guests(self) -> None:
@@ -99,25 +114,12 @@ class ClusterTabsTest(ClusterPageCase):
         db.replace_scheduled_jobs(("cluster", self.cid), [])
         self.assertFalse(self._markers(self.page(ADMIN))["run"])
 
-    def test_restore_tab_is_marked_when_tests_are_due(self) -> None:
-        for due, expected in ((2, True), (0, False)):
-            with mock.patch(
-                "app.web.routes_clusters.build_compliance_summary",
-                return_value={
-                    "restore_required": 3,
-                    "restore_overdue": due,
-                    "restore_critical": 0,
-                    "tested_this_month": 0,
-                },
-            ):
-                self.assertEqual(self._markers(self.page(ADMIN))["restore"], expected)
-
     def test_german_labels(self) -> None:
         from app.i18n import set_language
 
         set_language("de")
         bar = re.search(r'role="tablist".*?</div>', self.page(ADMIN), re.S).group(0)
-        for label in (">Übersicht<", ">Ablauf<", ">Restore<"):
+        for label in (">Übersicht<", ">Ablauf<"):
             self.assertIn(label, bar)
 
 

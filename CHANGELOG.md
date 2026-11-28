@@ -5,6 +5,11 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v3.35.1] - 2026-11-28
+
+### Changed
+- **Manual restore tests are documented in the Restore area; the cluster page has two tabs.** The *Restore* tab of the cluster page is gone: its list of recent restore tests repeated what the Restore area and the start page show, and its form belongs with the restore tests. The form *Document manual restore tests* is now on the Restore page below the run history (operators and admins): the guest list covers all clusters, grouped by cluster name, so one drill across clusters is one entry; everything is checked first and nothing is saved on a mistake. Below it, *Manually documented tests* lists the latest 20 across all clusters, so tests documented by hand stay visible. The cluster page keeps *Overview* and *Run*; a link ending in `#restore` opens *Overview*. The tile *restore due* in the cluster heading now opens the Restore area instead of filtering the guest table. The old address `/clusters/<slug>/restore-tests` still saves and now returns to the Restore page; the new `POST /restore/manual-tests` is an operator route like it.
+
 ## [v3.35.0] - 2026-11-28
 
 ### Changed

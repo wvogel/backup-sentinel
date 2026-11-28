@@ -1164,8 +1164,17 @@ pre {
   user-select: none;
   transition: box-shadow 0.12s, border-color 0.12s;
 }
-.cluster-stat[data-tile-filter]:hover {
+.cluster-stat[data-tile-filter]:hover,
+a.cluster-stat:hover {
   border-color: var(--accent);
+}
+/* A tile that links elsewhere (restore due → the Restore area): whole box clickable. */
+a.cluster-stat {
+  display: block;
+  color: inherit;
+  text-decoration: none;
+  cursor: pointer;
+  transition: border-color 0.12s;
 }
 .cluster-stat.is-filter-active {
   box-shadow: 0 0 0 2px var(--accent);
@@ -1724,11 +1733,11 @@ button.log-dialog-btn svg { width: 18px; height: 18px; }
 .test-result-icon.result-ok { color: var(--ok); }
 .test-result-icon.result-bad { color: var(--critical); }
 
-/* Cluster page: document a restore test — VM list left, the short fields
+/* Restore page: document a restore test — guest list left, the short fields
    stacked right, the note full width, save bottom right. */
 .panel-grid > .dash-section { margin: 0; }
-/* Cluster page: the evidence table and the manual-documentation form each run
-   full width, stacked (table on top, form below). */
+/* Restore page: the manual-documentation form and the list of tests documented
+   by hand each run full width, stacked (form on top, list below). */
 .restore-doc-form {
   display: grid;
   /* Full width: VM list (tall) on the left, the four short fields as a 2×2 to

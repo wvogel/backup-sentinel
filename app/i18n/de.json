@@ -117,8 +117,6 @@
   "cluster.evidence_note": "Nachweis / Notiz",
   "cluster.evidence_placeholder": "Notiz / Log",
   "cluster.save_restore_test": "Restore-Test speichern",
-  "cluster.last_restore_tests": "Letzte Restore-Tests",
-  "cluster.no_restore_tests": "Noch keine Restore-Tests im Cluster.",
   "cluster.show_sync_log": "Sync-Log anzeigen",
   "cluster.show_log": "Log anzeigen",
   "cluster.show_pbs_sync_log": "PBS-Sync-Log anzeigen",
@@ -1055,9 +1053,7 @@
   "cluster.tabs": "Bereiche der Cluster-Seite",
   "cluster.tab_overview": "Übersicht",
   "cluster.tab_run": "Ablauf",
-  "cluster.tab_restore": "Restore",
   "cluster.tab_run_attention": "Offene Entscheidungen im Ablauf",
-  "cluster.tab_restore_attention": "Restore-Tests fällig",
   "cluster.run_empty": "Hier gibt es noch nichts zu sehen: keine geplanten Jobs bekannt.",
   "conductor.mode_line": "Ablauf-Modus: {mode}",
   "conductor.fleecing_off": "aus",
@@ -1068,5 +1064,10 @@
   "conductor.prefilled": "vorbelegt aus den vorhandenen Jobs – noch nicht gespeichert",
   "conductor.edit_hint": "Klick auf „Backup → Offsite“ ändert eine VM; mit den Häkchen mehrere auf einmal.",
   "conductor.edit_guest": "{name}: Backup und Offsite ändern",
-  "conductor.unchanged": "– unverändert –"
+  "conductor.unchanged": "– unverändert –",
+  "restore.manual_title": "Manuell dokumentierte Tests",
+  "restore.manual_none": "Noch keine Restore-Tests von Hand dokumentiert.",
+  "restore.manual_saved_title": "Restore-Test dokumentiert",
+  "restore.manual_saved_one": "1 Restore-Test wurde dokumentiert.",
+  "restore.manual_saved_other": "{count} Restore-Tests wurden dokumentiert."
 }

@@ -66,7 +66,7 @@ In the *Run* tab, below the conductor box (for admins), the *Scheduled jobs* box
 
 ### Tabs
 
-The page has three tabs below the heading and the stat tiles, built like the tabs of the settings page: *Overview* (the diagram *Backup targets and replication*, the alert about unencrypted guests and the guest table), *Run* (the conductor box for admins, then the *Scheduled jobs* box) and *Restore* (the latest restore tests and the form for manually documented ones). The tab is in the address (`#overview`, `#run`, `#restore`), so a link or a reload opens the same tab, and saving a form returns to the tab it came from. A small dot on a tab means it needs attention: *Run* while the proposal from the jobs has open guests or conflicts (admins), *Restore* while restore tests are due.
+The page has two tabs below the heading and the stat tiles, built like the tabs of the settings page: *Overview* (the diagram *Backup targets and replication*, the alert about unencrypted guests and the guest table) and *Run* (the conductor box for admins, then the *Scheduled jobs* box). The tab is in the address (`#overview`, `#run`), so a link or a reload opens the same tab, and saving a form returns to the tab it came from. A small dot on the *Run* tab means it needs attention: the proposal from the jobs has open guests or conflicts (admins). Restore tests have no tab here; the *restore due* tile in the heading links to the Restore area (`/restore`).
 
 ### Run (settings for the backup conductor)
 
@@ -80,7 +80,7 @@ Routes and datastores belong to no cluster: changing them from one cluster appli
 
 ### Stat Tiles
 
-Interactive stat tiles show node count, VM count, critical/warning counts, encryption percentage, and restore-due count. Click a tile to filter the VM table below to matching rows only.
+Stat tiles show node count, VM count, critical/warning counts, encryption percentage and restore-due count. Click the *critical* or *warnings* tile to filter the VM table below to matching rows only; the *restore due* tile opens the Restore area.
 
 ### Unencrypted Backups Alert
 
@@ -129,23 +129,18 @@ Rows are striped. **Clicking a row** (marked by the ▶ before the VM name) open
 
 **Mobile view** -- On narrow screens (phones) the table is automatically turned into cards: one card per VM with labelled fields, so nothing is hidden behind horizontal scrolling.
 
-### Restore Test Form
+### Documenting Restore Tests by Hand (Restore area)
 
-Below the VM table, a form allows documenting a new restore test:
+Restore tests that were not run by the automation (a restore drill, a file restored by hand) are documented on the **Restore** page (`/restore`), in the box *Document manual restore tests* below the run history. Operators and admins see it; viewers do not.
 
-1. Select a VM from the dropdown.
+1. Select one or more guests. The list covers the guests of all clusters, grouped by cluster name (select several with Ctrl/⌘), so one drill that spans clusters is a single entry.
 2. Choose the test date.
-3. Select the recovery type: **Full** (complete VM restore), **Partial** (partial data), or **File** (individual file recovery).
-4. Select the result: **Passed**, **Limited** (partially successful), or **Failed**.
-5. Enter the duration in minutes.
-6. Add optional notes.
-7. Submit.
+3. Select the result: **Passed**, **Limited** (partially successful) or **Failed**.
+4. Select the recovery type: **Full** (complete VM restore), **Partial** (partial data) or **File** (individual file recovery).
+5. Enter the duration in minutes and, optionally, an evidence note or log.
+6. Save.
 
-The restore test is recorded in the database and immediately reflected in the VM table, KPI cards, and monthly reports.
-
-### Restore Test History
-
-A table below the form shows the most recent restore tests for this cluster, including the VM name, date, type, result, duration, and who performed the test.
+Every guest gets its own test; the entry is checked as a whole first, so a mistake saves nothing. Each saved test is recorded in the audit log and counts at once in the VM tables, tiles and reports. The box *Manually documented tests* below the form lists the latest 20 across all clusters (VM, cluster, date, size, duration, status, note); tests the automation ran are in the run history above.
 
 ---
 

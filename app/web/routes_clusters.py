@@ -265,6 +265,7 @@ def cluster_detail(request: Request, cluster_slug: str) -> HTMLResponse:
         if row["live_backup_progress"] or (row["in_progress_since"] and not live_complete):
             row["running"] = running_backup_info(row["live_backup_progress"], typical.get(row["vmid"]))
             running_backups.append(row)
+    # Compliance counts every documented test (the list itself lives on /restore).
     restore_tests = db.recent_restore_tests(cluster["id"])
     encryption = db.encryption_audit(cluster["id"])
     topology = topology_store.load(cluster["id"])
@@ -281,9 +282,6 @@ def cluster_detail(request: Request, cluster_slug: str) -> HTMLResponse:
         "running_backups": running_backups,
         "running_count_label": running_count_label(len(running_backups)),
         "progress_pending": progress_pending,
-        # Show only the 10 most recent in the panel (like the dashboard); compliance
-        # still sees them all.
-        "restore_tests": restore_tests[:10],
         "compliance_summary": build_compliance_summary(vm_rows, restore_tests),
         "pbs_connections": db.list_pbs_connections(cluster["id"]),
         "topology": sync_progress.with_live_progress(topology),
@@ -298,28 +296,23 @@ def cluster_detail(request: Request, cluster_slug: str) -> HTMLResponse:
     return templates.TemplateResponse(request, "cluster.html", common_context(request) | context)
 
 
-@router.post("/clusters/{cluster_slug}/restore-tests")
-def add_restore_test(
+def save_manual_restore_tests(
     request: Request,
-    cluster_slug: str,
-    vm_id: list[int] = Form(...),
-    tested_at: str = Form(...),
-    result: str = Form(...),
-    recovery_type: str = Form(...),
-    duration_minutes: int = Form(...),
-    evidence_note: str = Form(""),
-) -> RedirectResponse:
-    cluster = db.get_cluster_by_slug(cluster_slug)
-    if not cluster:
-        raise HTTPException(status_code=404, detail="Cluster not found")
+    vms: list[tuple[str, dict]],
+    tested_at: str,
+    result: str,
+    recovery_type: str,
+    duration_minutes: int,
+    evidence_note: str,
+) -> int:
+    """Document restore tests by hand for ``vms`` (``(cluster slug, guest row)``
+    pairs, possibly of several clusters). Validates everything first, so a bad
+    entry leaves nothing saved; each saved test is audited. Returns the count."""
     try:
         parsed_date = datetime.fromisoformat(tested_at).date()
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=t("errors.invalid_date")) from exc
-    # Several VMs can be documented at once (e.g. a full restore drill).
-    # Validate everything first so a bad entry doesn't leave half the tests saved.
-    vms = [db.get_vm_for_cluster(cluster["id"], single_vm_id) for single_vm_id in vm_id]
-    if not vms or any(vm is None for vm in vms):
+    if not vms or any(vm is None for _slug, vm in vms):
         raise HTTPException(status_code=404, detail="VM not found")
     try:
         payloads = [
@@ -331,7 +324,7 @@ def add_restore_test(
                 duration_minutes=duration_minutes,
                 evidence_note=evidence_note,
             )
-            for vm in vms
+            for _slug, vm in vms
         ]
     except PydanticValidationError as exc:
         # Surface the first validation problem to the user instead of a 500.
@@ -340,18 +333,38 @@ def add_restore_test(
             status_code=400,
             detail=f"{'.'.join(str(p) for p in first['loc'])}: {first['msg']}",
         ) from exc
-    for vm, payload in zip(vms, payloads, strict=True):
+    for (slug, vm), payload in zip(vms, payloads, strict=True):
         db.create_restore_test(**payload.model_dump())
         try:
             db.append_audit_event(
                 settings_actor(request),
                 "restore_test.added",
-                f"{cluster_slug}/{vm['vmid']}",
+                f"{slug}/{vm['vmid']}",
                 f"result={result}, recovery_type={recovery_type}, duration={duration_minutes}min",
             )
         except Exception:
             pass
-    return RedirectResponse(url=f"/clusters/{cluster_slug}#restore", status_code=status.HTTP_303_SEE_OTHER)
+    return len(payloads)
+
+
+@router.post("/clusters/{cluster_slug}/restore-tests")
+def add_restore_test(
+    request: Request,
+    cluster_slug: str,
+    vm_id: list[int] = Form(...),
+    tested_at: str = Form(...),
+    result: str = Form(...),
+    recovery_type: str = Form(...),
+    duration_minutes: int = Form(...),
+    evidence_note: str = Form(""),
+) -> RedirectResponse:
+    """Kept for old bookmarks and scripts; the form now lives on /restore."""
+    cluster = db.get_cluster_by_slug(cluster_slug)
+    if not cluster:
+        raise HTTPException(status_code=404, detail="Cluster not found")
+    vms = [(cluster_slug, db.get_vm_for_cluster(cluster["id"], single_vm_id)) for single_vm_id in vm_id]
+    count = save_manual_restore_tests(request, vms, tested_at, result, recovery_type, duration_minutes, evidence_note)
+    return RedirectResponse(url=f"/restore?manual={count}", status_code=status.HTTP_303_SEE_OTHER)
 
 
 @router.post("/clusters/{cluster_slug}/restore-class")
