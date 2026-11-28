@@ -58,6 +58,12 @@ Im oberen Bereich zeigt die Hero-Sektion:
 - **Sync-Status** -- Im Schaubild (siehe *Backup-Ziele und Replikation*) ist das Server-Symbol des Clusters (PVE) und das Datenbank-Symbol jedes PBS farbig wie auf der Übersicht; der Tooltip nennt Zustand und letzten Sync. Ohne Schaubild stehen die Symbole in der Kopfzeile.
 - **Sync-Log** -- Ein Klick auf ein Sync-Symbol öffnet das Log in einem Fenster über der Seite, ans Ende gescrollt. Das Kopier-Symbol oben rechts kopiert das ganze Log (ein Haken bestätigt es); ×, Esc oder ein Klick daneben schließen es. Läuft gerade ein Sync, erscheint dort das Live-Log. Dasselbe Fenster zeigt auch die Notiz eines Restore-Tests.
 
+### Geplante Jobs
+
+Unter dem Schaubild listet die Box *Geplante Jobs* alle geplanten Jobs: die PVE-Backup-Jobs des Clusters (mit der Zahl der erfassten Gäste) und je PBS im Schaubild dessen Sync-, Prune-, Verify- und Garbage-Collection-Jobs (GC). Ein abgeschalteter Job ist als *deaktiviert* markiert; ein leerer Zeitplan zeigt einen Strich.
+
+*Kollisionen der letzten 7 Tage* nennt, wo sich Jobs wirklich überschnitten haben, neueste zuerst (die ersten 20, der Rest hinter *Alle anzeigen*): GC und Verify gleichzeitig, ein Prune während eines GC, mehr Nodes gleichzeitig auf einem Datastore als er vertragen soll, oder ein Node, der in zwei Durchgängen auf verschiedene Ziele lief. Die Zeiten sind Ortszeit.
+
 ### Statistik-Kacheln
 
 Interaktive Statistik-Kacheln zeigen Node-Anzahl, VM-Anzahl, Kritisch/Warnung-Zähler, Verschlüsselungsgrad und Restore-fällig-Anzahl. Klicken Sie auf eine Kachel, um die VM-Tabelle darunter auf passende Zeilen zu filtern.

@@ -1,0 +1,136 @@
+"""The "Scheduled jobs" box on the cluster page and the view data behind it."""
+
+from datetime import UTC, datetime, timedelta
+
+from app.i18n import get_language, set_language
+from app.services import job_view
+from app.services.job_collisions import Collision
+from app.web.common import templates
+
+NOW = datetime(2026, 11, 20, 12, 0, tzinfo=UTC)
+
+
+def _render(view, lang="en"):
+    saved = get_language()
+    set_language(lang)
+    try:
+        return templates.env.get_template("_scheduled_jobs.html").render(jobs_view=view)
+    finally:
+        set_language(saved)
+
+
+def _jobs():
+    return [
+        {
+            "owner_kind": "cluster",
+            "owner_id": 1,
+            "kind": "backup",
+            "job_id": "b1",
+            "storage": "pbs-a",
+            "store": "",
+            "ns": "",
+            "schedule": "21:00",
+            "enabled": True,
+            "vmids": [100, 101],
+        },
+        {
+            "owner_kind": "pbs",
+            "owner_id": 7,
+            "kind": "gc",
+            "job_id": "g1",
+            "storage": "",
+            "store": "store-a",
+            "ns": "",
+            "schedule": "",
+            "enabled": False,
+            "vmids": [],
+        },
+        {
+            "owner_kind": "pbs",
+            "owner_id": 7,
+            "kind": "prune",
+            "job_id": "p1",
+            "storage": "",
+            "store": "store-a",
+            "ns": "ns1",
+            "schedule": "daily",
+            "enabled": True,
+            "vmids": [],
+        },
+    ]
+
+
+def _collision(kind="gc_verify", **kw):
+    base = dict(
+        kind=kind,
+        pbs_id=7,
+        store="store-a",
+        node="",
+        start=NOW - timedelta(hours=3),
+        end=NOW - timedelta(hours=2),
+        detail={},
+    )
+    return Collision(**(base | kw))
+
+
+def _view(collisions):
+    return job_view.build_view(_jobs(), collisions, "pve-a", {7: "pbs-a"})
+
+
+def test_groups_pve_first_then_pbs():
+    view = _view([])
+    assert [g["title"] for g in view["groups"]] == ["pve-a", "pbs-a"]
+    assert [j["kind"] for j in view["groups"][1]["jobs"]] == ["prune", "gc"]
+    assert view["groups"][0]["jobs"][0]["guests"] == 2
+    assert view["groups"][1]["jobs"][0]["target"] == "store-a/ns1"
+
+
+def test_box_lists_jobs_with_marker_and_collision():
+    html = _render(_view([_collision()]))
+    for text in ("Scheduled jobs", "Backup", "GC", "Prune", "pbs-a", "21:00", "daily", "disabled"):
+        assert text in html
+    assert "—" in html  # empty schedule
+    assert html.count(">disabled<") == 1
+    assert "GC and verify ran at the same time on store-a" in html
+    assert "20.11. 10:00–11:00" in html  # local time (Europe/Berlin = UTC+1)
+
+
+def test_no_jobs_no_box():
+    assert _render(job_view.build_view([], [], "pve-a", {})).strip() == ""
+    assert _render(None).strip() == ""
+
+
+def test_no_collisions_says_so():
+    assert "No collisions in the last 7 days" in _render(_view([]))
+
+
+def test_german_sentences_for_every_kind():
+    cols = [
+        _collision("gc_verify"),
+        _collision("prune_during_gc"),
+        _collision("writers", detail={"writers": 3, "limit": 2}),
+        _collision("node_two_passes", pbs_id=None, store="s1, s2", node="n1", detail={"storages": ["s1", "s2"]}),
+    ]
+    html = _render(_view(cols), "de")
+    assert "Geplante Jobs" in html and "Kollisionen der letzten 7 Tage" in html
+    assert "GC und Verify liefen gleichzeitig auf store-a" in html
+    assert "Prune startete während eines laufenden GC auf store-a" in html
+    assert "3 Nodes schrieben gleichzeitig auf store-a (Grenze 2)" in html
+    assert "Node n1 lief in zwei Durchgängen auf verschiedene Ziele (s1, s2)" in html
+
+
+def test_collisions_newest_first_and_capped():
+    cols = [
+        _collision(start=NOW - timedelta(hours=h), end=NOW - timedelta(hours=h) + timedelta(minutes=30))
+        for h in range(1, 26)
+    ]
+    view = _view(cols)
+    assert len(view["collisions"]) == 25
+    assert view["collisions"][0]["start"] > view["collisions"][-1]["start"]
+    html = _render(view)
+    assert "<details" in html and html.count('class="job-collision"') == 25
+
+
+def test_pbs_host_normalised():
+    assert job_view.pbs_host("https://PBS-A.example:8007/") == "pbs-a.example"
+    assert job_view.pbs_host("") == ""

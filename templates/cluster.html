@@ -65,6 +65,8 @@
   {% if topology.columns %}{% include "_topology.html" %}{% endif %}
 </section>
 
+{% include "_scheduled_jobs.html" %}
+
 {% if unencrypted_vms %}
 <details class="table-card encryption-alert-card">
   <summary class="encryption-alert-summary">

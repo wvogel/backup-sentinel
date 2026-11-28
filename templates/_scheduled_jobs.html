@@ -1,0 +1,49 @@
+{#- Scheduled jobs of the cluster (PVE backup jobs, PBS jobs) and where they collided
+    in the last 7 days. `jobs_view` comes from app/services/job_view.py. -#}
+{% macro line(c) -%}
+  {%- set same_day = (c.start|datetime_local('%d.%m.')) == (c.end|datetime_local('%d.%m.')) -%}
+  {%- set start = c.start|datetime_local('%d.%m. %H:%M') -%}
+  {%- set end = c.end|datetime_local('%H:%M' if same_day else '%d.%m. %H:%M') -%}
+  <li class="job-collision">{{ t('jobs.collision_' ~ c.kind, store=c.store, node=c.node, stores=c.stores, writers=c.writers, limit=c.limit, start=start, end=end) }}</li>
+{%- endmacro %}
+{% if jobs_view %}
+<fieldset class="dash-section jobs-box">
+  <legend>{{ t('jobs.title') }}</legend>
+  <div class="table-scroll">
+  <table class="jobs-table">
+    <thead><tr>
+      <th>{{ t('jobs.col_where') }}</th><th>{{ t('jobs.col_kind') }}</th><th>{{ t('jobs.col_what') }}</th>
+      <th>{{ t('jobs.col_schedule') }}</th><th>{{ t('jobs.col_enabled') }}</th>
+    </tr></thead>
+    <tbody>
+    {%- for group in jobs_view.groups %}{% for job in group.jobs %}
+      <tr class="{% if loop.first %}jobs-group-start{% endif %}{% if not job.enabled %} is-disabled{% endif %}">
+        <td>{% if loop.first %}<strong>{{ group.title }}</strong>{% endif %}</td>
+        <td>{{ t('jobs.kind_' ~ job.kind) }}</td>
+        <td>{{ job.target or '—' }}{% if job.guests is not none %} <span class="muted">· {{ t('jobs.guest_one' if job.guests == 1 else 'jobs.guests', count=job.guests) }}</span>{% endif %}</td>
+        <td>{{ job.schedule or '—' }}</td>
+        <td>{% if job.enabled %}{{ t('jobs.enabled') }}{% else %}<span class="muted">{{ t('jobs.disabled') }}</span>{% endif %}</td>
+      </tr>
+    {%- endfor %}{% endfor %}
+    </tbody>
+  </table>
+  </div>
+  <h4 class="jobs-collisions-title">{{ t('jobs.collisions_title') }}</h4>
+  {%- set rows = jobs_view.collisions %}
+  {%- if not rows %}
+  <p class="muted">{{ t('jobs.no_collisions') }}</p>
+  {%- else %}
+  <ul class="job-collisions">
+    {%- for c in rows[:20] %}{{ line(c) }}{% endfor %}
+  </ul>
+  {%- if rows|length > 20 %}
+  <details class="job-collisions-more">
+    <summary class="muted">{{ t('jobs.show_all', count=rows|length) }}</summary>
+    <ul class="job-collisions">
+      {%- for c in rows[20:] %}{{ line(c) }}{% endfor %}
+    </ul>
+  </details>
+  {%- endif %}
+  {%- endif %}
+</fieldset>
+{% endif %}

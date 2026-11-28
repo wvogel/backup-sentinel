@@ -58,6 +58,12 @@ At the top, the hero section shows:
 - **Sync status** -- In the diagram (see *Backup targets and replication*) the cluster's server symbol (PVE) and each PBS's database symbol are colored as on the overview; the tooltip gives state and last sync. Without a diagram the symbols sit in the header.
 - **Sync log** -- Clicking a sync symbol opens the log in a window over the page, scrolled to the end. The copy symbol at the top right copies the whole log (a tick confirms it); ×, Esc or a click beside it close it. While a sync runs, the window shows its live log. The same window shows a restore test's note.
 
+### Scheduled Jobs
+
+Below the diagram, the *Scheduled jobs* box lists every scheduled job: the cluster's PVE backup jobs (with the number of guests each covers) and, per PBS in the diagram, its sync, prune, verify and garbage collection (GC) jobs. A job that is switched off is marked *disabled*; an empty schedule shows a dash.
+
+*Collisions of the last 7 days* names where jobs really overlapped, newest first (the first 20, the rest behind *Show all*): GC and verify at the same time, a prune started during a GC, more nodes writing to one datastore at once than it should take, or a node that ran in two passes to different targets. Times are local.
+
 ### Stat Tiles
 
 Interactive stat tiles show node count, VM count, critical/warning counts, encryption percentage, and restore-due count. Click a tile to filter the VM table below to matching rows only.

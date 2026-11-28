@@ -153,3 +153,29 @@ def oldest_unfinished_pbs_task_start(pbs_id: int, not_before: datetime) -> datet
         )
         row = cur.fetchone()
         return row["oldest"] if row else None
+
+
+def list_collision_events(cluster_id: int, since: datetime) -> list[dict[str, Any]]:
+    """The cluster's backup runs since `since` for the collision check; the
+    node is the guest's current one (events store none)."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT v.vmid, v.node_name AS node, be.started_at AS started, be.finished_at AS finished,
+                   COALESCE(be.storages, '{}') AS storages
+            FROM backup_events be JOIN vms v ON v.id = be.vm_id
+            WHERE v.cluster_id = %s AND be.started_at >= %s
+            ORDER BY be.started_at
+            """,
+            (cluster_id, since),
+        )
+        return list(cur.fetchall())
+
+
+def pbs_connection_labels(pbs_ids: Collection[int]) -> dict[int, dict[str, str]]:
+    """{id: {name, api_url}} of the given PBS connections."""
+    if not pbs_ids:
+        return {}
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute("SELECT id, name, api_url FROM pbs_connections WHERE id = ANY(%s)", (list(pbs_ids),))
+        return {row["id"]: {"name": row["name"], "api_url": row["api_url"]} for row in cur.fetchall()}

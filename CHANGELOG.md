@@ -5,6 +5,11 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Added
+- **Cluster page: "Scheduled jobs" box.** Below the diagram it lists every scheduled job of the cluster (PVE backup jobs, and the sync, prune, verify and GC jobs of each PBS in the diagram) with target, schedule and a marker for disabled ones, and below that the collisions of the last 7 days, newest first: GC and verify at the same time, prune during a GC, more nodes writing to one datastore than allowed, a node running in two passes to different targets. Visible to every signed-in user.
+
 ## [v3.32.1] - 2026-11-28
 
 ### Fixed

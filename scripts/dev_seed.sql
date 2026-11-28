@@ -76,3 +76,35 @@ INSERT INTO pbs_sync_jobs (pbs_id, job_id, direction, store, ns, remote_name, re
   'daily', 'OK', now() - interval '5 hours', now() + interval '19 hours'),
  (2, 's-offsite', 'push', 'nas-pve-hamburg', 'berlin', 'vault', 'backup.offsite.example.org', 'EE:99', 'vault', 'tenant',
   'sat 02:00', 'connection refused', now() - interval '4 days', now() + interval '2 days');
+
+-- Scheduled jobs and PBS task history: one collision of each kind for the
+-- cluster (GC with verify, prune during GC, three writers, a node in two passes).
+INSERT INTO scheduled_jobs (owner_kind, owner_id, kind, job_id, store, ns, storage, node, schedule, enabled, vmids) VALUES
+ ('cluster', 1, 'backup', 'backup-a', '', '', 'pbs-berlin', '', '21:00', true, ARRAY[112, 113, 1104]),
+ ('cluster', 1, 'backup', 'backup-b', '', '', 'pbs-side', 'pve1-berlin', '23:30', true, ARRAY[112]),
+ ('cluster', 1, 'backup', 'backup-c', '', '', 'pbs-berlin', '', '', false, ARRAY[1105]),
+ ('pbs', 1, 'gc', 'gc-a', 'nas-b1', '', '', '', 'sat 03:00', true, '{}'),
+ ('pbs', 1, 'verify', 'verify-a', 'nas-b1', '', '', '', 'sat 03:30', true, '{}'),
+ ('pbs', 1, 'prune', 'prune-a', 'nas-b1', 'ns-a', '', '', 'daily', true, '{}'),
+ ('pbs', 1, 'sync', 'sync-a', 'nas-off', '', '', '', 'daily', true, '{}')
+ON CONFLICT DO NOTHING;
+
+INSERT INTO pbs_task_history (pbs_id, upid, kind, store, ns, grp, started_at, ended_at, ok) VALUES
+ (1, 'seed:gc-a', 'gc', 'nas-b1', '', '', date_trunc('hour', now()) - interval '30 hours', date_trunc('hour', now()) - interval '28 hours', true),
+ (1, 'seed:verify-a', 'verify', 'nas-b1', '', '', date_trunc('hour', now()) - interval '29 hours', date_trunc('hour', now()) - interval '27 hours', true),
+ (1, 'seed:prune-a', 'prune', 'nas-b1', '', 'vm/112', date_trunc('hour', now()) - interval '29 hours', date_trunc('hour', now()) - interval '29 hours' + interval '1 minute', true),
+ (1, 'seed:w1', 'backup', 'nas-b1', '', 'vm/112', date_trunc('hour', now()) - interval '12 hours', date_trunc('hour', now()) - interval '11 hours', true),
+ (1, 'seed:w2', 'backup', 'nas-b1', '', 'vm/113', date_trunc('hour', now()) - interval '12 hours', date_trunc('hour', now()) - interval '11 hours', true),
+ (1, 'seed:w3', 'backup', 'nas-b1', '', 'vm/1104', date_trunc('hour', now()) - interval '12 hours', date_trunc('hour', now()) - interval '11 hours', true)
+ON CONFLICT DO NOTHING;
+
+-- Nodes of the three writers and a node's second pass to another storage.
+UPDATE backup_events be SET started_at = date_trunc('hour', now()) - interval '12 hours',
+       finished_at = date_trunc('hour', now()) - interval '11 hours', storages = ARRAY['pbs-berlin']
+FROM vms v WHERE be.vm_id = v.id AND v.vmid IN (112, 113, 1104) AND be.started_at = (
+  SELECT max(started_at) FROM backup_events WHERE vm_id = be.vm_id);
+INSERT INTO backup_events (vm_id, started_at, finished_at, duration_seconds, size_bytes, encrypted, status, source, storages)
+SELECT id, date_trunc('hour', now()) - interval '9 hours', date_trunc('hour', now()) - interval '8 hours', 3600, 5000000000,
+       true, 'ok', 'pbs', ARRAY['pbs-side']
+FROM vms WHERE vmid = 1401
+ON CONFLICT DO NOTHING;

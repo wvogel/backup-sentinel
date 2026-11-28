@@ -144,3 +144,32 @@ class ConductorDbTestCase(unittest.TestCase):
             db.oldest_unfinished_pbs_task_start(pbs_id, now - timedelta(days=35)), now - timedelta(days=10)
         )
         self.assertIsNone(db.oldest_unfinished_pbs_task_start(pbs_id, now))
+
+    def test_events_carry_current_node_and_storages(self) -> None:
+        now = datetime.now(UTC)
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute("INSERT INTO nodes (cluster_id, name, status) VALUES (%s, 'n1', 'online')", (self.cid,))
+            cur.execute(
+                "INSERT INTO vms (cluster_id, node_name, vmid, name, backup_kind) VALUES (%s, 'n1', 100, 'vm', 'daily')"
+                " RETURNING id",
+                (self.cid,),
+            )
+            vm_id = cur.fetchone()["id"]
+            for days in (1, 20):
+                cur.execute(
+                    "INSERT INTO backup_events (vm_id, started_at, finished_at, status, storages)"
+                    " VALUES (%s, %s, %s, 'ok', ARRAY['pbs-a'])",
+                    (vm_id, now - timedelta(days=days), now - timedelta(days=days) + timedelta(minutes=5)),
+                )
+            conn.commit()
+        events = db.list_collision_events(self.cid, now - timedelta(days=7))
+        self.assertEqual(len(events), 1)
+        self.assertEqual((events[0]["vmid"], events[0]["node"], events[0]["storages"]), (100, "n1", ["pbs-a"]))
+        self.assertEqual(db.list_collision_events(self.other, now - timedelta(days=7)), [])
+
+    def test_pbs_names_one_query(self) -> None:
+        pid = _pbs(self.cid, "pbs-a")
+        self.assertEqual(
+            db.pbs_connection_labels([pid, 999]), {pid: {"name": "pbs-a", "api_url": "https://pbs-a.example.de:8007"}}
+        )
+        self.assertEqual(db.pbs_connection_labels([]), {})

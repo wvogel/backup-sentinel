@@ -4462,3 +4462,13 @@ html[data-theme="dark"] .vol-s5 { background: #8fcbd6; }
     display: none;
   }
 }
+
+/* Scheduled jobs box on the cluster page. */
+.jobs-table { width: 100%; }
+.jobs-table th, .jobs-table td { text-align: left; padding: 4px 10px; vertical-align: baseline; }
+.jobs-table .jobs-group-start td { border-top: 1px solid var(--line); }
+.jobs-table tbody tr:first-child td { border-top: 0; }
+.jobs-table .is-disabled td:not(:last-child) { opacity: 0.6; }
+.jobs-collisions-title { margin: 14px 0 6px; font-size: 0.85rem; }
+.job-collisions { margin: 0; padding-left: 18px; }
+.job-collisions-more > summary { cursor: pointer; margin-top: 6px; }

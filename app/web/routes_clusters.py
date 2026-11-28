@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 import time as _time
-from datetime import datetime
+from datetime import UTC, datetime
 
 from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
@@ -12,7 +12,7 @@ from starlette import status
 from app import db
 from app.i18n import get_language, t
 from app.models import RestoreTestCreate
-from app.services import report_archive, sync_progress, topology_store
+from app.services import job_view, report_archive, sync_progress, topology_store
 from app.services.backup_status import RESTORE_CLASSES, assess_slow_backup, format_duration
 from app.services.bootstrap import slugify_cluster
 from app.services.human_format import format_rate, format_size, format_size_coarse
@@ -270,6 +270,7 @@ def cluster_detail(request: Request, cluster_slug: str) -> HTMLResponse:
         "compliance_summary": build_compliance_summary(vm_rows, restore_tests),
         "pbs_connections": db.list_pbs_connections(cluster["id"]),
         "topology": sync_progress.with_live_progress(topology_store.load(cluster["id"])),
+        "jobs_view": job_view.load(cluster, datetime.now(UTC)),
         "storages_by_vmid": db.job_storages_by_vmid(cluster["id"]),
         "sparklines": db.vm_backup_sparkline_data(cluster["id"], days=31),
         "encryption": encryption,
