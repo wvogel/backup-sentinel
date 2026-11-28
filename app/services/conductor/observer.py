@@ -70,6 +70,7 @@ STORED_TTL_S = 600.0
 FAILURE_DAYS = 8
 # A datastore whose snapshots were not listed with their verification yet: no verify for now.
 NOT_READY_HOLD = timedelta(hours=1)
+_NEVER = datetime.min.replace(tzinfo=UTC)
 DEFAULT_CYCLE = [4, "18:00"]  # as conductor.page: Friday evening
 
 
@@ -82,8 +83,8 @@ class Observation:
     gc_est_s: Mapping[DsKey, int] = field(default_factory=dict)  # last successful GC of the datastore
     # group -> {snapshot time: when its verification on this datastore failed}
     verify_failed: Mapping[GroupKey, Mapping[datetime, datetime]] = field(default_factory=dict)
-    # Datastores whose snapshots were not yet listed with their verification
-    # (after the upgrade, until the next sync): no verify is planned there.
+    # Datastores with groups whose verification was not listed yet (after the
+    # upgrade, until the next sync of that registration): no verify for those groups.
     verify_not_ready: frozenset[DsKey] = frozenset()
 
 
@@ -507,7 +508,7 @@ class _SnapContext:
 class _Snapshots:
     snaps: dict[GroupKey, tuple[Snap, ...]]
     verify_failed: dict[GroupKey, dict[datetime, datetime]]
-    not_ready: set[DsKey]
+    held: set[GroupKey]  # verification unknown (row not relisted since the column exists)
 
 
 def _snapshots(stored: _Stored, ctx: _SnapContext) -> _Snapshots:
@@ -522,6 +523,19 @@ def _snapshots(stored: _Stored, ctx: _SnapContext) -> _Snapshots:
     show yet gets a snapshot at its start. `verified` only for a verification
     on this datastore (see `verified_here`)."""
     history = stored.history
+    synced = {c["id"]: c.get("last_sync_at") or _NEVER for c in ctx.conns}
+
+    def rank(row: Mapping[str, Any]) -> tuple:
+        """Which registration's row describes a snapshot: a finished one over an
+        unfinished one, one listed with its verification over a stale one, the
+        more recently synced registration, then the lower id (deterministic)."""
+        return (
+            bool(row["finished"]),
+            bool(row.get("verify_listed")),
+            synced.get(row["pbs_id"], _NEVER),
+            -row["pbs_id"],
+        )
+
     rows: dict[GroupKey, dict[datetime, Mapping[str, Any]]] = {}
     for row in stored.snapshot_rows:
         host = ctx.hosts.get(row["pbs_id"])
@@ -530,8 +544,8 @@ def _snapshots(stored: _Stored, ctx: _SnapContext) -> _Snapshots:
         key = (host, row["store"], row["ns"], f"{row['backup_type']}/{row['backup_id']}")
         at = datetime.fromtimestamp(int(row["backup_time"]), UTC)
         seen = rows.setdefault(key, {})
-        # Two registrations of one PBS list the same snapshot: a finished listing wins.
-        if at not in seen or (row["finished"] and not seen[at]["finished"]):
+        # Two registrations of one PBS list the same snapshot: see `rank`.
+        if at not in seen or rank(row) > rank(seen[at]):
             seen[at] = row
     running_groups: set[GroupKey] = set()
     for task in ctx.running:
@@ -539,16 +553,18 @@ def _snapshots(stored: _Stored, ctx: _SnapContext) -> _Snapshots:
             continue
         key = (*task.ds, task.ns, task.group)
         running_groups.add(key)
+        # Limit: a dead unfinished row plus a retry of the same group shows two
+        # snapshots in progress until the next sync relists the group.
         if not any(at >= task.started - _SNAP_TASK_SLACK for at in rows.get(key, {})):
             rows.setdefault(key, {})[task.started] = {"finished": False, "encrypted": None}
 
-    not_ready = set()
-    by_store: dict[DsKey, list[Mapping[str, Any]]] = {}
-    for key, by_time in rows.items():
-        by_store.setdefault((key[0], key[1]), []).extend(r for r in by_time.values() if r["finished"])
-    for ds, finished in by_store.items():
-        if finished and not any(r.get("verify_listed") for r in finished):
-            not_ready.add(ds)
+    # A row stored before the verification was listed (migration 22's marker
+    # still false) has an UNKNOWN verification: its group gets no verify yet.
+    held = {
+        key
+        for key, by_time in rows.items()
+        if any(r["finished"] and not r.get("verify_listed") for r in by_time.values())
+    }
 
     places: dict[str, tuple[str, str, str]] = {}
     namespaces = {(k[0], k[1], k[2]) for k in rows}
@@ -591,14 +607,16 @@ def _snapshots(stored: _Stored, ctx: _SnapContext) -> _Snapshots:
             return verify_ends[(key[0], upid)]
         return max(local_verifies(key, at), default=None) or _upid_started(upid) or at
 
-    def arrived(key: GroupKey, at: datetime) -> datetime:
-        """When a pulled copy arrived: the end of the first successful pull into its namespace after `at`."""
-        ends = [
-            r["ended"]
+    def arrived(key: GroupKey, done: datetime) -> datetime:
+        """When a pulled copy arrived: the end of the first successful pull into
+        its namespace that STARTED at or after the snapshot was complete on the
+        source (`done`); without one, `done`."""
+        pulls = [
+            r
             for r in history.sync_by_store.get((key[0], key[1]), ())
-            if r["ok"] and r["ended"] is not None and r["ended"] >= at and _under(key[2], r["ns"])
+            if r["ok"] and r["ended"] is not None and r["started"] >= done and _under(key[2], r["ns"])
         ]
-        return min(ends, default=at)
+        return min(pulls, key=lambda r: r["started"])["ended"] if pulls else done
 
     def end_of(key: GroupKey, at: datetime, event: Mapping[str, Any] | None) -> datetime:
         ended = next((r["ended"] for r in backups.get(key, ()) if abs(r["started"] - at) <= _SNAP_TASK_SLACK), None)
@@ -630,13 +648,13 @@ def _snapshots(stored: _Stored, ctx: _SnapContext) -> _Snapshots:
             if state == "failed":
                 failed.setdefault(key, {})[at] = verify_ends.get((key[0], upid or "")) or _upid_started(upid) or at
             elif ambiguous:
-                local = local_verifies(key, arrived(key, at))
+                local = local_verifies(key, arrived(key, end_of(key, at, event)))
                 verified = max(local) if local and state == "ok" else None
             elif verified_here(state, upid, own, sources is not None):
                 verified = verified_at(key, at, upid)
             out.append(Snap(at, end_of(key, at, event), verified, bool(encrypted)))
         snaps[key] = tuple(out)
-    return _Snapshots(snaps, failed, not_ready)
+    return _Snapshots(snaps, failed, held)
 
 
 def _estimates(rows: Iterable[Mapping[str, Any]]) -> dict[int, tuple[int, int]]:
@@ -774,6 +792,8 @@ def _pbs_task(t: Mapping[str, Any], host: str, routes: list[Mapping[str, Any]]) 
     )
 
 
+# Limit: a clock skew of more than 2 minutes between PVE and PBS makes the merge
+# miss; the backup then holds two slots (conservative).
 def _merge_backups(pve: list[Task], pbs: list[Task], guests: list[Guest]) -> list[Task]:
     """One backup is one task. A PVE vzdump of a guest with a known target
     takes the PBS writer of its group on exactly that datastore and namespace
@@ -947,15 +967,15 @@ def _observe(now: datetime) -> Observation:
         not_before[("sync", key)] = until
     # Verification not listed yet (after the upgrade, until the next sync):
     # every snapshot would look unverified and be verified virtually for days.
+    not_ready = {(key[0], key[1]) for key in found.held}
     for ds in sorted(stores):
         _once.note(
             ("verify_not_ready", ds),
-            ds in found.not_ready,
-            f"datastore {ds[0]}/{ds[1]}: verify state not read yet (next sync); no verify planned there",
+            ds in not_ready,
+            f"datastore {ds[0]}/{ds[1]}: verify state of some groups not read yet (next sync); no verify for them",
         )
-    for key in snaps:
-        if (key[0], key[1]) in found.not_ready:
-            not_before[("verify", key)] = max(not_before.get(("verify", key), now), now + NOT_READY_HOLD)
+    for key in found.held:
+        not_before[("verify", key)] = max(not_before.get(("verify", key), now), now + NOT_READY_HOLD)
 
     state = State(
         now=now,
@@ -974,7 +994,7 @@ def _observe(now: datetime) -> Observation:
         last_sync=last_sync,
         not_before=not_before,
     )
-    return Observation(state, verify_est, gc_est, found.verify_failed, frozenset(found.not_ready))
+    return Observation(state, verify_est, gc_est, found.verify_failed, frozenset(not_ready))
 
 
 def _route(r: Mapping[str, Any], now: datetime, tz: ZoneInfo) -> Route:

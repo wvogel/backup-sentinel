@@ -747,13 +747,79 @@ class ObserverTestCase(unittest.TestCase):
             obs = observer.observe_full(NOW)
         self.assertIn(("pbs-a.example.de", "store-a"), obs.verify_not_ready)
         self.assertGreater(obs.state.not_before[("verify", key)], NOW)
-        self.assertEqual(len([line for line in logs.output if "verify state not read yet" in line]), 1)
+        self.assertEqual(len([line for line in logs.output if "not read yet" in line]), 1)
         self.assertNotIn("start_verify", [a.kind for a in plan(obs.state)])
         self.snapshot(self.pbs_a, "store-a", "vm/100", NOW - timedelta(days=1))  # relisted
         observer.invalidate()
         obs = observer.observe_full(NOW)
         self.assertEqual(obs.verify_not_ready, frozenset())
         self.assertIn("start_verify", [a.kind for a in plan(obs.state)])
+
+    # --- fix round 2 ---
+
+    def stale(self, pbs_id: int) -> None:
+        """This registration's rows were stored before the verification was listed."""
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute("UPDATE pbs_snapshots SET verify_listed = FALSE WHERE pbs_id = %s", (pbs_id,))
+            conn.commit()
+
+    def test_verification_unknown_per_row_not_per_datastore(self) -> None:
+        db.set_conductor_datastore("pbs-a.example.de", "store-a", mode="dry_run")
+        at = NOW - timedelta(days=2)
+        self.snapshot(self.pbs_a, "store-a", "vm/100", at)  # resynced: listed, not verified
+        self.snapshot(self.pbs_a_again, "store-a", "vm/200", at, ns="hamburg")
+        self.stale(self.pbs_a_again)  # the other registration has not resynced yet
+        obs = observer.observe_full(NOW)
+        fresh, old = ("pbs-a.example.de", "store-a", "", "vm/100"), ("pbs-a.example.de", "store-a", "hamburg", "vm/200")
+        self.assertNotIn(("verify", fresh), obs.state.not_before)
+        self.assertGreater(obs.state.not_before[("verify", old)], NOW)
+        self.assertEqual(obs.verify_not_ready, frozenset({("pbs-a.example.de", "store-a")}))  # "some groups"
+        verifies = [(a.ns, a.group) for a in plan(obs.state) if a.kind == "start_verify"]
+        self.assertEqual(verifies, [("", "vm/100")])
+
+    def test_registration_choice_prefers_the_listed_row(self) -> None:
+        key = ("pbs-a.example.de", "store-a", "", "vm/100")
+        at = NOW - timedelta(days=1)
+        verify = self.upid("pbsa", "verify_group", at + timedelta(hours=1))
+        self.snapshot(self.pbs_a, "store-a", "vm/100", at)  # first registration: stale, no verification
+        self.stale(self.pbs_a)
+        self.snapshot(self.pbs_a_again, "store-a", "vm/100", at, verify_state="ok", verify_upid=verify)
+        obs = observer.observe_full(NOW)
+        self.assertEqual(obs.state.snaps[key][0].verified, at + timedelta(hours=1))
+        self.assertNotIn(("verify", key), obs.state.not_before)
+
+    def test_registration_choice_prefers_the_newer_sync(self) -> None:
+        key = ("pbs-a.example.de", "store-a", "", "vm/100")
+        at = NOW - timedelta(days=1)
+        self.snapshot(self.pbs_a, "store-a", "vm/100", at, verify_state="ok",
+                      verify_upid=self.upid("pbsa", "verify_group", at + timedelta(hours=1)))  # fmt: skip
+        self.snapshot(self.pbs_a_again, "store-a", "vm/100", at, verify_state="failed",
+                      verify_upid=self.upid("pbsa", "verify_group", at + timedelta(hours=5)))  # fmt: skip
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "UPDATE pbs_connections SET last_sync_at = %s WHERE id = %s", (NOW - timedelta(hours=2), self.pbs_a)
+            )
+            cur.execute("UPDATE pbs_connections SET last_sync_at = %s WHERE id = %s", (NOW, self.pbs_a_again))
+            conn.commit()
+        obs = observer.observe_full(NOW)
+        self.assertIsNone(obs.state.snaps[key][0].verified)
+        self.assertIn(at, obs.verify_failed[key])
+
+    def test_a_pull_that_began_before_the_snapshot_was_complete_did_not_copy_it(self) -> None:
+        self.node_names = {self.pbs_a: "pbs", self.pbs_b: "pbs"}
+        offsite, _ = self.offsite_setup()
+        at = NOW - timedelta(days=1)
+        self.snapshot(self.pbs_b, "store-b", "vm/100", at, verify_state="ok",
+                      verify_upid=self.upid("pbs", "verify_group", at + timedelta(hours=3)))  # fmt: skip
+        self.history(self.pbs_b, "backup", "store-b", "vm/100", at, 20, True)  # complete at +20 min
+        self.history(self.pbs_b, "sync", "store-b", "", at + timedelta(minutes=10), 30, True)  # began too early
+        self.history(self.pbs_b, "sync", "store-b", "", at + timedelta(minutes=20), 40, True)  # copies it: arrives +60
+        self.history(self.pbs_b, "verify", "store-b", "vm/100", at + timedelta(minutes=50), 5, True)  # before arrival
+        observer.invalidate()
+        self.assertIsNone(observer.observe(NOW).snaps[offsite][0].verified)
+        self.history(self.pbs_b, "verify", "store-b", "vm/100", at + timedelta(minutes=60), 5, True)  # at arrival
+        observer.invalidate()
+        self.assertEqual(observer.observe(NOW).snaps[offsite][0].verified, at + timedelta(minutes=65))
 
     def test_failed_verification_is_reported_with_its_time(self) -> None:
         at = NOW - timedelta(days=1)
