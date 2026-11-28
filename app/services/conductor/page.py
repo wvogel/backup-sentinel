@@ -17,6 +17,7 @@ from app.services.conductor.settings import (
     DEFAULT_WINDOWS,
     OFFSITE_DEFAULT,
     WEEKLY_DEFAULT,
+    GuestPlan,
     resolve_guest,
     resolve_retention,
 )
@@ -36,6 +37,40 @@ def _hhmm(value: Any) -> str:
     return value.strftime("%H:%M") if hasattr(value, "strftime") else str(value)[:5]
 
 
+def resolve_plans(
+    vm_rows: list[dict[str, Any]],
+    policies: Mapping[int, dict[str, Any]],
+    settings: Mapping[str, Any],
+    node_fleecing: Mapping[str, str | None],
+    storages: set[str],
+) -> dict[int, GuestPlan]:
+    """vmid → the guest's resolved plan (pure; the page and the observer
+    resolve guests the same way)."""
+    plans = {}
+    for row in vm_rows:
+        node = {"fleecing": node_fleecing[row["node_name"]]} if row["node_name"] in node_fleecing else None
+        plans[row["vmid"]] = resolve_guest(
+            {"is_template": row.get("is_template")}, policies.get(row["vmid"]), settings, node, storages
+        )
+    return plans
+
+
+def load_plans(
+    cluster_id: int, vm_rows: list[dict[str, Any]], settings: Mapping[str, Any] | None = None
+) -> tuple[dict[int, GuestPlan], list[dict[str, Any]]]:
+    """(vmid → plan, the cluster's PBS storages) from the database, in four queries."""
+    settings = settings if settings is not None else db.get_conductor_cluster(cluster_id)
+    targets = db.list_pve_pbs_targets(cluster_id)
+    plans = resolve_plans(
+        vm_rows,
+        db.list_guest_conductor(cluster_id),
+        settings,
+        db.get_conductor_node_fleecing(cluster_id),
+        {t["storage_id"] for t in targets},
+    )
+    return plans, targets
+
+
 def _guest_plans(
     vm_rows: list[dict[str, Any]],
     policies: dict[int, dict[str, Any]],
@@ -47,10 +82,10 @@ def _guest_plans(
     proposal: Any,
 ) -> dict[int, dict[str, Any]]:
     plans = {}
+    resolved = resolve_plans(vm_rows, policies, settings, node_fleecing, storages)
     for row in vm_rows:
         policy = policies.get(row["vmid"])
-        node = {"fleecing": node_fleecing[row["node_name"]]} if row["node_name"] in node_fleecing else None
-        plan = resolve_guest({"is_template": row.get("is_template")}, policy, settings, node, storages)
+        plan = resolved[row["vmid"]]
         route = routes.get(plan.route_id) if plan.route_id else None
         own = proposal_store.has_settings(policy)
         conflict = []
@@ -96,12 +131,10 @@ def _datastores(
     hosts = proposal_store.pbs_hosts(connections)
     stored = {(d["pbs_host"], d["store"]): d for d in db.list_conductor_datastores()}
     ns_rows = {(n["pbs_host"], n["store"], n["ns"]): n for n in db.list_conductor_namespaces()}
+    pulled_into = proposal_store.pull_targets(routes, hosts=hosts)
     arriving: dict[str, set[str]] = {}
-    backed_up: set[tuple[str, str]] = set()  # (datastore node, namespace) PVE writes to directly
     for edge in topology.get("edges", []):
         arriving.setdefault(edge["to"], set()).add(edge.get("to_ns") or "")
-        if edge.get("kind") == "primary":
-            backed_up.add((edge["to"], edge.get("to_ns") or ""))
     result = {}
     for column in topology.get("columns", []):
         for group in column:
@@ -114,7 +147,8 @@ def _datastores(
                 namespaces = [
                     {
                         "ns": ns,
-                        "pull": (ds["id"], ns) not in backed_up,  # only a sync writes here: offsite default
+                        # A sync writes here (also when a guest backs up into it): offsite default.
+                        "pull": (host, store, ns) in pulled_into,
                         "daily": (ns_rows.get((host, store, ns)) or {}).get("retention_daily") or {},
                         "weekly": (ns_rows.get((host, store, ns)) or {}).get("retention_weekly") or {},
                     }

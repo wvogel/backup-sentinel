@@ -400,3 +400,166 @@ def list_conductor_namespaces() -> list[dict[str, Any]]:
     with connect() as conn, conn.cursor() as cur:
         cur.execute("SELECT * FROM conductor_namespace ORDER BY pbs_host, store, ns")
         return [dict(row) for row in cur.fetchall()]
+
+
+def list_conductor_clusters() -> list[dict[str, Any]]:
+    """The stored conductor settings of every cluster (clusters without a row are off)."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute("SELECT * FROM conductor_cluster ORDER BY cluster_id")
+        return [dict(row) for row in cur.fetchall()]
+
+
+def list_conductor_pbs() -> dict[str, int]:
+    """pbs_host → pulls per direction, for every PBS with a stored limit."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute("SELECT pbs_host, pulls_per_direction FROM conductor_pbs")
+        return {row["pbs_host"]: row["pulls_per_direction"] for row in cur.fetchall()}
+
+
+def conductor_dry_run_active() -> bool:
+    """Whether any cluster or datastore is in dry-run mode (two index-free
+    lookups on small tables: asked on every page and every minute)."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT EXISTS (SELECT 1 FROM conductor_cluster WHERE mode = 'dry_run')"
+            " OR EXISTS (SELECT 1 FROM conductor_datastore WHERE mode = 'dry_run') AS active"
+        )
+        return bool(cur.fetchone()["active"])
+
+
+# --- What the conductor's observer reads (app.services.conductor.observer) ---
+
+
+def list_pbs_snapshots(pbs_ids: Collection[int]) -> list[dict[str, Any]]:
+    """The snapshots the last syncs listed on these PBS connections."""
+    if not pbs_ids:
+        return []
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT pbs_id, store, ns, backup_type, backup_id, backup_time, finished, verify_state, verify_upid,"
+            " encrypted FROM pbs_snapshots WHERE pbs_id = ANY(%s)",
+            (list(pbs_ids),),
+        )
+        return list(cur.fetchall())
+
+
+def list_snapshot_states(since: datetime) -> list[dict[str, Any]]:
+    """Verify state, encryption and duration of the guests' backups that still
+    exist (not removed) since `since`, with where they lie (`locations`)."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT v.vmid, v.guest_type, be.started_at, be.verify_state, be.encrypted, be.duration_seconds,
+                   be.locations
+            FROM backup_events be JOIN vms v ON v.id = be.vm_id
+            WHERE be.started_at >= %s AND be.removed_at IS NULL AND be.locations IS NOT NULL
+            """,
+            (since,),
+        )
+        return list(cur.fetchall())
+
+
+def list_backup_durations(cluster_id: int, since: datetime) -> list[dict[str, Any]]:
+    """Per guest of the cluster its last 5 successful incremental runs and its
+    last successful full read (from the vzdump logs): {vmid, full_backup,
+    duration_seconds}, newest first."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT vmid, full_backup, duration_seconds FROM (
+                SELECT v.vmid, be.full_backup, be.duration_seconds, be.started_at,
+                       ROW_NUMBER() OVER (PARTITION BY be.vm_id, be.full_backup ORDER BY be.started_at DESC) AS rn
+                FROM backup_events be JOIN vms v ON v.id = be.vm_id
+                WHERE v.cluster_id = %s AND be.started_at >= %s AND be.status = 'ok'
+                  AND be.full_backup IS NOT NULL AND be.duration_seconds IS NOT NULL
+            ) recent
+            WHERE (full_backup AND rn = 1) OR (NOT full_backup AND rn <= 5)
+            ORDER BY vmid, started_at DESC
+            """,
+            (cluster_id, since),
+        )
+        return list(cur.fetchall())
+
+
+def count_backup_failures(cluster_id: int, since: datetime) -> dict[int, int]:
+    """vmid → failed backups of the cluster's guests since `since`."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT v.vmid, count(*) AS failures
+            FROM backup_events be JOIN vms v ON v.id = be.vm_id
+            WHERE v.cluster_id = %s AND be.started_at >= %s AND be.status = 'failed'
+            GROUP BY v.vmid
+            """,
+            (cluster_id, since),
+        )
+        return {row["vmid"]: row["failures"] for row in cur.fetchall()}
+
+
+def list_cluster_backup_runs(cluster_id: int, since: datetime, until: datetime) -> list[dict[str, Any]]:
+    """The cluster's backup runs starting before `until` and not ended before
+    `since` (the node is the guest's current one: events store none)."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT v.vmid, v.name, v.guest_type, v.node_name AS node, be.started_at, be.finished_at,
+                   be.duration_seconds, be.status
+            FROM backup_events be JOIN vms v ON v.id = be.vm_id
+            WHERE v.cluster_id = %s AND be.started_at < %s AND be.started_at >= %s - INTERVAL '2 days'
+            ORDER BY be.started_at
+            """,
+            (cluster_id, until, since),
+        )
+        return list(cur.fetchall())
+
+
+# --- The dry run's decisions (app.services.conductor.dryrun) ----------------
+
+_DECISION_COLUMNS = (
+    "decided_at", "cluster_id", "pbs_host", "store", "ns", "grp", "node", "kind", "reason",
+    "virtual_start", "virtual_end", "mode", "upid", "route_id", "aborted_at", "ended", "src_host", "src_store",
+)  # fmt: skip
+
+
+def insert_conductor_decisions(rows: list[dict[str, Any]]) -> None:
+    if not rows:
+        return
+    with connect() as conn, conn.cursor() as cur:
+        cur.executemany(
+            f"INSERT INTO conductor_decisions ({', '.join(_DECISION_COLUMNS)})"
+            f" VALUES ({', '.join(['%s'] * len(_DECISION_COLUMNS))})",
+            [tuple(row.get(c) for c in _DECISION_COLUMNS) for row in rows],
+        )
+        conn.commit()
+
+
+def list_conductor_decisions(ending_since: datetime) -> list[dict[str, Any]]:
+    """Every decision whose virtual task ends at or after `ending_since`."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT * FROM conductor_decisions WHERE virtual_end >= %s ORDER BY id",
+            (ending_since,),
+        )
+        return [dict(row) for row in cur.fetchall()]
+
+
+def abort_conductor_decision(decision_id: int, at: datetime) -> None:
+    """A virtual task aborted at `at`: it ends there."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "UPDATE conductor_decisions SET aborted_at = %s, virtual_end = LEAST(virtual_end, %s), ended = TRUE"
+            " WHERE id = %s AND aborted_at IS NULL",
+            (at, at, decision_id),
+        )
+        conn.commit()
+
+
+def finish_conductor_decisions(now: datetime, older_than: datetime) -> None:
+    """Mark the virtual tasks that ended by `now`; delete rows decided before `older_than`."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "UPDATE conductor_decisions SET ended = TRUE WHERE NOT ended AND virtual_end <= %s AND virtual_end >= %s",
+            (now, older_than),
+        )
+        cur.execute("DELETE FROM conductor_decisions WHERE decided_at < %s", (older_than,))
+        conn.commit()

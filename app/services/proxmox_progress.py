@@ -572,9 +572,20 @@ def _fetch_running_backup_progress(
         vmid = _extract_vmid_from_task({**task, **status}, state.section)
         if vmid is None:
             return None
-        return vmid, _parse_progress_data({**task, **status}, section, state.allocated)
+        # Node and UPID are no text: the conductor's observer needs them.
+        return vmid, {
+            **_parse_progress_data({**task, **status}, section, state.allocated),
+            "node": node_name,
+            "upid": upid,
+        }
 
-    task_lists = dict(zip(nodes, _pve_pool.map(list_tasks, nodes), strict=True))
+    # The caller's context (e.g. api_client.quiet_reads) holds in the pool's threads too.
+    caller = contextvars.copy_context()
+
+    def in_caller(fn: Callable[..., Any]) -> Callable[..., Any]:
+        return lambda *args: caller.copy().run(fn, *args)
+
+    task_lists = dict(zip(nodes, _pve_pool.map(in_caller(list_tasks), nodes), strict=True))
     complete = all(tasks is not None for tasks in task_lists.values())
     running = [
         (node_name, task)
@@ -583,7 +594,7 @@ def _fetch_running_backup_progress(
         if str(task.get("upid") or "")
     ]
     result: dict[int, dict[str, Any]] = {}
-    for item in _pve_pool.map(lambda pair: inspect(*pair), running):
+    for item in _pve_pool.map(in_caller(lambda pair: inspect(*pair)), running):
         if item is not None:
             result[item[0]] = item[1]
 

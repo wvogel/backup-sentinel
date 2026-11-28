@@ -833,3 +833,43 @@ def fetch_finished_backup_tasks(
                 )
             )
     return result
+
+
+# Guest starts and stops end the dirty bitmap (a live migration keeps it).
+POWER_TASK_TYPES = frozenset(
+    {"qmstart", "qmstop", "qmshutdown", "qmreboot", "qmreset", "vzstart", "vzstop", "vzshutdown", "vzreboot"}
+)
+
+
+@dataclass(frozen=True, slots=True)
+class PowerTasks:
+    """Guest starts/stops in the cluster's recent task list and how far back
+    that list reaches (None: it was empty)."""
+
+    starts: dict[int, datetime]  # vmid -> latest start/stop task seen
+    oldest: datetime | None
+
+
+def fetch_guest_power_tasks(cluster: dict[str, Any], timeout: float = 8.0) -> PowerTasks:
+    """The recent cluster-wide task list (`/cluster/tasks`, one call), reduced
+    to the latest start/stop of each guest. Raises ProxmoxSyncError."""
+    base_url = cluster["api_url"].rstrip("/")
+    auth_header = build_token_header(cluster["api_user"], cluster["token_id"], cluster["token_secret"])
+    rows = _pve_get_json(base_url, "/api2/json/cluster/tasks", auth_header, timeout=timeout, retries=0)
+    starts: dict[int, datetime] = {}
+    oldest: datetime | None = None
+    for row in rows:
+        try:
+            started = datetime.fromtimestamp(int(row["starttime"]), UTC)
+        except (KeyError, TypeError, ValueError, OSError):
+            continue
+        oldest = started if oldest is None or started < oldest else oldest
+        if str(row.get("type") or "") not in POWER_TASK_TYPES:
+            continue
+        try:
+            vmid = int(row.get("id") or "")
+        except ValueError:
+            continue
+        if vmid not in starts or started > starts[vmid]:
+            starts[vmid] = started
+    return PowerTasks(starts, oldest)

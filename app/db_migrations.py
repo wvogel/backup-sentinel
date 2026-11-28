@@ -235,6 +235,19 @@ MIGRATIONS: list[tuple[int, str, list[str]]] = [
         # longer has that column, so nothing reads it.
         ["ALTER TABLE pbs_group_chunks DROP COLUMN IF EXISTS exclusive"],
     ),
+    (
+        21,
+        "Snapshots: unfinished ones, and verification and encryption per copy",
+        # The conductor needs to know where a snapshot was verified (a pull copies
+        # the source's verification: the verify task's UPID names its node), and
+        # sees a backup in progress by its unfinished snapshot. Additive only.
+        [
+            "ALTER TABLE pbs_snapshots ADD COLUMN IF NOT EXISTS finished BOOLEAN NOT NULL DEFAULT TRUE",
+            "ALTER TABLE pbs_snapshots ADD COLUMN IF NOT EXISTS verify_state TEXT",
+            "ALTER TABLE pbs_snapshots ADD COLUMN IF NOT EXISTS verify_upid TEXT",
+            "ALTER TABLE pbs_snapshots ADD COLUMN IF NOT EXISTS encrypted BOOLEAN",
+        ],
+    ),
 ]
 
 

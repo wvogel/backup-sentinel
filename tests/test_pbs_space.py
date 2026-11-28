@@ -461,3 +461,25 @@ def test_the_refused_note_goes_when_nothing_is_left_to_read(tables):
     assert pbs_space.usage(1, "nas-b1")["denied"] is True
     pbs_space.collect(CONN, {("nas-b1", ""): []})
     assert pbs_space.usage(1, "nas-b1")["denied"] is False
+
+
+def test_the_listing_keeps_a_snapshot_in_progress_and_the_verification_per_copy():
+    rows = [
+        {
+            "backup-type": "vm",
+            "backup-id": "100",
+            "backup-time": 100,
+            "size": 5,
+            "verification": {"state": "ok", "upid": "UPID:pbsb:1:2:3:4:verify:x:root@pam:"},
+            "files": [{"filename": "drive-scsi0.img.fidx", "crypt-mode": "encrypt"}],
+        },
+        {"backup-type": "vm", "backup-id": "100", "backup-time": 200, "files": []},
+    ]
+    done, running = _guest_snapshots(rows)
+    assert (done["finished"], done["verify_state"], done["verify_upid"], done["encrypted"]) == (
+        True,
+        "ok",
+        "UPID:pbsb:1:2:3:4:verify:x:root@pam:",
+        True,
+    )
+    assert (running["finished"], running["verify_state"], running["verify_upid"]) == (False, None, None)

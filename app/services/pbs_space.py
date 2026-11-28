@@ -190,6 +190,8 @@ def collect(conn: dict[str, Any], listed: dict[tuple[str, str], list[dict[str, A
     pending: dict[Group, list[dict[str, Any]]] = {}
     for (store, ns), rows in listed.items():
         for row in rows:
+            if not row.get("finished", True):  # still being written: no index to read yet
+                continue
             group = (store, ns, row["backup_type"], row["backup_id"])
             # A finished snapshot without an index file (every disk excluded
             # from the backup) is read too: it has no chunks.

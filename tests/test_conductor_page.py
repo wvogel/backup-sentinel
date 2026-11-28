@@ -522,6 +522,37 @@ class ConductorPageTestCase(unittest.TestCase):
         self.assertIn('name="target" value="none"', html)
         self.assertNotIn('name="backup" value="none"', html)
 
+    def test_a_namespace_is_a_pull_target_when_a_sync_writes_into_it(self) -> None:
+        from app.services.conductor import page as conductor_page
+
+        pbs_id = db.list_pbs_connections(self.cid)[0]["id"]
+        job = {"job_id": "s1", "direction": "pull", "store": "store-a", "ns": "copy"}
+        empty = (
+            "remote_name",
+            "remote_host",
+            "remote_fingerprint",
+            "remote_store",
+            "remote_ns",
+            "schedule",
+            "last_run_state",
+        )
+        db.replace_pbs_sync_jobs(pbs_id, [job | dict.fromkeys(empty, "")])
+        db.upsert_conductor_route(
+            src_host="pbs-c.example.de", src_store="store-c", src_ns="", dst_host="pbs-a.example.de",
+            dst_store="store-a", dst_ns="", remote_name="c",
+        )  # fmt: skip
+        topology = {
+            "columns": [[{"conn_id": pbs_id, "stores": [{"id": "n1", "store": "store-a"}]}]],
+            "edges": [
+                {"to": "n1", "to_ns": "", "kind": "primary"},  # a guest backs up here AND a route pulls here
+                {"to": "n1", "to_ns": "copy", "kind": "sync"},
+                {"to": "n1", "to_ns": "direct", "kind": "primary"},
+            ],
+        }
+        stores = conductor_page._datastores(topology, db.list_pbs_connections(), db.list_conductor_routes())
+        pulls = {ns["ns"]: ns["pull"] for ns in stores["n1"]["namespaces"]}
+        self.assertEqual(pulls, {"": True, "copy": True, "direct": False})
+
     def test_german_wording(self) -> None:
         set_language("de")
         html = self.page(ADMIN)

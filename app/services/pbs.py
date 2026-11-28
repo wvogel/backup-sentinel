@@ -148,7 +148,9 @@ def fetch_pbs_namespaces(conn: dict[str, Any], datastore: str, extra: Iterable[s
 
 
 def _guest_snapshots(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The finished VM and container snapshots of a namespace listing."""
+    """The VM and container snapshots of a namespace listing. One still being
+    written (no size yet) is kept with `finished` False; the space accounting
+    leaves it out, the conductor sees a backup in progress."""
     result: list[dict[str, Any]] = []
     for snap in rows:
         try:
@@ -157,6 +159,7 @@ def _guest_snapshots(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 for f in snap.get("files") or []
                 if isinstance(f, dict) and str(f.get("filename") or "").endswith((".fidx", ".didx"))
             ]
+            verification = snap.get("verification") if isinstance(snap.get("verification"), dict) else {}
             row = {
                 "backup_type": str(snap["backup-type"]),
                 "backup_id": str(snap["backup-id"]),
@@ -165,11 +168,16 @@ def _guest_snapshots(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 # The index files: which chunks the snapshot consists of.
                 "archives": [str(f["filename"]) for f in indexes],
                 "index_bytes": sum(int(f.get("size") or 0) for f in indexes),
+                "finished": snap.get("size") is not None,
+                # Verification as THIS datastore's manifest records it; a pull
+                # copies the source's, so the task's UPID tells where it ran.
+                "verify_state": str(verification.get("state") or "") or None,
+                "verify_upid": str(verification.get("upid") or "") or None,
+                "encrypted": _is_encrypted(snap.get("files")),
             }
         except (KeyError, TypeError, ValueError):
             continue
-        # No size yet: still being written (see below).
-        if row["backup_type"] in ("vm", "ct") and snap.get("size") is not None:
+        if row["backup_type"] in ("vm", "ct"):
             result.append(row)
     return result
 
@@ -184,8 +192,8 @@ def fetch_pbs_backups(
 ) -> list[dict[str, Any]]:
     """Query PBS directly for backup snapshots in a specific datastore.
 
-    `listing` receives, per (datastore, namespace) read, every finished guest
-    snapshot there — of any cluster, however old (app.services.pbs_space)."""
+    `listing` receives, per (datastore, namespace) read, every guest snapshot
+    there (unfinished ones marked) — of any cluster, however old (app.services.pbs_space)."""
     base_url = conn["api_url"].rstrip("/")
     token_id = conn["api_token_id"]
     token_secret = conn["api_token_secret"]
@@ -796,3 +804,65 @@ def fetch_pbs_task_history(conn: dict[str, Any], since: datetime) -> list[dict[s
         if len(rows) < TASK_PAGE:
             return tasks
         start += len(rows)
+
+
+# What runs on a PBS for the conductor's observer (app.services.conductor.observer).
+RUNNING_KINDS = {**TASK_KINDS, "reader": "restore"}
+
+
+def fetch_running_tasks(conn: dict[str, Any], timeout: float = MAINTENANCE_TIMEOUT) -> list[dict[str, Any]]:
+    """Every task running on this PBS now that occupies a datastore: {"upid",
+    "kind" (backup/sync/verify/gc/prune/restore), "store", "ns", "group"
+    ("vm/100" or ""), "started", "remote", "remote_store"} — the last two for a
+    sync job ("" otherwise). One call, no retries (the next cycle asks again).
+    Other users' tasks are listed only with Sys.Audit on /system/tasks
+    (`may_list_all_tasks`)."""
+    payload = _pbs_get_payload(
+        conn, "/api2/json/nodes/localhost/tasks", query={"running": "1", "limit": "0"}, retries=0, timeout=timeout
+    )
+    rows = payload.get("data")
+    tasks = []
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict) or row.get("endtime"):
+            continue
+        worker_type = str(row.get("worker_type") or "")
+        kind = RUNNING_KINDS.get(worker_type)
+        upid = str(row.get("upid") or "")
+        started = _timestamp(row.get("starttime")) or _upid_start(upid)
+        if not kind or not upid or not started:
+            continue
+        worker_id = str(row.get("worker_id") or "")
+        if worker_type == "reader":  # "store:[ns/]type/id[/time]", like a group task
+            store, ns, group = _task_target("backup", worker_id)
+        else:
+            store, ns, group = _task_target(worker_type, worker_id)
+        remote = remote_store = ""
+        if worker_type == "syncjob":
+            parts = worker_id.split(":")
+            if len(parts) == 5:
+                remote, remote_store = ("" if parts[0] == "-" else parts[0]), parts[1]
+        tasks.append(
+            {
+                "upid": upid,
+                "kind": kind,
+                "store": store,
+                "ns": ns,
+                "group": group,
+                "started": started,
+                "remote": remote,
+                "remote_store": remote_store,
+            }
+        )
+    return tasks
+
+
+def may_list_all_tasks(conn: dict[str, Any], timeout: float = MAINTENANCE_TIMEOUT) -> bool:
+    """Whether the token sees every user's tasks (Sys.Audit on /system/tasks);
+    without it PBS lists only the token's own tasks, so "nothing running"
+    would be a guess."""
+    payload = _pbs_get_payload(
+        conn, "/api2/json/access/permissions", query={"path": "/system/tasks"}, retries=0, timeout=timeout
+    )
+    data = payload.get("data")
+    privileges = data.get("/system/tasks") if isinstance(data, dict) else None
+    return isinstance(privileges, dict) and bool(privileges.get("Sys.Audit"))

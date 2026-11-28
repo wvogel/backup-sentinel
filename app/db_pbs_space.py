@@ -22,12 +22,25 @@ def replace_pbs_snapshots(pbs_id: int, listed: dict[tuple[str, str], list[dict[s
             cur.execute("DELETE FROM pbs_snapshots WHERE pbs_id = %s AND store = %s AND ns = %s", (pbs_id, store, ns))
             cur.executemany(
                 """
-                INSERT INTO pbs_snapshots (pbs_id, store, ns, backup_type, backup_id, backup_time, guest_name)
-                VALUES (%s, %s, %s, %s, %s, %s, %s)
+                INSERT INTO pbs_snapshots (pbs_id, store, ns, backup_type, backup_id, backup_time, guest_name,
+                                           finished, verify_state, verify_upid, encrypted)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 ON CONFLICT DO NOTHING
                 """,
                 [
-                    (pbs_id, store, ns, s["backup_type"], s["backup_id"], s["backup_time"], s.get("guest_name"))
+                    (
+                        pbs_id,
+                        store,
+                        ns,
+                        s["backup_type"],
+                        s["backup_id"],
+                        s["backup_time"],
+                        s.get("guest_name"),
+                        s.get("finished", True),
+                        s.get("verify_state"),
+                        s.get("verify_upid"),
+                        s.get("encrypted"),
+                    )
                     for s in snapshots
                 ],
             )
@@ -187,7 +200,7 @@ def pbs_space_groups(pbs_id: int, store: str) -> list[dict[str, Any]]:
                         FILTER (WHERE s.guest_name IS NOT NULL AND s.guest_name <> ''))[1] AS name,
                    (SELECT chunks FROM pbs_group_chunks WHERE {_SAME_GROUP}) AS chunks
             FROM pbs_snapshots s
-            WHERE s.pbs_id = %s AND s.store = %s
+            WHERE s.pbs_id = %s AND s.store = %s AND s.finished
             GROUP BY s.pbs_id, s.store, s.ns, s.backup_type, s.backup_id
             """,
             (pbs_id, store),

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextvars
 import http.client
 import io
 import json
@@ -9,6 +10,8 @@ import logging
 import ssl
 import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 from urllib import error, parse
 
@@ -18,6 +21,25 @@ logger = logging.getLogger(__name__)
 
 # Tests talk to a local http server; the app never does.
 ALLOW_PLAIN_HTTP = False
+
+# Read calls made every minute in the background (the conductor's observer)
+# would fill the log with a line per request: inside `quiet_reads()` the GET
+# request lines and their errors are logged at DEBUG. The caller logs what
+# matters (a server that stops or starts answering) itself, once.
+_quiet = contextvars.ContextVar("api_client_quiet", default=False)
+
+
+@contextmanager
+def quiet_reads() -> Iterator[None]:
+    token = _quiet.set(True)
+    try:
+        yield
+    finally:
+        _quiet.reset(token)
+
+
+def _log_read(level: int, msg: str, *args: Any) -> None:
+    logger.log(logging.DEBUG if _quiet.get() else level, msg, *args)
 
 
 def _require_https(base_url: str, label: str) -> None:
@@ -241,7 +263,7 @@ def api_get_payload(
 
     short_path = path.replace("/api2/json", "")
     qs_short = f"?{parse.urlencode(query)}" if query else ""
-    logger.info("→ %s %s%s …", label, short_path, qs_short)
+    _log_read(logging.INFO, "→ %s %s%s …", label, short_path, qs_short)
 
     last_exc: Exception | None = None
     for attempt in range(retries + 1):
@@ -252,19 +274,26 @@ def api_get_payload(
             if not isinstance(payload, dict):
                 raise APIError(f"Unexpected {label} response for {path}")
             data = payload.get("data")
-            logger.info("← %s %s%s → %s (%.1fs)", label, short_path, qs_short, type(data).__name__, elapsed)
+            _log_read(logging.INFO, "← %s %s%s → %s (%.1fs)", label, short_path, qs_short, type(data).__name__, elapsed)
             return payload
         except error.HTTPError as exc:
             elapsed = time.monotonic() - t0
             if attempt < retries and _is_retryable_http(exc.code):
                 delay = _RETRY_BACKOFF * (2**attempt)
-                logger.warning(
-                    "← %s %s%s → HTTP %d (%.1fs), retry in %.1fs", label, short_path, qs_short, exc.code, elapsed, delay
+                _log_read(
+                    logging.WARNING,
+                    "← %s %s%s → HTTP %d (%.1fs), retry in %.1fs",
+                    label,
+                    short_path,
+                    qs_short,
+                    exc.code,
+                    elapsed,
+                    delay,
                 )
                 time.sleep(delay)
                 last_exc = exc
                 continue
-            logger.warning("← %s %s%s → HTTP %d (%.1fs)", label, short_path, qs_short, exc.code, elapsed)
+            _log_read(logging.WARNING, "← %s %s%s → HTTP %d (%.1fs)", label, short_path, qs_short, exc.code, elapsed)
             detail = exc.read().decode("utf-8", errors="replace")
             raise APIError(f"{label} API returned HTTP {exc.code} for {path}: {detail}") from exc
         except error.URLError as exc:
@@ -274,7 +303,8 @@ def api_get_payload(
             is_ssl_error = isinstance(exc.reason, ssl.SSLError) or "SSL" in reason_str or "certificate" in reason_str
             if attempt < retries and not is_ssl_error:
                 delay = _RETRY_BACKOFF * (2**attempt)
-                logger.warning(
+                _log_read(
+                    logging.WARNING,
                     "← %s %s%s → ERROR (%.1fs): %s, retry in %.1fs",
                     label,
                     short_path,
@@ -286,7 +316,9 @@ def api_get_payload(
                 time.sleep(delay)
                 last_exc = exc
                 continue
-            logger.warning("← %s %s%s → ERROR (%.1fs): %s", label, short_path, qs_short, elapsed, exc.reason)
+            _log_read(
+                logging.WARNING, "← %s %s%s → ERROR (%.1fs): %s", label, short_path, qs_short, elapsed, exc.reason
+            )
             raise APIError(f"{label} API request failed for {path}: {exc.reason}") from exc
 
     # Should be unreachable, but satisfy type checker

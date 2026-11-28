@@ -1,0 +1,616 @@
+"""The conductor's observer: the planner's State from the database and the
+read-only API calls (gated: TRUNCATEs tables; every API fetcher is patched)."""
+
+import os
+import unittest
+from datetime import UTC, datetime, time, timedelta
+from unittest import mock
+from zoneinfo import ZoneInfo
+
+from app.services.conductor import observer
+
+BERLIN = ZoneInfo("Europe/Berlin")
+
+
+class CalendarTests(unittest.TestCase):
+    """Backup day, week and route cycle (pure)."""
+
+    def test_day_start_is_the_last_start_time_at_or_before_now(self) -> None:
+        now = datetime(2026, 11, 28, 12, 0, tzinfo=UTC)  # 13:00 local
+        self.assertEqual(observer.day_start(now, BERLIN, time(18, 30)), datetime(2026, 11, 27, 17, 30, tzinfo=UTC))
+        evening = datetime(2026, 11, 28, 19, 0, tzinfo=UTC)  # 20:00 local
+        self.assertEqual(observer.day_start(evening, BERLIN, time(18, 30)), datetime(2026, 11, 28, 17, 30, tzinfo=UTC))
+
+    def test_day_start_exactly_at_start_time(self) -> None:
+        now = datetime(2026, 11, 28, 17, 30, tzinfo=UTC)  # 18:30 local
+        self.assertEqual(observer.day_start(now, BERLIN, time(18, 30)), now)
+
+    def test_day_start_across_a_dst_night(self) -> None:
+        # The clocks go back on 25 Oct 2026 (03:00 CEST -> 02:00 CET).
+        now = datetime(2026, 10, 25, 12, 0, tzinfo=UTC)
+        start = observer.day_start(now, BERLIN, time(18, 30))
+        self.assertEqual(start, datetime(2026, 10, 24, 16, 30, tzinfo=UTC))  # 18:30 CEST
+        after = datetime(2026, 10, 25, 18, 0, tzinfo=UTC)  # 19:00 CET
+        self.assertEqual(observer.day_start(after, BERLIN, time(18, 30)), datetime(2026, 10, 25, 17, 30, tzinfo=UTC))
+        # Spring forward (29 Mar 2026): 18:30 is 16:30 UTC on that evening.
+        spring = datetime(2026, 3, 29, 17, 0, tzinfo=UTC)
+        self.assertEqual(observer.day_start(spring, BERLIN, time(18, 30)), datetime(2026, 3, 29, 16, 30, tzinfo=UTC))
+
+    def test_week_start_on_the_weekly_day(self) -> None:
+        now = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)  # a Tuesday
+        self.assertEqual(observer.week_start(now, BERLIN, time(18, 30), 4), datetime(2026, 11, 27, 17, 30, tzinfo=UTC))
+        friday_evening = datetime(2026, 11, 27, 17, 30, tzinfo=UTC)
+        self.assertEqual(observer.week_start(friday_evening, BERLIN, time(18, 30), 4), friday_evening)
+        friday_noon = datetime(2026, 11, 27, 11, 0, tzinfo=UTC)
+        self.assertEqual(
+            observer.week_start(friday_noon, BERLIN, time(18, 30), 4), datetime(2026, 11, 20, 17, 30, tzinfo=UTC)
+        )
+
+    def test_cycle_start_and_longest_window(self) -> None:
+        now = datetime(2026, 11, 28, 12, 0, tzinfo=UTC)  # Saturday
+        self.assertEqual(observer.cycle_start(now, BERLIN, [4, "18:00"]), datetime(2026, 11, 27, 17, 0, tzinfo=UTC))
+        windows = [{"from": [4, "18:00"], "to": [0, "07:00"]}, {"from": [0, "18:30"], "to": [1, "07:00"]}]
+        self.assertEqual(observer.longest_window_s(windows), (61 * 60) * 60)
+        self.assertIsNone(observer.longest_window_s([]))
+
+
+class BackoffTests(unittest.TestCase):
+    T0 = datetime(2026, 11, 28, 0, 0, tzinfo=UTC)
+
+    def run_(self, minutes: int, ok: bool) -> tuple[datetime, datetime, bool]:
+        start = self.T0 + timedelta(minutes=minutes)
+        return (start, start + timedelta(minutes=5), ok)
+
+    def test_one_failure_one_hour(self) -> None:
+        until = observer.backoff_until([self.run_(0, True), self.run_(60, False)])
+        self.assertEqual(until, self.T0 + timedelta(minutes=65) + timedelta(hours=1))
+
+    def test_doubling_per_consecutive_failure(self) -> None:
+        runs = [self.run_(0, False), self.run_(120, False), self.run_(400, False)]
+        self.assertEqual(observer.backoff_until(runs), self.T0 + timedelta(minutes=405) + timedelta(hours=4))
+
+    def test_capped_at_a_day(self) -> None:
+        runs = [self.run_(i * 60, False) for i in range(10)]
+        self.assertEqual(observer.backoff_until(runs), runs[-1][1] + timedelta(hours=24))
+
+    def test_success_clears_it(self) -> None:
+        self.assertIsNone(observer.backoff_until([self.run_(0, False), self.run_(60, True)]))
+        self.assertIsNone(observer.backoff_until([]))
+
+
+if os.environ.get("BSENTINEL_DB_TESTS") != "1":
+    raise unittest.SkipTest("set BSENTINEL_DB_TESTS=1 to run database tests (they truncate all tables)")
+
+from app import db
+from app.services.conductor.model import Snap
+from app.services.proxmox import PowerTasks
+
+NOW = datetime(2026, 11, 28, 12, 0, tzinfo=UTC)  # backup day began 27 Nov 17:30 UTC
+DAY_START = datetime(2026, 11, 27, 17, 30, tzinfo=UTC)
+
+
+def setUpModule() -> None:
+    db.init_db()
+
+
+def _ts(value: datetime) -> int:
+    return int(value.timestamp())
+
+
+class ObserverTestCase(unittest.TestCase):
+    def setUp(self) -> None:
+        observer.reset()
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "TRUNCATE clusters, scheduled_jobs, conductor_route, conductor_datastore, conductor_namespace,"
+                " conductor_pbs RESTART IDENTITY CASCADE"
+            )
+            conn.commit()
+        db.create_cluster("pve-berlin", "pve-berlin", "https://pve-berlin.example.de:8006", "secret")
+        db.finalize_cluster_registration(
+            {"cluster_slug": "pve-berlin", "api_user": "u@pve", "token_id": "t", "token_secret": "s", "fingerprint": ""}
+        )
+        self.cid = db.get_cluster_by_slug("pve-berlin")["id"]
+        db.create_cluster("pve-hamburg", "pve-hamburg", "https://pve-hamburg.example.de:8006", "secret")
+        self.other = db.get_cluster_by_slug("pve-hamburg")["id"]
+        db.sync_cluster_inventory(
+            self.cid,
+            [{"name": "pve1", "status": "online"}, {"name": "pve2", "status": "online"}],
+            [
+                {"node_name": "pve1", "vmid": 100, "name": "vm100", "backup_kind": "daily", "last_backup_at": None},
+                {
+                    "node_name": "pve2",
+                    "vmid": 101,
+                    "name": "ct101",
+                    "guest_type": "lxc",
+                    "backup_kind": "daily",
+                    "last_backup_at": None,
+                },
+            ],
+        )
+        self.pbs_a = self.add_pbs(self.cid, "pbs-a")
+        self.pbs_a_again = self.add_pbs(self.other, "pbs-a")  # one physical PBS, two registrations
+        self.pbs_b = self.add_pbs(self.cid, "pbs-b")
+        db.replace_pve_pbs_targets(
+            self.cid,
+            [
+                {
+                    "storage_id": "pbs-a",
+                    "server": "pbs-a.example.de",
+                    "fingerprint": "",
+                    "datastore": "store-a",
+                    "namespace": "",
+                    "pbs_id": self.pbs_a,
+                }
+            ],
+        )
+        db.set_conductor_cluster(self.cid, mode="dry_run", default_storage="pbs-a")
+        self.running: dict[str, list[dict]] = {}
+        self.unreachable: set[str] = set()
+        self.no_audit: set[str] = set()
+        self.vzdump: dict[int, dict] = {}
+        self.vzdump_complete = True
+        self.power: PowerTasks | Exception = PowerTasks({}, NOW - timedelta(days=30))
+        self.calls: list[str] = []
+        patches = [
+            mock.patch.object(observer, "fetch_running_tasks", side_effect=self.fake_running),
+            mock.patch.object(observer, "may_list_all_tasks", side_effect=self.fake_audit),
+            mock.patch.object(observer, "running_backup_progress_cached", side_effect=self.fake_vzdump),
+            mock.patch.object(observer, "fetch_guest_power_tasks", side_effect=self.fake_power),
+        ]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+    # --- fakes and helpers ---
+
+    def add_pbs(self, cluster_id: int, name: str) -> int:
+        db.upsert_pbs_connection(
+            cluster_id,
+            {
+                "name": name,
+                "api_url": f"https://{name}.example.de:8007",
+                "api_token_id": "t",
+                "api_token_secret": "s",
+            },
+        )
+        return next(c["id"] for c in db.list_pbs_connections(cluster_id) if c["name"] == name)
+
+    def host(self, conn: dict) -> str:
+        return conn["api_url"].split("//")[1].split(":")[0]
+
+    def fake_running(self, conn: dict, **_kw) -> list[dict]:
+        host = self.host(conn)
+        self.calls.append(f"tasks:{conn['id']}")
+        if host in self.unreachable:
+            raise observer.APIError("connection refused")
+        return [dict(t) for t in self.running.get(host, [])]
+
+    def fake_audit(self, conn: dict, **_kw) -> bool:
+        self.calls.append(f"audit:{conn['id']}")
+        if self.host(conn) in self.unreachable:
+            raise observer.APIError("connection refused")
+        return self.host(conn) not in self.no_audit
+
+    def fake_vzdump(self, cluster: dict, nodes: list[str]) -> tuple[dict, bool]:
+        self.calls.append(f"vzdump:{cluster['id']}")
+        return dict(self.vzdump), self.vzdump_complete
+
+    def fake_power(self, cluster: dict, **_kw) -> PowerTasks:
+        self.calls.append(f"power:{cluster['id']}")
+        if isinstance(self.power, Exception):
+            raise self.power
+        return self.power
+
+    def task(self, kind: str, store: str, group: str = "", ns: str = "", started: datetime = NOW, **kw) -> dict:
+        return {
+            "upid": kw.get("upid", f"UPID:{kind}:{store}:{group}:{_ts(started)}"),
+            "kind": kind,
+            "store": store,
+            "ns": ns,
+            "group": group,
+            "started": started,
+            "remote": kw.get("remote", ""),
+            "remote_store": kw.get("remote_store", ""),
+        }
+
+    def snapshot(self, pbs_id: int, store: str, group: str, at: datetime, ns: str = "", **kw) -> None:
+        btype, bid = group.split("/")
+        fields = ("backup_type", "backup_id", "backup_time", "finished", "verify_state", "verify_upid", "encrypted")
+        existing = [r for r in db.list_pbs_snapshots([pbs_id]) if (r["store"], r["ns"]) == (store, ns)]
+        rows = [{f: r[f] for f in fields} for r in existing]
+        rows.append({"backup_type": btype, "backup_id": bid, "backup_time": _ts(at), **kw})
+        db.replace_pbs_snapshots(pbs_id, {(store, ns): rows})
+
+    def upid(self, node: str, kind: str, start: datetime, wid: str = "") -> str:
+        return f"UPID:{node}:00000001:00000002:00000003:{_ts(start):08X}:{kind}:{wid}:root@pam:"
+
+    def event(self, vmid: int, at: datetime, **kw) -> None:
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO backup_events (vm_id, started_at, finished_at, duration_seconds, status, encrypted,
+                                           verify_state, full_backup, locations, source)
+                SELECT id, %s, %s, %s, %s, %s, %s, %s, %s, 'pbs' FROM vms WHERE cluster_id = %s AND vmid = %s
+                """,
+                (
+                    at,
+                    kw.get("finished"),
+                    kw.get("duration"),
+                    kw.get("status", "ok"),
+                    kw.get("encrypted"),
+                    kw.get("verify"),
+                    kw.get("full"),
+                    kw.get("locations"),
+                    self.cid,
+                    vmid,
+                ),
+            )
+            conn.commit()
+
+    def history(self, pbs_id: int, kind: str, store: str, group: str, start: datetime, minutes: int, ok, ns=""):
+        db.upsert_pbs_tasks(
+            pbs_id,
+            [
+                {
+                    "upid": self.upid(self.node_of(pbs_id), kind, start, f"{store}:{ns}:{group}"),
+                    "kind": kind,
+                    "store": store,
+                    "ns": ns,
+                    "group": group,
+                    "started": start,
+                    "ended": start + timedelta(minutes=minutes) if ok is not None else None,
+                    "ok": ok,
+                }
+            ],
+        )
+
+    def node_of(self, pbs_id: int) -> str:
+        return "pbsb" if pbs_id == self.pbs_b else "pbsa"
+
+    def guest(self, state, vmid: int):
+        return next(g for g in state.guests if g.vmid == vmid)
+
+    # --- tasks ---
+
+    def test_two_registrations_one_physical_pbs(self) -> None:
+        db.set_conductor_datastore("pbs-a.example.de", "store-a", mode="dry_run")
+        self.running["pbs-a.example.de"] = [self.task("gc", "store-a")]
+        state = observer.observe(NOW)
+        gcs = [t for t in state.tasks if t.kind == "gc"]
+        self.assertEqual(len(gcs), 1)
+        self.assertEqual(gcs[0].ds, ("pbs-a.example.de", "store-a"))
+        self.assertFalse(gcs[0].ours)
+        self.assertEqual([c for c in self.calls if c.startswith("tasks:")], [f"tasks:{self.pbs_a}"])
+        self.assertEqual([d.known for d in state.datastores if d.key == ("pbs-a.example.de", "store-a")], [True])
+
+    def test_pve_and_pbs_task_of_one_backup_appear_once(self) -> None:
+        started = NOW - timedelta(minutes=10)
+        self.vzdump = {100: {"node": "pve1", "upid": "UPID:pve1:vzdump", "started_at": started}}
+        self.running["pbs-a.example.de"] = [self.task("backup", "store-a", "vm/100", started=started)]
+        state = observer.observe(NOW)
+        backups = [t for t in state.tasks if t.kind == "backup"]
+        self.assertEqual(len(backups), 1)
+        t = backups[0]
+        self.assertEqual((t.node, t.cluster_id, t.upid), ("pve1", self.cid, "UPID:pve1:vzdump"))
+        self.assertEqual((t.ds, t.ns, t.group), (("pbs-a.example.de", "store-a"), "", "vm/100"))
+
+    def test_backup_seen_on_one_side_only(self) -> None:
+        self.vzdump = {100: {"node": "pve1", "upid": "UPID:pve1:vzdump", "started_at": NOW}}
+        self.running["pbs-a.example.de"] = [self.task("backup", "store-a", "vm/555")]
+        state = observer.observe(NOW)
+        backups = sorted((t.group, t.node, t.cluster_id) for t in state.tasks if t.kind == "backup")
+        self.assertEqual(backups, [("vm/100", "pve1", self.cid), ("vm/555", "", None)])
+
+    def test_unreachable_pbs_marks_unknown(self) -> None:
+        db.set_conductor_datastore("pbs-a.example.de", "store-a", mode="dry_run")
+        self.unreachable.add("pbs-a.example.de")
+        with self.assertLogs(observer.logger, "WARNING") as logs:
+            state = observer.observe(NOW)
+        ds = {d.key: d for d in state.datastores}
+        self.assertFalse(ds[("pbs-a.example.de", "store-a")].known)
+        self.assertEqual(len(logs.output), 1)
+        # Next minute: no new request (back-off) and no new log line.
+        self.calls.clear()
+        with self.assertNoLogs(observer.logger, "WARNING"):
+            state = observer.observe(NOW + timedelta(minutes=1))
+        self.assertNotIn(f"tasks:{self.pbs_a}", self.calls)
+        self.assertFalse({d.key: d for d in state.datastores}[("pbs-a.example.de", "store-a")].known)
+
+    def test_missing_task_rights_marks_unknown(self) -> None:
+        db.set_conductor_datastore("pbs-a.example.de", "store-a", mode="dry_run")
+        self.no_audit.add("pbs-a.example.de")
+        state = observer.observe(NOW)
+        self.assertFalse({d.key: d for d in state.datastores}[("pbs-a.example.de", "store-a")].known)
+
+    def test_unreadable_vzdump_list_takes_the_nodes_offline(self) -> None:
+        self.vzdump_complete = False
+        state = observer.observe(NOW)
+        self.assertEqual({n.online for n in state.nodes}, {False})
+
+    # --- guests ---
+
+    def test_guest_target_offsite_and_cluster_calendar(self) -> None:
+        rid = db.upsert_conductor_route(
+            src_host="pbs-a.example.de",
+            src_store="store-a",
+            src_ns="",
+            dst_host="pbs-b.example.de",
+            dst_store="store-b",
+            dst_ns="berlin",
+        )
+        db.set_conductor_cluster(self.cid, default_offsite_route=rid)
+        state = observer.observe(NOW)
+        g100, g101 = self.guest(state, 100), self.guest(state, 101)
+        self.assertEqual(g100.target, ("pbs-a.example.de", "store-a", "", "vm/100"))
+        self.assertEqual(g101.target, ("pbs-a.example.de", "store-a", "", "ct/101"))
+        self.assertEqual(g100.offsite, ("pbs-b.example.de", "store-b", "berlin", "vm/100"))
+        self.assertEqual(g100.route_id, rid)
+        (cluster,) = state.clusters
+        self.assertEqual((cluster.mode, cluster.day_start), ("dry_run", DAY_START))
+        route = next(r for r in state.routes if r.id == rid)
+        self.assertTrue(route.window_open)  # Saturday noon: inside the weekend window
+        self.assertEqual(route.window_end, datetime(2026, 11, 30, 6, 0, tzinfo=UTC))
+        self.assertEqual(route.cycle_start, datetime(2026, 11, 27, 17, 0, tzinfo=UTC))
+        self.assertEqual(route.longest_window_s, 61 * 3600)
+
+    def test_cluster_off_plans_no_guests(self) -> None:
+        db.set_conductor_cluster(self.cid, mode="off")
+        state = observer.observe(NOW)
+        self.assertEqual((state.guests, state.clusters), ((), ()))
+        self.assertNotIn(f"vzdump:{self.cid}", self.calls)
+
+    def test_estimates_from_history(self) -> None:
+        for i, seconds in enumerate([100, 300, 200, 900, 400, 50]):  # the oldest (50) is the sixth
+            self.event(100, NOW - timedelta(days=i + 1), duration=seconds, full=False)
+        self.event(100, NOW - timedelta(days=10), duration=5000, full=True)
+        self.event(100, NOW - timedelta(days=20), duration=7000, full=True)
+        self.event(100, NOW - timedelta(days=9), duration=99999, full=False, status="failed")
+        g = self.guest(observer.observe(NOW), 100)
+        self.assertEqual((g.est_incremental_s, g.est_full_s), (300, 5000))  # median of 100,300,200,900,400
+        g101 = self.guest(observer.observe(NOW), 101)
+        self.assertEqual((g101.est_incremental_s, g101.est_full_s), (0, 0))
+
+    def test_attempts_from_failures_of_the_backup_day(self) -> None:
+        self.event(100, DAY_START - timedelta(minutes=5), status="failed")  # the day before
+        state = observer.observe(NOW)
+        self.assertEqual((self.guest(state, 100).attempts, self.guest(state, 100).needs_attention), (0, False))
+        self.event(100, DAY_START + timedelta(hours=1), status="failed")
+        g = self.guest(observer.observe(NOW), 100)
+        self.assertEqual((g.attempts, g.needs_attention), (1, False))
+        self.event(100, DAY_START + timedelta(hours=2), status="failed")
+        g = self.guest(observer.observe(NOW), 100)
+        self.assertEqual((g.attempts, g.needs_attention), (2, True))
+
+    def test_bitmap_lost_after_qmstop_task(self) -> None:
+        last = NOW - timedelta(hours=10)
+        self.snapshot(self.pbs_a, "store-a", "vm/100", last)
+        self.assertTrue(self.guest(observer.observe(NOW), 100).bitmap_intact)
+        self.power = PowerTasks({100: last + timedelta(hours=1)}, NOW - timedelta(days=30))
+        self.assertFalse(self.guest(observer.observe(NOW), 100).bitmap_intact)
+        self.power = PowerTasks({100: last - timedelta(hours=1)}, NOW - timedelta(days=30))
+        self.assertTrue(self.guest(observer.observe(NOW), 100).bitmap_intact)
+
+    def test_bitmap_unknown_is_lost(self) -> None:
+        self.snapshot(self.pbs_a, "store-a", "vm/100", NOW - timedelta(hours=10))
+        self.power = observer.APIError("403")
+        self.assertFalse(self.guest(observer.observe(NOW), 100).bitmap_intact)
+        # A task list that does not reach back to the last backup cannot tell.
+        self.power = PowerTasks({}, NOW - timedelta(hours=1))
+        self.assertFalse(self.guest(observer.observe(NOW), 100).bitmap_intact)
+        # No backup on the target at all: nothing to be incremental to.
+        self.power = PowerTasks({}, NOW - timedelta(days=30))
+        self.assertFalse(self.guest(observer.observe(NOW), 101).bitmap_intact)
+
+    # --- snapshots and history ---
+
+    def test_snaps_include_groups_of_unknown_guests(self) -> None:
+        db.set_conductor_datastore("pbs-a.example.de", "store-a", mode="dry_run")
+        at = NOW - timedelta(hours=3)
+        self.snapshot(self.pbs_a, "store-a", "vm/777", at)
+        state = observer.observe(NOW)
+        (snap,) = state.snaps[("pbs-a.example.de", "store-a", "", "vm/777")]
+        self.assertEqual(snap.time, at)
+
+    def test_snap_state_from_events_and_tasks(self) -> None:
+        at = NOW - timedelta(hours=10)
+        verify = self.upid("pbsa", "verify_group", at + timedelta(hours=2))
+        self.snapshot(self.pbs_a, "store-a", "vm/100", at, verify_state="ok", verify_upid=verify)
+        self.snapshot(self.pbs_a_again, "store-a", "vm/100", at)  # the second registration lists it too
+        self.event(100, at, encrypted=True, verify="ok", duration=600, locations=["pbs:pbs-a/store-a"])
+        self.history(self.pbs_a, "backup", "store-a", "vm/100", at, 20, True)
+        db.upsert_pbs_tasks(
+            self.pbs_a,
+            [
+                {
+                    "upid": verify,
+                    "kind": "verify",
+                    "store": "store-a",
+                    "ns": "",
+                    "group": "vm/100",
+                    "started": at + timedelta(hours=2),
+                    "ended": at + timedelta(hours=2, minutes=30),
+                    "ok": True,
+                }
+            ],
+        )
+        (snap,) = observer.observe(NOW).snaps[("pbs-a.example.de", "store-a", "", "vm/100")]
+        self.assertEqual(snap.ended, at + timedelta(minutes=20))
+        self.assertEqual(snap.verified, at + timedelta(hours=2, minutes=30))
+        self.assertTrue(snap.encrypted)
+
+    # --- where a snapshot was verified (a pull copies the source's verification) ---
+
+    def offsite_setup(self) -> tuple:
+        db.upsert_conductor_route(
+            src_host="pbs-a.example.de",
+            src_store="store-a",
+            src_ns="",
+            dst_host="pbs-b.example.de",
+            dst_store="store-b",
+            dst_ns="",
+            remote_name="a",
+        )
+        db.set_conductor_datastore("pbs-b.example.de", "store-b", mode="dry_run")
+        db.set_conductor_datastore("pbs-a.example.de", "store-a", mode="dry_run")
+        # Each PBS's own node name comes from the tasks listed on it.
+        self.history(self.pbs_b, "gc", "store-b", "", NOW - timedelta(days=2), 10, True)
+        self.history(self.pbs_a, "gc", "store-a", "", NOW - timedelta(days=2), 10, True)
+        return ("pbs-b.example.de", "store-b", "", "vm/100"), ("pbs-a.example.de", "store-a", "", "vm/100")
+
+    def test_pulled_copy_with_the_sources_verification_is_not_verified(self) -> None:
+        offsite, _ = self.offsite_setup()
+        at = NOW - timedelta(days=1)
+        source_verify = self.upid("pbsa", "verify_group", at + timedelta(hours=1))
+        self.snapshot(self.pbs_b, "store-b", "vm/100", at, verify_state="ok", verify_upid=source_verify)
+        (snap,) = observer.observe(NOW).snaps[offsite]
+        self.assertIsNone(snap.verified)
+
+    def test_copy_verified_on_its_own_pbs(self) -> None:
+        offsite, _ = self.offsite_setup()
+        at = NOW - timedelta(days=1)
+        local = self.upid("pbsb", "verify_group", at + timedelta(hours=3))
+        self.snapshot(self.pbs_b, "store-b", "vm/100", at, verify_state="ok", verify_upid=local)
+        (snap,) = observer.observe(NOW).snaps[offsite]
+        self.assertEqual(snap.verified, at + timedelta(hours=3))  # the task's start (its end is not stored)
+
+    def test_missing_verify_upid_on_a_pull_target_and_on_a_backup_target(self) -> None:
+        offsite, primary = self.offsite_setup()
+        at = NOW - timedelta(days=1)
+        self.snapshot(self.pbs_b, "store-b", "vm/100", at, verify_state="ok")
+        self.snapshot(self.pbs_a, "store-a", "vm/100", at, verify_state="ok")
+        state = observer.observe(NOW)
+        self.assertIsNone(state.snaps[offsite][0].verified)
+        self.assertEqual(state.snaps[primary][0].verified, at)
+
+    def test_failed_verification_is_not_verified(self) -> None:
+        _, primary = self.offsite_setup()
+        at = NOW - timedelta(days=1)
+        self.snapshot(
+            self.pbs_a,
+            "store-a",
+            "vm/100",
+            at,
+            verify_state="failed",
+            verify_upid=self.upid("pbsa", "verify_group", at + timedelta(hours=1)),
+        )
+        self.assertIsNone(observer.observe(NOW).snaps[primary][0].verified)
+
+    def test_verify_provenance_rule(self) -> None:
+        upid = self.upid("pbsb", "verify", NOW)
+        self.assertEqual(observer.upid_node(upid), "pbsb")
+        self.assertIsNone(observer.upid_node("garbage"))
+        self.assertTrue(observer.verified_here("ok", upid, "pbsb", pull_target=True))
+        self.assertFalse(observer.verified_here("ok", upid, "pbsa", pull_target=False))
+        self.assertFalse(observer.verified_here("ok", upid, None, pull_target=True))
+        self.assertTrue(observer.verified_here("ok", None, "pbsb", pull_target=False))
+        self.assertFalse(observer.verified_here(None, upid, "pbsb", pull_target=False))
+        self.assertEqual(observer.pbs_nodes({"h": [upid, upid, self.upid("x", "gc", NOW)]}), {"h": "pbsb"})
+
+    # --- a backup in progress ---
+
+    def test_unfinished_snapshot_of_a_running_backup(self) -> None:
+        started = NOW - timedelta(minutes=20)
+        self.snapshot(self.pbs_a, "store-a", "vm/100", started, finished=False, verify_state="ok")
+        self.running["pbs-a.example.de"] = [self.task("backup", "store-a", "vm/100", started=started)]
+        state = observer.observe(NOW)
+        (snap,) = state.snaps[("pbs-a.example.de", "store-a", "", "vm/100")]
+        self.assertEqual((snap.time, snap.ended, snap.verified), (started, None, None))
+        self.assertEqual([(t.kind, t.group) for t in state.tasks], [("backup", "vm/100")])
+
+    def test_running_backup_without_a_stored_snapshot_yet(self) -> None:
+        started = NOW - timedelta(minutes=5)
+        self.running["pbs-a.example.de"] = [self.task("backup", "store-a", "vm/100", started=started)]
+        state = observer.observe(NOW)
+        self.assertEqual(
+            state.snaps[("pbs-a.example.de", "store-a", "", "vm/100")], (Snap(started, None, None, False),)
+        )
+
+    def test_snap_without_details(self) -> None:
+        at = NOW - timedelta(hours=10)
+        self.snapshot(self.pbs_a, "store-a", "vm/100", at)
+        (snap,) = observer.observe(NOW).snaps[("pbs-a.example.de", "store-a", "", "vm/100")]
+        self.assertEqual((snap.ended, snap.verified, snap.encrypted), (None, None, False))
+
+    def test_last_runs_ignore_failed_tasks(self) -> None:
+        db.set_conductor_datastore("pbs-a.example.de", "store-a", mode="dry_run")
+        key = ("pbs-a.example.de", "store-a", "", "vm/100")
+        self.snapshot(self.pbs_a, "store-a", "vm/100", NOW - timedelta(days=3))
+        self.history(self.pbs_a, "gc", "store-a", "", NOW - timedelta(days=3), 60, True)
+        self.history(self.pbs_a, "gc", "store-a", "", NOW - timedelta(days=1), 60, False)
+        self.history(self.pbs_a, "prune", "store-a", "vm/100", NOW - timedelta(days=2), 1, True)
+        self.history(self.pbs_a, "prune", "store-a", "vm/100", NOW - timedelta(hours=5), 1, False)
+        obs = observer.observe_full(NOW)
+        ds = {d.key: d for d in obs.state.datastores}[("pbs-a.example.de", "store-a")]
+        self.assertEqual(ds.last_gc_end, NOW - timedelta(days=3) + timedelta(minutes=60))
+        self.assertEqual(obs.state.last_prune[key], NOW - timedelta(days=2))
+        self.assertEqual(obs.gc_est_s[("pbs-a.example.de", "store-a")], 3600)
+        self.assertEqual(obs.state.not_before[("prune", key)], NOW - timedelta(hours=5) + timedelta(minutes=1, hours=1))
+
+    def test_sync_history_for_the_offsite_group(self) -> None:
+        rid = db.upsert_conductor_route(
+            src_host="pbs-a.example.de",
+            src_store="store-a",
+            src_ns="",
+            dst_host="pbs-b.example.de",
+            dst_store="store-b",
+            dst_ns="berlin",
+        )
+        db.set_conductor_cluster(self.cid, default_offsite_route=rid)
+        offsite = ("pbs-b.example.de", "store-b", "berlin", "vm/100")
+        self.history(self.pbs_b, "sync", "store-b", "", NOW - timedelta(days=2), 30, True, ns="berlin")
+        self.history(self.pbs_b, "sync", "store-b", "", NOW - timedelta(hours=6), 30, False, ns="berlin")
+        self.history(self.pbs_b, "sync", "store-b", "", NOW - timedelta(hours=3), 30, False, ns="berlin")
+        self.history(self.pbs_b, "sync", "store-b", "", NOW - timedelta(days=1), 30, True, ns="other")
+        state = observer.observe(NOW)
+        self.assertEqual(state.last_sync[offsite], NOW - timedelta(days=2) + timedelta(minutes=30))
+        self.assertEqual(state.not_before[("sync", offsite)], NOW - timedelta(hours=3) + timedelta(minutes=30, hours=2))
+        self.assertEqual(dict(state.sync_est_s), {})  # a namespace pull says nothing per group
+
+    def test_running_sync_carries_its_source(self) -> None:
+        db.upsert_conductor_route(
+            src_host="pbs-a.example.de",
+            src_store="store-a",
+            src_ns="",
+            dst_host="pbs-b.example.de",
+            dst_store="store-b",
+            dst_ns="berlin",
+            remote_name="berlin",
+        )
+        db.set_conductor_datastore("pbs-b.example.de", "store-b", mode="dry_run")
+        self.running["pbs-b.example.de"] = [
+            self.task("sync", "store-b", ns="berlin", remote="berlin", remote_store="store-a")
+        ]
+        (sync,) = [t for t in observer.observe(NOW).tasks if t.kind == "sync"]
+        self.assertEqual(
+            (sync.ds, sync.ns, sync.src), (("pbs-b.example.de", "store-b"), "berlin", ("pbs-a.example.de", "store-a"))
+        )
+
+    def test_failing_cluster_does_not_stop_the_others(self) -> None:
+        db.set_conductor_datastore("pbs-a.example.de", "store-a", mode="dry_run")
+        self.running["pbs-a.example.de"] = [self.task("gc", "store-a")]
+        with mock.patch.object(observer, "_observe_cluster", side_effect=RuntimeError("boom")):
+            with self.assertLogs(observer.logger, "ERROR"):
+                state = observer.observe(NOW)
+        self.assertEqual([t.kind for t in state.tasks], ["gc"])
+
+
+class PullTargetTests(unittest.TestCase):
+    def setUp(self) -> None:
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute("TRUNCATE clusters, conductor_route RESTART IDENTITY CASCADE")
+            conn.commit()
+
+    def test_pull_targets_from_routes_and_pull_jobs(self) -> None:
+        from app.services.conductor import proposal_store
+
+        routes = [{"dst_host": "pbs-b", "dst_store": "store-b", "dst_ns": "berlin"}]
+        jobs = [
+            {"pbs_id": 1, "direction": "pull", "store": "store-c", "ns": ""},
+            {"pbs_id": 1, "direction": "push", "store": "store-d", "ns": ""},
+            {"pbs_id": 9, "direction": "pull", "store": "store-e", "ns": ""},
+        ]
+        self.assertEqual(
+            proposal_store.pull_targets(routes, jobs, {1: "pbs-a"}),
+            {("pbs-b", "store-b", "berlin"), ("pbs-a", "store-c", "")},
+        )

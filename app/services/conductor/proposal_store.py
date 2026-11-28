@@ -35,6 +35,26 @@ def pbs_hosts(connections: list[dict[str, Any]] | None = None) -> dict[int, str]
     return {c["id"]: job_view.pbs_host(c["api_url"]) for c in connections or db.list_pbs_connections()}
 
 
+def pull_targets(
+    routes: list[dict[str, Any]] | None = None,
+    sync_jobs: list[dict[str, Any]] | None = None,
+    hosts: Mapping[int, str] | None = None,
+) -> set[tuple[str, str, str]]:
+    """(pbs_host, store, ns) of every namespace a sync writes into: the target
+    of a stored route or of a pull sync job on a registered PBS — whether or
+    not a guest also backs up into it directly. Rows already read can be passed in."""
+    routes = db.list_conductor_routes() if routes is None else routes
+    sync_jobs = db.list_pbs_sync_jobs() if sync_jobs is None else sync_jobs
+    hosts = pbs_hosts() if hosts is None else hosts
+    targets = {(r["dst_host"], r["dst_store"], r["dst_ns"] or "") for r in routes}
+    targets |= {
+        (hosts[j["pbs_id"]], j["store"], j["ns"] or "")
+        for j in sync_jobs
+        if j.get("direction") == "pull" and j["pbs_id"] in hosts
+    }
+    return targets
+
+
 def build(
     cluster_id: int, vms: list[dict[str, Any]], targets: list[dict[str, Any]], topology: dict[str, Any] | None = None
 ) -> Proposal:
