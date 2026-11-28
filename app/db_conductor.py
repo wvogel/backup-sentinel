@@ -383,3 +383,9 @@ def get_conductor_pbs(pbs_host: str) -> dict[str, Any]:
 
 def set_conductor_pbs(pbs_host: str, pulls_per_direction: int) -> None:
     _upsert("conductor_pbs", {"pbs_host": pbs_host}, {"pulls_per_direction": pulls_per_direction})
+
+
+def list_conductor_namespaces() -> list[dict[str, Any]]:
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute("SELECT * FROM conductor_namespace ORDER BY pbs_host, store, ns")
+        return [dict(row) for row in cur.fetchall()]

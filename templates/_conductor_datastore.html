@@ -1,0 +1,95 @@
+{#- The dialog that edits a datastore's conductor settings, its namespaces'
+    retention and its offsite routes. `d` is one entry of conductor.datastores. -#}
+{% macro dialog(dom_id, d, conductor, cluster) %}
+{%- set row = d.row %}
+<dialog class="log-dialog conductor-dialog conductor-ds-dialog" id="conductor-ds-{{ dom_id }}" aria-labelledby="conductor-ds-title-{{ dom_id }}">
+  <div class="log-dialog-head">
+    <h3 id="conductor-ds-title-{{ dom_id }}">{{ t('conductor.ds_title', store=d.store) }}</h3>
+    <button type="button" class="log-dialog-btn" data-close-dialog title="{{ t('common.close') }}" aria-label="{{ t('common.close') }}">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+    </button>
+  </div>
+  <div class="conductor-dialog-body">
+    <form action="/conductor/datastore" method="post" class="conductor-dialog-form">
+      <input type="hidden" name="pbs_host" value="{{ d.host }}">
+      <input type="hidden" name="store" value="{{ d.store }}">
+      <input type="hidden" name="next" value="/clusters/{{ cluster.slug }}">
+      <div class="conductor-fields">
+        <label><span>{{ t('conductor.mode') }}</span>
+          <select name="mode">
+            <option value="off" {% if row.mode == 'off' %}selected{% endif %}>{{ t('conductor.mode_off') }}</option>
+            <option value="dry_run" {% if row.mode == 'dry_run' %}selected{% endif %}>{{ t('conductor.mode_dry_run') }}</option>
+          </select>
+        </label>
+        <label><span>{{ t('conductor.gc_days') }}</span><input type="number" name="gc_interval_days" min="1" max="90" value="{{ row.gc_interval_days }}" required></label>
+        <label><span>{{ t('conductor.verify_days') }}</span><input type="number" name="verify_recheck_days" min="1" max="365" value="{{ row.verify_recheck_days }}" required></label>
+        <label class="conductor-checkline"><input type="checkbox" name="slow" value="1" {% if row.slow %}checked{% endif %}><span>{{ t('conductor.slow') }}</span></label>
+      </div>
+      {% if d.namespaces %}
+      <h4 class="conductor-sub">{{ t('conductor.ns_title') }}</h4>
+      <p class="muted conductor-hint">{{ t('conductor.ret_hint') }}</p>
+      {% for ns in d.namespaces %}
+      {%- set index = loop.index0 %}
+      <div class="conductor-ns">
+        <input type="hidden" name="ns" value="{{ ns.ns }}">
+        <strong class="conductor-ns-name">{{ ns.ns or t('conductor.ns_root') }}</strong>
+        {% for kind in ['daily', 'weekly'] %}
+        <div class="conductor-keep">
+          <span class="conductor-keep-kind muted">{{ t('conductor.ret_' ~ kind) }}</span>
+          {% for key in conductor.keep_keys %}
+          <label><span>{{ t('conductor.' ~ key) }}</span><input type="number" min="0" max="999" name="ret.{{ index }}.{{ kind }}.{{ key }}" value="{{ ns[kind].get(key, '') }}" placeholder="{{ conductor.defaults[kind].get(key, '') }}"></label>
+          {% endfor %}
+        </div>
+        {% endfor %}
+      </div>
+      {% endfor %}
+      {% endif %}
+      <div class="conductor-dialog-foot">
+        <button type="button" class="button-secondary" data-close-dialog>{{ t('conductor.cancel') }}</button>
+        <button type="submit" class="button-primary">{{ t('conductor.save') }}</button>
+      </div>
+    </form>
+
+    <h4 class="conductor-sub">{{ t('conductor.routes_title') }}</h4>
+    {% if not d.routes %}<p class="muted">{{ t('conductor.routes_none') }}</p>{% endif %}
+    {% for route in d.routes %}
+    <form action="/conductor/route/{{ route.id }}" method="post" class="conductor-dialog-form conductor-route">
+      <input type="hidden" name="next" value="/clusters/{{ cluster.slug }}">
+      <strong class="conductor-route-label">{{ route.label }}</strong>
+      <div class="conductor-windows" data-conductor-windows>
+        <span class="muted">{{ t('conductor.windows') }}</span>
+        {% for w in route.windows %}
+        {{ window_row(w) }}
+        {% endfor %}
+        <template class="js-conductor-window-template">{{ window_row({'from': [4, '18:00'], 'to': [0, '07:00']}) }}</template>
+        <button type="button" class="button-secondary js-conductor-add-window">{{ t('conductor.window_add') }}</button>
+      </div>
+      <div class="conductor-fields">
+        <label><span>{{ t('conductor.cycle') }}</span>
+          <span class="conductor-pair">
+            <select name="cycle_day">{% for day in range(7) %}<option value="{{ day }}" {% if route.cycle[0] == day %}selected{% endif %}>{{ t('conductor.day_' ~ day) }}</option>{% endfor %}</select>
+            <input type="time" name="cycle_time" value="{{ route.cycle[1] }}" required>
+          </span>
+        </label>
+        <label><span>{{ t('conductor.rate_in') }}</span><input name="rate_in" value="{{ route.rate_in }}" placeholder="50MiB"></label>
+      </div>
+      <div class="conductor-dialog-foot"><button type="submit" class="button-primary">{{ t('conductor.save') }}</button></div>
+    </form>
+    {% endfor %}
+  </div>
+</dialog>
+{% endmacro %}
+
+{% macro window_row(w) %}
+<div class="conductor-window">
+  <span class="muted">{{ t('conductor.window_from') }}</span>
+  <select name="win_from_day">{% for day in range(7) %}<option value="{{ day }}" {% if w['from'][0] == day %}selected{% endif %}>{{ t('conductor.day_' ~ day) }}</option>{% endfor %}</select>
+  <input type="time" name="win_from_time" value="{{ w['from'][1] }}" required>
+  <span class="muted">{{ t('conductor.window_to') }}</span>
+  <select name="win_to_day">{% for day in range(7) %}<option value="{{ day }}" {% if w['to'][0] == day %}selected{% endif %}>{{ t('conductor.day_' ~ day) }}</option>{% endfor %}</select>
+  <input type="time" name="win_to_time" value="{{ w['to'][1] }}" required>
+  <button type="button" class="log-dialog-btn js-conductor-remove-window" title="{{ t('conductor.window_remove') }}" aria-label="{{ t('conductor.window_remove') }}">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+  </button>
+</div>
+{% endmacro %}

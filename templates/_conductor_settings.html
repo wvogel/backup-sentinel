@@ -1,0 +1,125 @@
+{#- The conductor box of the cluster page (admins) and the dialog the guest
+    table's selection bar opens. `conductor` comes from app/services/conductor/page.py. -#}
+{% set cs = conductor.settings %}
+{% if conductor_notice %}
+<div class="js-save-status" hidden data-ok="1" data-title="{{ t('conductor.proposal_done_title') }}" data-msg="{{ t('conductor.proposal_done', applied=conductor_notice.applied, conflicts=conductor_notice.conflicts, kept=conductor_notice.kept) }}"></div>
+{% endif %}
+<fieldset class="dash-section conductor-box" id="conductor">
+  <legend>{{ t('conductor.title') }}</legend>
+  <p class="muted conductor-intro">{{ t('conductor.intro') }}</p>
+  <form action="/clusters/{{ cluster.slug }}/conductor/cluster" method="post" class="conductor-form">
+    <label><span>{{ t('conductor.mode') }}</span>
+      <select name="mode">
+        <option value="off" {% if cs.mode == 'off' %}selected{% endif %}>{{ t('conductor.mode_off') }}</option>
+        <option value="dry_run" {% if cs.mode == 'dry_run' %}selected{% endif %}>{{ t('conductor.mode_dry_run') }}</option>
+      </select>
+    </label>
+    <label><span>{{ t('conductor.start_time') }}</span><input type="time" name="start_time" value="{{ cs.start_time }}" required></label>
+    <label><span>{{ t('conductor.night_end') }}</span><input type="time" name="night_end" value="{{ cs.night_end }}" required></label>
+    <label><span>{{ t('conductor.weekly_day') }}</span>
+      <select name="weekly_day">
+        {% for day in range(7) %}<option value="{{ day }}" {% if cs.weekly_day == day %}selected{% endif %}>{{ t('conductor.day_' ~ day) }}</option>{% endfor %}
+      </select>
+    </label>
+    <label><span>{{ t('conductor.default_target') }}</span>
+      <select name="default_storage">
+        <option value="">{{ t('conductor.none') }}</option>
+        {% for storage in conductor.storages %}<option value="{{ storage }}" {% if cs.default_storage == storage %}selected{% endif %}>{{ storage }}</option>{% endfor %}
+      </select>
+    </label>
+    <label><span>{{ t('conductor.default_offsite') }}</span>
+      <select name="default_route">
+        <option value="">{{ t('conductor.none') }}</option>
+        {% for route in conductor.routes %}<option value="{{ route.id }}" {% if cs.default_offsite_route == route.id %}selected{% endif %}>{{ route.label }}</option>{% endfor %}
+      </select>
+    </label>
+    <label><span>{{ t('conductor.default_fleecing') }}</span><input name="default_fleecing" value="{{ cs.default_fleecing }}" placeholder="{{ t('conductor.fleecing_placeholder') }}"></label>
+    <div class="conductor-actions"><button type="submit" class="button-primary">{{ t('conductor.save') }}</button></div>
+  </form>
+
+  <h4 class="conductor-sub">{{ t('conductor.proposal_title') }}</h4>
+  {% if conductor.proposal_open %}
+  <form action="/clusters/{{ cluster.slug }}/conductor/apply-proposal" method="post" class="conductor-proposal">
+    <span>{{ t('conductor.proposal_open_one' if conductor.proposal_open == 1 else 'conductor.proposal_open_other', count=conductor.proposal_open) }}</span>
+    <button type="submit" class="button-secondary">{{ t('conductor.proposal_apply') }}</button>
+  </form>
+  {% else %}
+  <p class="muted">{{ t('conductor.proposal_none') }}</p>
+  {% endif %}
+  {% if conductor.conflicts %}
+  <h4 class="conductor-sub">{{ t('conductor.conflicts_title') }}</h4>
+  <ul class="conductor-conflicts">
+    {% for c in conductor.conflicts %}
+    <li>{{ t('conductor.conflict_line', name=c.name, vmid=c.vmid, storages=c.storages|join(', ')) }}
+      <a class="conductor-decide" href="#vm-row-{{ c.vmid }}" data-conductor-decide="{{ c.vmid }}">{{ t('conductor.decide') }}</a></li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</fieldset>
+
+<dialog class="log-dialog conductor-dialog" id="conductor-bulk" aria-labelledby="conductor-bulk-title">
+  <form action="/clusters/{{ cluster.slug }}/conductor/guests" method="post" id="conductor-bulk-form" class="conductor-dialog-form">
+    <div class="log-dialog-head">
+      <h3 id="conductor-bulk-title">{{ t('conductor.bulk_title') }} <span class="muted js-conductor-count"></span></h3>
+      <button type="button" class="log-dialog-btn" data-close-dialog title="{{ t('common.close') }}" aria-label="{{ t('common.close') }}">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+    <div class="conductor-dialog-body">
+      <div class="js-conductor-ids"></div>
+      <div class="conductor-fields" data-section="target">
+        <label><span>{{ t('conductor.target') }}</span>
+          <select name="backup" class="js-conductor-backup" disabled>
+            <option value="default">{{ t('conductor.target_default') }}</option>
+            <option value="storage">{{ t('conductor.target_storage') }}</option>
+          </select>
+        </label>
+        <label class="js-conductor-storage"><span>&nbsp;</span>
+          <select name="storage" disabled>
+            {% for storage in conductor.storages %}<option value="{{ storage }}">{{ storage }}</option>{% endfor %}
+          </select>
+        </label>
+      </div>
+      <div class="conductor-fields" data-section="offsite">
+        <label><span>{{ t('conductor.offsite') }}</span>
+          <select name="offsite" class="js-conductor-offsite" disabled>
+            <option value="default">{{ t('conductor.offsite_default') }}</option>
+            <option value="none">{{ t('conductor.offsite_none') }}</option>
+            {% if conductor.routes %}<option value="route">{{ t('conductor.offsite_route') }}</option>{% endif %}
+          </select>
+        </label>
+        <label class="js-conductor-route"><span>&nbsp;</span>
+          <select name="route_id" disabled>
+            {% for route in conductor.routes %}<option value="{{ route.id }}">{{ route.label }}</option>{% endfor %}
+          </select>
+        </label>
+      </div>
+      <div class="conductor-fields" data-section="cadence">
+        <label><span>{{ t('conductor.cadence') }}</span>
+          <select name="cadence" disabled>
+            <option value="daily">{{ t('conductor.cadence_daily') }}</option>
+            <option value="weekly">{{ t('conductor.cadence_weekly') }}</option>
+          </select>
+        </label>
+      </div>
+      <div class="conductor-fields" data-section="more">
+        <label><span>{{ t('conductor.fleecing') }}</span>
+          <input name="fleecing" list="conductor-fleecing-options" placeholder="default / off / storage" disabled>
+          <datalist id="conductor-fleecing-options"><option value="default"><option value="off"></datalist>
+        </label>
+        <p class="muted conductor-hint">{{ t('conductor.fleecing_hint') }}</p>
+        <label class="conductor-checkline"><input type="checkbox" name="retention_change" value="1" disabled><span>{{ t('conductor.retention_change') }}</span></label>
+        <div class="conductor-keep">
+          {% for key in conductor.keep_keys %}
+          <label><span>{{ t('conductor.' ~ key) }}</span><input type="number" min="0" max="999" name="{{ key }}" disabled></label>
+          {% endfor %}
+        </div>
+        <p class="muted conductor-hint">{{ t('conductor.retention_hint') }}</p>
+      </div>
+    </div>
+    <div class="conductor-dialog-foot">
+      <button type="button" class="button-secondary" data-close-dialog>{{ t('conductor.cancel') }}</button>
+      <button type="submit" class="button-primary">{{ t('conductor.bulk_apply') }}</button>
+    </div>
+  </form>
+</dialog>

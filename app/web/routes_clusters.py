@@ -15,6 +15,7 @@ from app.models import RestoreTestCreate
 from app.services import job_view, report_archive, sync_progress, topology_store
 from app.services.backup_status import RESTORE_CLASSES, assess_slow_backup, format_duration
 from app.services.bootstrap import slugify_cluster
+from app.services.conductor import page as conductor_page
 from app.services.human_format import format_rate, format_size, format_size_coarse
 from app.services.proxmox_progress import running_backup_progress_cached, running_backup_progress_peek
 from app.services.reporting import build_compliance_summary
@@ -232,6 +233,15 @@ def vm_restore_tests(request: Request, cluster_slug: str, vm_id: int) -> HTMLRes
     return templates.TemplateResponse(request, "_vm_restore_tests.html", common_context(request) | context)
 
 
+def _proposal_notice(request: Request) -> dict[str, int] | None:
+    """The numbers apply-proposal sends back in the query string."""
+    try:
+        values = {key: int(request.query_params[key]) for key in ("applied", "conflicts", "kept")}
+    except (KeyError, ValueError):
+        return None
+    return values if all(0 <= v < 100_000 for v in values.values()) else None
+
+
 @router.get("/clusters/{cluster_slug}", response_class=HTMLResponse)
 def cluster_detail(request: Request, cluster_slug: str) -> HTMLResponse:
     cluster = db.get_cluster_by_slug(cluster_slug)
@@ -257,6 +267,13 @@ def cluster_detail(request: Request, cluster_slug: str) -> HTMLResponse:
             running_backups.append(row)
     restore_tests = db.recent_restore_tests(cluster["id"])
     encryption = db.encryption_audit(cluster["id"])
+    topology = topology_store.load(cluster["id"])
+    admin = getattr(request.state, "role", "admin") == "admin"
+    try:
+        conductor = conductor_page.build(cluster, vm_rows, topology, admin)
+    except Exception:
+        logger.exception("Conductor settings of cluster %s could not be read", cluster_slug)
+        conductor = None
     context = {
         "cluster": cluster,
         "nodes": nodes,
@@ -269,7 +286,9 @@ def cluster_detail(request: Request, cluster_slug: str) -> HTMLResponse:
         "restore_tests": restore_tests[:10],
         "compliance_summary": build_compliance_summary(vm_rows, restore_tests),
         "pbs_connections": db.list_pbs_connections(cluster["id"]),
-        "topology": sync_progress.with_live_progress(topology_store.load(cluster["id"])),
+        "topology": sync_progress.with_live_progress(topology),
+        "conductor": conductor,
+        "conductor_notice": _proposal_notice(request),
         "jobs_view": job_view.load_safe(cluster, datetime.now(UTC)),
         "storages_by_vmid": db.job_storages_by_vmid(cluster["id"]),
         "sparklines": db.vm_backup_sparkline_data(cluster["id"], days=31),
