@@ -103,7 +103,7 @@ class OverlayTests(unittest.TestCase):
         self.assertEqual(state.snaps[self.KEY], (real,))
 
     def test_finished_verify_sync_gc_prune(self) -> None:
-        old = Snap(NOW - timedelta(days=2), None, None, True)
+        old = Snap(NOW - timedelta(days=2), NOW - timedelta(days=2), None, True)
         offsite = ("pbs-b.example.de", "store-b", "", "vm/100")
         rows = [
             row(1, "start_verify", NOW - timedelta(hours=3), NOW - timedelta(hours=2), node=""),
@@ -127,6 +127,15 @@ class OverlayTests(unittest.TestCase):
         self.assertEqual(state.datastores[0].last_gc_end, NOW - timedelta(hours=4))
         self.assertEqual(state.last_prune[self.KEY], NOW - timedelta(minutes=30))
 
+    def test_virtual_verify_skips_in_progress_and_newer_real_failures(self) -> None:
+        done = Snap(NOW - timedelta(days=2), NOW - timedelta(days=2), None, True)
+        failed = Snap(NOW - timedelta(days=1), NOW - timedelta(days=1), None, True)
+        running = Snap(NOW - timedelta(hours=4), None, None, True)
+        rows = [row(1, "start_verify", NOW - timedelta(hours=3), NOW - timedelta(hours=2), node="")]
+        failures = {self.KEY: {failed.time: NOW - timedelta(hours=1)}}  # failed after the virtual verify ended
+        state = dryrun.overlay(make_state(NOW, snaps={self.KEY: (done, failed, running)}), rows, failures)
+        self.assertEqual([s.verified for s in state.snaps[self.KEY]], [NOW - timedelta(hours=2), None, None])
+
     def test_aborted_and_old_effects_are_ignored(self) -> None:
         rows = [
             row(
@@ -147,7 +156,6 @@ if os.environ.get("BSENTINEL_DB_TESTS") != "1":
 
 from app import db
 from app.services.conductor import observer
-from app.services.proxmox import PowerTasks
 from app.web import sync
 
 
@@ -315,18 +323,36 @@ class NoWriteTests(unittest.TestCase):
         db.set_conductor_datastore(*DS, mode="dry_run")
 
     def test_no_api_send_called(self) -> None:
+        """The real observer and fetchers run against stubbed HTTP GETs; a
+        write (api_send / api_upload, both through _send_body) fails the test."""
+        from app.services import proxmox_progress
+
+        proxmox_progress._cache.clear()
+        answers = {
+            "/api2/json/access/permissions": {"data": {"/system/tasks": {"Sys.Audit": True}}},
+            "/api2/json/nodes/localhost/tasks": {"data": []},
+            "/api2/json/nodes/pve1/tasks": {"data": []},
+            "/api2/json/cluster/tasks": {"data": []},
+        }
+        asked: list[str] = []
+
+        def fake_get(url: str, headers: dict, timeout: float) -> bytes:
+            path = url.split("://", 1)[1].split("/", 1)[1].split("?")[0]
+            asked.append("/" + path)
+            return json.dumps(answers["/" + path]).encode()
+
         forbidden = AssertionError("write call to PVE/PBS")
         with (
-            mock.patch("app.services.api_client.api_send", side_effect=forbidden),
-            mock.patch("app.services.api_client.api_upload", side_effect=forbidden),
+            mock.patch("app.services.api_client._send", side_effect=fake_get),
             mock.patch("app.services.api_client._send_body", side_effect=forbidden),
-            mock.patch.object(observer, "fetch_running_tasks", return_value=[]),
-            mock.patch.object(observer, "may_list_all_tasks", return_value=True),
-            mock.patch.object(observer, "running_backup_progress_cached", return_value=({}, True)),
-            mock.patch.object(observer, "fetch_guest_power_tasks", return_value=PowerTasks({}, None)),
         ):
             dryrun.tick(NOW)
             dryrun.tick(NOW + timedelta(minutes=1))
+        self.assertEqual(
+            set(asked),
+            {"/api2/json/access/permissions", "/api2/json/nodes/localhost/tasks", "/api2/json/nodes/pve1/tasks",
+             "/api2/json/cluster/tasks"},
+        )  # fmt: skip
         with db.connect() as conn, conn.cursor() as cur:
             cur.execute("SELECT kind, grp FROM conductor_decisions ORDER BY id")
             # The GC is due too, but the (virtual) backup keeps the datastore busy.
@@ -361,6 +387,32 @@ class LoopTests(unittest.TestCase):
         self.assertEqual(len(ticks), 3)
         self.assertEqual(len(logs.output), 1)  # the same failure is logged once, not every minute
         self.assertEqual(sleeps[1:], [sync.CONDUCTOR_TICK_SECONDS] * 3)
+
+
+class LoopGuardTests(unittest.TestCase):
+    def test_a_failing_executor_does_not_end_the_loop(self) -> None:
+        sleeps = []
+
+        async def fake_sleep(seconds: float) -> None:
+            sleeps.append(seconds)
+            if len(sleeps) > 2:
+                raise asyncio.CancelledError
+
+        loop_calls = []
+
+        class BrokenLoop:
+            def run_in_executor(self, executor, fn):
+                loop_calls.append(fn)
+                raise RuntimeError("cannot schedule new futures after shutdown")
+
+        with (
+            mock.patch.object(sync.asyncio, "sleep", side_effect=fake_sleep),
+            mock.patch.object(sync.asyncio, "get_event_loop", return_value=BrokenLoop()),
+            self.assertLogs(sync.logger, "ERROR"),
+        ):
+            with self.assertRaises(asyncio.CancelledError):
+                asyncio.run(sync.conductor_loop())
+        self.assertEqual(len(loop_calls), 2)
 
 
 class TimelineTests(unittest.TestCase):

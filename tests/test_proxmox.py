@@ -765,3 +765,35 @@ class PveStoragesTests(unittest.TestCase):
                 },
             ],
         )  # fmt: skip
+
+
+class RunningBackupsPerNodeTests(unittest.TestCase):
+    """The conductor asks which nodes could not be read, and reads quietly."""
+
+    def setUp(self) -> None:
+        proxmox_progress._cache.clear()
+        proxmox_progress._failed_nodes.clear()
+        self.addCleanup(proxmox_progress._cache.clear)
+
+    def fake_tasks(self, base_url, path, auth_header, **kwargs):
+        if "/nodes/pve2/" in path:
+            raise proxmox_progress.ProxmoxSyncError("no route to host")
+        return []
+
+    def test_only_the_failing_node_is_named(self) -> None:
+        cluster = {**_CLUSTER, "id": 77}
+        with mock.patch.object(proxmox_progress, "_pve_get_json", side_effect=self.fake_tasks):
+            progress, failed = proxmox_progress.running_backups(cluster, ["pve1", "pve2", "pve3"])
+        self.assertEqual((progress, failed), ({}, {"pve2"}))
+
+    def test_quiet_reads_log_the_failure_at_debug(self) -> None:
+        from app.services.api_client import quiet_reads
+
+        cluster = {**_CLUSTER, "id": 78}
+        with (
+            mock.patch.object(proxmox_progress, "_pve_get_json", side_effect=self.fake_tasks),
+            quiet_reads(),
+            self.assertLogs(proxmox_progress.logger, "DEBUG") as logs,
+        ):
+            proxmox_progress.running_backups(cluster, ["pve2"])
+        self.assertTrue(all(line.startswith("DEBUG") for line in logs.output), logs.output)

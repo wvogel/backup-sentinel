@@ -23,8 +23,8 @@ def replace_pbs_snapshots(pbs_id: int, listed: dict[tuple[str, str], list[dict[s
             cur.executemany(
                 """
                 INSERT INTO pbs_snapshots (pbs_id, store, ns, backup_type, backup_id, backup_time, guest_name,
-                                           finished, verify_state, verify_upid, encrypted)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                                           finished, verify_state, verify_upid, encrypted, verify_listed)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, TRUE)
                 ON CONFLICT DO NOTHING
                 """,
                 [

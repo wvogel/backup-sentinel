@@ -866,7 +866,10 @@ async def conductor_loop() -> None:
     or datastore in dry run a tick is one small query."""
     await asyncio.sleep(15)
     while True:
-        await asyncio.get_event_loop().run_in_executor(sync_executor, conductor_tick)
+        try:
+            await asyncio.get_event_loop().run_in_executor(sync_executor, conductor_tick)
+        except Exception as exc:  # e.g. the executor shut down; conductor_tick itself never raises
+            logger.error("Conductor loop: %s", exc)
         await asyncio.sleep(CONDUCTOR_TICK_SECONDS)
 
 

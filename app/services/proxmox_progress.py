@@ -20,6 +20,7 @@ from zoneinfo import ZoneInfo
 
 from app.config import DEFAULT_TIMEZONE
 from app.i18n import t
+from app.services.api_client import quiet as _api_quiet
 from app.services.human_format import short_number
 from app.services.proxmox import (
     ProxmoxSyncError,
@@ -518,7 +519,8 @@ def _fetch_running_backup_progress(
                 retries=0,
             )
         except ProxmoxSyncError as exc:
-            logger.warning("Cannot list running backup tasks on node %s: %s", node_name, exc)
+            # Inside api_client.quiet_reads (the conductor, every minute) the caller logs it once.
+            logger.log(_quiet_level(logging.WARNING), "Cannot list running backup tasks on node %s: %s", node_name, exc)
             return None
 
     def inspect(node_name: str, task: dict[str, Any]) -> tuple[int, dict[str, Any]] | None:
@@ -546,7 +548,9 @@ def _fetch_running_backup_progress(
                 state = _task_logs.get(key) or _TaskLog()
             state = _read_task_log(get_page, state)
         except ProxmoxSyncError as exc:
-            logger.warning("Cannot inspect running backup task %s on %s: %s", upid, node_name, exc)
+            logger.log(
+                _quiet_level(logging.WARNING), "Cannot inspect running backup task %s on %s: %s", upid, node_name, exc
+            )
             return None
         section = _current_vm_log(state.section)
         if not state.allocated_asked and _needs_allocated(section):
@@ -587,6 +591,8 @@ def _fetch_running_backup_progress(
 
     task_lists = dict(zip(nodes, _pve_pool.map(in_caller(list_tasks), nodes), strict=True))
     complete = all(tasks is not None for tasks in task_lists.values())
+    with _cache_lock:
+        _failed_nodes[cluster_key] = {n for n, tasks in task_lists.items() if tasks is None}
     running = [
         (node_name, task)
         for node_name, tasks in task_lists.items()
@@ -612,6 +618,8 @@ def _fetch_running_backup_progress(
 _CACHE_MAX_AGE = 20.0
 _cache: dict[Any, tuple[float, dict[int, dict[str, Any]], bool]] = {}
 _cache_lock = threading.Lock()
+# Per cluster: the nodes whose task list failed in its last fetch.
+_failed_nodes: dict[Any, set[str]] = {}
 _executor = ThreadPoolExecutor(max_workers=8, thread_name_prefix="backup-progress")
 # Fetch running per cluster: everyone who needs fresh data waits for it.
 _inflight: dict[Any, Future[tuple[dict[int, dict[str, Any]], bool]]] = {}
@@ -621,6 +629,10 @@ _PEEK_MAX_AGE = 300.0
 # (all clusters together). Without it, a page opened after a quiet spell
 # showed no running backups until the next reload.
 _PAGE_WAIT_SECONDS = 4.0
+
+
+def _quiet_level(level: int) -> int:
+    return logging.DEBUG if _api_quiet() else level
 
 
 def _localize_all(progress: dict[int, dict[str, Any]]) -> dict[int, dict[str, Any]]:
@@ -665,6 +677,17 @@ def running_backup_progress_cached(cluster: dict[str, Any], nodes: list[str]) ->
         future = _refresh_future(cluster, nodes)
     progress, complete = future.result()
     return _localize_all(progress), complete
+
+
+def running_backups(cluster: dict[str, Any], nodes: list[str]) -> tuple[dict[int, dict[str, Any]], set[str]]:
+    """Running backups of a cluster (cached like `running_backup_progress_cached`)
+    and the nodes among `nodes` whose task list could not be read this time."""
+    progress, complete = running_backup_progress_cached(cluster, nodes)
+    if complete:
+        return progress, set()
+    with _cache_lock:
+        failed = _failed_nodes.get(cluster["id"])
+    return progress, (set(nodes) if failed is None else failed & set(nodes))
 
 
 def running_backup_progress_peek(

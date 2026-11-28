@@ -38,6 +38,11 @@ def quiet_reads() -> Iterator[None]:
         _quiet.reset(token)
 
 
+def quiet() -> bool:
+    """Whether the current context asked for quiet reads."""
+    return _quiet.get()
+
+
 def _log_read(level: int, msg: str, *args: Any) -> None:
     logger.log(logging.DEBUG if _quiet.get() else level, msg, *args)
 

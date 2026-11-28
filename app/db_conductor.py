@@ -437,24 +437,26 @@ def list_pbs_snapshots(pbs_ids: Collection[int]) -> list[dict[str, Any]]:
     with connect() as conn, conn.cursor() as cur:
         cur.execute(
             "SELECT pbs_id, store, ns, backup_type, backup_id, backup_time, finished, verify_state, verify_upid,"
-            " encrypted FROM pbs_snapshots WHERE pbs_id = ANY(%s)",
+            " encrypted, verify_listed FROM pbs_snapshots WHERE pbs_id = ANY(%s)",
             (list(pbs_ids),),
         )
         return list(cur.fetchall())
 
 
-def list_snapshot_states(since: datetime) -> list[dict[str, Any]]:
-    """Verify state, encryption and duration of the guests' backups that still
-    exist (not removed) since `since`, with where they lie (`locations`)."""
+def list_snapshot_states(vmids: Collection[int], since: datetime) -> list[dict[str, Any]]:
+    """Encryption and duration of the backups of guests with these VMIDs (any
+    cluster) since `since` that still exist, with where they lie (`locations`).
+    Bounded by the guests (index on vm_id) and the oldest snapshot of interest."""
+    if not vmids:
+        return []
     with connect() as conn, conn.cursor() as cur:
         cur.execute(
             """
-            SELECT v.vmid, v.guest_type, be.started_at, be.verify_state, be.encrypted, be.duration_seconds,
-                   be.locations
-            FROM backup_events be JOIN vms v ON v.id = be.vm_id
-            WHERE be.started_at >= %s AND be.removed_at IS NULL AND be.locations IS NOT NULL
+            SELECT v.vmid, v.guest_type, be.started_at, be.encrypted, be.duration_seconds, be.locations
+            FROM vms v JOIN backup_events be ON be.vm_id = v.id
+            WHERE v.vmid = ANY(%s) AND be.started_at >= %s AND be.removed_at IS NULL AND be.locations IS NOT NULL
             """,
-            (since,),
+            (list(vmids), since),
         )
         return list(cur.fetchall())
 
@@ -481,19 +483,33 @@ def list_backup_durations(cluster_id: int, since: datetime) -> list[dict[str, An
         return list(cur.fetchall())
 
 
-def count_backup_failures(cluster_id: int, since: datetime) -> dict[int, int]:
-    """vmid → failed backups of the cluster's guests since `since`."""
+def list_backup_failures(cluster_ids: Collection[int], since: datetime) -> list[dict[str, Any]]:
+    """{cluster_id, vmid, started_at} of the failed backups of these clusters since `since`."""
+    if not cluster_ids:
+        return []
     with connect() as conn, conn.cursor() as cur:
         cur.execute(
             """
-            SELECT v.vmid, count(*) AS failures
+            SELECT v.cluster_id, v.vmid, be.started_at
             FROM backup_events be JOIN vms v ON v.id = be.vm_id
-            WHERE v.cluster_id = %s AND be.started_at >= %s AND be.status = 'failed'
-            GROUP BY v.vmid
+            WHERE v.cluster_id = ANY(%s) AND be.started_at >= %s AND be.status = 'failed'
             """,
-            (cluster_id, since),
+            (list(cluster_ids), since),
         )
-        return {row["vmid"]: row["failures"] for row in cur.fetchall()}
+        return list(cur.fetchall())
+
+
+def conductor_generation() -> tuple[Any, ...]:
+    """Changes whenever a sync may have stored new history, snapshots or
+    backups: the latest PVE and PBS sync times (one small query)."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT (SELECT max(last_pve_sync_at) FROM clusters) AS pve,"
+            " (SELECT max(last_sync_at) FROM pbs_connections) AS pbs,"
+            " (SELECT count(*) FROM pbs_connections) AS connections"
+        )
+        row = cur.fetchone()
+        return (row["pve"], row["pbs"], row["connections"])
 
 
 def list_cluster_backup_runs(cluster_id: int, since: datetime, until: datetime) -> list[dict[str, Any]]:

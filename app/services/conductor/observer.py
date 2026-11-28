@@ -44,7 +44,7 @@ from app.services.conductor.model import (
 from app.services.conductor.settings import DEFAULT_WINDOWS, in_window
 from app.services.pbs import fetch_running_tasks, may_list_all_tasks
 from app.services.proxmox import PowerTasks, fetch_guest_power_tasks
-from app.services.proxmox_progress import running_backup_progress_cached
+from app.services.proxmox_progress import running_backups
 
 logger = logging.getLogger(__name__)
 
@@ -63,6 +63,13 @@ RETRY_AFTER_S = 300.0
 RIGHTS_TTL_S = 3600.0
 # A PBS backup task belongs to the snapshot whose time lies this close to its start.
 _SNAP_TASK_SLACK = timedelta(minutes=2)
+# What only a sync changes (history, snapshots, backup durations) is read from
+# the database again when a sync stored something new, at the latest after this.
+STORED_TTL_S = 600.0
+# Failed backups are counted since the backup day began: this much is kept at hand.
+FAILURE_DAYS = 8
+# A datastore whose snapshots were not listed with their verification yet: no verify for now.
+NOT_READY_HOLD = timedelta(hours=1)
 DEFAULT_CYCLE = [4, "18:00"]  # as conductor.page: Friday evening
 
 
@@ -73,6 +80,11 @@ class Observation:
     state: State
     verify_est_s: Mapping[GroupKey, int] = field(default_factory=dict)  # last successful verify of the group
     gc_est_s: Mapping[DsKey, int] = field(default_factory=dict)  # last successful GC of the datastore
+    # group -> {snapshot time: when its verification on this datastore failed}
+    verify_failed: Mapping[GroupKey, Mapping[datetime, datetime]] = field(default_factory=dict)
+    # Datastores whose snapshots were not yet listed with their verification
+    # (after the upgrade, until the next sync): no verify is planned there.
+    verify_not_ready: frozenset[DsKey] = frozenset()
 
 
 # --- calendar (pure) ---
@@ -188,9 +200,152 @@ class _Health:
 _health = _Health()
 
 
+class _Once:
+    """Log a failure once per key and message (with its traceback), and its end once."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._last: dict[Any, str] = {}
+
+    def reset(self) -> None:
+        with self._lock:
+            self._last.clear()
+
+    def failed(self, key: Any, what: str, exc: BaseException) -> None:
+        message = f"{type(exc).__name__}: {exc}"
+        with self._lock:
+            known = self._last.get(key) == message
+            self._last[key] = message
+        if not known:
+            logger.exception("Conductor: %s failed; left out until it works again", what)
+
+    def ok(self, key: Any, what: str) -> None:
+        with self._lock:
+            was = self._last.pop(key, None)
+        if was is not None:
+            logger.info("Conductor: %s works again", what)
+
+    def note(self, key: Any, active: bool, message: str) -> None:
+        """A condition logged (INFO) once when it starts; forgotten when it ends."""
+        with self._lock:
+            known = key in self._last
+            if active:
+                self._last[key] = message
+            else:
+                self._last.pop(key, None)
+        if active and not known:
+            logger.info("Conductor: %s", message)
+
+
+_once = _Once()
+
+
+# --- what only a sync changes: read again when the data changed ---
+
+
+@dataclass
+class _History:
+    """The stored PBS task history, one row per task even when a PBS is registered twice."""
+
+    rows: list[dict[str, Any]]
+    by_kind: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    sync_by_store: dict[DsKey, list[dict[str, Any]]] = field(default_factory=dict)
+    upids: dict[str, list[str]] = field(default_factory=dict)  # host -> UPIDs of its tasks
+
+    def __post_init__(self) -> None:
+        for row in self.rows:
+            self.by_kind.setdefault(row["kind"], []).append(row)
+            self.upids.setdefault(row["host"], []).append(row["upid"])
+            if row["kind"] == "sync":
+                self.sync_by_store.setdefault((row["host"], row["store"]), []).append(row)
+
+    def of(self, kind: str) -> list[dict[str, Any]]:
+        return self.by_kind.get(kind, [])
+
+
+@dataclass
+class _Stored:
+    key: tuple
+    built: float
+    history: _History
+    snapshot_rows: list[dict[str, Any]]
+    events: list[dict[str, Any]]
+    durations: dict[int, list[dict[str, Any]]]
+    failures: list[dict[str, Any]]
+
+
+_stored_lock = threading.Lock()
+_stored: _Stored | None = None
+
+
+def invalidate() -> None:
+    """Forget the cached stored data: the next observation reads it again."""
+    global _stored
+    with _stored_lock:
+        _stored = None
+
+
 def reset() -> None:
-    """Forget back-offs and cached rights (tests)."""
+    """Forget back-offs, cached rights, logged states and stored data (tests)."""
     _health.reset()
+    _once.reset()
+    invalidate()
+
+
+def _history(pbs_ids: list[int], hosts: Mapping[int, str], now: datetime) -> _History:
+    seen: set[tuple[str, str]] = set()
+    rows = []
+    for row in db.list_pbs_tasks(pbs_ids, now - timedelta(days=HISTORY_DAYS)):
+        host = hosts.get(row["pbs_id"])
+        if not host or (host, row["upid"]) in seen:
+            continue
+        seen.add((host, row["upid"]))
+        rows.append({**row, "host": host})
+    return _History(rows)
+
+
+def _load_stored(
+    now: datetime, stores: set[DsKey], observed_ids: list[int], snapshot_ids: list[int], hosts: Mapping[int, str],
+    cluster_ids: list[int],
+) -> _Stored:  # fmt: skip
+    """History, snapshots, backup states, durations and failures: from the
+    cache while no sync stored anything new (one small query to tell) and the
+    cache is younger than STORED_TTL_S, else read again."""
+    global _stored
+    key = (
+        db.conductor_generation(),
+        frozenset(stores),
+        tuple(sorted(observed_ids)),
+        tuple(sorted(snapshot_ids)),
+        tuple(sorted(cluster_ids)),
+    )
+    with _stored_lock:
+        hit = _stored
+    if hit is not None and hit.key == key and _time.monotonic() - hit.built < STORED_TTL_S:
+        return hit
+    snapshot_rows = db.list_pbs_snapshots(snapshot_ids)
+    vmids = {int(r["backup_id"]) for r in snapshot_rows if str(r["backup_id"]).isdigit()}
+    oldest = min((int(r["backup_time"]) for r in snapshot_rows), default=None)
+    events = (
+        db.list_snapshot_states(vmids, datetime.fromtimestamp(oldest, UTC) - timedelta(minutes=1))
+        if oldest is not None
+        else []
+    )
+    durations: dict[int, list[dict[str, Any]]] = {
+        cid: db.list_backup_durations(cid, now - timedelta(days=DURATION_DAYS)) for cid in cluster_ids
+    }
+    fresh = _Stored(
+        key=key,
+        built=_time.monotonic(),
+        history=_history(observed_ids, hosts, now),
+        snapshot_rows=snapshot_rows,
+        events=events,
+        durations=durations,
+        failures=db.list_backup_failures(cluster_ids, now - timedelta(days=FAILURE_DAYS)),
+    )
+    with _stored_lock:
+        _stored = fresh
+    return fresh
 
 
 # --- reading what runs now ---
@@ -220,29 +375,38 @@ def _read_pbs(host: str, conns: list[Mapping[str, Any]]) -> list[dict[str, Any]]
 
 @dataclass
 class _ClusterRead:
-    vzdump: dict[int, dict[str, Any]] | None  # vmid -> running backup; None: not readable
+    vzdump: dict[int, dict[str, Any]]  # vmid -> running backup (on the nodes read)
+    readable: set[str]  # nodes whose running backups were read
     power: PowerTasks | None  # None: not readable
 
 
-def _read_cluster(cluster: Mapping[str, Any], node_names: list[str]) -> _ClusterRead:
-    key = ("pve", cluster["id"])
-    label = f"cluster {cluster['name']}"
+def _read_cluster(cluster: Mapping[str, Any], online: list[str]) -> _ClusterRead:
+    """Running backups on the cluster's online nodes. A node whose task list
+    fails is left out (offline for the planner) and asked again after a while;
+    the other nodes stay observable."""
+    cid = cluster["id"]
     if not (cluster.get("api_user") and cluster.get("token_id") and cluster.get("token_secret")):
-        _health.down(key, label, "not registered")
-        return _ClusterRead(None, None)
-    if _health.waiting(key):
-        return _ClusterRead(None, None)
-    progress, complete = running_backup_progress_cached(dict(cluster), node_names)
-    if not complete:
-        _health.down(key, label, "running backups not readable on every node")
-        return _ClusterRead(None, None)
+        _health.down(("pve", cid), f"cluster {cluster['name']}", "not registered")
+        return _ClusterRead({}, set(), None)
+    _health.up(("pve", cid), f"cluster {cluster['name']}")
+    ask = [n for n in online if not _health.waiting(("node", cid, n))]
+    if not ask:
+        return _ClusterRead({}, set(), None)
+    progress, failed = running_backups(dict(cluster), ask)
+    for node in ask:
+        label = f"node {node} of cluster {cluster['name']}"
+        if node in failed:
+            _health.down(("node", cid, node), label, "its running backups cannot be read")
+        else:
+            _health.up(("node", cid, node), label)
+    readable = set(ask) - failed
     try:
         power = fetch_guest_power_tasks(dict(cluster))
     except APIError as exc:
         logger.debug("Guest start/stop tasks of %s unreadable: %s", cluster["name"], exc)
         power = None
-    _health.up(key, label)
-    return _ClusterRead(progress, power)
+    vzdump = {vmid: item for vmid, item in progress.items() if item.get("node") in readable}
+    return _ClusterRead(vzdump, readable, power)
 
 
 # --- assembling the state ---
@@ -274,28 +438,6 @@ def _offsite(target: GroupKey, route: Mapping[str, Any]) -> GroupKey | None:
 
 def _under(ns: str, parent: str) -> bool:
     return not parent or ns == parent or ns.startswith(parent + "/")
-
-
-@dataclass
-class _History:
-    """The stored PBS task history, one row per task even when a PBS is registered twice."""
-
-    rows: list[dict[str, Any]]
-
-    def of(self, kind: str) -> list[dict[str, Any]]:
-        return [r for r in self.rows if r["kind"] == kind]
-
-
-def _history(pbs_ids: list[int], hosts: Mapping[int, str], now: datetime) -> _History:
-    seen: set[tuple[str, str]] = set()
-    rows = []
-    for row in db.list_pbs_tasks(pbs_ids, now - timedelta(days=HISTORY_DAYS)):
-        host = hosts.get(row["pbs_id"])
-        if not host or (host, row["upid"]) in seen:
-            continue
-        seen.add((host, row["upid"]))
-        rows.append({**row, "host": host})
-    return _History(rows)
 
 
 def _duration(row: Mapping[str, Any]) -> int:
@@ -348,26 +490,42 @@ def verified_here(state: str | None, upid: str | None, own_node: str | None, pul
     return node == own_node
 
 
-def _snapshots(
-    stores: set[DsKey],
-    conns: list[Mapping[str, Any]],
-    hosts: Mapping[int, str],
-    history: _History,
-    pull_stores: set[DsKey],
-    own_nodes: Mapping[str, str],
-    running: list[Task],
-) -> dict[GroupKey, tuple[Snap, ...]]:
-    """Every snapshot on the given datastores (any guest, known or not), with
-    end, verification (where it happened) and encryption as far as the stored
-    data tells. A snapshot still being written has neither end nor
-    verification; a running backup seen live without a stored snapshot yet
-    gets one at its start."""
-    store_hosts = {s[0] for s in stores}
-    pbs_ids = [c["id"] for c in conns if hosts.get(c["id"]) in store_hosts]
+@dataclass
+class _SnapContext:
+    """What `_snapshots` needs besides the rows."""
+
+    stores: set[DsKey]
+    hosts: Mapping[int, str]
+    conns: list[Mapping[str, Any]]
+    readable: set[str]  # PBS hosts whose running tasks were read now
+    running: list[Task]
+    pulled_from: Mapping[DsKey, set[str]]  # pull-target datastore -> hosts it pulls from
+    own_nodes: Mapping[str, str]
+
+
+@dataclass
+class _Snapshots:
+    snaps: dict[GroupKey, tuple[Snap, ...]]
+    verify_failed: dict[GroupKey, dict[datetime, datetime]]
+    not_ready: set[DsKey]
+
+
+def _snapshots(stored: _Stored, ctx: _SnapContext) -> _Snapshots:
+    """Every snapshot on the given datastores (any guest, known or not).
+
+    `ended` is None only for a snapshot still being written: unfinished in the
+    stored listing AND its group's backup seen running now (or, on a PBS that
+    cannot be read, unfinished as listed). A finished one — or an unfinished
+    one whose backup no longer runs on a readable PBS (it ended since the
+    last sync) — ends when its PBS backup task ended, else after the logged
+    duration, else at its own time. A running backup the listing does not
+    show yet gets a snapshot at its start. `verified` only for a verification
+    on this datastore (see `verified_here`)."""
+    history = stored.history
     rows: dict[GroupKey, dict[datetime, Mapping[str, Any]]] = {}
-    for row in db.list_pbs_snapshots(pbs_ids):
-        host = hosts.get(row["pbs_id"])
-        if (host, row["store"]) not in stores:
+    for row in stored.snapshot_rows:
+        host = ctx.hosts.get(row["pbs_id"])
+        if (host, row["store"]) not in ctx.stores:
             continue
         key = (host, row["store"], row["ns"], f"{row['backup_type']}/{row['backup_id']}")
         at = datetime.fromtimestamp(int(row["backup_time"]), UTC)
@@ -375,27 +533,32 @@ def _snapshots(
         # Two registrations of one PBS list the same snapshot: a finished listing wins.
         if at not in seen or (row["finished"] and not seen[at]["finished"]):
             seen[at] = row
-    for task in running:
-        if task.kind != "backup" or (task.ds[0], task.ds[1]) not in stores or not task.group:
+    running_groups: set[GroupKey] = set()
+    for task in ctx.running:
+        if task.kind != "backup" or (task.ds[0], task.ds[1]) not in ctx.stores or not task.group:
             continue
         key = (*task.ds, task.ns, task.group)
-        if not any(abs(at - task.started) <= _SNAP_TASK_SLACK for at in rows.get(key, {})):
+        running_groups.add(key)
+        if not any(at >= task.started - _SNAP_TASK_SLACK for at in rows.get(key, {})):
             rows.setdefault(key, {})[task.started] = {"finished": False, "encrypted": None}
-    if not rows:
-        return {}
 
-    # Backup events say how long a guest's backup took (and, for snapshots
-    # listed before Sentinel stored it per copy, whether it was encrypted).
+    not_ready = set()
+    by_store: dict[DsKey, list[Mapping[str, Any]]] = {}
+    for key, by_time in rows.items():
+        by_store.setdefault((key[0], key[1]), []).extend(r for r in by_time.values() if r["finished"])
+    for ds, finished in by_store.items():
+        if finished and not any(r.get("verify_listed") for r in finished):
+            not_ready.add(ds)
+
     places: dict[str, tuple[str, str, str]] = {}
     namespaces = {(k[0], k[1], k[2]) for k in rows}
-    for conn in conns:
-        host = hosts.get(conn["id"])
+    for conn in ctx.conns:
+        host = ctx.hosts.get(conn["id"])
         for h, store, ns in namespaces:
             if h == host:
                 places[connection_location(conn, store, ns)] = (h, store, ns)
     events: dict[tuple[GroupKey, datetime], Mapping[str, Any]] = {}
-    oldest = min(min(v) for v in rows.values())
-    for event in db.list_snapshot_states(oldest - timedelta(minutes=1)):
+    for event in stored.events:
         for location in event["locations"] or ():
             place = places.get(location)
             if place:
@@ -405,53 +568,82 @@ def _snapshots(
     for row in history.of("backup"):
         if row["ok"] and row["ended"] is not None and row["group"]:
             backups.setdefault((row["host"], row["store"], row["ns"], row["group"]), []).append(row)
-    verifies: dict[tuple[str, str], list[Mapping[str, Any]]] = {}
+    verifies: dict[DsKey, list[Mapping[str, Any]]] = {}
     verify_ends: dict[tuple[str, str], datetime] = {}
     for row in history.of("verify"):
-        if row["ok"] and row["ended"] is not None:
-            verifies.setdefault((row["host"], row["store"]), []).append(row)
+        if row["ended"] is not None:
             verify_ends[(row["host"], row["upid"])] = row["ended"]
+            if row["ok"]:
+                verifies.setdefault((row["host"], row["store"]), []).append(row)
 
-    def verified_at(key: GroupKey, at: datetime, upid: str | None) -> datetime:
-        """When: the end of the verify task the manifest names, else of the
-        latest successful verify of the group (or of the whole datastore)
-        after the snapshot, else the named task's start, else the snapshot."""
-        if upid and (key[0], upid) in verify_ends:
-            return verify_ends[(key[0], upid)]
-        ends = [
+    def local_verifies(key: GroupKey, after: datetime) -> list[datetime]:
+        """Ends of successful verifies of the group (or the whole datastore) on its PBS started after `after`."""
+        return [
             r["ended"]
             for r in verifies.get((key[0], key[1]), ())
-            if r["started"] >= at and (not r["group"] or (r["ns"], r["group"]) == (key[2], key[3]))
+            if r["started"] >= after and (not r["group"] or (r["ns"], r["group"]) == (key[2], key[3]))
         ]
-        return max(ends, default=None) or _upid_started(upid) or at
 
-    result: dict[GroupKey, tuple[Snap, ...]] = {}
+    def verified_at(key: GroupKey, at: datetime, upid: str | None) -> datetime:
+        """The end of the verify task the manifest names, else of the latest
+        local verify after the snapshot, else the task's start, else the snapshot."""
+        if upid and (key[0], upid) in verify_ends:
+            return verify_ends[(key[0], upid)]
+        return max(local_verifies(key, at), default=None) or _upid_started(upid) or at
+
+    def arrived(key: GroupKey, at: datetime) -> datetime:
+        """When a pulled copy arrived: the end of the first successful pull into its namespace after `at`."""
+        ends = [
+            r["ended"]
+            for r in history.sync_by_store.get((key[0], key[1]), ())
+            if r["ok"] and r["ended"] is not None and r["ended"] >= at and _under(key[2], r["ns"])
+        ]
+        return min(ends, default=at)
+
+    def end_of(key: GroupKey, at: datetime, event: Mapping[str, Any] | None) -> datetime:
+        ended = next((r["ended"] for r in backups.get(key, ()) if abs(r["started"] - at) <= _SNAP_TASK_SLACK), None)
+        if ended is None and event and event["duration_seconds"]:
+            ended = at + timedelta(seconds=int(event["duration_seconds"]))
+        return ended or at
+
+    snaps: dict[GroupKey, tuple[Snap, ...]] = {}
+    failed: dict[GroupKey, dict[datetime, datetime]] = {}
     for key, by_time in rows.items():
-        snaps = []
+        ds = (key[0], key[1])
+        own = ctx.own_nodes.get(key[0])
+        sources = ctx.pulled_from.get(ds)
+        # Same node name on both ends of a pull: the UPID cannot tell where it was verified.
+        ambiguous = sources is not None and own is not None and own in {ctx.own_nodes.get(h) for h in sources}
+        out = []
         for at in sorted(by_time):
             row = by_time[at]
             event = events.get((key, at.replace(second=0, microsecond=0)))
             encrypted = row.get("encrypted")
             if encrypted is None and event is not None:
                 encrypted = event["encrypted"]
-            if not row["finished"]:  # still being written
-                snaps.append(Snap(at, None, None, bool(encrypted)))
+            if not row["finished"] and (key in running_groups or key[0] not in ctx.readable):
+                out.append(Snap(at, None, None, bool(encrypted)))  # in progress (or cannot be told)
                 continue
-            ended = next((r["ended"] for r in backups.get(key, ()) if abs(r["started"] - at) <= _SNAP_TASK_SLACK), None)
-            if ended is None and event and event["duration_seconds"]:
-                ended = at + timedelta(seconds=int(event["duration_seconds"]))
             upid = row.get("verify_upid")
-            here = verified_here(row.get("verify_state"), upid, own_nodes.get(key[0]), (key[0], key[1]) in pull_stores)
-            snaps.append(Snap(at, ended, verified_at(key, at, upid) if here else None, bool(encrypted)))
-        result[key] = tuple(snaps)
-    return result
+            state = row.get("verify_state")
+            verified = None
+            if state == "failed":
+                failed.setdefault(key, {})[at] = verify_ends.get((key[0], upid or "")) or _upid_started(upid) or at
+            elif ambiguous:
+                local = local_verifies(key, arrived(key, at))
+                verified = max(local) if local and state == "ok" else None
+            elif verified_here(state, upid, own, sources is not None):
+                verified = verified_at(key, at, upid)
+            out.append(Snap(at, end_of(key, at, event), verified, bool(encrypted)))
+        snaps[key] = tuple(out)
+    return _Snapshots(snaps, failed, not_ready)
 
 
-def _estimates(cluster_id: int, now: datetime) -> dict[int, tuple[int, int]]:
+def _estimates(rows: Iterable[Mapping[str, Any]]) -> dict[int, tuple[int, int]]:
     """vmid -> (median of the last up to 5 incremental runs, last full read), seconds."""
     incremental: dict[int, list[int]] = {}
     full: dict[int, int] = {}
-    for row in db.list_backup_durations(cluster_id, now - timedelta(days=DURATION_DAYS)):
+    for row in rows:
         if row["full_backup"]:
             full.setdefault(row["vmid"], int(row["duration_seconds"]))
         else:
@@ -468,6 +660,19 @@ class _ClusterPart:
     nodes: list[Node]
     guests: list[Guest]
     tasks: list[Task]  # its running vzdump tasks (datastore filled in later)
+    power: PowerTasks | None
+
+
+def _cluster_settings(row: Mapping[str, Any], settings: Mapping[str, Any], tz: ZoneInfo, now: datetime) -> Cluster:
+    start = settings["start_time"] if isinstance(settings["start_time"], time) else _hhmm(settings["start_time"])
+    return Cluster(
+        id=row["id"],
+        mode=settings["mode"],
+        day_start=day_start(now, tz, start),
+        week_start=week_start(now, tz, start, int(settings["weekly_day"])),
+        pause_until=None,
+        stopped=False,
+    )
 
 
 def _observe_cluster(
@@ -477,27 +682,17 @@ def _observe_cluster(
     now: datetime,
     hosts: Mapping[int, str],
     routes: Mapping[int, Mapping[str, Any]],
-) -> tuple[_ClusterPart, PowerTasks | None]:
+) -> _ClusterPart:
+    """The cluster's guests (from the database) and what runs on its nodes now."""
     cid = row["id"]
-    start = settings["start_time"] if isinstance(settings["start_time"], time) else _hhmm(settings["start_time"])
-    cluster = Cluster(
-        id=cid,
-        mode=settings["mode"],
-        day_start=day_start(now, tz, start),
-        week_start=week_start(now, tz, start, int(settings["weekly_day"])),
-        pause_until=None,
-        stopped=False,
-    )
+    cluster = _cluster_settings(row, settings, tz, now)
     node_rows = db.list_nodes(cid)
-    read = _read_cluster(row, [n["name"] for n in node_rows])
-    readable = read.vzdump is not None
-    nodes = [Node(cid, n["name"], readable and n["status"] == "online", None) for n in node_rows]
+    read = _read_cluster(row, [n["name"] for n in node_rows if n["status"] == "online"])
+    nodes = [Node(cid, n["name"], n["status"] == "online" and n["name"] in read.readable, None) for n in node_rows]
 
     vm_rows = db.list_cluster_guests(cid)
     plans, targets = page.load_plans(cid, vm_rows, settings)
     by_storage = {t["storage_id"]: t for t in targets}
-    estimates = _estimates(cid, now)
-    failures = db.count_backup_failures(cid, cluster.day_start)
     guests = []
     for vm in vm_rows:
         plan = plans[vm["vmid"]]
@@ -507,8 +702,6 @@ def _observe_cluster(
             host = proposal_store.target_host(storage, hosts)
             target = (host, storage["datastore"], storage.get("namespace") or "", _group(vm))
         route = routes.get(plan.route_id) if plan.route_id is not None else None
-        incremental, full = estimates.get(vm["vmid"], (0, 0))
-        attempts = failures.get(vm["vmid"], 0)
         guests.append(
             Guest(
                 cluster_id=cid,
@@ -519,38 +712,40 @@ def _observe_cluster(
                 target=target,
                 offsite=_offsite(target, route) if target and route else None,
                 route_id=plan.route_id,
-                est_incremental_s=incremental,
-                est_full_s=full,
-                bitmap_intact=False,  # set once the snapshots are known
-                attempts=min(attempts, 2),
-                needs_attention=attempts >= 2,
+                est_incremental_s=0,  # estimates, attempts and bitmap: from the stored data, later
+                est_full_s=0,
+                bitmap_intact=False,
+                attempts=0,
+                needs_attention=False,
             )
         )
     groups = {g.vmid: g.group for g in guests}
-    tasks = [
-        Task(
-            kind="backup",
-            ds=("", ""),  # filled from the PBS side when it is seen there
-            ns="",
-            group=groups.get(vmid, f"vm/{vmid}"),
-            node=str(item.get("node") or ""),
-            src=None,
-            started=item.get("started_at") or now,
-            ours=False,
-            cluster_id=cid,
-            upid=str(item.get("upid") or ""),
+    tasks = []
+    for vmid, item in sorted(read.vzdump.items()):
+        upid = str(item.get("upid") or "")
+        tasks.append(
+            Task(
+                kind="backup",
+                ds=("", ""),  # set by _merge_backups
+                ns="",
+                group=groups.get(vmid, f"vm/{vmid}"),
+                node=str(item.get("node") or ""),
+                src=None,
+                started=item.get("started_at") or _upid_started(upid) or now,
+                ours=False,
+                cluster_id=cid,
+                upid=upid,
+            )
         )
-        for vmid, item in sorted((read.vzdump or {}).items())
-    ]
-    return _ClusterPart(cluster, nodes, guests, tasks), read.power
+    return _ClusterPart(cluster, nodes, guests, tasks, read.power)
 
 
 def _bitmap_intact(g: Guest, snaps: Mapping[GroupKey, tuple[Snap, ...]], power: PowerTasks | None) -> bool:
-    """A last backup to the current target that still exists and no guest
-    start/stop since — as far as the cluster's task list reaches back."""
+    """A last finished backup to the current target that still exists and no
+    guest start/stop since — as far as the cluster's task list reaches back."""
     if g.target is None or power is None:
         return False
-    last = max((s.time for s in snaps.get(g.target, ())), default=None)
+    last = max((s.time for s in snaps.get(g.target, ()) if s.ended is not None), default=None)
     if last is None or power.oldest is None or power.oldest > last:
         return False
     stopped = power.starts.get(g.vmid)
@@ -560,10 +755,10 @@ def _bitmap_intact(g: Guest, snaps: Mapping[GroupKey, tuple[Snap, ...]], power: 
 def _pbs_task(t: Mapping[str, Any], host: str, routes: list[Mapping[str, Any]]) -> Task:
     src = None
     if t["kind"] == "sync" and t.get("remote_store"):
+        if not t.get("remote"):  # a local sync: from another datastore of the same PBS
+            src = (host, t["remote_store"])
         for r in routes:
-            if (r["dst_host"], r["dst_store"]) == (host, t["store"]) and (r["remote_name"] or "") == t.get(
-                "remote", ""
-            ):
+            if (r["dst_host"], r["dst_store"], r["remote_name"] or "") == (host, t["store"], t.get("remote", "")):
                 src = (r["src_host"], r["src_store"])
                 break
     return Task(
@@ -580,26 +775,34 @@ def _pbs_task(t: Mapping[str, Any], host: str, routes: list[Mapping[str, Any]]) 
 
 
 def _merge_backups(pve: list[Task], pbs: list[Task], guests: list[Guest]) -> list[Task]:
-    """One backup is one task: a PVE vzdump takes the datastore of the PBS
-    writer of the same group (the guest's target first); a writer matched
-    this way is dropped. What only one side sees stays as it is."""
+    """One backup is one task. A PVE vzdump of a guest with a known target
+    takes the PBS writer of its group on exactly that datastore and namespace
+    that started at or after the vzdump (2 minutes slack); without a known
+    target, any writer of the group. The matched writer is dropped. A vzdump
+    with no writer occupies its target datastore (it writes there; the PBS
+    may not show it yet) — or none when the target is unknown."""
     targets = {(g.cluster_id, g.group): g.target for g in guests}
     writers = [t for t in pbs if t.kind == "backup"]
     taken: set[int] = set()
     merged = []
     for task in pve:
         target = targets.get((task.cluster_id, task.group))
-        candidates = [i for i, w in enumerate(writers) if i not in taken and w.group == task.group]
-        exact = [i for i in candidates if target and (*writers[i].ds, writers[i].ns) == target[:3]]
-        pick = (exact or candidates or [None])[0]
-        if pick is None:
-            merged.append(task)
-            continue
-        taken.add(pick)
-        w = writers[pick]
-        merged.append(
-            Task("backup", w.ds, w.ns, task.group, task.node, None, task.started, False, task.cluster_id, task.upid)
-        )
+        free = [i for i, w in enumerate(writers) if i not in taken and w.group == task.group]
+        if target is not None:
+            free = [
+                i
+                for i in free
+                if (*writers[i].ds, writers[i].ns) == target[:3]
+                and writers[i].started >= task.started - _SNAP_TASK_SLACK
+            ]
+        if free:
+            taken.add(free[0])
+            ds, ns = writers[free[0]].ds, writers[free[0]].ns
+        elif target is not None:
+            ds, ns = (target[0], target[1]), target[2]
+        else:
+            ds, ns = ("", ""), ""
+        merged.append(replace(task, ds=ds, ns=ns))
     rest = [t for t in pbs if t.kind != "backup"] + [w for i, w in enumerate(writers) if i not in taken]
     return merged + rest
 
@@ -613,6 +816,21 @@ def observe_full(now: datetime) -> Observation:
         return _observe(now)
 
 
+def _pull_sources(route_rows: list[Mapping[str, Any]], hosts: Mapping[int, str]) -> dict[DsKey, set[str]]:
+    """Datastore a sync writes into -> the PBS hosts it pulls from (routes and
+    pull sync jobs; a job whose remote is not registered adds no host)."""
+    sources: dict[DsKey, set[str]] = {}
+    for r in route_rows:
+        sources.setdefault((r["dst_host"], r["dst_store"]), set()).add(r["src_host"])
+    for job in db.list_pbs_sync_jobs():
+        host = hosts.get(job["pbs_id"])
+        if job.get("direction") != "pull" or not host:
+            continue
+        remote = hosts.get(job.get("remote_pbs_id")) if job.get("remote_name") else host
+        sources.setdefault((host, job["store"]), set()).update({remote} if remote else set())
+    return sources
+
+
 def _observe(now: datetime) -> Observation:
     tz = ZoneInfo(DEFAULT_TIMEZONE)
     clusters = {c["id"]: c for c in db.list_clusters()}
@@ -624,17 +842,15 @@ def _observe(now: datetime) -> Observation:
     routes = {r["id"]: r for r in route_rows}
 
     parts: list[_ClusterPart] = []
-    powers: dict[int, PowerTasks | None] = {}
     for cid, s in sorted(settings.items()):
         if s["mode"] == "off":
             continue
         try:
-            part, power = _observe_cluster(clusters[cid], s, tz, now, hosts, routes)
-        except Exception:
-            logger.exception("Conductor: observing cluster %s failed; it is left out of this cycle", cid)
+            parts.append(_observe_cluster(clusters[cid], s, tz, now, hosts, routes))
+        except Exception as exc:
+            _once.failed(("cluster", cid), f"observing cluster {clusters[cid]['name']}", exc)
             continue
-        parts.append(part)
-        powers[cid] = power
+        _once.ok(("cluster", cid), f"observing cluster {clusters[cid]['name']}")
     guests = [g for p in parts for g in p.guests]
 
     # The datastores that matter: Sentinel's own duties and where guests back up and copy to.
@@ -655,27 +871,55 @@ def _observe(now: datetime) -> Observation:
     for host in sorted({k[0] for k in relevant}):
         try:
             running = _read_pbs(host, by_host.get(host, []))
-        except Exception:
-            logger.exception("Conductor: reading PBS %s failed", host)
-            running = None
+        except Exception as exc:
+            _once.failed(("pbs", host), f"reading PBS {host}", exc)
+            continue
+        _once.ok(("pbs", host), f"reading PBS {host}")
         if running is None:
             continue
         readable.add(host)
         pbs_tasks += [_pbs_task(t, host, route_rows) for t in running]
     tasks = _merge_backups([t for p in parts for t in p.tasks], pbs_tasks, guests)
 
-    observed_ids = [c["id"] for c in connections if hosts[c["id"]] in {k[0] for k in relevant}]
-    history = _history(observed_ids, hosts, now)
-    upids: dict[str, list[str]] = {}
-    for row in history.rows:
-        upids.setdefault(row["host"], []).append(row["upid"])
+    relevant_hosts = {k[0] for k in relevant}
+    observed = [c for c in connections if hosts[c["id"]] in relevant_hosts]
+    store_hosts = {s[0] for s in stores}
+    stored = _load_stored(
+        now,
+        stores,
+        [c["id"] for c in observed],
+        [c["id"] for c in observed if hosts[c["id"]] in store_hosts],
+        hosts,
+        [p.cluster.id for p in parts],
+    )
+    history = stored.history
+    upids = {h: list(u) for h, u in history.upids.items()}
     for t in pbs_tasks:
         upids.setdefault(t.ds[0], []).append(t.upid)
-    pulled = {(h, store) for h, store, _ns in proposal_store.pull_targets(route_rows, hosts=hosts)}
-    snaps = _snapshots(
-        stores, [c for c in connections if c["id"] in observed_ids], hosts, history, pulled, pbs_nodes(upids), tasks
+    found = _snapshots(
+        stored,
+        _SnapContext(stores, hosts, observed, readable, tasks, _pull_sources(route_rows, hosts), pbs_nodes(upids)),
     )
-    guests = [replace(g, bitmap_intact=_bitmap_intact(g, snaps, powers.get(g.cluster_id))) for g in guests]
+    snaps = found.snaps
+
+    estimates = {cid: _estimates(rows) for cid, rows in stored.durations.items()}
+    failures: dict[tuple[int, int], int] = {}
+    day_starts = {p.cluster.id: p.cluster.day_start for p in parts}
+    for row in stored.failures:
+        if row["started_at"] >= day_starts.get(row["cluster_id"], now):
+            failures[(row["cluster_id"], row["vmid"])] = failures.get((row["cluster_id"], row["vmid"]), 0) + 1
+    powers = {p.cluster.id: p.power for p in parts}
+    guests = [
+        replace(
+            g,
+            est_incremental_s=estimates.get(g.cluster_id, {}).get(g.vmid, (0, 0))[0],
+            est_full_s=estimates.get(g.cluster_id, {}).get(g.vmid, (0, 0))[1],
+            bitmap_intact=_bitmap_intact(g, snaps, powers.get(g.cluster_id)),
+            attempts=min(failures.get((g.cluster_id, g.vmid), 0), 2),
+            needs_attention=failures.get((g.cluster_id, g.vmid), 0) >= 2,
+        )
+        for g in guests
+    ]
 
     gc_rows: dict[DsKey, list[Mapping[str, Any]]] = {}
     for row in history.of("gc"):
@@ -701,6 +945,17 @@ def _observe(now: datetime) -> Observation:
     last_sync, sync_failures = _sync_history(history, guests)
     for key, until in sync_failures.items():
         not_before[("sync", key)] = until
+    # Verification not listed yet (after the upgrade, until the next sync):
+    # every snapshot would look unverified and be verified virtually for days.
+    for ds in sorted(stores):
+        _once.note(
+            ("verify_not_ready", ds),
+            ds in found.not_ready,
+            f"datastore {ds[0]}/{ds[1]}: verify state not read yet (next sync); no verify planned there",
+        )
+    for key in snaps:
+        if (key[0], key[1]) in found.not_ready:
+            not_before[("verify", key)] = max(not_before.get(("verify", key), now), now + NOT_READY_HOLD)
 
     state = State(
         now=now,
@@ -713,11 +968,13 @@ def _observe(now: datetime) -> Observation:
         routes=tuple(_route(r, now, tz) for r in route_rows),
         tasks=tuple(tasks),
         pulls_per_direction=db.list_conductor_pbs(),
-        sync_est_s={},  # a pull runs per namespace: no duration per group is stored
+        # Accepted approximation: PBS records a pull per namespace (the sync
+        # job's worker id names no group), so no duration per group exists.
+        sync_est_s={},
         last_sync=last_sync,
         not_before=not_before,
     )
-    return Observation(state, verify_est, gc_est)
+    return Observation(state, verify_est, gc_est, found.verify_failed, frozenset(found.not_ready))
 
 
 def _route(r: Mapping[str, Any], now: datetime, tz: ZoneInfo) -> Route:
@@ -739,16 +996,18 @@ def _group_history(
 ) -> tuple[dict[GroupKey, datetime], dict[tuple[str, GroupKey], datetime], dict[GroupKey, int]]:
     """last_prune (start of the last successful prune: what is written during
     it is not covered), back-off after failed prunes and verifies, and the
-    duration of each group's last successful verify."""
+    duration of each group's last successful verify.
+
+    Accepted approximation: a prune JOB names no group (its worker id is the
+    datastore), so a successful one counts as a prune of every group of that
+    datastore; a namespace filter on the job is not visible."""
     groups_of_store: dict[DsKey, list[GroupKey]] = {}
     for key in snaps:
         groups_of_store.setdefault((key[0], key[1]), []).append(key)
     last_prune: dict[GroupKey, datetime] = {}
     runs: dict[tuple[str, GroupKey], list[tuple[datetime, datetime | None, bool | None]]] = {}
     verify_est: dict[GroupKey, int] = {}
-    for row in sorted(history.rows, key=lambda r: r["started"]):
-        if row["kind"] not in ("prune", "verify"):
-            continue
+    for row in sorted(history.of("prune") + history.of("verify"), key=lambda r: r["started"]):
         if row["group"]:
             keys = [(row["host"], row["store"], row["ns"], row["group"])]
         else:  # a job for the whole datastore (prune job, verification job)
@@ -766,14 +1025,17 @@ def _group_history(
 
 def _sync_history(history: _History, guests: list[Guest]) -> tuple[dict[GroupKey, datetime], dict[GroupKey, datetime]]:
     """Per offsite group: the end of the last successful pull into its
-    namespace (a pull job copies a whole namespace) and the back-off after
-    failed ones. A one-off pull names no namespace: it counts for the datastore."""
-    offsite = {g.offsite for g in guests if g.offsite}
+    namespace and the back-off after failed ones.
+
+    Accepted approximation: a pull job copies a whole namespace (its worker
+    id names no group), so it counts for every offsite group in or below its
+    namespace; a one-off pull names no namespace and counts for the datastore.
+    A group filter on the job is not visible."""
     last: dict[GroupKey, datetime] = {}
     runs: dict[GroupKey, list[tuple[datetime, datetime | None, bool | None]]] = {}
-    for row in history.of("sync"):
-        for key in offsite:
-            if (key[0], key[1]) != (row["host"], row["store"]) or not _under(key[2], row["ns"]):
+    for key in {g.offsite for g in guests if g.offsite}:
+        for row in history.sync_by_store.get((key[0], key[1]), ()):
+            if not _under(key[2], row["ns"]):
                 continue
             runs.setdefault(key, []).append((row["started"], row["ended"], row["ok"]))
             if row["ok"] and row["ended"] is not None:

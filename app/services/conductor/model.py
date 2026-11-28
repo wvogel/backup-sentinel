@@ -42,7 +42,9 @@ class Task:
 @dataclass(frozen=True, slots=True)
 class Snap:
     time: datetime
-    ended: datetime | None  # None = end unknown
+    # None = still being written (in progress); a finished snapshot always has
+    # an end (its own time when nothing better is known).
+    ended: datetime | None
     verified: datetime | None
     encrypted: bool
 

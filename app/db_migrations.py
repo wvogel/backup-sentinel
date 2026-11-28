@@ -248,6 +248,13 @@ MIGRATIONS: list[tuple[int, str, list[str]]] = [
             "ALTER TABLE pbs_snapshots ADD COLUMN IF NOT EXISTS encrypted BOOLEAN",
         ],
     ),
+    (
+        22,
+        "Snapshots: whether the listing that stored them carried the verification",
+        # Rows from before migration 21 have verify_state NULL whether verified
+        # or not; until a datastore is listed again the conductor plans no verify there.
+        ["ALTER TABLE pbs_snapshots ADD COLUMN IF NOT EXISTS verify_listed BOOLEAN NOT NULL DEFAULT FALSE"],
+    ),
 ]
 
 

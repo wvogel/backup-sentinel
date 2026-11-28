@@ -59,7 +59,11 @@ def _key(row: Mapping[str, Any]) -> GroupKey:
     return (row["pbs_host"], row["store"], row["ns"], row["grp"])
 
 
-def overlay(state: State, rows: Iterable[Mapping[str, Any]]) -> State:
+def overlay(
+    state: State,
+    rows: Iterable[Mapping[str, Any]],
+    verify_failed: Mapping[GroupKey, Mapping[datetime, datetime]] | None = None,
+) -> State:
     """The observed state with the dry run's virtual tasks on top: the ones
     still running occupy their node and slots; the ended ones (at most
     EFFECT_DAYS old, not aborted) leave their effect until real data
@@ -114,10 +118,22 @@ def overlay(state: State, rows: Iterable[Mapping[str, Any]]) -> State:
             gc_end[ds] = max(gc_end.get(ds, row["virtual_end"]), row["virtual_end"])
         elif kind == "prune":
             last_prune[key] = max(last_prune.get(key, row["decided_at"]), row["decided_at"])
+    failed = verify_failed or {}
+
+    def verifiable(key: GroupKey, s: Snap, started: datetime, ended: datetime) -> bool:
+        """A virtual verify covers finished snapshots up to its start, unless a
+        real verification failed after it ended (reality wins)."""
+        failed_at = failed.get(key, {}).get(s.time)
+        return (
+            s.ended is not None
+            and s.time <= started
+            and (s.verified is None or s.verified < ended)
+            and (failed_at is None or failed_at <= ended)
+        )
+
     for key, started, ended in verified:  # after the virtual snapshots: they are verified too
         snaps[key] = [
-            replace(s, verified=ended) if s.time <= started and (s.verified is None or s.verified < ended) else s
-            for s in snaps.get(key, ())
+            replace(s, verified=ended) if verifiable(key, s, started, ended) else s for s in snaps.get(key, ())
         ]
     datastores = tuple(
         replace(d, last_gc_end=max(gc_end[d.key], d.last_gc_end or gc_end[d.key])) if d.key in gc_end else d
@@ -199,7 +215,7 @@ def tick(now: datetime) -> None:
             return
         obs = observer.observe_full(now)
         rows = db.list_conductor_decisions(now - timedelta(days=EFFECT_DAYS))
-        state = overlay(obs.state, rows)
+        state = overlay(obs.state, rows, obs.verify_failed)
         running = [r for r in rows if r["aborted_at"] is None and r["virtual_end"] > now and r["kind"] in TASK_KIND]
         new: list[dict[str, Any]] = []
         for action in plan(state):
