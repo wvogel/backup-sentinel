@@ -485,3 +485,21 @@ def test_verify_aborted_on_slow_store_is_planned_again_when_idle():
     assert plan(maint(snaps, datastores=slow, last_prune=lp)) == [
         Action(kind="start_verify", ds=DS_A, ns="", group="vm/200")
     ]
+
+
+# --- fix round 2: a due GC holds verify only while the datastore is free ---
+
+
+def test_due_gc_holds_verify_only_while_datastore_is_free():
+    snaps = {key(200): (unverified(NOW - timedelta(days=2)),)}
+    lp = pruned_now(snaps)
+    due_gc = [ds(last_gc_end=None)]
+    foreign = backup_task(900, "pve-node-9", ours=False, cluster_id=None)
+    busy = plan(maint(snaps, datastores=due_gc, last_prune=lp, tasks=[foreign]))
+    assert busy == [Action(kind="start_verify", ds=DS_A, ns="", group="vm/200")]
+    assert plan(maint(snaps, datastores=due_gc, last_prune=lp)) == [Action(kind="start_gc", ds=DS_A)]
+    sync = task("sync", 300, ds_key=DS_B, src=DS_A)
+    dss = [ds(last_gc_end=None), ds(DS_B, last_gc_end=RECENT_GC)]
+    assert [a.kind for a in plan(maint(snaps, datastores=dss, last_prune=lp, tasks=[sync]))] == ["start_verify"]
+    slow = [ds(slow=True, last_gc_end=None)]
+    assert plan(maint(snaps, datastores=slow, last_prune=lp, tasks=[foreign])) == []

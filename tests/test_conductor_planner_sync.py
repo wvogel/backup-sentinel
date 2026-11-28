@@ -271,7 +271,7 @@ def test_chosen_sync_holds_verify_and_gc_on_slow_store():
     assert [a.kind for a in actions] == ["start_sync"]
     fast = [ds(DS_A, last_gc_end=None), ds(DS_B, mode="off")]
     actions = plan(sstate([g], datastores=fast, snaps=snaps, last_prune={src: DONE_TODAY}))
-    assert [a.kind for a in actions] == ["start_sync"]  # sync is heavy: no GC; due GC: no new verify
+    assert [a.kind for a in actions] == ["start_sync", "start_verify"]  # sync is heavy: no GC, verify goes on
     fast_gc_done = [ds(DS_A, last_gc_end=RECENT_GC), ds(DS_B, mode="off")]
     actions = plan(sstate([g], datastores=fast_gc_done, snaps=snaps, last_prune={src: DONE_TODAY}))
     assert [a.kind for a in actions] == ["start_sync", "start_verify"]
@@ -377,3 +377,11 @@ def test_two_guests_sharing_one_offsite_group_one_pull():
     b = sguest(100, "pve-node-1", cluster_id=2)  # the same vmid in another cluster, same groups
     st = sstate([a, b], clusters=[cluster(1), cluster(2)], pulls_per_direction={"pbs-a": 2, "pbs-b": 2})
     assert syncs(plan(st)) == ["vm/100"]
+
+
+def test_pull_whose_guest_route_was_deleted_is_aborted():
+    g = sguest(100, route_id=9)  # route 9 no longer exists
+    running = sync_task(100, upid="UPID:s")
+    assert kinds(plan(sstate([g], routes=[route(1)], tasks=[running], snaps={})), "abort") == [
+        Action(kind="abort", ds=DS_B, ns="", group="vm/100", upid="UPID:s", reason="window_end")
+    ]

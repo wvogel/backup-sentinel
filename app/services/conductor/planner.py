@@ -12,11 +12,16 @@ and what this plan already chose through one `_Occupancy`. An aborted task
 keeps its line/slot for the rest of the plan (deliberate: what it frees is used
 one cycle later, when the observer no longer sees it running).
 
+A due GC outranks starting a new verify only while the datastore is otherwise
+free for it (nothing heavy running or chosen): then no new verify starts and
+the GC takes the next idle cycle. While other heavy work blocks the GC anyway,
+a fast datastore keeps verifying, so neither starves.
+
 Back-off: a sync, verify or prune candidate whose `State.not_before` entry lies
 in the future is skipped, so a failing task does not block the line or slot.
 
 Aborts are emitted only for tasks Sentinel started (`ours`): a sync whose route
-window closed, and a verify on a slow datastore where a backup starts in the
+window closed (or whose guest's route no longer exists), and a verify on a slow datastore where a backup starts in the
 same plan. Never for a backup, GC, prune or restore, and never because of a
 pause or stop (that is the executor's business).
 """
@@ -360,24 +365,25 @@ def _window_open(r: Route, now: datetime) -> bool:
     return r.window_open and (r.window_end is None or r.window_end > now)
 
 
-def _routes_of(ctx: _Ctx, t: Task) -> list[Route]:
-    """Routes a running sync task belongs to: through the guests whose offsite
-    group it pulls (their namespace may differ from the route's), else by the
-    route's target namespace and source datastore."""
+def _pull_window_closed(ctx: _Ctx, t: Task) -> bool:
+    """Whether a running pull has no open window. Its routes are found through
+    the guests whose offsite group it pulls (their namespace may differ from
+    the route's); a guest's route that no longer exists has no window. Without
+    a matching guest, by the route's target namespace and source datastore; a
+    pull matching no route at all is left alone."""
+    now = ctx.state.now
     key = (t.ds[0], t.ds[1], t.ns, t.group)
     ids = {g.route_id for g in ctx.state.guests if g.offsite == key and g.route_id is not None}
     if ids:
-        return [r for r in ctx.state.routes if r.id in ids]
+        return not any(_window_open(r, now) for r in ctx.state.routes if r.id in ids)
     dst = (t.ds[0], t.ds[1], t.ns)
-    return [r for r in ctx.state.routes if r.dst == dst and (t.src is None or (r.src[0], r.src[1]) == t.src)]
+    routes = [r for r in ctx.state.routes if r.dst == dst and (t.src is None or (r.src[0], r.src[1]) == t.src)]
+    return bool(routes) and not any(_window_open(r, now) for r in routes)
 
 
 def _abort_syncs_at_window_end(ctx: _Ctx) -> None:
     for t in ctx.state.tasks:
-        if t.kind != "sync" or not t.ours:
-            continue
-        routes = _routes_of(ctx, t)
-        if routes and not any(_window_open(r, ctx.state.now) for r in routes):
+        if t.kind == "sync" and t.ours and _pull_window_closed(ctx, t):
             _abort(ctx, t, "window_end")
 
 
@@ -519,11 +525,11 @@ def _verify_order(ctx: _Ctx, d: Datastore) -> list[GroupKey]:
 
 def _verify_may_start(ctx: _Ctx, d: Datastore) -> bool:
     """One verify or GC at a time; on a slow datastore nothing else heavy. A due
-    GC outranks starting a new verify: the running group finishes, no new one
-    starts, and the GC gets its gap once nothing heavy is left."""
+    GC holds a new verify back only while the datastore is otherwise free for
+    the GC; while other heavy work blocks the GC anyway, verifying goes on."""
     if ctx.occ.count(d.key, "verify") or ctx.occ.count(d.key, "gc"):
         return False
-    if _gc_due(d, ctx.state.now):
+    if _gc_due(d, ctx.state.now) and not ctx.occ.heavy(d.key):
         return False
     return not d.slow or not ctx.occ.heavy(d.key)
 
