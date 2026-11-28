@@ -258,7 +258,9 @@
   async function open(trigger) {
     if (!dialog) build();
     const body = dialog.querySelector(".space-body");
-    dialog.querySelector("h3").textContent = T("space.title") + " · " + trigger.dataset.store;
+    // Which PBS and which datastore: the same datastore name exists on several.
+    const where = [trigger.dataset.pbsName, trigger.dataset.store].filter(Boolean).join(" · ");
+    dialog.querySelector("h3").textContent = T("space.title") + " · " + where;
     body.replaceChildren(el("p", "muted space-empty", "…"));
     dialog.querySelector(".space-top").hidden = true;
     if (!dialog.open) dialog.showModal();

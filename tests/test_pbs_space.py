@@ -312,7 +312,10 @@ def test_a_pbs_registered_for_two_clusters_is_kept_once(tables):
 
 def test_the_ring_of_a_registered_pbs_opens_the_list():
     topology = Path("templates/_topology.html").read_text()
-    assert 'data-pbs-space="{{ group.conn_id }}" data-store="{{ ds.store }}"' in topology
+    assert (
+        'data-pbs-space="{{ group.conn_id }}" data-pbs-name="{{ group.server }}" data-store="{{ ds.store }}"'
+        in topology
+    )
     assert "/static/js/pbs-space.js" in Path("templates/base.html").read_text()
     script = Path("static/js/pbs-space.js").read_text()
     assert "/api/pbs-space?" in script and ".innerHTML" not in script
