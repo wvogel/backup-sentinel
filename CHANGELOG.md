@@ -5,6 +5,16 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v3.36.0] - 2026-11-28
+
+### Changed
+- **Cluster page: a guest's backup settings are in its expanded row.** The box *Backup settings* (before *Backup history*) holds target, cadence, offsite, fleecing and the own retention of that one guest, with its stored values and what *default* means for it (fleecing: what applies on the guest's node, or the cluster's storages when the node is unknown or offline). A click on the *Backup → Offsite* cell (or Enter/Space on it) no longer opens a dialog: it expands the row, scrolls to the box and focuses the first field; the *decide* link of the Run tab does the same. Saving returns to the Overview tab with the row open and a notice. Other roles see the values as one line. The dialog of the selection bar remains for several guests.
+- **One cadence for monitoring and the conductor.** The cadence and *no backup* are written to the guest's expected backup kind as well (expected kind, warnings and the *w* marker follow), from the row and from the selection bar. A guest without a cadence of its own shows *detected: daily* / *weekly* first and selected; saving the form unchanged pins nothing. Earlier choices of the old backup frequency were carried over to the conductor settings.
+- Opened details stack their boxes on phones, and the boxes are 12 px apart.
+
+### Removed
+- **The old *Backup frequency* field** above the history graphs of a guest (its job is done by the cadence in the new box), with its script and style.
+
 ## [v3.35.3] - 2026-11-28
 
 ### Fixed

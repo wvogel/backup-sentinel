@@ -3642,6 +3642,12 @@ html[data-theme="dark"] .space-dialog {
   #vm-table td.sparkline-cell .sparkline { overflow: hidden; justify-content: flex-end; }
   /* Four history charts in one row is a desktop layout; halve on phones. */
   .vm-history { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  /* The opened details are one cell holding the boxes: they stack (the cards' flex row would set them side by side). */
+  #vm-table tr.vm-detail-row > td { display: block; }
+  #vm-table tr.vm-detail-row > td::before { content: none; }
+  #vm-table tr.vm-detail-row > td { text-align: left; }
+  .vm-section { margin-right: 0; }
+  .vm-detail-close { position: static; display: block; margin: 0 0 10px auto; }
 }
 
 /* Reports on phones: tiles and status columns wrap, the archive becomes cards. */
@@ -3805,6 +3811,7 @@ html[data-theme="dark"] .space-dialog {
 }
 @media (max-width: 640px) {
   .conductor-guest-grid { grid-template-columns: minmax(0, 1fr); }
+  .conductor-guest-form .conductor-keep { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 .vm-restore-settings .auto-restore-actions {
   display: flex;

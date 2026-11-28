@@ -217,7 +217,7 @@
     const box = row.nextElementSibling?.querySelector(".vm-section-settings");
     if (!box) return;
     box.scrollIntoView({ block: "center", behavior: "smooth" });
-    box.querySelector("select, input")?.focus({ preventScroll: true });
+    box.querySelector("select, input:not([type=hidden])")?.focus({ preventScroll: true });
   }
   window.showGuestSettings = showSettings;
 
