@@ -297,8 +297,8 @@ class WordsTests(ViewTestCase):
             "Sentinel would now be running 1 backup, 1 sync and 1 verify run.",
         )
         self.assertEqual(build(data())["headline"], "At the moment Sentinel would not start anything.")
-        self.assertEqual(tv.dashboard_line({"backup": 3}), "Dry run: would now be running 3 backups")
-        self.assertEqual(tv.dashboard_line({}), "Dry run: would not start anything right now")
+        self.assertEqual(tv.dashboard_line({"backup": 3}), "Dry run: Sentinel would now be running 3 backups.")
+        self.assertEqual(tv.dashboard_line({}), "Dry run: At the moment Sentinel would not start anything.")
 
     def test_since_is_told_in_local_time(self) -> None:
         view = build(data(), since=datetime(2026, 11, 28, 17, 30, tzinfo=UTC))
@@ -355,6 +355,102 @@ class LaneTests(ViewTestCase):
         ]
         view = build(data(decisions=decisions))
         self.assertEqual(len(row_bars(view, DS, True)), 40)
+
+
+class LargeClusterTests(ViewTestCase):
+    """A synthetic cluster of 300 guests: the box stays bounded."""
+
+    GUESTS = 300
+    # The rendered fragment of this fixture, measured, with room for small markup changes.
+    MAX_FRAGMENT_BYTES = 300_000  # measured: about 259 kB
+
+    def fixture(self) -> dict:
+        nodes = [{"id": f"node:pve{i}", "kind": "node", "label": f"pve{i}"} for i in range(10)]
+        lanes = [*nodes, LANES[2]]
+        decisions, real_tasks = [], []
+        for g in range(self.GUESTS):
+            start = NOW - timedelta(hours=20) + timedelta(minutes=3 * g)
+            group = f"vm/{100 + g}"
+            decisions.append(
+                decision(
+                    g + 1, "backup", start, start + timedelta(minutes=40), group=group, guest=f"guest-{g:03d}-long-name",
+                    node=f"pve{g % 10}", lanes=[DS, f"node:pve{g % 10}"],
+                )
+            )  # fmt: skip
+            real_tasks.append(
+                real("backup", start, start + timedelta(minutes=30), DS, group=group, guest=f"guest-{g:03d}-long-name")
+            )
+            real_tasks.append(
+                real(
+                    "backup",
+                    start,
+                    start + timedelta(minutes=30),
+                    f"node:pve{g % 10}",
+                    group=group,
+                    guest=f"guest-{g:03d}-long-name",
+                )
+            )
+        return data(real=real_tasks, decisions=decisions, lanes=lanes)
+
+    def test_a_row_holds_at_most_150_bars_the_nearest_to_now_and_says_how_many_more(self) -> None:
+        view = build(self.fixture())
+        ds = next(lane for lane in view["lanes"] if lane["kind"] == "datastore")
+        for row in ds["rows"]:
+            self.assertEqual(len(row["bars"]), tv.MAX_BARS)
+            self.assertEqual(row["more"], f"+{self.GUESTS - tv.MAX_BARS} more")
+            centre = float(view["now"]["x"])
+            kept = max(abs(float(b["x"]) - centre) for b in row["bars"])
+            self.assertLess(kept, 40)  # the far end was dropped, not the middle
+        for lane in view["lanes"]:
+            if lane["kind"] == "node":  # 30 per node: nothing is cut
+                self.assertTrue(all(row["more"] == "" for row in lane["rows"]))
+        self.assertEqual(len(view["decisions"]), tv.LATEST_DECISIONS)  # the tables keep their own caps
+
+    def test_the_real_jobs_are_capped_at_100_with_a_note_and_listed_once(self) -> None:
+        view = build(self.fixture())
+        self.assertEqual(len(view["jobs"]), tv.MAX_JOBS)
+        self.assertEqual(
+            view["jobs_more"], f"{self.GUESTS - tv.MAX_JOBS} more are not listed."
+        )  # node duplicates folded
+
+    def test_the_rendered_fragment_stays_under_its_size_bound(self) -> None:
+        import time
+
+        from app.web.common import templates
+
+        started = time.perf_counter()
+        view = build(self.fixture())
+        built = time.perf_counter() - started
+        html = templates.get_template("_conductor_run.html").render(run=view)
+        print(f"\nsynthetic {self.GUESTS} guests: {len(html.encode())} bytes, build {built * 1000:.0f} ms")
+        self.assertLess(len(html.encode()), self.MAX_FRAGMENT_BYTES)
+
+
+class KindTests(ViewTestCase):
+    def test_an_unknown_task_kind_is_drawn_as_other_with_a_word(self) -> None:
+        start = NOW - timedelta(hours=2)
+        view = build(data(real=[real("reader-xyz", start, start + timedelta(minutes=10))]))
+        (bar,) = row_bars(view, DS, False)
+        self.assertIn("is-other", bar["cls"])
+        self.assertTrue(bar["tip"].startswith("Other: "))
+        self.assertNotIn("conductor.", bar["tip"])
+        self.assertIn("other", [item["kind"] for item in view["legend"]])
+        self.assertEqual(view["jobs"][0]["what"], "Other")
+
+    def test_a_known_kind_is_untouched(self) -> None:
+        self.assertEqual(tv._kind("restore"), "restore")
+        self.assertEqual(tv._kind("gc"), "gc")
+
+
+class RunningCountTests(ViewTestCase):
+    def test_counted_like_the_headline(self) -> None:
+        rows = [
+            {"kind": "backup", "start": NOW - timedelta(minutes=1), "end": NOW + timedelta(hours=1), "aborted": False},
+            {"kind": "verify", "start": NOW - timedelta(minutes=1), "end": NOW + timedelta(hours=1), "aborted": True},
+            {"kind": "prune", "start": NOW, "end": NOW, "aborted": False},
+            {"kind": "gc", "start": NOW - timedelta(hours=3), "end": NOW - timedelta(hours=2), "aborted": False},
+        ]
+        self.assertEqual(tv.running_counts(rows, NOW), {"backup": 1, "sync": 0, "verify": 0, "gc": 0})
 
 
 class EmptyStateTests(ViewTestCase):

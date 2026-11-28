@@ -706,6 +706,13 @@ def get_cluster_topology(cluster_id: int) -> dict[str, Any] | None:
         return row["data"] if row else None
 
 
+def list_cluster_topologies() -> dict[int, dict[str, Any]]:
+    """cluster id -> stored diagram (raw JSON), for every cluster, in one query."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute("SELECT cluster_id, data FROM cluster_topology")
+        return {row["cluster_id"]: row["data"] for row in cur.fetchall()}
+
+
 def job_storages_by_vmid(cluster_id: int) -> dict[int, list[str]]:
     """Storages each existing guest is backed up to directly by its PVE backup
     jobs (a PBS sync's copies in the same datastore do not count)."""

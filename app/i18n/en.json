@@ -1074,8 +1074,6 @@
   "conductor.rt_title": "Dry run",
   "conductor.rt_now": "Sentinel would now be running {what}.",
   "conductor.rt_now_none": "At the moment Sentinel would not start anything.",
-  "conductor.rt_dash": "Dry run: would now be running {what}",
-  "conductor.rt_dash_none": "Dry run: would not start anything right now",
   "conductor.rt_and": "and",
   "conductor.rt_n_backup_one": "{count} backup",
   "conductor.rt_n_backup_other": "{count} backups",
@@ -1137,5 +1135,16 @@
   "conductor.reason_kind.sync": "The sync is due in this cycle.",
   "conductor.reason_kind.verify": "The newest snapshot for the offsite copy, or else the oldest unverified one, is verified.",
   "conductor.reason_kind.gc": "The garbage collection is due.",
-  "conductor.reason_kind.prune": "Prune after a new snapshot."
+  "conductor.reason_kind.prune": "Prune after a new snapshot.",
+  "conductor.rt_loading": "Loading the dry run …",
+  "conductor.rt_more": "+{count} more",
+  "conductor.rt_kind_other": "Other",
+  "conductor.rt_jobs_title": "Scheduled jobs of the last 24 hours",
+  "conductor.rt_jobs_more": "{count} more are not listed.",
+  "conductor.rt_th_time": "Started",
+  "conductor.rt_th_result": "Result",
+  "conductor.rt_result_ok": "ok",
+  "conductor.rt_result_failed": "failed",
+  "conductor.rt_result_running": "running",
+  "conductor.rt_dash_prefix": "Dry run:"
 }

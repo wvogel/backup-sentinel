@@ -13,6 +13,7 @@ from conductor_page_fixture import ClusterPageCase
 from test_conductor_run_box import decision
 
 from app import db
+from app.services.conductor import timeline_view
 
 
 def setUpModule() -> None:
@@ -48,7 +49,9 @@ class DashboardLineTest(ClusterPageCase):
         return None if found is None else f"{found.group(1)}|{found.group(2)}"
 
     def test_the_line_says_what_would_run_and_links_to_the_run_tab(self) -> None:
-        self.assertEqual(self.line(self.start_page()), "/clusters/a#run|Dry run: would not start anything right now")
+        self.assertEqual(
+            self.line(self.start_page()), "/clusters/a#run|Dry run: At the moment Sentinel would not start anything."
+        )
         running = (self.now - timedelta(minutes=5), self.now + timedelta(hours=1))
         db.insert_conductor_decisions(
             [
@@ -62,7 +65,7 @@ class DashboardLineTest(ClusterPageCase):
         )
         self.assertEqual(
             self.line(self.start_page()),
-            "/clusters/a#run|Dry run: would now be running 2 backups and 1 sync",
+            "/clusters/a#run|Dry run: Sentinel would now be running 2 backups and 1 sync.",
         )
 
     def test_no_line_without_a_dry_run(self) -> None:
@@ -76,13 +79,60 @@ class DashboardLineTest(ClusterPageCase):
         self.assertNotIn("cluster-dryrun", row)  # a link inside a link is not HTML
         self.assertIn('class="cluster-item"', html)
 
-    def test_one_grouped_query_for_all_clusters(self) -> None:
-        db.create_cluster("B", "b", "https://pve-b.example.de:8006", "secret")
-        db.set_conductor_cluster(db.get_cluster_by_slug("b")["id"], mode="dry_run")
-        with mock.patch("app.db_conductor.connect", wraps=db.connect) as connect:
-            counts = db.dry_run_running_counts(self.now)
-        self.assertEqual(connect.call_count, 1)
-        self.assertEqual(len(counts), 2)
+    def test_datastore_duties_count_like_in_the_box(self) -> None:
+        """A running verify has no cluster id; it still belongs to every cluster whose diagram shows its datastore."""
+        run = (self.now - timedelta(minutes=5), self.now + timedelta(hours=1))
+        db.insert_conductor_decisions([decision(None, "start_verify", *run, node="")])
+        line = self.line(self.start_page())
+        self.assertEqual(line, "/clusters/a#run|Dry run: Sentinel would now be running 1 verify run.")
+        from app.services.conductor import timeline_view
+
+        box = timeline_view.load(db.get_cluster_by_slug("a"), self.now)
+        self.assertEqual(box["headline"], "Sentinel would now be running 1 verify run.")  # the same sentence
+
+    def test_a_cluster_with_only_a_datastore_in_dry_run_has_a_line(self) -> None:
+        db.set_conductor_cluster(self.cid, mode="off")
+        self.assertIsNone(self.line(self.start_page()))
+        db.set_conductor_datastore("pbs-a.example.de", "store-a", mode="dry_run")
+        run = (self.now - timedelta(minutes=5), self.now + timedelta(hours=1))
+        db.insert_conductor_decisions([decision(None, "start_gc", *run, node="", grp="")])
+        self.assertEqual(
+            self.line(self.start_page()), "/clusters/a#run|Dry run: Sentinel would now be running 1 GC run."
+        )
+
+    def test_a_constant_number_of_queries_however_many_clusters(self) -> None:
+        import sys
+
+        def queries() -> int:
+            count = 0
+            real = db.connect
+
+            def counting(*args, **kwargs):
+                nonlocal count
+                count += 1
+                return real(*args, **kwargs)
+
+            patches = [
+                mock.patch.object(module, "connect", counting)
+                for name, module in list(sys.modules.items())
+                if name.startswith("app.") and getattr(module, "connect", None) is real
+            ]
+            for patch in patches:
+                patch.start()
+            try:
+                timeline_view.counts_by_cluster(self.now)
+            finally:
+                for patch in patches:
+                    patch.stop()
+            return count
+
+        before = queries()
+        for slug in ("b", "c", "d"):
+            db.create_cluster(slug.upper(), slug, f"https://pve-{slug}.example.de:8006", "secret")
+            db.set_conductor_cluster(db.get_cluster_by_slug(slug)["id"], mode="dry_run")
+        self.assertEqual(queries(), before)
+        self.assertGreater(before, 0)
+        self.assertEqual(len(timeline_view.counts_by_cluster(self.now)), 4)
 
 
 if __name__ == "__main__":

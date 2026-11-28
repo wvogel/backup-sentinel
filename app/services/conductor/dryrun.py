@@ -23,7 +23,7 @@ from typing import Any
 
 from app import db
 from app.services import job_view, topology_store
-from app.services.conductor import observer, proposal_store
+from app.services.conductor import observer
 from app.services.conductor.model import Action, GroupKey, Snap, State, Task
 from app.services.conductor.planner import expected_backup_s, plan
 
@@ -238,21 +238,33 @@ def tick(now: datetime) -> None:
 # --- the timeline (data only; the cluster page draws it) ---
 
 
-def _lanes(cluster_id: int) -> tuple[list[dict[str, Any]], set[tuple[str, str]]]:
-    lanes = [{"id": f"node:{n['name']}", "kind": "node", "label": n["name"]} for n in db.list_nodes(cluster_id)]
-    hosts = proposal_store.pbs_hosts()
+def topology_stores(topology: Mapping[str, Any], hosts: Mapping[int, str]) -> list[tuple[str, str]]:
+    """(pbs_host, store) of every datastore a stored diagram shows, in diagram order."""
     stores: list[tuple[str, str]] = []
-    for column in topology_store.load(cluster_id).get("columns", []):
+    for column in topology.get("columns", []):
         for group in column:
             host = hosts.get(group.get("conn_id"))
             for ds in group.get("stores", []) if host else ():
                 if (host, ds["store"]) not in stores:
                     stores.append((host, ds["store"]))
+    return stores
+
+
+def _lanes(cluster_id: int, topology: Mapping[str, Any], hosts: Mapping[int, str]) -> tuple[list[dict[str, Any]], set]:
+    lanes = [{"id": f"node:{n['name']}", "kind": "node", "label": n["name"]} for n in db.list_nodes(cluster_id)]
+    stores = topology_stores(topology, hosts)
     lanes += [{"id": f"ds:{h}/{s}", "kind": "datastore", "label": f"{h}/{s}", "host": h, "store": s} for h, s in stores]
     return lanes, set(stores)
 
 
-def timeline(cluster_id: int, since: datetime, until: datetime, now: datetime | None = None) -> dict[str, Any]:
+def timeline(
+    cluster_id: int,
+    since: datetime,
+    until: datetime,
+    now: datetime | None = None,
+    connections: list[dict[str, Any]] | None = None,
+    topology: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
     """What ran and what the dry run would have run between `since` and
     `until`, per lane (one per node of the cluster, one per datastore of its
     diagram). Bars: {"lane", "kind", "group", "guest", "start", "end", ...};
@@ -261,7 +273,10 @@ def timeline(cluster_id: int, since: datetime, until: datetime, now: datetime | 
     node's lane and in its datastore's lane; "decisions" has one entry per
     decision (all its bars' lanes in "lanes", where it ran, why)."""
     now = now or datetime.now(UTC)
-    lanes, stores = _lanes(cluster_id)
+    connections = db.list_pbs_connections() if connections is None else connections
+    topology = topology_store.load(cluster_id) if topology is None else topology
+    host_of = {c["id"]: job_view.pbs_host(c["api_url"]) for c in connections}
+    lanes, stores = _lanes(cluster_id, topology, host_of)
     lane_ids = {lane["id"] for lane in lanes}
     names = {
         f"{'ct' if g['guest_type'] == 'lxc' else 'vm'}/{g['vmid']}": g["name"]
@@ -291,8 +306,6 @@ def timeline(cluster_id: int, since: datetime, until: datetime, now: datetime | 
                 "ok": None if run["status"] not in ("ok", "failed") else run["status"] == "ok",
             }
         )
-    connections = db.list_pbs_connections()
-    host_of = {c["id"]: job_view.pbs_host(c["api_url"]) for c in connections}
     pbs_ids = [i for i, h in host_of.items() if h in {s[0] for s in stores}]
     seen: set[tuple[str, str]] = set()
     for task in db.list_pbs_tasks(pbs_ids, since - timedelta(days=2)):

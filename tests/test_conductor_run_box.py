@@ -5,6 +5,7 @@ import re
 import unittest
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from unittest import mock
 
 if os.environ.get("BSENTINEL_DB_TESTS") != "1":
     raise unittest.SkipTest("set BSENTINEL_DB_TESTS=1 to run database tests (they truncate all tables)")
@@ -58,17 +59,32 @@ class RunBoxTest(ClusterPageCase):
     def decide(self, *rows: dict) -> None:
         db.insert_conductor_decisions(list(rows))
 
-    def test_the_box_is_in_the_run_tab_under_the_settings_and_above_the_jobs(self) -> None:
+    def box(self, headers: dict = ADMIN) -> str:
+        """The box as the Run tab loads it."""
+        response = self.client.get("/clusters/a/conductor/run-fragment", headers=headers)
+        self.assertEqual(response.status_code, 200)
+        return response.text
+
+    def test_the_run_tab_has_a_placeholder_under_the_settings_and_above_the_jobs(self) -> None:
         run = panel(self.page(ADMIN), "run")
         self.assertIn('<fieldset class="dash-section rt-box" id="dryrun">', run)
         self.assertIn("<legend>Dry run</legend>", run)  # the heading sits in the border
+        self.assertIn("Loading the dry run", run)
         self.assertLess(run.index("conductor-box"), run.index('id="dryrun"'))
         self.assertLess(run.index('id="dryrun"'), run.index("jobs-box"))
         self.assertNotIn("dryrun", panel(self.page(ADMIN), "overview"))
 
+    def test_the_page_itself_carries_no_chart_and_makes_no_timeline_query(self) -> None:
+        self.decide(decision(self.cid, "start_backup", self.now - timedelta(hours=2), self.now - timedelta(hours=1)))
+        with mock.patch("app.services.conductor.dryrun.timeline", side_effect=AssertionError("timeline")):
+            html = self.page(ADMIN)
+        for needle in ("rt-chart", "rt-bar", "rt-table", "rt-svg"):
+            self.assertNotIn(needle, html)
+
     def test_every_role_sees_it_and_it_has_no_form(self) -> None:
         for headers in (ADMIN, VIEWER):
-            box = re.search(r'<fieldset class="dash-section rt-box".*?</fieldset>', self.page(headers), re.S).group(0)
+            self.assertIn("data-run-fragment", self.page(headers))
+            box = self.box(headers)
             self.assertNotIn("<form", box)
             self.assertNotIn("<button", box)
             self.assertNotIn("<a ", box)
@@ -83,13 +99,14 @@ class RunBoxTest(ClusterPageCase):
     def test_only_the_datastores_in_dry_run_when_the_cluster_is_off(self) -> None:
         db.set_conductor_cluster(self.cid, mode="off")
         db.set_conductor_datastore(HOST, "store-a", mode="dry_run")
-        box = re.search(r'<fieldset class="dash-section rt-box".*?</fieldset>', self.page(VIEWER), re.S).group(0)
+        self.assertIn("data-run-fragment", self.page(VIEWER))  # the Run tab offers it
+        box = self.box(VIEWER)
         self.assertIn("The cluster is off; only the datastores in dry run are planned.", box)
         self.assertIn('data-lane="ds:pbs-a.example.de/store-a"', box)
         self.assertNotIn('data-lane="node:', box)
 
     def test_just_switched_on_says_so(self) -> None:
-        box = panel(self.page(ADMIN), "run")
+        box = self.box()
         self.assertIn("No decisions yet – the first round runs within a minute.", box)
         self.assertIn("At the moment Sentinel would not start anything.", box)
 
@@ -111,7 +128,7 @@ class RunBoxTest(ClusterPageCase):
                 }
             ],
         )
-        run = panel(self.page(ADMIN), "run")
+        run = self.box()
         run = run[run.index('class="rt-chart"') : run.index('class="rt-legend"')]
         virtual = re.findall(r'<rect class="([^"]*is-virtual[^"]*)"', run)
         real = re.findall(r'<rect class="([^"]*is-real[^"]*)"', run)
@@ -120,7 +137,7 @@ class RunBoxTest(ClusterPageCase):
         self.assertTrue(any("is-gc" in c for c in real))
         self.assertTrue(all("is-real" not in c for c in virtual))
         for bar in re.findall(r'<rect class="rt-bar[^>]*data-tooltip[^>]*>', run):
-            self.assertIn('tabindex="0"', bar)  # focusable, with the tooltip the app's mechanism shows
+            self.assertIn("data-tooltip", bar)  # the app's tooltip mechanism; the script makes them focusable
 
     def test_running_now_in_words(self) -> None:
         self.decide(
@@ -130,7 +147,7 @@ class RunBoxTest(ClusterPageCase):
             ),
             decision(self.cid, "start_sync", self.now - timedelta(minutes=5), self.now + timedelta(hours=1)),
         )
-        self.assertIn("Sentinel would now be running 2 backups and 1 sync.", self.page(VIEWER))
+        self.assertIn("Sentinel would now be running 2 backups and 1 sync.", self.box(VIEWER))
 
     def test_the_table_lists_the_latest_decisions_newest_first(self) -> None:
         rows = [
@@ -143,7 +160,7 @@ class RunBoxTest(ClusterPageCase):
             for h in (6, 2, 4)  # inserted out of order: ids 1, 2, 3
         ]
         self.decide(*rows)
-        run = panel(self.page(ADMIN), "run")
+        run = self.box()
         self.assertEqual(re.findall(r'<tr data-decision="(\d+)"', run), ["2", "3", "1"])  # 2 h, 4 h, 6 h ago
         self.assertIn("The daily backup is due.", run)
 
@@ -159,7 +176,7 @@ class RunBoxTest(ClusterPageCase):
                 for i in range(35)
             ]
         )
-        run = panel(self.page(ADMIN), "run")
+        run = self.box()
         self.assertEqual(len(re.findall(r'<tr data-decision="', run)), 30)
 
     def test_names_are_escaped_in_tooltips_labels_and_the_table(self) -> None:
@@ -167,9 +184,9 @@ class RunBoxTest(ClusterPageCase):
             cur.execute("UPDATE vms SET name = %s WHERE vmid = 100", ('x"><script>alert(1)</script>',))
             conn.commit()
         self.decide(decision(self.cid, "start_backup", self.now - timedelta(hours=2), self.now - timedelta(hours=1)))
-        html = self.page(ADMIN)
+        html = self.page(ADMIN) + self.box()
         self.assertNotIn("<script>alert(1)", html)
-        run = panel(html, "run")
+        run = self.box()
         self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", run)
         for attr in re.findall(r'(?:data-tooltip|aria-label)="([^"]*)"', run):
             self.assertNotIn("<", attr)
@@ -189,11 +206,63 @@ class RunBoxTest(ClusterPageCase):
         script = (ROOT / "static/js/run-box.js").read_text()
         self.assertIn("panel.hidden", script)  # not while the tab is hidden
         self.assertIn("EVERY_MS = 60000", script)  # at most once a minute
+        self.assertLess(script.index("last = Date.now()"), script.index("await fetch"))  # also after a failure
+        self.assertIn("response.status === 204", script)  # only 204 empties the box
+
+    def test_one_tab_stop_and_the_text_of_a_bar_once(self) -> None:
+        self.decide(decision(self.cid, "start_backup", self.now - timedelta(hours=2), self.now - timedelta(hours=1)))
+        html = self.box()
+        chart = html[html.index('class="rt-chart"') : html.index('class="rt-legend"')]
+        bars = re.findall(r"<(?:rect|line) class=\"rt-bar[^>]*>", chart)
+        self.assertTrue(bars)
+        for bar in bars:
+            self.assertNotIn("tabindex", bar)  # the script gives exactly one bar tabindex 0
+            self.assertNotIn("aria-label", bar)  # derived from data-tooltip there
+            self.assertIn("data-tooltip", bar)
+        self.assertNotIn('role="presentation"', html)
+        self.assertIn('role="group" aria-label="node-a: Sentinel"', html)
+        script = (ROOT / "static/js/run-box.js").read_text()
+        for needle in (
+            "ArrowLeft",
+            "ArrowRight",
+            "ArrowUp",
+            "ArrowDown",
+            "Home",
+            "End",
+            "tabIndex = b === bar ? 0 : -1",
+        ):
+            self.assertIn(needle, script)
+
+    def test_grid_lines_are_drawn_once_and_used_by_every_row(self) -> None:
+        html = self.box()
+        self.assertEqual(html.count('id="rt-grid"'), 1)
+        self.assertEqual(html.count('class="rt-grid'), 12)  # one per tick, not per row
+        self.assertGreater(html.count('<use href="#rt-grid"/>'), 4)
+
+    def test_the_real_jobs_are_listed_as_text(self) -> None:
+        db.upsert_pbs_tasks(
+            db.list_pbs_connections()[0]["id"],
+            [
+                {"upid": f"UPID:{i}", "kind": "backup", "store": "store-a", "ns": "", "group": "vm/100",
+                 "started": self.now - timedelta(hours=1, minutes=i), "ended": self.now - timedelta(minutes=i), "ok": i != 1}
+                for i in range(1, 4)
+            ]
+            + [{"upid": "UPID:x", "kind": "mystery", "store": "store-a", "ns": "", "group": "", "started": self.now - timedelta(hours=5),
+                "ended": self.now - timedelta(hours=4), "ok": True}],
+        )  # fmt: skip
+        html = self.box()
+        details = re.search(r'<details class="rt-jobs">.*?</details>', html, re.S).group(0)
+        self.assertIn("Scheduled jobs of the last 24 hours (4)", details)
+        self.assertEqual(len(re.findall(r"<tr", details)), 1 + 4)
+        self.assertIn("failed", details)
+        self.assertIn("Other", details)  # an unknown task kind has a word of its own
+        self.assertNotIn("conductor.rt_kind_", html)
+        self.assertNotIn("<details", self.box().replace(details, ""))
 
     def test_what_the_observer_could_not_read_is_in_the_box(self) -> None:
         observer._health.down(("pbs", HOST), "PBS", "x: no Sys.Audit on /system/tasks")
         self.addCleanup(observer.reset)
-        self.assertIn("no right to list its tasks: Sys.Audit is missing", panel(self.page(VIEWER), "run"))
+        self.assertIn("no right to list its tasks: Sys.Audit is missing", self.box(VIEWER))
 
     def test_the_navigation_marker_still_renders(self) -> None:
         self.assertIn("conductor-dry_run", self.page(VIEWER))
@@ -202,7 +271,7 @@ class RunBoxTest(ClusterPageCase):
         from app.i18n import set_language
 
         set_language("de")
-        run = panel(self.page(ADMIN), "run")
+        run = self.box()
         self.assertIn("<legend>Trockenlauf</legend>", run)
         self.assertIn("Im Moment würde Sentinel nichts starten.", run)
         self.assertIn("Jobs heute", run)

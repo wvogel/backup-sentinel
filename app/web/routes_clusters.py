@@ -243,6 +243,15 @@ def _proposal_notice(request: Request) -> dict[str, int] | None:
     return values if all(0 <= v < 100_000 for v in values.values()) else None
 
 
+def _dry_run_on(cluster: dict, topology: dict) -> bool:
+    """Whether the Run tab offers the dry-run box (it is loaded when the tab opens)."""
+    try:
+        return timeline_view.dry_run_on(cluster["id"], topology, db.list_pbs_connections())
+    except Exception:
+        logger.exception("The dry-run switches of cluster %s could not be read", cluster["slug"])
+        return False
+
+
 def _dry_run_box(cluster: dict) -> dict | None:
     """The Run tab's dry-run box (None: no dry run on, or it could not be read)."""
     try:
@@ -302,7 +311,7 @@ def cluster_detail(request: Request, cluster_slug: str) -> HTMLResponse:
         conductor = None
     context = {
         "cluster": cluster,
-        "run": _dry_run_box(cluster),
+        "run": _dry_run_on(cluster, topology),
         "nodes": nodes,
         "vm_rows": vm_rows,
         "running_backups": running_backups,

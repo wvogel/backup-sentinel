@@ -15,7 +15,12 @@
 
   <svg class="rt-defs" width="0" height="0" aria-hidden="true" focusable="false">
     <defs>
-      {% for kind in ['backup', 'sync', 'verify', 'gc', 'prune', 'restore', 'ink'] %}
+      {#- The grid and the now line, once: every row draws them with <use>. -#}
+      <g id="rt-grid">
+        {%- for tick in run.ticks %}<line class="rt-grid{% if tick.midnight %} is-midnight{% endif %}" x1="{{ tick.x }}%" x2="{{ tick.x }}%" y1="0" y2="100%"/>{% endfor %}
+        <line class="rt-now" x1="{{ run.now.x }}%" x2="{{ run.now.x }}%" y1="0" y2="100%"/>
+      </g>
+      {% for kind in ['backup', 'sync', 'verify', 'gc', 'prune', 'restore', 'other', 'ink'] %}
       <pattern id="rt-hatch-{{ kind }}" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line class="rt-hatch-line is-{{ kind }}" x1="0" y1="0" x2="0" y2="6"/></pattern>
       {% endfor %}
     </defs>
@@ -43,20 +48,19 @@
         {% for row in lane.rows %}
         <div class="rt-caption{% if loop.first %} is-first{% endif %}">{{ row.caption }}</div>
         <div class="rt-track{% if loop.first %} is-first{% endif %}">
-          <svg class="rt-svg" width="100%" height="{{ row.height }}" role="presentation">
-            {%- for tick in run.ticks %}
-            <line class="rt-grid{% if tick.midnight %} is-midnight{% endif %}" x1="{{ tick.x }}%" x2="{{ tick.x }}%" y1="0" y2="{{ row.height }}"/>
-            {%- endfor %}
-            <line class="rt-now" x1="{{ run.now.x }}%" x2="{{ run.now.x }}%" y1="0" y2="{{ row.height }}"/>
+          {#- One tab stop for the whole chart (static/js/run-box.js: arrow keys move between bars); the text of a bar is its data-tooltip, the script derives its accessible name from it. -#}
+          <svg class="rt-svg" width="100%" height="{{ row.height }}" role="group" aria-label="{{ row.label }}">
+            <use href="#rt-grid"/>
             {%- for bar in row.bars %}
             {%- if bar.tick %}
-            <line class="{{ bar.cls }}" x1="{{ bar.x }}%" x2="{{ bar.x }}%" y1="{{ bar.y }}" y2="{{ bar.y + bar.h }}" tabindex="0" role="img" aria-label="{{ bar.label }}" data-tooltip="{{ bar.tip }}"/>
+            <line class="{{ bar.cls }}" x1="{{ bar.x }}%" x2="{{ bar.x }}%" y1="{{ bar.y }}" y2="{{ bar.y + bar.h }}" data-tooltip="{{ bar.tip }}"/>
             {%- else %}
-            <rect class="{{ bar.cls }}" x="{{ bar.x }}%" y="{{ bar.y }}" width="{{ bar.w }}%" height="{{ bar.h }}" rx="2" tabindex="0" role="img" aria-label="{{ bar.label }}" data-tooltip="{{ bar.tip }}"/>
+            <rect class="{{ bar.cls }}" x="{{ bar.x }}%" y="{{ bar.y }}" width="{{ bar.w }}%" data-tooltip="{{ bar.tip }}"/>
             {%- endif %}
             {%- if bar.cut %}<line class="rt-cut" x1="{{ bar.cut }}%" x2="{{ bar.cut }}%" y1="{{ bar.y - 2 }}" y2="{{ bar.y + bar.h + 2 }}"/>{% endif %}
             {%- endfor %}
           </svg>
+          {% if row.more %}<span class="rt-more">{{ row.more }}</span>{% endif %}
         </div>
         {% endfor %}
       </div>
@@ -93,5 +97,29 @@
       </tbody>
     </table>
   </div>
+  {% endif %}
+
+  {% if run.jobs %}
+  <details class="rt-jobs">
+    <summary>{{ run.jobs_title }} ({{ run.jobs|length }}{% if run.jobs_more %}+{% endif %})</summary>
+    <div class="table-scroll">
+      <table class="rt-table">
+        <thead><tr>
+          <th>{{ t('conductor.rt_th_time') }}</th><th>{{ t('conductor.rt_th_what') }}</th><th>{{ t('conductor.rt_th_where') }}</th><th>{{ t('conductor.rt_th_result') }}</th>
+        </tr></thead>
+        <tbody>
+          {% for job in run.jobs %}
+          <tr{% if job.failed %} class="is-failed"{% endif %}>
+            <td class="rt-when">{{ job.when }}</td>
+            <td><span class="rt-kind">{{ job.what }}</span>{% if job.guest %} <span class="nb">{{ job.guest }}</span>{% endif %}{% if job.group %} <span class="muted nb">{{ job.group }}</span>{% endif %}</td>
+            <td>{% for place in job.where %}<span class="nb">{{ place }}</span>{% if not loop.last %} / {% endif %}{% endfor %}</td>
+            <td>{{ job.result }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% if run.jobs_more %}<p class="muted">{{ run.jobs_more }}</p>{% endif %}
+  </details>
   {% endif %}
 </fieldset>

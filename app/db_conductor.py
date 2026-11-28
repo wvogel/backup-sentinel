@@ -216,27 +216,27 @@ def _wrap(fields: dict[str, Any], json_fields: Collection[str]) -> dict[str, Any
 
 def _upsert(table: str, key: dict[str, Any], fields: dict[str, Any]) -> None:
     """INSERT … ON CONFLICT on `key`; only the columns named in `fields` are
-    touched (column names come from the callers' fixed allow-lists)."""
+    touched (column names come from the callers' fixed allow-lists). A table
+    with `dry_run_since` gets it in the same statement whenever `mode` is set:
+    the moment the switch went to dry run, kept while it stays, cleared when it leaves."""
     columns = [*key, *fields]
-    sql = f"INSERT INTO {table} ({', '.join(columns)}) VALUES ({', '.join(['%s'] * len(columns))}) "
-    if fields:
-        sql += f"ON CONFLICT ({', '.join(key)}) DO UPDATE SET " + ", ".join(f"{c} = EXCLUDED.{c}" for c in fields)
+    values = ", ".join(["%s"] * len(columns))
+    params = [*key.values(), *fields.values()]
+    updates = [f"{c} = EXCLUDED.{c}" for c in fields]
+    if "mode" in fields and table in ("conductor_cluster", "conductor_datastore"):
+        columns.append("dry_run_since")
+        values += ", CASE WHEN %s = 'dry_run' THEN now() END"
+        params.append(fields["mode"])
+        updates.append(
+            f"dry_run_since = CASE WHEN EXCLUDED.mode = 'dry_run' THEN COALESCE({table}.dry_run_since, now()) END"
+        )
+    sql = f"INSERT INTO {table} ({', '.join(columns)}) VALUES ({values}) "
+    if updates:
+        sql += f"ON CONFLICT ({', '.join(key)}) DO UPDATE SET " + ", ".join(updates)
     else:
         sql += f"ON CONFLICT ({', '.join(key)}) DO NOTHING"
     with connect() as conn, conn.cursor() as cur:
-        cur.execute(sql, [*key.values(), *fields.values()])
-        conn.commit()
-
-
-def _stamp_dry_run(table: str, where: str, params: tuple[Any, ...]) -> None:
-    """`dry_run_since`: set when the switch went to dry run, kept while it stays
-    there, cleared when it leaves (the timeline says since when it records)."""
-    with connect() as conn, conn.cursor() as cur:
-        cur.execute(
-            f"UPDATE {table} SET dry_run_since = CASE WHEN mode = 'dry_run' THEN COALESCE(dry_run_since, now()) END"
-            f" WHERE {where}",
-            params,
-        )
+        cur.execute(sql, params)
         conn.commit()
 
 
@@ -267,8 +267,6 @@ def has_conductor_cluster(cluster_id: int) -> bool:
 def set_conductor_cluster(cluster_id: int, **fields: Any) -> None:
     _checked(fields, _CLUSTER_FIELDS)
     _upsert("conductor_cluster", {"cluster_id": cluster_id}, fields)
-    if "mode" in fields:
-        _stamp_dry_run("conductor_cluster", "cluster_id = %s", (cluster_id,))
 
 
 def get_conductor_node_fleecing(cluster_id: int) -> dict[str, str | None]:
@@ -327,8 +325,6 @@ def get_conductor_datastore(pbs_host: str, store: str) -> dict[str, Any]:
 def set_conductor_datastore(pbs_host: str, store: str, **fields: Any) -> None:
     _checked(fields, _DATASTORE_FIELDS)
     _upsert("conductor_datastore", {"pbs_host": pbs_host, "store": store}, fields)
-    if "mode" in fields:
-        _stamp_dry_run("conductor_datastore", "pbs_host = %s AND store = %s", (pbs_host, store))
 
 
 def list_conductor_datastores() -> list[dict[str, Any]]:
@@ -597,21 +593,13 @@ def finish_conductor_decisions(now: datetime, older_than: datetime) -> None:
         conn.commit()
 
 
-def dry_run_running_counts(now: datetime) -> dict[int, dict[str, int]]:
-    """cluster id → {decision kind: how many virtual tasks run at `now`} for every
-    cluster in dry run (one grouped query; a cluster with none maps to {})."""
+def list_running_decisions(now: datetime) -> list[dict[str, Any]]:
+    """The decisions whose virtual task runs at `now` (not aborted, no prune): one query."""
     with connect() as conn, conn.cursor() as cur:
         cur.execute(
-            "SELECT cc.cluster_id, d.kind, count(d.id) AS n FROM conductor_cluster cc"
-            " LEFT JOIN conductor_decisions d ON d.cluster_id = cc.cluster_id AND d.aborted_at IS NULL"
-            " AND d.virtual_start <= %s AND d.virtual_end > %s"
-            " AND d.kind IN ('start_backup', 'start_sync', 'start_verify', 'start_gc')"
-            " WHERE cc.mode = 'dry_run' GROUP BY cc.cluster_id, d.kind",
+            "SELECT cluster_id, pbs_host, store, kind FROM conductor_decisions WHERE aborted_at IS NULL"
+            " AND virtual_start <= %s AND virtual_end > %s"
+            " AND kind IN ('start_backup', 'start_sync', 'start_verify', 'start_gc')",
             (now, now),
         )
-        result: dict[int, dict[str, int]] = {}
-        for row in cur.fetchall():
-            kinds = result.setdefault(row["cluster_id"], {})
-            if row["kind"]:
-                kinds[row["kind"]] = row["n"]
-        return result
+        return [dict(row) for row in cur.fetchall()]

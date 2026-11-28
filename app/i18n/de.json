@@ -1074,8 +1074,6 @@
   "conductor.rt_title": "Trockenlauf",
   "conductor.rt_now": "Sentinel würde jetzt {what} laufen lassen.",
   "conductor.rt_now_none": "Im Moment würde Sentinel nichts starten.",
-  "conductor.rt_dash": "Trockenlauf: würde jetzt {what} laufen lassen",
-  "conductor.rt_dash_none": "Trockenlauf: im Moment würde nichts starten",
   "conductor.rt_and": "und",
   "conductor.rt_n_backup_one": "{count} Backup",
   "conductor.rt_n_backup_other": "{count} Backups",
@@ -1137,5 +1135,16 @@
   "conductor.reason_kind.sync": "Der Sync ist in diesem Zyklus fällig.",
   "conductor.reason_kind.verify": "Verifiziert wird der neueste Snapshot für die Offsite-Kopie, sonst der älteste ungeprüfte.",
   "conductor.reason_kind.gc": "Die Garbage Collection ist fällig.",
-  "conductor.reason_kind.prune": "Prune nach einem neuen Snapshot."
+  "conductor.reason_kind.prune": "Prune nach einem neuen Snapshot.",
+  "conductor.rt_loading": "Trockenlauf wird geladen …",
+  "conductor.rt_more": "+{count} weitere",
+  "conductor.rt_kind_other": "Sonstiges",
+  "conductor.rt_jobs_title": "Geplante Jobs der letzten 24 Stunden",
+  "conductor.rt_jobs_more": "{count} weitere sind nicht aufgelistet.",
+  "conductor.rt_th_time": "Gestartet",
+  "conductor.rt_th_result": "Ergebnis",
+  "conductor.rt_result_ok": "ok",
+  "conductor.rt_result_failed": "fehlgeschlagen",
+  "conductor.rt_result_running": "läuft",
+  "conductor.rt_dash_prefix": "Trockenlauf:"
 }

@@ -559,9 +559,16 @@ class TimelineTests(unittest.TestCase):
         self.assertIsNone(db.get_conductor_datastore(*DS)["dry_run_since"])
         self.assertIsNotNone(stamp)
 
-    def test_running_counts_per_cluster_in_one_query(self) -> None:
-        db.set_conductor_cluster(self.cid, mode="dry_run")
-        counts = db.dry_run_running_counts(NOW)
-        self.assertEqual(counts, {self.cid: {"start_backup": 1}})  # the verify row is aborted, the old one over
+    def test_running_decisions_in_one_query(self) -> None:
+        rows = db.list_running_decisions(NOW)
+        self.assertEqual(
+            [(r["cluster_id"], r["kind"]) for r in rows], [(self.cid, "start_backup")]
+        )  # verify aborted, one over
+
+    def test_the_stamp_is_set_in_the_statement_that_sets_the_mode(self) -> None:
         db.set_conductor_cluster(self.cid, mode="off")
-        self.assertEqual(db.dry_run_running_counts(NOW), {})
+        db.set_conductor_cluster(self.cid, mode="dry_run", default_storage="x")
+        row = db.get_conductor_cluster(self.cid)
+        self.assertIsNotNone(row["dry_run_since"])
+        db.set_conductor_datastore("new.example.de", "s", mode="dry_run")  # a row created in dry run is stamped too
+        self.assertIsNotNone(db.get_conductor_datastore("new.example.de", "s")["dry_run_since"])
