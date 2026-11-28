@@ -31,7 +31,7 @@
     <td>
       {%- set _chips = e.checks|restore_check_chips %}
       {%- if _chips %}<span class="check-chips">{% for c in _chips %}<span class="check-chip {{ 'is-ok' if c.ok else 'is-bad' }}">{{ c.label }} {{ '✓' if c.ok else '✗' }}</span>{% endfor %}</span>{% endif %}
-      {%- if e.log %} <a href="#" class="restore-log-link" data-log="{{ e.log|run_log }}" data-log-title="{{ t('restore.show_log') }}">{{ t('restore.show_log') }}</a>{% endif %}
+      {%- if e.log %} <a href="#" class="restore-log-link" data-log="{{ e.log }}" data-log-title="{{ t('restore.show_log') }}">{{ t('restore.show_log') }}</a>{% endif %}
       {%- if not _chips and not e.log %}<span class="muted">–</span>{% endif -%}
     </td>
   </tr>

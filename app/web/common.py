@@ -30,7 +30,6 @@ from app.services.human_format import (
     format_size,
     format_size_coarse,
 )
-from app.services.netdiag_format import format_run_log
 from app.services.restore_probe import check_chips as restore_check_chips
 from app.services.restore_probe import green_check_labels
 from app.services.theme_store import active_theme
@@ -211,7 +210,6 @@ templates.env.filters["datetime_local"] = datetime_local
 templates.env.filters["restore_status_tooltip"] = restore_status_tooltip
 templates.env.filters["restore_eta"] = restore_eta_text
 templates.env.filters["disk_fills"] = restore_disk_fills
-templates.env.filters["run_log"] = format_run_log
 templates.env.filters["restore_check_chips"] = restore_check_chips
 templates.env.filters["format_bytes"] = format_size
 templates.env.filters["size_coarse"] = format_size_coarse

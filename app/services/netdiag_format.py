@@ -4,17 +4,12 @@
 pairs (``value`` is the stdout, or ``"ERR …"`` when the command failed). This
 module turns them into a short, sectioned report for the run log — bridge,
 restored VM NIC, helper sandbox leg, routes, then one block per guest IP with
-ICMP / ARP / each TCP port.
-
-Runs recorded before this existed stored the pairs on ONE line
-(``probe netdiag [label: value || …]``, newlines flattened); ``format_run_log``
-re-parses that so old logs read the same way."""
+ICMP / ARP / each TCP port."""
 
 from __future__ import annotations
 
 import re
 
-LEGACY_PREFIX = "probe netdiag ["
 _IP_RE = re.compile(r"^(ping|neigh) (\S+)$")
 _TCP_RE = re.compile(r"^tcp (\S+):(\d+)$")
 _VLAN_FLAGS = {"PVID", "Egress", "Untagged"}
@@ -69,15 +64,7 @@ def _parse_vlans(value: str) -> dict[str, list[tuple[int, int, list[str]]]]:
 
 
 def _routes(value: str) -> list[str]:
-    lines = [ln.strip() for ln in value.splitlines() if ln.strip()]
-    if len(lines) > 1:
-        return lines
-    # Flattened (legacy): split before each route's destination.
-    return [
-        r.strip()
-        for r in re.split(r"(?<!via)(?<!src)\s+(?=(?:default|\d+\.\d+\.\d+\.\d+(?:/\d+)?) (?:via|dev) )", value)
-        if r.strip()
-    ]
+    return [ln.strip() for ln in value.splitlines() if ln.strip()]
 
 
 def format_netdiag(parts: list[tuple[str, str]]) -> str:
@@ -189,27 +176,3 @@ def format_helper_netdiag(parts: list[tuple[str, str]]) -> str:
         rtt = re.search(r"time=([\d.]+ ms)", v)
         row("gateway", "no answer" if _is_err(v) else (f"answers ({rtt.group(1)})" if rtt else "answers"))
     return "\n".join(lines)
-
-
-def parse_legacy(text: str) -> list[tuple[str, str]] | None:
-    """``probe netdiag [a: x || b: y]`` → ``[("a", "x"), ("b", "y")]``; ``None``
-    when ``text`` is not in that form."""
-    text = text.strip()
-    if not (text.startswith(LEGACY_PREFIX) and text.endswith("]")):
-        return None
-    pairs = []
-    for chunk in text[len(LEGACY_PREFIX) : -1].split(" || "):
-        label, sep, value = chunk.partition(": ")
-        if not sep:
-            return None
-        pairs.append((label.strip(), value))
-    return pairs
-
-
-def format_run_log(text: str | None) -> str:
-    """A run's stored log for display: legacy one-line netdiag re-rendered,
-    anything else unchanged."""
-    if not text:
-        return ""
-    pairs = parse_legacy(text)
-    return format_netdiag(pairs) if pairs else text
