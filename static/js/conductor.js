@@ -54,8 +54,9 @@
   // Not form.elements[name]: the bar's "No backup" button belongs to the form, too, and is called "target".
   const field = (name) => dialog.querySelector('[name="' + name + '"]');
 
-  // What an empty retention field of a guest's form means, in grey: the namespace's retention
-  // (or the default) for the chosen target and cadence (the form carries the numbers).
+  // What an empty retention field of a guest's form means, in grey: the retention that applies for the
+  // chosen target and cadence (namespace, PBS, app default or built-in; the form carries the numbers and,
+  // as the tooltip, where they come from).
   function refreshPlaceholders(guestForm) {
     if (!guestForm) return;
     const retention = JSON.parse(guestForm.dataset.retention || "{}");
@@ -65,7 +66,11 @@
     const cadence = guestForm.elements.cadence;
     const kind = cadence.value === "inferred" ? cadence.selectedOptions[0].dataset.kind : cadence.value;
     const shown = kinds[kind] || {};
-    for (const input of guestForm.querySelectorAll(".conductor-keep input")) input.placeholder = shown[input.name] ?? "";
+    const keep = shown.keep || {};
+    for (const input of guestForm.querySelectorAll(".conductor-keep input")) {
+      input.placeholder = keep[input.name] ?? "";
+      input.title = input.placeholder ? shown.source || "" : ""; // the source belongs to the grey value
+    }
   }
 
   // Fleecing storages are offered per node: what all the selected guests' nodes can use.
@@ -131,10 +136,25 @@
     if (add) {
       const template = add.parentElement.querySelector(".js-conductor-window-template");
       add.before(template.content.cloneNode(true));
+      uncheckInherit(add.closest("[data-conductor-windows]"));
       return;
     }
     const remove = target.closest(".js-conductor-remove-window");
-    if (remove) remove.closest(".conductor-window").remove();
+    if (remove) {
+      const block = remove.closest("[data-conductor-windows]");
+      remove.closest(".conductor-window").remove();
+      uncheckInherit(block);
+    }
+  });
+
+  // Editing a route's windows means they are its own: "inherit" is switched off.
+  function uncheckInherit(block) {
+    const box = block && block.querySelector(".js-conductor-inherit-windows");
+    if (box) box.checked = false;
+  }
+  document.addEventListener("input", (event) => {
+    const block = event.target.closest("[data-conductor-windows]");
+    if (block && !event.target.classList.contains("js-conductor-inherit-windows")) uncheckInherit(block);
   });
 
   if (dialog) {

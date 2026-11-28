@@ -271,6 +271,37 @@ MIGRATIONS: list[tuple[int, str, list[str]]] = [
         # or not; until a datastore is listed again the conductor plans no verify there.
         ["ALTER TABLE pbs_snapshots ADD COLUMN IF NOT EXISTS verify_listed BOOLEAN NOT NULL DEFAULT FALSE"],
     ),
+    (
+        24,
+        "Conductor: run settings are inherited (NULL = inherit) instead of stored defaults",
+        # The cluster's times, the datastore's GC interval and verify re-check age and the PBS's pull limit
+        # become "inherit from the level above" when empty (PBS -> app defaults -> built-in constant, see
+        # app.services.conductor.settings). A row that stores exactly what the built-in constant is
+        # becomes empty, so it follows the defaults from now on; every other number stays. The literals
+        # below are the constants of that day (18:30, 07:00, Friday, 7 days, 30 days, 1 pull): a
+        # migration must not follow later changes of the code. At the time of this migration no app
+        # default exists, so no effective value changes. Running it again changes nothing.
+        [
+            "ALTER TABLE conductor_cluster ALTER COLUMN start_time DROP NOT NULL",
+            "ALTER TABLE conductor_cluster ALTER COLUMN start_time DROP DEFAULT",
+            "ALTER TABLE conductor_cluster ALTER COLUMN night_end DROP NOT NULL",
+            "ALTER TABLE conductor_cluster ALTER COLUMN night_end DROP DEFAULT",
+            "ALTER TABLE conductor_cluster ALTER COLUMN weekly_day DROP NOT NULL",
+            "ALTER TABLE conductor_cluster ALTER COLUMN weekly_day DROP DEFAULT",
+            "UPDATE conductor_cluster SET start_time = NULL WHERE start_time = '18:30'",
+            "UPDATE conductor_cluster SET night_end = NULL WHERE night_end = '07:00'",
+            "UPDATE conductor_cluster SET weekly_day = NULL WHERE weekly_day = 4",
+            "ALTER TABLE conductor_datastore ALTER COLUMN gc_interval_days DROP NOT NULL",
+            "ALTER TABLE conductor_datastore ALTER COLUMN gc_interval_days DROP DEFAULT",
+            "ALTER TABLE conductor_datastore ALTER COLUMN verify_recheck_days DROP NOT NULL",
+            "ALTER TABLE conductor_datastore ALTER COLUMN verify_recheck_days DROP DEFAULT",
+            "UPDATE conductor_datastore SET gc_interval_days = NULL WHERE gc_interval_days = 7",
+            "UPDATE conductor_datastore SET verify_recheck_days = NULL WHERE verify_recheck_days = 30",
+            "ALTER TABLE conductor_pbs ALTER COLUMN pulls_per_direction DROP NOT NULL",
+            "ALTER TABLE conductor_pbs ALTER COLUMN pulls_per_direction DROP DEFAULT",
+            "UPDATE conductor_pbs SET pulls_per_direction = NULL WHERE pulls_per_direction = 1",
+        ],
+    ),
 ]
 
 

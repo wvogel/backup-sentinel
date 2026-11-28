@@ -3,13 +3,18 @@ from __future__ import annotations
 import json
 from dataclasses import asdict
 
-from fastapi import APIRouter, Form, Request
+from fastapi import APIRouter, Form, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from starlette import status
 
 from app import db
 from app.config import APP_BASE_URL
+from app.i18n import t
 from app.services import theme, tls_trust
+from app.services.conductor import app_defaults, validate
+from app.services.conductor import settings as chain
+from app.services.conductor.prefill import KEEP_KEYS
 from app.services.crypto import encrypt
 from app.services.notifications import test_email_delivery, test_gotify_notification
 from app.services.theme_store import active_theme
@@ -97,9 +102,97 @@ def settings(request: Request) -> HTMLResponse:
             if request.query_params.get("restore_error")
             else ""
         ),
+        "conductor_defaults": _conductor_context(),
         **_appearance_context(request),
     }
     return templates.TemplateResponse(request, "settings.html", common_context(request) | context)
+
+
+def _conductor_context() -> dict:
+    """The app defaults of the Run tab as its forms show them: what is set, else the built-in constant
+    (prefilled), and which fields are set at all."""
+    stored = app_defaults.load()
+    values = {field: stored.get(field, chain.BUILTINS[field]) for field in chain.APP_FIELDS}
+    rows = [
+        {
+            "kind": kind,
+            "label": t(f"conductor.ret_{kind}"),
+            "own": values[f"retention_{kind}"],
+            "placeholders": {},
+            "title": "",
+        }
+        for kind in ("daily", "weekly", "offsite")
+    ]
+    return {
+        "current": values,
+        "set": {field: field in stored for field in chain.APP_FIELDS},
+        "grid": {"rows": rows},
+        "new_window": chain.DEFAULT_WINDOWS[0],
+        "keep_keys": KEEP_KEYS,
+        "groups": list(app_defaults.GROUPS),
+    }
+
+
+def _optional_number(form, name: str, low: int, high: int) -> int | None:
+    raw = str(form.get(name) or "").strip()
+    return validate.number(raw, low, high, name) if raw else None
+
+
+def _optional_time(form, name: str) -> str | None:
+    raw = str(form.get(name) or "").strip()
+    return validate.hhmm(raw, name) if raw else None
+
+
+def _group_values(group: str, form) -> dict:
+    """The fields of one group of the Run tab, validated (None = not set: the built-in applies)."""
+    if group == "retention":
+        return {
+            f"retention_{kind}": validate.retention(
+                {k: str(form.get(f"ret.{kind}.{k}") or "").strip() for k in KEEP_KEYS}
+            )
+            for kind in ("daily", "weekly", "offsite")
+        }
+    if group == "maintenance":
+        return {
+            "gc_interval_days": _optional_number(form, "gc_interval_days", 1, 90),
+            "verify_recheck_days": _optional_number(form, "verify_recheck_days", 1, 365),
+        }
+    if group == "day":
+        return {
+            "start_time": _optional_time(form, "start_time"),
+            "night_end": _optional_time(form, "night_end"),
+            "weekly_day": _optional_number(form, "weekly_day", 0, 6),
+        }
+    lists = [form.getlist(k) for k in ("win_from_day", "win_from_time", "win_to_day", "win_to_time")]
+    rows = list(zip(*lists, strict=False)) if len({len(x) for x in lists}) == 1 else []
+    if not rows and any(lists):
+        raise validate.Invalid("windows: incomplete rows")
+    return {
+        "windows": validate.windows(rows) if rows else None,
+        "cycle_start": validate.cycle_start(str(form.get("cycle_day") or ""), str(form.get("cycle_time") or "")),
+        "pulls_per_direction": _optional_number(form, "pulls_per_direction", 1, 8),
+    }
+
+
+@router.post("/settings/conductor/{group}")
+async def update_conductor_defaults(request: Request, group: str) -> RedirectResponse:
+    """One group of the app-wide run defaults (admin only, audited; `reset` = back to the built-in constants)."""
+    if group not in app_defaults.GROUPS:
+        raise HTTPException(status_code=404, detail="Unknown group")
+    form = await request.form()
+    actor = settings_actor(request)
+
+    def handle() -> None:
+        if form.get("reset"):
+            app_defaults.reset(group, actor)
+        else:
+            app_defaults.save(group, _group_values(group, form), actor)
+
+    try:
+        await run_in_threadpool(handle)
+    except validate.Invalid as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    return RedirectResponse(url="/settings#conductor", status_code=status.HTTP_303_SEE_OTHER)
 
 
 @router.post("/settings/tls/accept")

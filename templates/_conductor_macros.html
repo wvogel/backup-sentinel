@@ -76,10 +76,10 @@
 {%- endmacro %}
 
 {#- The keep-* values in one row, the header once (the labels). `placeholders` = what applies without a value of its own. -#}
-{% macro retention_fields(view, guest, placeholders) -%}
+{% macro retention_fields(view, guest, placeholders, title) -%}
 <div class="conductor-keep">
   {%- for key in view.keep_keys %}
-  <label><span>{{ t('conductor.' ~ key) }}</span><input type="number" min="0" max="999" name="{{ key }}"{% if guest and guest.keep.get(key) is not none %} value="{{ guest.keep[key] }}"{% endif %}{% if placeholders and placeholders.get(key) is not none %} placeholder="{{ placeholders[key] }}"{% endif %}></label>
+  <label><span>{{ t('conductor.' ~ key) }}</span><input type="number" min="0" max="999" name="{{ key }}"{% if guest and guest.keep.get(key) is not none %} value="{{ guest.keep[key] }}"{% endif %}{% if placeholders and placeholders.get(key) is not none %} placeholder="{{ placeholders[key] }}"{% if title %} title="{{ title }}"{% endif %}{% endif %}></label>
   {%- endfor %}
 </div>
 {%- endmacro %}

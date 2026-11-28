@@ -4,6 +4,7 @@
 {% set shown = conductor.shown %}
 {% set fleecing = conductor.fleecing %}
 {% from "_conductor_macros.html" import fleecing_select %}
+{% from "_conductor_retention.html" import namespace_grid %}
 {% if conductor_notice %}
 <div class="js-save-status" hidden data-ok="1" data-title="{{ t('conductor.proposal_done_title') }}" data-msg="{{ t('conductor.proposal_done', applied=conductor_notice.applied, conflicts=conductor_notice.conflicts, kept=conductor_notice.kept) }}"></div>
 {% endif %}
@@ -17,10 +18,12 @@
         <option value="dry_run" {% if cs.mode == 'dry_run' %}selected{% endif %}>{{ t('conductor.mode_dry_run') }}</option>
       </select>
     </label>
-    <label><span>{{ t('conductor.start_time') }}</span><input type="time" name="start_time" value="{{ cs.start_time }}" required></label>
-    <label><span>{{ t('conductor.night_end') }}</span><input type="time" name="night_end" value="{{ cs.night_end }}" required></label>
+    {#- Empty = inherited (app defaults, then the built-in): the grey value says which, the tooltip where from. A text field: a time field cannot show a grey value. -#}
+    <label><span>{{ t('conductor.start_time') }}</span><input type="text" name="start_time" value="{{ cs.start_time }}" placeholder="{{ conductor.inherit.start_time.value }}" title="{{ conductor.inherit.start_time.title }}" pattern="([01]?[0-9]|2[0-3]):[0-5][0-9]" maxlength="5" inputmode="numeric" autocomplete="off"></label>
+    <label><span>{{ t('conductor.night_end') }}</span><input type="text" name="night_end" value="{{ cs.night_end }}" placeholder="{{ conductor.inherit.night_end.value }}" title="{{ conductor.inherit.night_end.title }}" pattern="([01]?[0-9]|2[0-3]):[0-5][0-9]" maxlength="5" inputmode="numeric" autocomplete="off"></label>
     <label><span>{{ t('conductor.weekly_day') }}</span>
-      <select name="weekly_day">
+      <select name="weekly_day" title="{{ conductor.inherit.weekly_day.title }}">
+        <option value=""{% if cs.weekly_day is none %} selected{% endif %}>{{ t('conductor.default_is', name=t('conductor.day_' ~ conductor.inherit.weekly_day.value)) }}</option>
         {% for day in range(7) %}<option value="{{ day }}" {% if cs.weekly_day == day %}selected{% endif %}>{{ t('conductor.day_' ~ day) }}</option>{% endfor %}
       </select>
     </label>
@@ -57,6 +60,26 @@
     {% if conductor.prefilled %}<p class="muted conductor-prefill">{{ t('conductor.prefilled') }}</p>{% endif %}
     <div class="conductor-actions"><button type="submit" class="button-primary">{{ t('conductor.save') }}</button></div>
   </form>
+
+  {#- The retention of the namespaces this cluster backs up into and copies to: the same rows as the datastore dialog. -#}
+  {% if conductor.retention %}
+  <form action="/conductor/retention" method="post" class="conductor-retention-form">
+    <input type="hidden" name="next" value="/clusters/{{ cluster.slug }}#run">
+    <fieldset class="dash-section conductor-ret-box">
+      <legend>{{ t('conductor.retention') }}</legend>
+      <p class="muted conductor-hint">{{ t('conductor.ret_hint') }}</p>
+      <div class="conductor-ret-list">
+        {% for g in conductor.retention %}
+        <div class="conductor-ns">
+          <strong class="conductor-ns-name">{% if g.prefix %}{{ g.prefix }} {% endif %}{% for part in g.parts %}<span class="nb">{{ part }}</span>{% if not loop.last %} / {% endif %}{% endfor %}</strong>
+          {{ namespace_grid(g, loop.index0, conductor.keep_keys) }}
+        </div>
+        {% endfor %}
+      </div>
+      <div class="conductor-actions"><button type="submit" class="button-primary">{{ t('conductor.save') }}</button></div>
+    </fieldset>
+  </form>
+  {% endif %}
 
   <h4 class="conductor-sub">{{ t('conductor.proposal_title') }}</h4>
   {% if conductor.proposal_pending %}

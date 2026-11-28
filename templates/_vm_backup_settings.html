@@ -19,7 +19,7 @@
   {% if not settings.routes %}<p class="muted conductor-hint">{{ t('conductor.routes_hint') }}</p>{% endif %}
   <div class="conductor-retention">
     <span class="conductor-subhead">{{ t('conductor.retention') }}</span>
-    {{ retention_fields(settings, guest, settings.placeholders) }}
+    {{ retention_fields(settings, guest, settings.placeholders, settings.placeholder_title) }}
     <p class="muted conductor-hint">{{ t('conductor.ret_hint') }}</p>
   </div>
   <div class="conductor-guest-foot"><button type="submit" class="button-primary">{{ t('conductor.save') }}</button></div>

@@ -152,10 +152,46 @@ class GuestSettingsTestCase(ClusterPageCase):
 
         html = self.fragment(100)
         data = json.loads(unescape(re.search(r'data-retention="([^"]*)"', html).group(1)))
-        self.assertEqual(data["pbs-b"]["weekly"], {"keep-weekly": 5, "keep-monthly": 6})
-        self.assertEqual(data[""]["daily"], {"keep-daily": 30, "keep-monthly": 6})
+        self.assertEqual(data["pbs-b"]["weekly"]["keep"], {"keep-weekly": 5, "keep-monthly": 6})
+        self.assertEqual(data[""]["daily"]["keep"], {"keep-daily": 30, "keep-monthly": 6})
+        self.assertEqual(data[""]["daily"]["source"], "built-in default")  # and where it comes from
         self.assertIn('data-default-storage="pbs-a"', html)
         self.assertIn('data-kind="daily"', html)  # what "detected" means for the greys
+
+    def test_the_greys_follow_the_chain_and_say_where_they_come_from(self) -> None:
+        import json
+        from html import unescape
+
+        from app.i18n import t
+        from app.services.conductor import app_defaults
+
+        def seen() -> tuple[dict, str]:
+            html = self.fragment(100)
+            data = json.loads(unescape(re.search(r'data-retention="([^"]*)"', html).group(1)))
+            tag = re.search(r'<input[^>]*name="keep-daily"[^>]*>', html).group(0)
+            return data["pbs-a"]["daily"], tag
+
+        entry, tag = seen()
+        self.assertEqual(
+            (entry["keep"], entry["source"]), ({"keep-daily": 30, "keep-monthly": 6}, t("conductor.src_builtin"))
+        )
+        self.assertIn('placeholder="30"', tag)
+        self.assertIn(f'title="{t("conductor.src_builtin")}"', tag)
+        app_defaults.save("retention", {"retention_daily": {"keep-daily": 20}}, "tester")
+        self.addCleanup(app_defaults.reset, "retention", "tester")
+        entry, tag = seen()
+        self.assertEqual((entry["keep"], entry["source"]), ({"keep-daily": 20}, t("conductor.src_app")))
+        self.assertIn('placeholder="20"', tag)
+        db.set_conductor_pbs("pbs-a.example.de", retention_daily={"keep-daily": 40})
+        entry, tag = seen()
+        self.assertEqual((entry["keep"], entry["source"]), ({"keep-daily": 40}, t("conductor.src_pbs", name="pbs-a")))
+        self.assertIn(f'title="{t("conductor.src_pbs", name="pbs-a")}"', tag)
+        db.set_conductor_namespace("pbs-a.example.de", "store-a", "", {"keep-daily": 14}, None)
+        entry, tag = seen()
+        self.assertEqual((entry["keep"], entry["source"]), ({"keep-daily": 14}, t("conductor.src_namespace")))
+        # A guest's own retention is its own value, not grey.
+        db.upsert_guest_conductor(self.ids[100], c_retention={"keep-daily": 2})
+        self.assertIn('value="2"', seen()[1])
 
     # --- fleecing ---------------------------------------------------------------
 

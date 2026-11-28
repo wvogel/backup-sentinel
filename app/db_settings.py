@@ -30,6 +30,15 @@ def save_settings(settings: dict[str, str]) -> None:
         conn.commit()
 
 
+def delete_settings(keys: list[str]) -> None:
+    """Remove settings (a setting that is not there reads as its default)."""
+    if not keys:
+        return
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute("DELETE FROM app_settings WHERE key = ANY(%s)", (list(keys),))
+        conn.commit()
+
+
 # Audit log: append-only (a database trigger refuses UPDATE/DELETE/TRUNCATE)
 # and chained — every entry's hash covers its content and the hash before it,
 # keyed with BSENTINEL_SECRET_KEY. Changing or removing an entry in the

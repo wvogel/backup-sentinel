@@ -155,6 +155,12 @@ INSERT INTO conductor_datastore (pbs_host, store, mode, slow, dry_run_since) VAL
  ('pbs-frankfurt', 'nas-x1-volume1', 'dry_run', false, now() - interval '26 hours');
 INSERT INTO conductor_namespace (pbs_host, store, ns, retention_daily) VALUES
  ('pbs-frankfurt', 'nas-x1-volume1', '', '{"keep-daily": 14, "keep-monthly": 3}');
+-- Inherited defaults: the PBS sets its GC interval, the retention of its weekly guests and of offsite
+-- copies; the app default sets the verify re-check age. Everything else comes from the built-in constants.
+INSERT INTO conductor_pbs (pbs_host, gc_interval_days, retention_weekly, retention_offsite) VALUES
+ ('pbs-frankfurt', 5, '{"keep-weekly": 8, "keep-monthly": 3}', '{"keep-last": 6}');
+DELETE FROM app_settings WHERE key LIKE 'conductor.%';
+INSERT INTO app_settings (key, value) VALUES ('conductor.verify_recheck_days', '21');
 
 -- Dry run: what the loop would have recorded in the last day, next to the real
 -- tasks above (every kind; two backups and a sync running "now"; a verify

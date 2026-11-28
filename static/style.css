@@ -4735,7 +4735,53 @@ button.topo-gear svg { width: 13px; height: 13px; }
 .conductor-keepgrid-head,
 .conductor-keepgrid-kind { font-size: 0.78rem; white-space: nowrap; }
 .conductor-keepgrid-head { font-weight: 600; }
+
+/* A transfer window on a narrow screen: "from" and "to" each on their own line, day and time aligned. */
+@media (max-width: 640px) {
+  .conductor-windows { gap: 10px; }
+  .conductor-window { display: grid; grid-template-columns: 2.4rem minmax(0, 1fr) minmax(0, 1fr) 2rem; gap: 6px; align-items: center; }
+  .conductor-window > :nth-child(4) { grid-column: 1; }
+  .conductor-window select,
+  .conductor-window input { width: 100%; min-width: 0; }
+}
+
+/* The retention block of the Run tab: a box in the conductor box (12 px to its neighbours), the namespaces'
+   grids side by side where they fit; a name breaks only at its slashes. */
+.conductor-retention-form { margin: var(--gap) 0; }
+.conductor-ret-box { margin: 0; box-shadow: none; }
+.conductor-ret-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 40rem), 1fr));
+  gap: var(--gap);
+  margin-bottom: var(--gap);
+}
+.conductor-ret-list > .conductor-ns { margin: 0; min-width: 0; }
+.conductor-ns-name { overflow-wrap: normal; }
+
+/* Settings → Run: the groups of the app defaults, two to a row where they fit. */
+.run-defaults { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--gap); align-items: stretch; }
+.run-defaults > .dash-section { margin: 0; display: flex; flex-direction: column; }
+.run-defaults-box > form { flex: 1 1 auto; display: flex; flex-direction: column; }
+.run-defaults-box .form-actions { margin-top: auto; padding-top: 4px; }
+.run-defaults-wide { grid-column: 1 / -1; }
+.run-defaults .conductor-fields { margin-bottom: 0; }
+.run-defaults .conductor-keepgrid { margin-bottom: 4px; }
+@media (max-width: 900px) {
+  .run-defaults { grid-template-columns: minmax(0, 1fr); }
+}
 .conductor-keepgrid input { height: 32px; padding: 3px 8px; font-size: 0.85rem; }
+/* Each field sits in a label that carries its column name: invisible on a wide screen (the header row above
+   says it; the label dissolves into the grid), shown on a narrow one where the header row is gone. */
+.conductor-keepgrid-cell { display: contents; }
+.conductor-keepgrid-cellhead { display: none; }
+@media (max-width: 640px) {
+  .conductor-keepgrid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .conductor-keepgrid-caption,
+  .conductor-keepgrid-head { display: none; }
+  .conductor-keepgrid-kind { grid-column: 1 / -1; margin-top: 4px; font-weight: 600; }
+  .conductor-keepgrid-cell { display: grid; gap: 2px; min-width: 0; }
+  .conductor-keepgrid-cellhead { display: block; font-size: 0.72rem; color: var(--muted); white-space: nowrap; }
+}
 @media (max-width: 640px) {
   .conductor-bar { display: none !important; }
   #vm-table .col-select,

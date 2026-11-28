@@ -206,7 +206,8 @@ class ConductorSettingsDbTestCase(unittest.TestCase):
     def test_cluster_defaults_and_set(self) -> None:
         d = db.get_conductor_cluster(self.cluster_id)
         self.assertEqual(d["mode"], "off")
-        self.assertEqual(d["weekly_day"], 4)
+        # Nothing stored of its own: empty = inherit (the chain gives 4 / 18:30 / 07:00).
+        self.assertEqual((d["weekly_day"], d["start_time"], d["night_end"]), (None, None, None))
         self.assertIsNone(d["default_storage"])
         db.set_conductor_cluster(self.cluster_id, mode="dry_run", default_storage="pbs-a")
         d = db.get_conductor_cluster(self.cluster_id)
@@ -239,7 +240,7 @@ class ConductorSettingsDbTestCase(unittest.TestCase):
         self.assertEqual(db.get_conductor_datastore("pbs-a.example", "store-a")["mode"], "off")
         db.set_conductor_datastore("pbs-a.example", "store-a", mode="active", slow=True)
         d = db.get_conductor_datastore("pbs-a.example", "store-a")
-        self.assertEqual((d["mode"], d["slow"], d["gc_interval_days"]), ("active", True, 7))
+        self.assertEqual((d["mode"], d["slow"], d["gc_interval_days"]), ("active", True, None))
         self.assertEqual(len(db.list_conductor_datastores()), 1)
         with self.assertRaises(ValueError):
             db.set_conductor_datastore("pbs-a.example", "store-a", nope=1)
@@ -247,9 +248,17 @@ class ConductorSettingsDbTestCase(unittest.TestCase):
         db.set_conductor_namespace("pbs-a.example", "store-a", "", {"keep-daily": 5}, None)
         ns = db.get_conductor_namespace("pbs-a.example", "store-a", "")
         self.assertEqual((ns["retention_daily"], ns["retention_weekly"]), ({"keep-daily": 5}, None))
-        self.assertEqual(db.get_conductor_pbs("pbs-a.example")["pulls_per_direction"], 1)
-        db.set_conductor_pbs("pbs-a.example", 2)
+        self.assertIsNone(db.get_conductor_pbs("pbs-a.example")["pulls_per_direction"])
+        db.set_conductor_pbs("pbs-a.example", pulls_per_direction=2)
         self.assertEqual(db.get_conductor_pbs("pbs-a.example")["pulls_per_direction"], 2)
+        db.set_conductor_pbs("pbs-a.example", gc_interval_days=3, retention_daily={"keep-daily": 9})
+        pbs = db.get_conductor_pbs("pbs-a.example")
+        self.assertEqual((pbs["pulls_per_direction"], pbs["gc_interval_days"]), (2, 3))  # fields not named stay
+        self.assertEqual((pbs["retention_daily"], pbs["retention_weekly"]), ({"keep-daily": 9}, None))
+        db.set_conductor_pbs("pbs-a.example", pulls_per_direction=None)
+        self.assertIsNone(db.get_conductor_pbs("pbs-a.example")["pulls_per_direction"])
+        with self.assertRaises(ValueError):
+            db.set_conductor_pbs("pbs-a.example", nope=1)
 
     def test_route_upsert_idempotent(self) -> None:
         fields = {

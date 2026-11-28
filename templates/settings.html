@@ -39,6 +39,7 @@
 <div class="node-filter-bar settings-tabs" role="tablist" aria-label="{{ t('header.settings') }}">
   <button type="button" class="node-filter-button" role="tab" id="tab-cluster" data-tab="cluster" aria-controls="panel-cluster">{{ t('settings.tab_clusters') }}</button>
   <button type="button" class="node-filter-button" role="tab" id="tab-restore" data-tab="restore" aria-controls="panel-restore">{{ t('restore.tab') }}</button>
+  <button type="button" class="node-filter-button" role="tab" id="tab-conductor" data-tab="conductor" aria-controls="panel-conductor">{{ t('settings.tab_run') }}</button>
   <button type="button" class="node-filter-button" role="tab" id="tab-benachrichtigungen" data-tab="benachrichtigungen" aria-controls="panel-benachrichtigungen">{{ t('settings.notifications') }}</button>
   <button type="button" class="node-filter-button" role="tab" id="tab-appearance" data-tab="appearance" aria-controls="panel-appearance">{{ t('settings.appearance') }}</button>
   <button type="button" class="node-filter-button" role="tab" id="tab-audit" data-tab="audit" aria-controls="panel-audit">{{ t('settings.tab_audit') }}</button>
@@ -407,6 +408,85 @@
   <div class="js-save-status" hidden data-ok="{{ '1' if _ok else '0' }}" data-title="{{ t('restore.saved') }}" data-msg="{{ t('restore.test_ok') if _ok else _issues|trim }}"></div>
   {% endif %}
   {% endif %}
+</section>
+</div>
+
+<div class="settings-tab-panel" id="panel-conductor" role="tabpanel" aria-labelledby="tab-conductor">
+{% from "_conductor_retention.html" import grid as keep_grid %}
+{% from "_conductor_datastore.html" import window_row %}
+{%- set cd = conductor_defaults %}
+{%- set cv = cd.current %}
+{#- The defaults every cluster, PBS, datastore and route inherits when it sets nothing of its own (shown there in
+    grey with "App-Standard" as the source). Each group is saved, and reset to the built-in constants, on its own. -#}
+<section class="settings-cluster-section" id="conductor">
+  <div class="section-head"><div><p class="eyebrow">{{ t('settings.run_title') }}</p></div></div>
+  <p class="muted conductor-intro">{{ t('settings.run_intro') }}</p>
+  <div class="run-defaults">
+    <fieldset class="dash-section run-defaults-box run-defaults-wide">
+      <legend>{{ t('conductor.retention') }}</legend>
+      <form action="/settings/conductor/retention" method="post" class="stack">
+        <p class="muted conductor-hint">{{ t('settings.run_ret_hint') }}</p>
+        {{ keep_grid(cd.grid, 'ret', cd.keep_keys) }}
+        <div class="form-actions">
+          <button type="submit" class="settings-action-btn button-primary">{{ t('settings.save_settings') }}</button>
+          <button type="submit" name="reset" value="1" class="button-secondary">{{ t('settings.run_reset') }}</button>
+        </div>
+      </form>
+    </fieldset>
+    <fieldset class="dash-section run-defaults-box">
+      <legend>{{ t('settings.run_maintenance') }}</legend>
+      <form action="/settings/conductor/maintenance" method="post" class="stack">
+        <div class="conductor-fields">
+          <label><span>{{ t('conductor.gc_days') }}</span><input type="number" name="gc_interval_days" min="1" max="90" value="{{ cv.gc_interval_days }}" required></label>
+          <label><span>{{ t('conductor.verify_days') }}</span><input type="number" name="verify_recheck_days" min="1" max="365" value="{{ cv.verify_recheck_days }}" required></label>
+        </div>
+        <div class="form-actions">
+          <button type="submit" class="settings-action-btn button-primary">{{ t('settings.save_settings') }}</button>
+          <button type="submit" name="reset" value="1" formnovalidate class="button-secondary">{{ t('settings.run_reset') }}</button>
+        </div>
+      </form>
+    </fieldset>
+    <fieldset class="dash-section run-defaults-box">
+      <legend>{{ t('settings.run_day') }}</legend>
+      <form action="/settings/conductor/day" method="post" class="stack">
+        <div class="conductor-fields">
+          <label><span>{{ t('conductor.start_time') }}</span><input type="time" name="start_time" value="{{ cv.start_time }}" required></label>
+          <label><span>{{ t('conductor.night_end') }}</span><input type="time" name="night_end" value="{{ cv.night_end }}" required></label>
+          <label><span>{{ t('conductor.weekly_day') }}</span>
+            <select name="weekly_day">{% for day in range(7) %}<option value="{{ day }}"{% if cv.weekly_day == day %} selected{% endif %}>{{ t('conductor.day_' ~ day) }}</option>{% endfor %}</select>
+          </label>
+        </div>
+        <div class="form-actions">
+          <button type="submit" class="settings-action-btn button-primary">{{ t('settings.save_settings') }}</button>
+          <button type="submit" name="reset" value="1" formnovalidate class="button-secondary">{{ t('settings.run_reset') }}</button>
+        </div>
+      </form>
+    </fieldset>
+    <fieldset class="dash-section run-defaults-box run-defaults-wide">
+      <legend>{{ t('settings.run_sync') }}</legend>
+      <form action="/settings/conductor/sync" method="post" class="stack">
+        <div class="conductor-windows" data-conductor-windows>
+          <span class="muted">{{ t('conductor.windows') }}</span>
+          {% for w in cv.windows %}{{ window_row(w) }}{% endfor %}
+          <template class="js-conductor-window-template">{{ window_row(cd.new_window) }}</template>
+          <button type="button" class="button-secondary js-conductor-add-window">{{ t('conductor.window_add') }}</button>
+        </div>
+        <div class="conductor-fields">
+          <label><span>{{ t('conductor.cycle') }}</span>
+            <span class="conductor-pair">
+              <select name="cycle_day">{% for day in range(7) %}<option value="{{ day }}"{% if cv.cycle_start[0] == day %} selected{% endif %}>{{ t('conductor.day_' ~ day) }}</option>{% endfor %}</select>
+              <input type="time" name="cycle_time" value="{{ cv.cycle_start[1] }}" required>
+            </span>
+          </label>
+          <label><span>{{ t('conductor.pulls') }}</span><input type="number" name="pulls_per_direction" min="1" max="8" value="{{ cv.pulls_per_direction }}" required></label>
+        </div>
+        <div class="form-actions">
+          <button type="submit" class="settings-action-btn button-primary">{{ t('settings.save_settings') }}</button>
+          <button type="submit" name="reset" value="1" formnovalidate class="button-secondary">{{ t('settings.run_reset') }}</button>
+        </div>
+      </form>
+    </fieldset>
+  </div>
 </section>
 </div>
 

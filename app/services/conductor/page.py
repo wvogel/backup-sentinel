@@ -5,25 +5,79 @@ fixed number of queries; no per-guest queries)."""
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any
 
 from app import db
 from app.i18n import t
 from app.services import pbs_topology, topology_store
-from app.services.conductor import proposal_store, validate
+from app.services.conductor import app_defaults, proposal_store, validate
+from app.services.conductor import settings as chain
 from app.services.conductor.prefill import KEEP_KEYS
-from app.services.conductor.settings import (
-    DAILY_DEFAULT,
-    DEFAULT_WINDOWS,
-    OFFSITE_DEFAULT,
-    WEEKLY_DEFAULT,
-    GuestPlan,
-    resolve_guest,
-    resolve_retention,
-)
+from app.services.conductor.settings import GuestPlan, resolve_guest
 from app.services.conductor.storages import fleecing_candidates
 
-DEFAULT_CYCLE = [4, "18:00"]  # Friday evening
+
+@dataclass(frozen=True)
+class Inherit:
+    """Everything the resolution chain reads below the guest, loaded once (a few single queries):
+    the app defaults, the PBS rows, the namespace rows and the PBS names the diagram shows."""
+
+    app: Mapping[str, Any]
+    pbs: Mapping[str, Mapping[str, Any]]  # pbs_host -> conductor_pbs row
+    ns: Mapping[tuple[str, str, str], Mapping[str, Any]]  # (pbs_host, store, ns) -> conductor_namespace row
+    names: Mapping[str, str]  # pbs_host -> display name
+
+    def label(self, source: str, host: str = "") -> str:
+        """Where a value comes from, in words (the tooltip of a grey placeholder)."""
+        if source == chain.PBS:
+            return t("conductor.src_pbs", name=self.names.get(host) or host)
+        return t(f"conductor.src_{source}")
+
+
+def load_inherit(names: Mapping[str, str]) -> Inherit:
+    return Inherit(
+        app_defaults.load(),
+        db.list_conductor_pbs(),
+        {(n["pbs_host"], n["store"], n["ns"]): n for n in db.list_conductor_namespaces()},
+        names,
+    )
+
+
+def _inherited(inh: Inherit, field: str, host: str, ds_row: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """What a datastore's empty GC interval / verify re-check age shows: its value and where it comes from."""
+    resolved = chain.resolve_value(field, [(chain.NAMESPACE, ds_row), (chain.PBS, inh.pbs.get(host))], inh.app)
+    return {"value": resolved.value, "title": inh.label(resolved.source, host)}
+
+
+def retention_grid(inh: Inherit, host: str, store: str, ns: str, *, pull: bool) -> dict[str, Any]:
+    """One namespace's retention grid, as the Run tab and the datastore dialog show it (one macro,
+    templates/_conductor_retention.html): a row for daily and weekly guests, or one row for the
+    offsite copies of a namespace a sync writes into. Each row has its own values and, grey, what applies
+    without them with where that comes from."""
+    ns_row = inh.ns.get((host, store, ns)) or {}
+    pbs_row = inh.pbs.get(host)
+    rows = []
+    for kind in ("offsite",) if pull else ("daily", "weekly"):
+        inherited = chain.resolve_retention_sourced(
+            None, None if pull else kind, None, pbs_row, inh.app, pull_target=pull
+        )
+        own = (
+            (ns_row.get("retention_weekly") or ns_row.get("retention_daily"))
+            if pull
+            else ns_row.get(f"retention_{kind}")
+        )
+        rows.append(
+            {
+                "kind": kind,
+                "label": t(f"conductor.ret_{kind}"),
+                "own": own or {},
+                # A retention of its own replaces the inherited one whole: grey values only on an empty row.
+                "placeholders": {} if own else inherited.value,
+                "title": "" if own else inh.label(inherited.source, host),
+            }
+        )
+    return {"host": host, "store": store, "ns": ns, "pull": pull, "rows": rows}
 
 
 def _side(names: Mapping[str, str], host: str, store: str, ns: str) -> str:
@@ -132,12 +186,12 @@ def _datastores(
     connections: list[dict[str, Any]],
     routes: list[dict[str, Any]],
     names: Mapping[str, str],
+    inh: Inherit,
 ) -> dict[str, dict[str, Any]]:
     """Per datastore of the diagram that sits on a PBS of this cluster: its
     settings, the namespaces backups or pulls arrive in, and its routes."""
     hosts = proposal_store.pbs_hosts(connections)
     stored = {(d["pbs_host"], d["store"]): d for d in db.list_conductor_datastores()}
-    ns_rows = {(n["pbs_host"], n["store"], n["ns"]): n for n in db.list_conductor_namespaces()}
     pulled_into = proposal_store.pull_targets(routes, hosts=hosts)
     arriving: dict[str, set[str]] = {}
     for edge in topology.get("edges", []):
@@ -151,22 +205,21 @@ def _datastores(
             for ds in group["stores"]:
                 store = ds["store"]
                 row = stored.get((host, store)) or db.datastore_defaults(host, store)
+                # A sync writes into a namespace (also when a guest backs up into it): the offsite retention.
                 namespaces = [
-                    {
-                        "ns": ns,
-                        # A sync writes here (also when a guest backs up into it): offsite default.
-                        "pull": (host, store, ns) in pulled_into,
-                        "daily": (ns_rows.get((host, store, ns)) or {}).get("retention_daily") or {},
-                        "weekly": (ns_rows.get((host, store, ns)) or {}).get("retention_weekly") or {},
-                    }
+                    retention_grid(inh, host, store, ns, pull=(host, store, ns) in pulled_into)
                     for ns in sorted(arriving.get(ds["id"], set()))
                 ]
                 mine = [
                     {
                         "id": r["id"],
                         "label": route_label(r, names),
-                        "windows": r["windows"] or DEFAULT_WINDOWS,
-                        "cycle": r["cycle_start"] or DEFAULT_CYCLE,
+                        "windows": r["windows"] or inherited_windows(inh),
+                        "windows_inherited": not r["windows"],
+                        "windows_title": inh.label(chain.resolve_route_value("windows", r, inh.app).source),
+                        "cycle": r["cycle_start"] or inherited_cycle(inh),
+                        "cycle_inherited": not r["cycle_start"],
+                        "cycle_title": inh.label(chain.resolve_route_value("cycle_start", r, inh.app).source),
                         "rate_in": r["rate_in"],
                     }
                     for r in routes
@@ -181,10 +234,65 @@ def _datastores(
                     "store": store,
                     "title": t("conductor.ds_title", pbs=pbs_name, store=store),
                     "row": row,
+                    "gc": _inherited(inh, "gc_interval_days", host),
+                    "verify": _inherited(inh, "verify_recheck_days", host),
                     "namespaces": namespaces,
                     "routes": mine,
                 }
     return result
+
+
+def inherited_windows(inh: Inherit) -> list[dict]:
+    return chain.resolve_route_value("windows", None, inh.app).value
+
+
+def inherited_cycle(inh: Inherit) -> list:
+    return chain.resolve_route_value("cycle_start", None, inh.app).value
+
+
+def _pbs_dialogs(topology: Mapping[str, Any], hosts: Mapping[int, str], inh: Inherit) -> dict[int, dict[str, Any]]:
+    """Per registered PBS box of the diagram (by connection id): the dialog of its defaults for all its
+    datastores. Keyed by the canonical host; boxes of one PBS show the same values."""
+    result: dict[int, dict[str, Any]] = {}
+    for column in topology.get("columns", []):
+        for group in column:
+            conn_id = group.get("conn_id")
+            host = hosts.get(conn_id)
+            if not host:
+                continue
+            name = group.get("server") or host
+            row = db.get_conductor_pbs(host)
+            rows = []
+            for kind in ("daily", "weekly", "offsite"):
+                inherited = chain.resolve_retention_sourced(
+                    None, None if kind == "offsite" else kind, None, None, inh.app, pull_target=kind == "offsite"
+                )
+                rows.append(
+                    {
+                        "kind": kind,
+                        "label": t(f"conductor.ret_{kind}"),
+                        "own": row.get(f"retention_{kind}") or {},
+                        "placeholders": {} if row.get(f"retention_{kind}") else inherited.value,
+                        "title": "" if row.get(f"retention_{kind}") else inh.label(inherited.source),
+                    }
+                )
+            inherited_pulls = chain.resolve_pulls(None, inh.app)
+            result[conn_id] = {
+                "host": host,
+                "title": t("conductor.pbs_title", pbs=name),
+                "row": row,
+                "pulls": {"value": inherited_pulls.value, "title": inh.label(inherited_pulls.source)},
+                "gc": _app_only(inh, "gc_interval_days"),
+                "verify": _app_only(inh, "verify_recheck_days"),
+                "grid": {"rows": rows},
+            }
+    return result
+
+
+def _app_only(inh: Inherit, field: str) -> dict[str, Any]:
+    """What an empty field of the PBS dialog shows: no PBS level above the PBS, so the app's value or the built-in."""
+    resolved = chain.resolve_value(field, [], inh.app)
+    return {"value": resolved.value, "title": inh.label(resolved.source)}
 
 
 def _fleecing_word(value: str | None) -> str:
@@ -263,20 +371,62 @@ def _default_labels(
 
 
 def _retention_defaults(
-    targets: list[dict[str, Any]], hosts: Mapping[int, str]
-) -> dict[str, dict[str, dict[str, int]]]:
-    """What a guest keeps when it has no retention of its own, by target storage
-    ("" = no target): the namespace's retention or the defaults, for daily and weekly guests."""
-    ns_rows = {(n["pbs_host"], n["store"], n["ns"]): n for n in db.list_conductor_namespaces()}
+    targets: list[dict[str, Any]], hosts: Mapping[int, str], inh: Inherit, pulled_into: set[tuple[str, str, str]]
+) -> dict[str, dict[str, dict[str, Any]]]:
+    """What a guest keeps when it has no retention of its own, by target storage ("" = no target):
+    the namespace's retention or what it inherits, for daily and weekly guests, each with the words
+    for where it comes from."""
 
-    def kinds(row: Mapping[str, Any] | None) -> dict[str, dict[str, int]]:
-        return {kind: resolve_retention(None, kind, row, pull_target=False) for kind in ("daily", "weekly")}
+    def kinds(host: str, key: tuple[str, str, str] | None) -> dict[str, dict[str, Any]]:
+        pull = key in pulled_into
+        result = {}
+        for kind in ("daily", "weekly"):
+            found = chain.resolve_retention_sourced(
+                None, kind, inh.ns.get(key) if key else None, inh.pbs.get(host), inh.app, pull_target=pull
+            )
+            result[kind] = {"keep": found.value, "source": inh.label(found.source, host)}
+        return result
 
-    result = {"": kinds(None)}
+    result = {"": kinds("", None)}
     for target in targets:
-        key = (proposal_store.target_host(target, hosts), target["datastore"], target.get("namespace") or "")
-        result[target["storage_id"]] = kinds(ns_rows.get(key))
+        host = proposal_store.target_host(target, hosts)
+        key = (host, target["datastore"], target.get("namespace") or "")
+        result[target["storage_id"]] = kinds(host, key)
     return result
+
+
+def _retention_block(
+    cluster_id: int,
+    targets: list[dict[str, Any]],
+    hosts: Mapping[int, str],
+    used_routes: set[int | None],
+    connections: list[dict[str, Any]],
+    route_rows: list[dict[str, Any]],
+    names: Mapping[str, str],
+    inh: Inherit,
+    pulled_into: set[tuple[str, str, str]],
+) -> list[dict[str, Any]]:
+    """The Run tab's retention block: a grid for each namespace the cluster's guests back up into and one
+    for each namespace its offsite routes copy into (the same grids and rows as the datastore dialog)."""
+    places: dict[tuple[str, str, str], bool] = {}  # (host, store, ns) -> offsite destination only
+    for target in targets:
+        places.setdefault(
+            (proposal_store.target_host(target, hosts), target["datastore"], target.get("namespace") or ""), False
+        )
+    for route in proposal_store.cluster_routes(cluster_id, used_routes, connections, targets, route_rows):
+        places.setdefault((route["dst_host"], route["dst_store"], route["dst_ns"] or ""), True)
+    grids = []
+    for (host, store, ns), offsite_only in places.items():
+        grid = retention_grid(inh, host, store, ns, pull=(host, store, ns) in pulled_into)
+        place = f"{store}/{ns}" if ns else store
+        grids.append(
+            {
+                **grid,
+                "parts": [names.get(host) or host, place],
+                "prefix": t("conductor.offsite_prefix") if offsite_only else "",
+            }
+        )
+    return sorted(grids, key=lambda g: (g["prefix"] != "", g["parts"]))
 
 
 def build(
@@ -290,6 +440,7 @@ def build(
     stored = db.has_conductor_cluster(cid)
     connections = db.list_pbs_connections()
     pbs_names = pbs_topology.display_names(connections)
+    inh = load_inherit(pbs_names)
     topology = topology if topology is not None else topology_store.load(cid)
     targets = db.list_pve_pbs_targets(cid)
     storages = {t["storage_id"] for t in targets}
@@ -336,6 +487,8 @@ def build(
     # The routes of this cluster: copies of a datastore it backs up to, and whatever it already uses.
     used = {settings.get("default_offsite_route")} | {p.get("c_route_id") for p in policies.values()}
     route_choices = _route_choices(cid, used, connections, targets, route_rows, pbs_names)
+    hosts = proposal_store.pbs_hosts(connections)
+    pulled_into = proposal_store.pull_targets(route_rows, hosts=hosts)
     node_of = {row["id"]: row["node_name"] for row in vm_rows}
     # What the selection dialog needs: the node of each guest and the fleecing storages each node can use.
     guest_dialog = {
@@ -346,10 +499,16 @@ def build(
     configured = stored or settings["mode"] != "off" or any(proposal_store.has_settings(p) for p in policies.values())
     return {
         "admin": admin,
+        # What the cluster stores itself ("" / None = inherit) and, grey, what applies without it.
         "settings": {
             **settings,
-            "start_time": _hhmm(settings["start_time"]),
-            "night_end": _hhmm(settings["night_end"]),
+            "start_time": _hhmm(settings["start_time"]) if settings["start_time"] is not None else "",
+            "night_end": _hhmm(settings["night_end"]) if settings["night_end"] is not None else "",
+        },
+        "inherit": {
+            field: {"value": found.value, "title": inh.label(found.source)}
+            for field in ("start_time", "night_end", "weekly_day")
+            for found in [chain.resolve_cluster_value(field, None, inh.app)]
         },
         "storages": sorted(storages),
         "routes": route_choices,
@@ -366,8 +525,10 @@ def build(
         "proposal_pending": bool(open_guests) or chosen.missing,
         "stale_default_storage": stale,
         "keep_keys": KEEP_KEYS,
-        "defaults": {"daily": DAILY_DEFAULT, "weekly": WEEKLY_DEFAULT, "offsite": OFFSITE_DEFAULT},
-        "datastores": _datastores(topology, connections, route_rows, pbs_names),
+        "new_window": chain.DEFAULT_WINDOWS[0],  # what a added window row starts as
+        "retention": _retention_block(cid, targets, hosts, used, connections, route_rows, pbs_names, inh, pulled_into),
+        "datastores": _datastores(topology, connections, route_rows, pbs_names, inh),
+        "pbs": _pbs_dialogs(topology, hosts, inh),
     }
 
 
@@ -486,9 +647,15 @@ def guest_settings(cluster: dict[str, Any], vm: Mapping[str, Any], admin: bool) 
         {r["id"] for r in routes},
         names,
     )
-    retention = _retention_defaults(targets, proposal_store.pbs_hosts(connections))
+    hosts = proposal_store.pbs_hosts(connections)
+    retention = _retention_defaults(
+        targets, hosts, load_inherit(names), proposal_store.pull_targets(route_rows, hosts=hosts)
+    )
     storage = guest["target"].partition(":")[2] if guest["target"].startswith("storage:") else None
     storage = settings.get("default_storage") if guest["target"] == "default" else storage
+    placeholder = (retention.get(storage) or retention[""])[
+        guest["detected"] if guest["cadence"] == "inferred" else guest["cadence"]
+    ]
     return {
         "admin": admin,
         "vm_id": vm["id"],
@@ -500,8 +667,7 @@ def guest_settings(cluster: dict[str, Any], vm: Mapping[str, Any], admin: bool) 
         "guest": guest,
         "retention": retention,
         "default_storage": settings.get("default_storage"),
-        "placeholders": (retention.get(storage) or retention[""])[
-            guest["detected"] if guest["cadence"] == "inferred" else guest["cadence"]
-        ],
+        "placeholders": placeholder["keep"],
+        "placeholder_title": placeholder["source"],
         "summary": _summary(guest, labels, routes),
     }

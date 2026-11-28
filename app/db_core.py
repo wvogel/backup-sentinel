@@ -466,9 +466,9 @@ def init_db() -> None:
                 CREATE TABLE IF NOT EXISTS conductor_cluster (
                     cluster_id BIGINT PRIMARY KEY REFERENCES clusters(id) ON DELETE CASCADE,
                     mode TEXT NOT NULL DEFAULT 'off' CHECK (mode IN ('off', 'dry_run', 'active')),
-                    start_time TIME NOT NULL DEFAULT '18:30',
-                    night_end TIME NOT NULL DEFAULT '07:00',
-                    weekly_day SMALLINT NOT NULL DEFAULT 4,
+                    start_time TIME,
+                    night_end TIME,
+                    weekly_day SMALLINT,
                     default_storage TEXT,
                     default_offsite_route BIGINT,
                     default_fleecing TEXT NOT NULL DEFAULT ''
@@ -499,8 +499,8 @@ def init_db() -> None:
                     store TEXT NOT NULL,
                     mode TEXT NOT NULL DEFAULT 'off' CHECK (mode IN ('off', 'dry_run', 'active')),
                     slow BOOLEAN NOT NULL DEFAULT FALSE,
-                    gc_interval_days INTEGER NOT NULL DEFAULT 7,
-                    verify_recheck_days INTEGER NOT NULL DEFAULT 30,
+                    gc_interval_days INTEGER,
+                    verify_recheck_days INTEGER,
                     PRIMARY KEY (pbs_host, store)
                 );
                 """
@@ -539,10 +539,24 @@ def init_db() -> None:
                 """
                 CREATE TABLE IF NOT EXISTS conductor_pbs (
                     pbs_host TEXT PRIMARY KEY,
-                    pulls_per_direction INTEGER NOT NULL DEFAULT 1
+                    pulls_per_direction INTEGER,
+                    gc_interval_days INTEGER,
+                    verify_recheck_days INTEGER,
+                    retention_daily JSONB,
+                    retention_weekly JSONB,
+                    retention_offsite JSONB
                 );
                 """
             )
+            # Defaults of a PBS for its datastores (empty = inherit from the app defaults).
+            for column, kind in (
+                ("gc_interval_days", "INTEGER"),
+                ("verify_recheck_days", "INTEGER"),
+                ("retention_daily", "JSONB"),
+                ("retention_weekly", "JSONB"),
+                ("retention_offsite", "JSONB"),
+            ):
+                cur.execute(f"ALTER TABLE conductor_pbs ADD COLUMN IF NOT EXISTS {column} {kind}")
             # What the conductor's dry run decided (app.services.conductor.dryrun):
             # one row per decision; a start is a virtual task until virtual_end.
             # Rows older than 14 days are deleted by the dry run itself.

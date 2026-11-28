@@ -1,0 +1,36 @@
+{#- The dialog of a PBS's defaults for all its datastores (opened by the gear at the PBS box of the diagram,
+    admins only): pulls per direction, GC interval, verify re-check age and the retention of daily guests,
+    weekly guests and offsite copies. An empty field inherits from the app defaults (Settings → Run; grey,
+    with the source as tooltip); a datastore or namespace may set its own. `p` is one entry of
+    conductor.pbs (app/services/conductor/page.py). -#}
+{% from "_conductor_retention.html" import grid %}
+{% macro dialog(dom_id, p, conductor, cluster) %}
+{%- set row = p.row %}
+<dialog class="log-dialog conductor-dialog conductor-ds-dialog" id="conductor-pbs-{{ dom_id }}" aria-label="{{ p.title }}" aria-labelledby="conductor-pbs-title-{{ dom_id }}">
+  <div class="log-dialog-head">
+    <h3 id="conductor-pbs-title-{{ dom_id }}">{{ p.title }}</h3>
+    <button type="button" class="log-dialog-btn" data-close-dialog title="{{ t('common.close') }}" aria-label="{{ t('common.close') }}">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+    </button>
+  </div>
+  <div class="conductor-dialog-body">
+    <form action="/conductor/pbs" method="post" class="conductor-dialog-form">
+      <input type="hidden" name="pbs_host" value="{{ p.host }}">
+      <input type="hidden" name="next" value="/clusters/{{ cluster.slug }}#overview">
+      <p class="muted conductor-hint">{{ t('conductor.pbs_hint') }}</p>
+      <div class="conductor-fields">
+        <label><span>{{ t('conductor.pulls') }}</span><input type="number" name="pulls_per_direction" min="1" max="8"{% if row.pulls_per_direction is not none %} value="{{ row.pulls_per_direction }}"{% endif %} placeholder="{{ p.pulls.value }}" title="{{ p.pulls.title }}"></label>
+        <label><span>{{ t('conductor.gc_days') }}</span><input type="number" name="gc_interval_days" min="1" max="90"{% if row.gc_interval_days is not none %} value="{{ row.gc_interval_days }}"{% endif %} placeholder="{{ p.gc.value }}" title="{{ p.gc.title }}"></label>
+        <label><span>{{ t('conductor.verify_days') }}</span><input type="number" name="verify_recheck_days" min="1" max="365"{% if row.verify_recheck_days is not none %} value="{{ row.verify_recheck_days }}"{% endif %} placeholder="{{ p.verify.value }}" title="{{ p.verify.title }}"></label>
+      </div>
+      <h4 class="conductor-sub">{{ t('conductor.retention') }}</h4>
+      <p class="muted conductor-hint">{{ t('conductor.pbs_ret_hint') }}</p>
+      <div class="conductor-ns">{{ grid(p.grid, 'pbs', conductor.keep_keys) }}</div>
+      <div class="conductor-dialog-foot">
+        <button type="button" class="button-secondary" data-close-dialog>{{ t('conductor.cancel') }}</button>
+        <button type="submit" class="button-primary">{{ t('conductor.save') }}</button>
+      </div>
+    </form>
+  </div>
+</dialog>
+{% endmacro %}

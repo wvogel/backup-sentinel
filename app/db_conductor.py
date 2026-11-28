@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Collection
-from datetime import datetime, time
+from datetime import datetime
 from typing import Any
 
 from psycopg.types.json import Jsonb
@@ -188,9 +188,9 @@ _CLUSTER_FIELDS = {
 }  # fmt: skip
 _CLUSTER_DEFAULTS: dict[str, Any] = {
     "mode": "off",
-    "start_time": time(18, 30),
-    "night_end": time(7, 0),
-    "weekly_day": 4,
+    "start_time": None,  # None = inherit (app.services.conductor.settings): the chain gives the value
+    "night_end": None,
+    "weekly_day": None,
     "default_storage": None,
     "default_offsite_route": None,
     "default_fleecing": "",
@@ -209,7 +209,12 @@ _GUEST_FIELDS = {
 }
 _GUEST_JSON = {"c_retention"}
 _DATASTORE_FIELDS = {"mode", "slow", "gc_interval_days", "verify_recheck_days"}
-_DATASTORE_DEFAULTS: dict[str, Any] = {"mode": "off", "slow": False, "gc_interval_days": 7, "verify_recheck_days": 30}
+_DATASTORE_DEFAULTS: dict[str, Any] = {
+    "mode": "off",
+    "slow": False,
+    "gc_interval_days": None,
+    "verify_recheck_days": None,
+}
 _ROUTE_KEYS = ("src_host", "src_store", "src_ns", "dst_host", "dst_store", "dst_ns")
 _ROUTE_FIELDS = {*_ROUTE_KEYS, "remote_name", "windows", "cycle_start", "rate_in"}
 _ROUTE_JSON = {"windows", "cycle_start"}
@@ -421,15 +426,22 @@ def update_conductor_route(route_id: int, **fields: Any) -> None:
         conn.commit()
 
 
+_PBS_JSON = {"retention_daily", "retention_weekly", "retention_offsite"}
+_PBS_FIELDS = {"pulls_per_direction", "gc_interval_days", "verify_recheck_days", *_PBS_JSON}
+_PBS_DEFAULTS: dict[str, Any] = dict.fromkeys(sorted(_PBS_FIELDS))  # every value empty = inherit
+
+
 def get_conductor_pbs(pbs_host: str) -> dict[str, Any]:
     with connect() as conn, conn.cursor() as cur:
         cur.execute("SELECT * FROM conductor_pbs WHERE pbs_host = %s", (pbs_host,))
         row = cur.fetchone()
-    return dict(row) if row else {"pbs_host": pbs_host, "pulls_per_direction": 1}
+    return dict(row) if row else {"pbs_host": pbs_host, **_PBS_DEFAULTS}
 
 
-def set_conductor_pbs(pbs_host: str, pulls_per_direction: int) -> None:
-    _upsert("conductor_pbs", {"pbs_host": pbs_host}, {"pulls_per_direction": pulls_per_direction})
+def set_conductor_pbs(pbs_host: str, **fields: Any) -> None:
+    """The PBS's own values (None = inherit); fields not named stay."""
+    _checked(fields, _PBS_FIELDS)
+    _upsert("conductor_pbs", {"pbs_host": pbs_host}, _wrap(fields, _PBS_JSON))
 
 
 def list_conductor_namespaces() -> list[dict[str, Any]]:
@@ -445,11 +457,11 @@ def list_conductor_clusters() -> list[dict[str, Any]]:
         return [dict(row) for row in cur.fetchall()]
 
 
-def list_conductor_pbs() -> dict[str, int]:
-    """pbs_host → pulls per direction, for every PBS with a stored limit."""
+def list_conductor_pbs() -> dict[str, dict[str, Any]]:
+    """pbs_host -> the stored row, for every PBS that has one."""
     with connect() as conn, conn.cursor() as cur:
-        cur.execute("SELECT pbs_host, pulls_per_direction FROM conductor_pbs")
-        return {row["pbs_host"]: row["pulls_per_direction"] for row in cur.fetchall()}
+        cur.execute("SELECT * FROM conductor_pbs")
+        return {row["pbs_host"]: dict(row) for row in cur.fetchall()}
 
 
 def conductor_dry_run_active() -> bool:

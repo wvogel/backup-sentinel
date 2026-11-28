@@ -1,19 +1,33 @@
 """What the operator wants, resolved per guest (pure: no DB, no network).
 
 The settings live per cluster, node, guest, datastore, namespace, offsite
-route and PBS (app.db_conductor); `resolve_guest` and `resolve_retention` turn
-them into a plan, `in_window` answers whether a time lies in a transfer window.
+route and PBS (app.db_conductor) and as defaults of the whole app
+(app.services.conductor.app_defaults). `resolve_guest` turns them into a plan;
+the `resolve_*` functions below walk the chain of inheritance
+
+    guest -> namespace -> PBS -> app -> built-in constant
+
+(or the part of it that applies to a value) over rows that are already loaded
+and answer with the value AND where it came from, so the page, the dialogs
+and the observer cannot disagree. The built-in constants live here and
+nowhere else. `in_window` answers whether a time lies in a transfer window.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import copy
+import json
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from zoneinfo import ZoneInfo
+
+from app.services.conductor import validate
 
 Retention = dict[str, int]  # {"keep-daily": 30, "keep-monthly": 6}
 
+# --- The built-in constants: the last link of every chain --------------------
 DAILY_DEFAULT: Retention = {"keep-daily": 30, "keep-monthly": 6}
 WEEKLY_DEFAULT: Retention = {"keep-weekly": 5, "keep-monthly": 6}
 OFFSITE_DEFAULT: Retention = {"keep-last": 4}
@@ -22,7 +36,21 @@ DEFAULT_WINDOWS: list[dict] = [{"from": [4, "18:00"], "to": [0, "07:00"]}] + [
     {"from": [d, "18:30"], "to": [(d + 1) % 7, "07:00"]} for d in range(4)
 ]
 
+DEFAULT_CYCLE: list = [4, "18:00"]  # the weekly sync cycle starts Friday evening
+GC_INTERVAL_DAYS = 7
+VERIFY_RECHECK_DAYS = 30
+START_TIME = "18:30"  # the backup day starts
+NIGHT_END = "07:00"  # the night ends, the working day starts
+WEEKLY_DAY = 4  # Friday
+PULLS_PER_DIRECTION = 1
+
 _WEEK_MINUTES = 7 * 24 * 60
+
+# Where a value comes from, nearest level first.
+# `namespace` is the datastore / namespace level; `own` is the cluster or route a value is asked for.
+GUEST, NAMESPACE, OWN, PBS, APP, BUILTIN = "guest", "namespace", "own", "pbs", "app", "builtin"
+SOURCES = (GUEST, NAMESPACE, OWN, PBS, APP, BUILTIN)
+APP_PREFIX = "conductor."  # the keys of the app defaults in the app settings store
 
 
 @dataclass(frozen=True)
@@ -77,20 +105,169 @@ def resolve_guest(
     return plan(True, storage, None if storage else "no_default_target")
 
 
-def resolve_retention(
-    guest_override: Retention | None, cadence: str | None, ns_row: Mapping | None, *, pull_target: bool
-) -> Retention:
-    """The guest's own retention wins whole; then the namespace's (weekly or
-    daily by cadence, an unknown guest counts as daily); then the defaults."""
+@dataclass(frozen=True)
+class Resolved:
+    """A value and the level it comes from (one of SOURCES)."""
+
+    value: Any
+    source: str
+
+
+BUILTINS: dict[str, Any] = {
+    "retention_daily": DAILY_DEFAULT,
+    "retention_weekly": WEEKLY_DEFAULT,
+    "retention_offsite": OFFSITE_DEFAULT,
+    "gc_interval_days": GC_INTERVAL_DAYS,
+    "verify_recheck_days": VERIFY_RECHECK_DAYS,
+    "start_time": START_TIME,
+    "night_end": NIGHT_END,
+    "weekly_day": WEEKLY_DAY,
+    "windows": DEFAULT_WINDOWS,
+    "cycle_start": DEFAULT_CYCLE,
+    "pulls_per_direction": PULLS_PER_DIRECTION,
+}
+
+
+def _hhmm(value: Any) -> str:
+    return value.strftime("%H:%M") if hasattr(value, "strftime") else str(value)[:5]
+
+
+def _parse_retention(text: str) -> Retention | None:
+    data = json.loads(text)
+    if not isinstance(data, dict):
+        raise validate.Invalid("retention: not an object")
+    return validate.retention({k: str(v) for k, v in data.items()})
+
+
+def _parse_windows(text: str) -> list[dict]:
+    data = json.loads(text)
+    return validate.windows((w["from"][0], w["from"][1], w["to"][0], w["to"][1]) for w in data)
+
+
+def _parse_cycle(text: str) -> list | None:
+    day, time = json.loads(text)
+    return validate.cycle_start(str(day), str(time))
+
+
+# field -> how a stored app default is read (anything it cannot read counts as not set)
+_APP_PARSERS: dict[str, Callable[[str], Any]] = {
+    "retention_daily": _parse_retention,
+    "retention_weekly": _parse_retention,
+    "retention_offsite": _parse_retention,
+    "gc_interval_days": lambda text: validate.number(text, 1, 90, "gc_interval_days"),
+    "verify_recheck_days": lambda text: validate.number(text, 1, 365, "verify_recheck_days"),
+    "start_time": validate.hhmm,
+    "night_end": validate.hhmm,
+    "weekly_day": validate.weekday,
+    "windows": _parse_windows,
+    "cycle_start": _parse_cycle,
+    "pulls_per_direction": lambda text: validate.number(text, 1, 8, "pulls_per_direction"),
+}
+APP_FIELDS = tuple(_APP_PARSERS)
+
+
+def parse_app_defaults(raw: Mapping[str, str]) -> dict[str, Any]:
+    """The app defaults that are set, from the app settings store (`conductor.<field>` -> text; JSON for
+    the structured ones). A missing, empty or unreadable value counts as not set: the built-in applies."""
+    result: dict[str, Any] = {}
+    for field, parse in _APP_PARSERS.items():
+        text = raw.get(APP_PREFIX + field)
+        if not text:
+            continue
+        try:
+            value = parse(text)
+        except (ValueError, TypeError, KeyError, IndexError):  # validate.Invalid is a ValueError
+            continue
+        if value is not None:
+            result[field] = value
+    return result
+
+
+def app_default_text(value: Any) -> str:
+    """How an app default is stored: JSON for the structured ones, else its text."""
+    return json.dumps(value, sort_keys=True) if isinstance(value, (dict, list)) else str(value)
+
+
+def _unset(value: Any) -> bool:
+    return value is None or value == {} or value == []  # 0 is a value (Monday)
+
+
+def _pick(levels: Iterable[tuple[str, Any]], field: str) -> Resolved:
+    for source, value in levels:
+        if not _unset(value):
+            return Resolved(value, source)
+    return Resolved(copy.deepcopy(BUILTINS[field]), BUILTIN)
+
+
+def resolve_value(
+    field: str, levels: Iterable[tuple[str, Mapping | None]], app: Mapping[str, Any] | None = None
+) -> Resolved:
+    """`field` from the first level (source, row) that has it, then the app defaults, then the built-in.
+    A time comes back as "HH:MM"."""
+    chain = [(source, (row or {}).get(field)) for source, row in levels]
+    chain.append((APP, (app or {}).get(field)))
+    result = _pick(chain, field)
+    if field in ("start_time", "night_end"):
+        return Resolved(_hhmm(result.value), result.source)
+    return result
+
+
+def resolve_gc_interval(ds_row: Mapping | None, pbs_row: Mapping | None, app: Mapping | None) -> Resolved:
+    return resolve_value("gc_interval_days", [(NAMESPACE, ds_row), (PBS, pbs_row)], app)
+
+
+def resolve_verify_recheck(ds_row: Mapping | None, pbs_row: Mapping | None, app: Mapping | None) -> Resolved:
+    return resolve_value("verify_recheck_days", [(NAMESPACE, ds_row), (PBS, pbs_row)], app)
+
+
+def resolve_pulls(pbs_row: Mapping | None, app: Mapping | None) -> Resolved:
+    return resolve_value("pulls_per_direction", [(PBS, pbs_row)], app)
+
+
+def resolve_cluster_value(field: str, cluster_row: Mapping | None, app: Mapping | None) -> Resolved:
+    """start_time, night_end or weekly_day of a cluster: its own value, else the app's, else the built-in."""
+    return resolve_value(field, [(OWN, cluster_row)], app)
+
+
+def resolve_route_value(field: str, route_row: Mapping | None, app: Mapping | None) -> Resolved:
+    """windows or cycle_start of an offsite route."""
+    return resolve_value(field, [(OWN, route_row)], app)
+
+
+def resolve_retention_sourced(
+    guest_override: Retention | None,
+    cadence: str | None,
+    ns_row: Mapping | None,
+    pbs_row: Mapping | None = None,
+    app: Mapping | None = None,
+    *,
+    pull_target: bool,
+) -> Resolved:
+    """The guest's own retention wins whole; then the namespace's, the PBS's and the app's (weekly or
+    daily by cadence, an unknown guest counts as daily; a namespace a sync writes into has the
+    offsite retention for every guest); then the built-in."""
     if guest_override:
-        return dict(guest_override)
-    weekly = cadence == "weekly"
-    stored = _get(ns_row, "retention_weekly" if weekly else "retention_daily")
-    if stored:
-        return dict(stored)
-    if pull_target:
-        return dict(OFFSITE_DEFAULT)
-    return dict(WEEKLY_DEFAULT if weekly else DAILY_DEFAULT)
+        return Resolved(dict(guest_override), GUEST)
+    field = "retention_offsite" if pull_target else ("retention_weekly" if cadence == "weekly" else "retention_daily")
+    if pull_target:  # one retention for every copy: the namespace's weekly row, else its daily one
+        stored = _get(ns_row, "retention_weekly") or _get(ns_row, "retention_daily")
+    else:
+        stored = _get(ns_row, field)
+    result = _pick([(NAMESPACE, stored), (PBS, _get(pbs_row, field)), (APP, (app or {}).get(field))], field)
+    return Resolved(dict(result.value), result.source)
+
+
+def resolve_retention(
+    guest_override: Retention | None,
+    cadence: str | None,
+    ns_row: Mapping | None,
+    pbs_row: Mapping | None = None,
+    app: Mapping | None = None,
+    *,
+    pull_target: bool,
+) -> Retention:
+    """The value of `resolve_retention_sourced`."""
+    return resolve_retention_sourced(guest_override, cadence, ns_row, pbs_row, app, pull_target=pull_target).value
 
 
 def _minute(weekday_time: list) -> int:

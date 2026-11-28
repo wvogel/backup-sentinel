@@ -1,5 +1,6 @@
 {#- The dialog that edits a datastore's conductor settings, its namespaces'
     retention and its offsite routes. `d` is one entry of conductor.datastores. -#}
+{% from "_conductor_retention.html" import namespace_grid %}
 {% macro dialog(dom_id, d, conductor, cluster) %}
 {%- set row = d.row %}
 <dialog class="log-dialog conductor-dialog conductor-ds-dialog" id="conductor-ds-{{ dom_id }}" aria-label="{{ d.title }}" aria-labelledby="conductor-ds-title-{{ dom_id }}">
@@ -21,28 +22,17 @@
             <option value="dry_run" {% if row.mode == 'dry_run' %}selected{% endif %}>{{ t('conductor.mode_dry_run') }}</option>
           </select>
         </label>
-        <label><span>{{ t('conductor.gc_days') }}</span><input type="number" name="gc_interval_days" min="1" max="90" value="{{ row.gc_interval_days }}" required></label>
-        <label><span>{{ t('conductor.verify_days') }}</span><input type="number" name="verify_recheck_days" min="1" max="365" value="{{ row.verify_recheck_days }}" required></label>
+        <label><span>{{ t('conductor.gc_days') }}</span><input type="number" name="gc_interval_days" min="1" max="90"{% if row.gc_interval_days is not none %} value="{{ row.gc_interval_days }}"{% endif %} placeholder="{{ d.gc.value }}" title="{{ d.gc.title }}"></label>
+        <label><span>{{ t('conductor.verify_days') }}</span><input type="number" name="verify_recheck_days" min="1" max="365"{% if row.verify_recheck_days is not none %} value="{{ row.verify_recheck_days }}"{% endif %} placeholder="{{ d.verify.value }}" title="{{ d.verify.title }}"></label>
         <label class="conductor-checkline"><input type="checkbox" name="slow" value="1" {% if row.slow %}checked{% endif %}><span>{{ t('conductor.slow') }}</span></label>
       </div>
       {% if d.namespaces %}
       <h4 class="conductor-sub">{{ t('conductor.ns_title') }}</h4>
       <p class="muted conductor-hint">{{ t('conductor.ret_hint') }}</p>
       {% for ns in d.namespaces %}
-      {%- set index = loop.index0 %}
       <div class="conductor-ns">
-        <input type="hidden" name="ns" value="{{ ns.ns }}">
         <strong class="conductor-ns-name">{{ ns.ns or t('conductor.ns_root') }}</strong>
-        <div class="conductor-keepgrid">
-          <span class="conductor-keepgrid-caption muted">{{ t('conductor.keep_label') }}</span>
-          {% for key in conductor.keep_keys %}<span class="conductor-keepgrid-head muted">{{ t('conductor.' ~ key) }}</span>{% endfor %}
-          {% for kind in ['daily', 'weekly'] %}
-          {%- set shown = ns[kind] %}
-          {%- set fallback = {} if shown else (conductor.defaults.offsite if ns.pull else conductor.defaults[kind]) %}
-          <span class="conductor-keepgrid-kind">{{ t('conductor.ret_' ~ kind) }}</span>
-          {% for key in conductor.keep_keys %}<input type="number" min="0" max="999" name="ret.{{ index }}.{{ kind }}.{{ key }}" value="{{ shown.get(key, '') }}" placeholder="{{ fallback.get(key, '') }}" aria-label="{{ t('conductor.ret_' ~ kind) }}: {{ t('conductor.' ~ key) }}">{% endfor %}
-          {% endfor %}
-        </div>
+        {{ namespace_grid(ns, loop.index0, conductor.keep_keys) }}
       </div>
       {% endfor %}
       {% endif %}
@@ -60,17 +50,21 @@
       <strong class="conductor-route-label">{{ route.label }}</strong>
       <div class="conductor-windows" data-conductor-windows>
         <span class="muted">{{ t('conductor.windows') }}</span>
+        <label class="conductor-checkline" title="{{ route.windows_title }}"><input type="checkbox" name="inherit_windows" value="1" class="js-conductor-inherit-windows"{% if route.windows_inherited %} checked{% endif %}><span>{{ t('conductor.windows_inherit') }}</span></label>
         {% for w in route.windows %}
         {{ window_row(w) }}
         {% endfor %}
-        <template class="js-conductor-window-template">{{ window_row({'from': [4, '18:00'], 'to': [0, '07:00']}) }}</template>
+        <template class="js-conductor-window-template">{{ window_row(conductor.new_window) }}</template>
         <button type="button" class="button-secondary js-conductor-add-window">{{ t('conductor.window_add') }}</button>
       </div>
       <div class="conductor-fields">
         <label><span>{{ t('conductor.cycle') }}</span>
           <span class="conductor-pair">
-            <select name="cycle_day">{% for day in range(7) %}<option value="{{ day }}" {% if route.cycle[0] == day %}selected{% endif %}>{{ t('conductor.day_' ~ day) }}</option>{% endfor %}</select>
-            <input type="time" name="cycle_time" value="{{ route.cycle[1] }}" required>
+            <select name="cycle_day" title="{{ route.cycle_title }}">
+              <option value=""{% if route.cycle_inherited %} selected{% endif %}>{{ t('conductor.default_is', name=t('conductor.day_' ~ route.cycle[0]) ~ ' ' ~ route.cycle[1]) }}</option>
+              {% for day in range(7) %}<option value="{{ day }}" {% if not route.cycle_inherited and route.cycle[0] == day %}selected{% endif %}>{{ t('conductor.day_' ~ day) }}</option>{% endfor %}
+            </select>
+            <input type="time" name="cycle_time"{% if not route.cycle_inherited %} value="{{ route.cycle[1] }}"{% endif %} title="{{ route.cycle_title }}">
           </span>
         </label>
         <label><span>{{ t('conductor.rate_in') }}</span><input name="rate_in" value="{{ route.rate_in }}" placeholder="50MiB"></label>

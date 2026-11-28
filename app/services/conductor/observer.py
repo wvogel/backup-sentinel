@@ -28,7 +28,8 @@ from app.config import DEFAULT_TIMEZONE
 from app.services import job_view
 from app.services.api_client import APIError, quiet_reads
 from app.services.backup_location import connection_location
-from app.services.conductor import page, proposal_store
+from app.services.conductor import app_defaults, page, proposal_store
+from app.services.conductor import settings as chain
 from app.services.conductor.model import (
     Cluster,
     Datastore,
@@ -41,7 +42,7 @@ from app.services.conductor.model import (
     State,
     Task,
 )
-from app.services.conductor.settings import DEFAULT_WINDOWS, in_window
+from app.services.conductor.settings import in_window
 from app.services.pbs import fetch_running_tasks, may_list_all_tasks
 from app.services.proxmox import PowerTasks, fetch_guest_power_tasks
 from app.services.proxmox_progress import running_backups
@@ -71,7 +72,6 @@ FAILURE_DAYS = 8
 # A datastore whose snapshots were not listed with their verification yet: no verify for now.
 NOT_READY_HOLD = timedelta(hours=1)
 _NEVER = datetime.min.replace(tzinfo=UTC)
-DEFAULT_CYCLE = [4, "18:00"]  # as conductor.page: Friday evening
 
 
 @dataclass(frozen=True)
@@ -875,6 +875,9 @@ def _observe(now: datetime) -> Observation:
     clusters = {c["id"]: c for c in db.list_clusters()}
     settings = {s["cluster_id"]: s for s in db.list_conductor_clusters() if s["cluster_id"] in clusters}
     stored_ds = {(d["pbs_host"], d["store"]): d for d in db.list_conductor_datastores()}
+    # The defaults above the cluster / datastore / route: read live every tick (one query each).
+    app = app_defaults.load()
+    pbs_rows = db.list_conductor_pbs()
     connections = db.list_pbs_connections()
     hosts = {c["id"]: job_view.pbs_host(c["api_url"]) for c in connections}
     route_rows = db.list_conductor_routes()
@@ -885,7 +888,11 @@ def _observe(now: datetime) -> Observation:
         if s["mode"] == "off":
             continue
         try:
-            parts.append(_observe_cluster(clusters[cid], s, tz, now, hosts, routes))
+            effective = {
+                **s,
+                **{f: chain.resolve_cluster_value(f, s, app).value for f in ("start_time", "night_end", "weekly_day")},
+            }
+            parts.append(_observe_cluster(clusters[cid], effective, tz, now, hosts, routes))
         except Exception as exc:
             _once.failed(("cluster", cid), f"observing cluster {clusters[cid]['name']}", exc)
             continue
@@ -973,8 +980,8 @@ def _observe(now: datetime) -> Observation:
                 key=key,
                 mode=row["mode"],
                 slow=bool(row["slow"]),
-                gc_interval_days=int(row["gc_interval_days"]),
-                verify_recheck_days=int(row["verify_recheck_days"]),
+                gc_interval_days=int(chain.resolve_gc_interval(row, pbs_rows.get(key[0]), app).value),
+                verify_recheck_days=int(chain.resolve_verify_recheck(row, pbs_rows.get(key[0]), app).value),
                 last_gc_end=last_gc["ended"] if last_gc else None,
                 known=key[0] in readable,
             )
@@ -1004,9 +1011,14 @@ def _observe(now: datetime) -> Observation:
         datastores=tuple(datastores),
         snaps=snaps,
         last_prune=last_prune,
-        routes=tuple(_route(r, now, tz) for r in route_rows),
+        routes=tuple(_route(r, now, tz, app) for r in route_rows),
         tasks=tuple(tasks),
-        pulls_per_direction=db.list_conductor_pbs(),
+        # Every PBS the datastores or routes sit on has its limit resolved (the planner's own fallback
+        # never applies): the PBS's, else the app's, else the built-in.
+        pulls_per_direction={
+            host: int(chain.resolve_pulls(pbs_rows.get(host), app).value)
+            for host in {*pbs_rows, *hosts.values(), *(k[0] for k in relevant)}
+        },
         # Accepted approximation: PBS records a pull per namespace (the sync
         # job's worker id names no group), so no duration per group exists.
         sync_est_s={},
@@ -1018,8 +1030,8 @@ def _observe(now: datetime) -> Observation:
     return Observation(state, verify_est, gc_est, found.verify_failed, _not_ready)
 
 
-def _route(r: Mapping[str, Any], now: datetime, tz: ZoneInfo) -> Route:
-    windows = r["windows"] or DEFAULT_WINDOWS
+def _route(r: Mapping[str, Any], now: datetime, tz: ZoneInfo, app: Mapping[str, Any]) -> Route:
+    windows = chain.resolve_route_value("windows", r, app).value
     is_open, end = in_window(windows, now, tz)
     return Route(
         id=r["id"],
@@ -1027,7 +1039,7 @@ def _route(r: Mapping[str, Any], now: datetime, tz: ZoneInfo) -> Route:
         dst=(r["dst_host"], r["dst_store"], r["dst_ns"] or ""),
         window_open=is_open,
         window_end=end,
-        cycle_start=cycle_start(now, tz, r["cycle_start"] or DEFAULT_CYCLE),
+        cycle_start=cycle_start(now, tz, chain.resolve_route_value("cycle_start", r, app).value),
         longest_window_s=longest_window_s(windows),
     )
 

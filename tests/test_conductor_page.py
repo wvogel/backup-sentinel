@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 from app import db
 from app.i18n import set_language
 from app.services import topology_store
+from app.services.conductor import app_defaults
 from app.web import (
     activity,  # noqa: F401  (registers the pbs_activity template global)
     auth,
@@ -127,8 +128,9 @@ class ConductorPageTestCase(unittest.TestCase):
 
     def test_admin_gets_the_datastore_dialog_at_the_diagram(self) -> None:
         html = self.page(ADMIN)
-        self.assertEqual(html.count('class="topo-gear"'), 2)
-        self.assertEqual(html.count('class="log-dialog conductor-dialog conductor-ds-dialog"'), 2)
+        # One gear per datastore and one at the PBS box (its dialog has the same classes).
+        self.assertEqual(html.count('class="topo-gear"'), 3)
+        self.assertEqual(html.count('class="log-dialog conductor-dialog conductor-ds-dialog"'), 3)
         self.assertIn('name="pbs_host" value="pbs-a.example.de"', html)
         self.assertIn('action="/conductor/route/', html)
         self.assertIn("Slow datastore (only 1 heavy task at a time)", html)
@@ -177,7 +179,8 @@ class ConductorPageTestCase(unittest.TestCase):
 
         def field(text: str, kind: str, key: str) -> tuple[str, str]:
             tag = re.search(rf'<input[^>]*name="ret\.0\.{kind}\.{key}"[^>]*>', text).group(0)
-            return re.search(r'value="([^"]*)"', tag).group(1), re.search(r'placeholder="([^"]*)"', tag).group(1)
+            found = [re.search(rf'{attr}="([^"]*)"', tag) for attr in ("value", "placeholder")]
+            return tuple(m.group(1) if m else "" for m in found)  # a field without a value / grey has no attribute
 
         # Stored override: its empty fields stay empty; the other row shows the whole default.
         self.assertEqual(field(dialog, "daily", "keep-daily"), ("14", ""))
@@ -558,10 +561,152 @@ class ConductorPageTestCase(unittest.TestCase):
         }
         connections = db.list_pbs_connections()
         stores = conductor_page._datastores(
-            topology, connections, db.list_conductor_routes(), pbs_topology.display_names(connections)
+            topology,
+            connections,
+            db.list_conductor_routes(),
+            pbs_topology.display_names(connections),
+            conductor_page.load_inherit(pbs_topology.display_names(connections)),
         )
         pulls = {ns["ns"]: ns["pull"] for ns in stores["n1"]["namespaces"]}
         self.assertEqual(pulls, {"": True, "copy": True, "direct": False})
+
+    # --- retention in the Run tab, the PBS dialog, inherited values with their source -------------------------
+
+    def block(self, html: str) -> str:
+        return re.search(r'<form action="/conductor/retention".*?</form>', html, re.S).group(0)
+
+    def test_the_run_tab_has_a_retention_grid_per_target_and_per_offsite_destination(self) -> None:
+        html = self.page(ADMIN)
+        block = self.block(html)
+        self.assertIn("<legend>Retention</legend>", block)
+        self.assertIn('name="next" value="/clusters/a#run"', block)
+        names = re.findall(r'<strong class="conductor-ns-name">(.*?)</strong>', block, re.S)
+        plain = [re.sub(r"<[^>]+>", "", n).strip() for n in names]
+        self.assertEqual(plain, ["pbs-a / store-a", "pbs-a / store-b", "Offsite: pbs-c.example.de / store-c"])
+        # Each grid names its namespace and has its rows; the header (the keep-* names) once per grid.
+        self.assertEqual(block.count('name="ns_store"'), 3)
+        self.assertEqual(block.count("conductor-keepgrid-head"), 3 * 6)
+        self.assertEqual(block.count(">Daily guests<"), 2)
+        self.assertEqual(block.count(">Weekly guests<"), 2)
+        self.assertEqual(block.count(">Offsite copies<"), 1)
+
+    def test_a_namespace_that_is_both_a_target_and_a_pull_destination_appears_once(self) -> None:
+        db.upsert_conductor_route(
+            src_host="pbs-c.example.de", src_store="store-c", src_ns="", dst_host="pbs-a.example.de",
+            dst_store="store-a", dst_ns="", remote_name="back",
+        )  # fmt: skip
+        db.upsert_guest_conductor(self.ids[100], c_offsite="route", c_route_id=self.route)
+        names = re.findall(r'name="ns_store" value="([^"]*)"', self.block(self.page(ADMIN)))
+        self.assertEqual(sorted(names), sorted(set(names)))
+
+    def test_the_run_tab_and_the_datastore_dialog_show_the_same_namespace_rows(self) -> None:
+        db.set_conductor_namespace("pbs-a.example.de", "store-a", "", {"keep-daily": 14}, {"keep-weekly": 3})
+        html = self.page(ADMIN)
+        block = self.block(html)
+        dialogs = html.split('<dialog class="log-dialog conductor-dialog conductor-ds-dialog"')[1:]
+        dialog = next(d for d in dialogs if 'name="store" value="store-a"' in d)
+        for text in (block, dialog):
+            self.assertRegex(text, r'name="ret\.0\.daily\.keep-daily" value="14"')
+            self.assertRegex(text, r'name="ret\.0\.weekly\.keep-weekly" value="3"')
+        # One macro: the same markup of the grid in both.
+        grid = re.search(r'<div class="conductor-keepgrid">.*?</div>', block, re.S).group(0)
+        self.assertIn(grid, dialog)
+
+    def test_greyed_values_say_where_they_come_from(self) -> None:
+        def title_of(html: str, name: str) -> tuple[str, str]:
+            tag = re.search(rf'<input[^>]*name="{re.escape(name)}"[^>]*>', html).group(0)
+            return re.search(r'placeholder="([^"]*)"', tag).group(1), re.search(r'title="([^"]*)"', tag).group(1)
+
+        block = lambda: self.block(self.page(ADMIN))  # noqa: E731
+        self.assertEqual(title_of(block(), "ret.0.daily.keep-daily"), ("30", "built-in default"))
+        app_defaults.save("retention", {"retention_daily": {"keep-daily": 20}}, "tester")
+        self.addCleanup(app_defaults.reset, "retention", "tester")
+        self.assertEqual(title_of(block(), "ret.0.daily.keep-daily"), ("20", "app default (Settings → Run)"))
+        db.set_conductor_pbs("pbs-a.example.de", retention_daily={"keep-daily": 40})
+        self.assertEqual(title_of(block(), "ret.0.daily.keep-daily"), ("40", "from PBS pbs-a"))
+        # A stored value that equals the inherited one is shown as a value (not grey).
+        db.set_conductor_namespace("pbs-a.example.de", "store-a", "", {"keep-daily": 40}, None)
+        tag = re.search(r'<input[^>]*name="ret\.0\.daily\.keep-daily"[^>]*>', block()).group(0)
+        self.assertIn('value="40"', tag)
+        # Offsite: the PBS has none, the app has none: built-in; then the PBS's own.
+        self.assertEqual(title_of(block(), "ret.2.offsite.keep-last"), ("4", "built-in default"))
+        db.set_conductor_pbs("pbs-c.example.de", retention_offsite={"keep-last": 9})
+        self.assertEqual(title_of(block(), "ret.2.offsite.keep-last"), ("9", "from PBS pbs-c.example.de"))
+
+    def test_the_cluster_times_show_what_they_inherit(self) -> None:
+        html = self.page(ADMIN)
+        tag = re.search(r'<input[^>]*name="start_time"[^>]*>', html).group(0)
+        self.assertIn('placeholder="18:30"', tag)
+        self.assertIn('title="built-in default"', tag)
+        self.assertNotIn(" value=", tag.replace('value=""', ""))
+        self.assertIn("default (= Friday)", html)
+        app_defaults.save("day", {"start_time": "19:15", "weekly_day": 2}, "tester")
+        self.addCleanup(app_defaults.reset, "day", "tester")
+        html = self.page(ADMIN)
+        self.assertRegex(
+            html, r'<input[^>]*name="start_time"[^>]*placeholder="19:15"[^>]*title="app default \(Settings → Run\)"'
+        )
+        self.assertIn("default (= Wednesday)", html)
+        db.set_conductor_cluster(self.cid, start_time="20:00")
+        self.assertRegex(self.page(ADMIN), r'<input[^>]*name="start_time" value="20:00"')
+
+    def test_datastore_numbers_and_route_windows_say_where_they_come_from(self) -> None:
+        html = self.page(ADMIN)
+        dialogs = html.split('<dialog class="log-dialog conductor-dialog conductor-ds-dialog"')[1:]
+        dialog = next(d for d in dialogs if 'name="store" value="store-a"' in d)
+        self.assertRegex(dialog, r'name="gc_interval_days"[^>]*placeholder="7" title="built-in default"')
+        db.set_conductor_pbs("pbs-a.example.de", gc_interval_days=5)
+        html = self.page(ADMIN)
+        dialogs = html.split('<dialog class="log-dialog conductor-dialog conductor-ds-dialog"')[1:]
+        dialog = next(d for d in dialogs if 'name="store" value="store-a"' in d)
+        self.assertRegex(dialog, r'name="gc_interval_days"[^>]*placeholder="5" title="from PBS pbs-a"')
+        # The route inherits its windows: the box is ticked, the title names the source.
+        self.assertRegex(
+            dialog,
+            r'<label class="conductor-checkline" title="built-in default"><input type="checkbox" name="inherit_windows"[^>]*checked',
+        )
+
+    def test_the_pbs_gear_and_dialog_are_for_admins_only(self) -> None:
+        html = self.page(ADMIN)
+        self.assertIn('data-open-dialog="conductor-pbs-', html)
+        dialog = re.search(
+            r'<dialog class="log-dialog conductor-dialog conductor-ds-dialog" id="conductor-pbs-.*?</dialog>',
+            html,
+            re.S,
+        ).group(0)
+        self.assertIn('aria-label="Run – pbs-a"', dialog)
+        self.assertIn('action="/conductor/pbs"', dialog)
+        self.assertIn('name="pbs_host" value="pbs-a.example.de"', dialog)
+        for field in (
+            "pulls_per_direction",
+            "gc_interval_days",
+            "verify_recheck_days",
+            "pbs.daily.keep-daily",
+            "pbs.weekly.keep-weekly",
+            "pbs.offsite.keep-last",
+        ):
+            self.assertIn(f'name="{field}"', dialog)
+        self.assertRegex(dialog, r'name="pulls_per_direction"[^>]*placeholder="1" title="built-in default"')
+        # The PBS has no level above the app: an empty field there says so, never "from PBS".
+        self.assertNotIn("from PBS", dialog)
+        for headers in (VIEWER, {}):
+            seen = self.client.get("/clusters/a", headers=headers).text
+            for needle in ("conductor-pbs-", "/conductor/pbs", "/conductor/retention", "conductor-ret-box"):
+                self.assertNotIn(needle, seen)
+
+    def test_the_pbs_dialog_shows_its_values_and_the_app_defaults_in_grey(self) -> None:
+        db.set_conductor_pbs("pbs-a.example.de", gc_interval_days=5, retention_weekly={"keep-weekly": 8})
+        app_defaults.save("retention", {"retention_daily": {"keep-daily": 21}}, "tester")
+        self.addCleanup(app_defaults.reset, "retention", "tester")
+        html = self.page(ADMIN)
+        dialog = re.search(
+            r'<dialog class="log-dialog conductor-dialog conductor-ds-dialog" id="conductor-pbs-.*?</dialog>',
+            html,
+            re.S,
+        ).group(0)
+        self.assertRegex(dialog, r'name="gc_interval_days" min="1" max="90" value="5"')
+        self.assertRegex(dialog, r'name="pbs.weekly.keep-weekly" value="8"')
+        self.assertRegex(dialog, r'name="pbs.daily.keep-daily" placeholder="21" title="app default \(Settings → Run\)"')
 
     def test_german_wording(self) -> None:
         set_language("de")

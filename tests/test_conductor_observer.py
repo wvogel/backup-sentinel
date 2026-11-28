@@ -7,6 +7,7 @@ from datetime import UTC, datetime, time, timedelta
 from unittest import mock
 from zoneinfo import ZoneInfo
 
+from app.i18n import t
 from app.services.conductor import observer
 from app.services.conductor.planner import plan
 
@@ -389,6 +390,88 @@ class ObserverTestCase(unittest.TestCase):
         self.assertEqual(route.window_end, datetime(2026, 11, 30, 6, 0, tzinfo=UTC))
         self.assertEqual(route.cycle_start, datetime(2026, 11, 27, 17, 0, tzinfo=UTC))
         self.assertEqual(route.longest_window_s, 61 * 3600)
+
+    # --- the chain: the observer reads what the page shows -------------------------------------------
+
+    def datastore_of(self, state, store: str = "store-a"):
+        return next(d for d in state.datastores if d.key == ("pbs-a.example.de", store))
+
+    def test_a_pbs_level_gc_interval_and_an_app_level_verify_age_reach_the_planner(self) -> None:
+        from app.services import pbs_topology
+        from app.services.conductor import app_defaults, page
+
+        ds = self.datastore_of(observer.observe(NOW))
+        self.assertEqual((ds.gc_interval_days, ds.verify_recheck_days), (7, 30))  # nothing set anywhere: built-in
+        db.set_conductor_pbs("pbs-a.example.de", gc_interval_days=5)
+        app_defaults.save("maintenance", {"verify_recheck_days": 11}, "tester")
+        self.addCleanup(app_defaults.reset, "maintenance", "tester")
+        ds = self.datastore_of(observer.observe(NOW))
+        self.assertEqual((ds.gc_interval_days, ds.verify_recheck_days), (5, 11))
+        # The datastore's own number wins; empty again, the PBS's applies.
+        db.set_conductor_datastore("pbs-a.example.de", "store-a", gc_interval_days=3)
+        self.assertEqual(self.datastore_of(observer.observe(NOW)).gc_interval_days, 3)
+        db.set_conductor_datastore("pbs-a.example.de", "store-a", gc_interval_days=None)
+        self.assertEqual(self.datastore_of(observer.observe(NOW)).gc_interval_days, 5)
+        # The page shows, grey, exactly what the observer uses for the same rows.
+        connections = db.list_pbs_connections()
+        names = pbs_topology.display_names(connections)
+        topology = {
+            "columns": [[{"conn_id": self.pbs_a, "stores": [{"id": "n1", "store": "store-a"}]}]],
+            "edges": [],
+        }
+        shown = page._datastores(topology, connections, [], names, page.load_inherit(names))["n1"]
+        ds = self.datastore_of(observer.observe(NOW))
+        self.assertEqual(
+            (shown["gc"]["value"], shown["verify"]["value"]), (ds.gc_interval_days, ds.verify_recheck_days)
+        )
+        self.assertEqual(shown["gc"]["title"], t("conductor.src_pbs", name="pbs-a"))
+        self.assertEqual(shown["verify"]["title"], t("conductor.src_app"))
+
+    def test_an_app_level_start_time_and_weekly_day_move_the_backup_day(self) -> None:
+        from app.services.conductor import app_defaults
+
+        self.addCleanup(app_defaults.reset, "day", "tester")
+        (cluster,) = observer.observe(NOW).clusters
+        self.assertEqual(cluster.day_start, DAY_START)  # 18:30 local, the built-in
+        app_defaults.save("day", {"start_time": "17:00", "weekly_day": 2}, "tester")
+        (cluster,) = observer.observe(NOW).clusters
+        self.assertEqual(cluster.day_start, datetime(2026, 11, 27, 16, 0, tzinfo=UTC))
+        self.assertEqual(cluster.week_start, datetime(2026, 11, 25, 16, 0, tzinfo=UTC))  # Wednesday
+        db.set_conductor_cluster(self.cid, start_time="20:00")  # the cluster's own time wins
+        (cluster,) = observer.observe(NOW).clusters
+        self.assertEqual(cluster.day_start, datetime(2026, 11, 27, 19, 0, tzinfo=UTC))
+
+    def test_app_level_windows_cycle_and_pull_limit_reach_the_planner(self) -> None:
+        from app.services.conductor import app_defaults
+
+        self.addCleanup(app_defaults.reset, "sync", "tester")
+        rid = db.upsert_conductor_route(
+            src_host="pbs-a.example.de", src_store="store-a", src_ns="", dst_host="pbs-b.example.de",
+            dst_store="store-b", dst_ns="berlin",
+        )  # fmt: skip
+        state = observer.observe(NOW)
+        route = next(r for r in state.routes if r.id == rid)
+        self.assertEqual(route.longest_window_s, 61 * 3600)  # the built-in windows
+        self.assertEqual(state.pulls_per_direction["pbs-a.example.de"], 1)
+        app_defaults.save(
+            "sync",
+            {
+                "windows": [{"from": [5, "10:00"], "to": [5, "12:00"]}],
+                "cycle_start": [2, "12:00"],
+                "pulls_per_direction": 2,
+            },
+            "tester",
+        )
+        state = observer.observe(NOW)
+        route = next(r for r in state.routes if r.id == rid)
+        self.assertEqual((route.longest_window_s, route.window_open), (2 * 3600, False))  # Saturday 10:00-12:00
+        self.assertEqual(route.cycle_start, datetime(2026, 11, 25, 11, 0, tzinfo=UTC))  # Wednesday 12:00 local
+        self.assertEqual(state.pulls_per_direction["pbs-a.example.de"], 2)
+        db.set_conductor_pbs("pbs-a.example.de", pulls_per_direction=3)
+        self.assertEqual(observer.observe(NOW).pulls_per_direction["pbs-a.example.de"], 3)
+        # The route's own windows win over the defaults.
+        db.update_conductor_route(rid, windows=[{"from": [5, "11:00"], "to": [5, "14:00"]}])
+        self.assertTrue(next(r for r in observer.observe(NOW).routes if r.id == rid).window_open)
 
     def test_cluster_off_plans_no_guests(self) -> None:
         db.set_conductor_cluster(self.cid, mode="off")

@@ -71,6 +71,15 @@ def _fleecing_value(value: str, allowed: Collection[str], current: Collection[st
     return validate.storage_name(value, name)
 
 
+def _optional(value: str, parse: Callable[..., Any], name: str) -> Any:
+    """The checked value, or None for an empty field (= inherit)."""
+    return parse(value, name) if value else None
+
+
+def _optional_number(form: FormData, name: str, low: int, high: int) -> int | None:
+    return validate.number(_text(form, name), low, high, name) if _text(form, name) else None
+
+
 async def _run(handler: Callable[[], Any]) -> Any:
     """The handlers talk to the database: not on the event loop."""
     try:
@@ -90,12 +99,13 @@ async def update_cluster(request: Request, cluster_slug: str) -> RedirectRespons
         fields: dict[str, Any] = {}
         if "mode" in form:
             fields["mode"] = validate.choice(_text(form, "mode"), validate.MODES, "mode")
+        # Empty = inherit (the app defaults, then the built-in constant): stored as NULL.
         if "start_time" in form:
-            fields["start_time"] = validate.hhmm(_text(form, "start_time"), "start_time")
+            fields["start_time"] = _optional(_text(form, "start_time"), validate.hhmm, "start_time")
         if "night_end" in form:
-            fields["night_end"] = validate.hhmm(_text(form, "night_end"), "night_end")
+            fields["night_end"] = _optional(_text(form, "night_end"), validate.hhmm, "night_end")
         if "weekly_day" in form:
-            fields["weekly_day"] = validate.weekday(_text(form, "weekly_day"), "weekly_day")
+            fields["weekly_day"] = _optional(_text(form, "weekly_day"), validate.weekday, "weekly_day")
         if "default_storage" in form:
             value = _text(form, "default_storage")
             # An unchanged stale value (no longer a PBS storage) may stay; a new one must exist.
@@ -285,17 +295,66 @@ async def apply_proposal(request: Request, cluster_slug: str) -> RedirectRespons
     return await _run(handle)
 
 
-def _namespaces(form: FormData) -> list[tuple[str, dict[str, int] | None, dict[str, int] | None]]:
-    """(namespace, daily, weekly) from the parallel `ns` list and the
-    `ret.<index>.<daily|weekly>.<keep-*>` fields."""
+_NAMESPACE_KINDS = ("daily", "weekly", "offsite")
+
+
+def _known_fields(form: FormData, prefix: str, kinds: Collection[str], rows: int | None = None) -> None:
+    """Every posted `<prefix>.[<index>.]<kind>.<keep-*>` field names a known kind and keep-* key (and,
+    with `rows`, an index below it): a typo in a form is refused, not ignored."""
+    for field in form:
+        if not field.startswith(prefix):
+            continue
+        parts = field.split(".")[1:]
+        if rows is not None:
+            if not parts or not parts[0].isdigit() or int(parts[0]) >= rows:
+                raise Invalid(f"{field}: unknown field")
+            parts = parts[1:]
+        if len(parts) != 2 or parts[0] not in kinds or parts[1] not in KEEP_KEYS:
+            raise Invalid(f"{field}: unknown field")
+
+
+def _grids(form: FormData, only: tuple[str, str] | None = None) -> list[tuple[str, str, str, dict | None, dict | None]]:
+    """(pbs host, store, namespace, daily, weekly) of every retention grid of the form: the parallel
+    lists `ns_host`, `ns_store`, `ns` and the `ret.<index>.<daily|weekly|offsite>.<keep-*>` fields
+    (templates/_conductor_retention.html, one macro for the Run tab and the datastore dialog). An
+    offsite row (a namespace a sync writes into) is the retention of every copy there: it is
+    stored as both. `only` = the one (host, store) the form may name."""
+    columns = [form.getlist(k) for k in ("ns_host", "ns_store", "ns")]
+    if only is not None and not columns[0] and not columns[1]:  # a datastore form may leave out the obvious
+        columns[0], columns[1] = [only[0]] * len(columns[2]), [only[1]] * len(columns[2])
+    if len({len(c) for c in columns}) != 1:
+        raise Invalid("ns: incomplete rows")
+    _known_fields(form, "ret.", _NAMESPACE_KINDS, rows=len(columns[2]))
+    registered = set(proposal_store.pbs_hosts().values())
     rows = []
-    for index, raw in enumerate(form.getlist("ns")):
-        daily, weekly = (
-            validate.retention({k: _text(form, f"ret.{index}.{kind}.{k}") for k in KEEP_KEYS})
-            for kind in ("daily", "weekly")
-        )
-        rows.append((validate.namespace(str(raw)), daily, weekly))
+    for index, (raw_host, raw_store, raw_ns) in enumerate(zip(*columns, strict=True)):
+        host, store = str(raw_host).strip().lower(), validate.storage_name(str(raw_store), "store")
+        if host not in registered:
+            raise HTTPException(status_code=404, detail="PBS not found")
+        if only is not None and (host, store) != only:
+            raise Invalid("ns: not a namespace of this datastore")
+        ns = validate.namespace(str(raw_ns))
+        present = {k: any(f.startswith(f"ret.{index}.{k}.") for f in form) for k in _NAMESPACE_KINDS}
+        if not any(present.values()):
+            continue
+        keep = {
+            kind: validate.retention({k: _text(form, f"ret.{index}.{kind}.{k}") for k in KEEP_KEYS})
+            for kind in _NAMESPACE_KINDS
+            if present[kind]
+        }
+        if present["offsite"]:
+            keep["daily"] = keep["weekly"] = keep["offsite"]
+        rows.append((host, store, ns, keep.get("daily"), keep.get("weekly")))
     return rows
+
+
+def _save_grids(rows: list[tuple[str, str, str, dict | None, dict | None]]) -> int:
+    """The one place retention of a namespace is written (Run tab and datastore dialog)."""
+    for host, store, ns, daily, weekly in rows:
+        # No row of nothing: it would keep apply-proposal from filling the namespace in.
+        if daily or weekly or db.get_conductor_namespace(host, store, ns) is not None:
+            db.set_conductor_namespace(host, store, ns, daily, weekly)
+    return len(rows)
 
 
 @router.post("/conductor/datastore")
@@ -310,24 +369,74 @@ async def update_datastore(request: Request) -> RedirectResponse:
         fields: dict[str, Any] = {"slow": bool(_text(form, "slow"))}
         if "mode" in form:
             fields["mode"] = validate.choice(_text(form, "mode"), validate.MODES, "mode")
+        # Empty = inherit (PBS, app defaults, built-in constant): stored as NULL.
         if "gc_interval_days" in form:
-            fields["gc_interval_days"] = validate.number(_text(form, "gc_interval_days"), 1, 90, "gc_interval_days")
+            fields["gc_interval_days"] = _optional_number(form, "gc_interval_days", 1, 90)
         if "verify_recheck_days" in form:
-            fields["verify_recheck_days"] = validate.number(
-                _text(form, "verify_recheck_days"), 1, 365, "verify_recheck_days"
-            )
-        namespaces = _namespaces(form)
+            fields["verify_recheck_days"] = _optional_number(form, "verify_recheck_days", 1, 365)
+        grids = _grids(form, only=(host, store))
         db.set_conductor_datastore(host, store, **fields)
-        for ns, daily, weekly in namespaces:
-            # No row of nothing: it would keep apply-proposal from filling the namespace in.
-            if daily or weekly or db.get_conductor_namespace(host, store, ns) is not None:
-                db.set_conductor_namespace(host, store, ns, daily, weekly)
+        _save_grids(grids)
         _audit(
             request,
             "conductor.datastore",
             f"{host}/{store}",
-            ", ".join(f"{k}={v}" for k, v in fields.items()) + f", namespaces={len(namespaces)}",
+            ", ".join(f"{k}={v}" for k, v in fields.items()) + f", namespaces={len(grids)}",
         )
+        return _redirect(validate.relative_path(_text(form, "next")))
+
+    return await _run(handle)
+
+
+@router.post("/conductor/retention")
+async def update_retention(request: Request) -> RedirectResponse:
+    """The retention grids of the Run tab: the same rows the datastore dialog edits, saved the same way."""
+    form = await request.form()
+
+    def handle() -> RedirectResponse:
+        grids = _grids(form)
+        if not grids:
+            raise Invalid("nothing to change")
+        _save_grids(grids)
+        _audit(
+            request,
+            "conductor.retention",
+            ", ".join(sorted({f"{h}/{s}" for h, s, *_ in grids})),
+            f"namespaces={len(grids)}",
+        )
+        return _redirect(validate.relative_path(_text(form, "next"), "/#run"))
+
+    return await _run(handle)
+
+
+_PBS_RETENTION = ("daily", "weekly", "offsite")
+
+
+@router.post("/conductor/pbs")
+async def update_pbs(request: Request) -> RedirectResponse:
+    """A PBS's defaults for all its datastores; an empty field inherits from the app defaults."""
+    form = await request.form()
+
+    def handle() -> RedirectResponse:
+        host = _text(form, "pbs_host").lower()
+        if host not in proposal_store.pbs_hosts().values():
+            raise HTTPException(status_code=404, detail="PBS not found")
+        _known_fields(form, "pbs.", _PBS_RETENTION)
+        fields: dict[str, Any] = {}
+        for name, low, high in (
+            ("pulls_per_direction", 1, 8),
+            ("gc_interval_days", 1, 90),
+            ("verify_recheck_days", 1, 365),
+        ):
+            if name in form:
+                fields[name] = _optional_number(form, name, low, high)
+        for kind in _PBS_RETENTION:
+            if any(f.startswith(f"pbs.{kind}.") for f in form):
+                fields[f"retention_{kind}"] = validate.retention({k: _text(form, f"pbs.{kind}.{k}") for k in KEEP_KEYS})
+        if not fields:
+            raise Invalid("nothing to change")
+        db.set_conductor_pbs(host, **fields)
+        _audit(request, "conductor.pbs", host, ", ".join(f"{k}={v}" for k, v in fields.items()))
         return _redirect(validate.relative_path(_text(form, "next")))
 
     return await _run(handle)
@@ -344,15 +453,15 @@ async def update_route(request: Request, route_id: int) -> RedirectResponse:
         rows = list(zip(*lists, strict=False)) if len({len(x) for x in lists}) == 1 else []
         if not rows and any(lists):
             raise Invalid("windows: incomplete rows")
+        # Inherit = no windows of its own (the app defaults, then the built-in ones); an empty cycle likewise.
         fields = {
-            "windows": validate.windows(rows),
+            "windows": None if _text(form, "inherit_windows") else validate.windows(rows),
             "cycle_start": validate.cycle_start(_text(form, "cycle_day"), _text(form, "cycle_time")),
             "rate_in": validate.rate_in(_text(form, "rate_in")),
         }
         db.update_conductor_route(route_id, **fields)
-        _audit(
-            request, "conductor.route", str(route_id), f"windows={len(fields['windows'])}, rate_in={fields['rate_in']}"
-        )
+        shown = "inherit" if fields["windows"] is None else len(fields["windows"])
+        _audit(request, "conductor.route", str(route_id), f"windows={shown}, rate_in={fields['rate_in']}")
         return _redirect(validate.relative_path(_text(form, "next")))
 
     return await _run(handle)
