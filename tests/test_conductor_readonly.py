@@ -1,5 +1,9 @@
 """The conductor package never writes through the API by itself, and its pure
-modules do no I/O and read no clock (AST scan of whatever modules exist)."""
+modules do no I/O and read no clock (AST scan of whatever modules exist).
+
+The scan is name-based: a tripwire against the obvious ways in (imports,
+names, attributes, string constants), not a sandbox. Code determined to hide
+a call (e.g. building the name at runtime) gets past it."""
 
 import ast
 import unittest
@@ -33,6 +37,11 @@ CLOCKS = {
     "time.perf_counter",
     "time.perf_counter_ns",
 }
+CLOCK_NAMES = {c.rsplit(".", 1)[1] for c in CLOCKS if c.startswith("time.")}  # from time import ...
+DYNAMIC = {"__import__", "exec", "eval", "compile", "resolve_name"}  # code from strings
+DYNAMIC_ATTRS = {"__import__", "resolve_name"}  # `re.compile` is fine; `builtins.compile` is not
+PURE_IO_NAMES = {"open"}
+PURE_IO_ATTRS = {("os", "system"), ("os", "popen")}
 # Without alias information (e.g. a parameter named `datetime`), the last two parts.
 CLOCK_TAILS = {tuple(c.split(".")[-2:]) for c in CLOCKS}
 
@@ -79,24 +88,38 @@ def problems(source, name):
             out.append(f"import * from {module}")
         if {imported, alias.asname, module.split(".")[-1]} & WRITE_NAMES or _is_under(full, "app.services.api_client"):
             out.append(f"imports {full}")
-        if _is_under(module, "importlib") or imported == "importlib":
+        if _is_under(module, "importlib") or imported == "importlib" or imported in DYNAMIC:
             out.append(f"imports {full}")
+        if pure and module == "time" and imported in CLOCK_NAMES:
+            out.append(f"pure module imports clock {full}")
         if pure and any(_is_under(module, m) or _is_under(full, m) for m in IO_MODULES):
             out.append(f"pure module imports {full}")
     for node in ast.walk(tree):
-        if isinstance(node, ast.Attribute) and node.attr in WRITE_NAMES:
+        if isinstance(node, ast.Attribute) and (
+            node.attr in WRITE_NAMES | DYNAMIC_ATTRS
+            or (node.attr in DYNAMIC and _dotted(node.value) in (["builtins"], ["__builtins__"]))
+        ):
             out.append(f"uses .{node.attr}")
-        if isinstance(node, ast.Name) and node.id in WRITE_NAMES | {"__import__"}:
+        if isinstance(node, ast.Name) and node.id in WRITE_NAMES | DYNAMIC:
             out.append(f"uses {node.id}")
         if isinstance(node, ast.Constant) and node.value in WRITE_NAMES:
             out.append(f"names {node.value!r}")
-        if pure and isinstance(node, ast.Call):
-            dotted = _dotted(node.func)
+        if not pure:
+            continue
+        if isinstance(node, ast.Name) and node.id in PURE_IO_NAMES:
+            out.append(f"pure module uses {node.id}")
+        if isinstance(node, ast.Attribute) and node.attr.startswith("create_subprocess_"):
+            out.append(f"pure module uses .{node.attr}")
+        # Any reference to a clock, called or not (default_factory=datetime.now, f = time.time).
+        if isinstance(node, ast.Attribute | ast.Name):
+            dotted = _dotted(node)
             if not dotted:
                 continue
             resolved = ".".join([bound.get(dotted[0], dotted[0]), *dotted[1:]])
-            if resolved in CLOCKS or tuple(dotted[-2:]) in CLOCK_TAILS:
-                out.append(f"pure module calls {'.'.join(dotted)}() ({resolved})")
+            if resolved in CLOCKS or (len(dotted) >= 2 and tuple(dotted[-2:]) in CLOCK_TAILS):
+                out.append(f"pure module references {'.'.join(dotted)} ({resolved})")
+            if len(dotted) >= 2 and tuple(dotted[-2:]) in PURE_IO_ATTRS:
+                out.append(f"pure module uses {'.'.join(dotted)}")
     return out
 
 
@@ -120,6 +143,14 @@ class ReadOnly(unittest.TestCase):
             "import importlib": "imports importlib",
             "from importlib import import_module": "imports importlib",
             "m = __import__('app.services.api_client')": "uses __import__",
+            "import builtins\nbuiltins.__import__('x')": "uses .__import__",
+            "__builtins__.__import__('x')": "uses .__import__",
+            "exec('x')": "uses exec",
+            "eval('1')": "uses eval",
+            "import builtins\nbuiltins.exec('x')": "uses .exec",
+            "compile('1', 'f', 'eval')": "uses compile",
+            "import pkgutil\npkgutil.resolve_name('app.services.api_client:api_send')": "uses .resolve_name",
+            "from pkgutil import resolve_name": "imports pkgutil.resolve_name",
         }
         pure_only = {
             "from app import db": "pure module imports",
@@ -129,15 +160,24 @@ class ReadOnly(unittest.TestCase):
             "import urllib.request": "pure module imports",
             "from http import client": "pure module imports",
             "import subprocess": "pure module imports",
-            "from datetime import datetime\ndatetime.now()": "pure module calls",
-            "from datetime import datetime as dt\ndt.now()": "pure module calls",
-            "import datetime as d\nd.datetime.utcnow()": "pure module calls",
-            "import datetime\ndatetime.datetime.now()": "pure module calls",
-            "from datetime import date\ndate.today()": "pure module calls",
-            "import time\ntime.time()": "pure module calls",
-            "import time as t\nt.monotonic()": "pure module calls",
-            "from time import perf_counter as pc\npc()": "pure module calls",
-            "from time import time\ntime()": "pure module calls",
+            "from datetime import datetime\ndatetime.now()": "pure module references",
+            "from datetime import datetime as dt\ndt.now()": "pure module references",
+            "import datetime as d\nd.datetime.utcnow()": "pure module references",
+            "import datetime\ndatetime.datetime.now()": "pure module references",
+            "from datetime import date\ndate.today()": "pure module references",
+            "import time\ntime.time()": "pure module references",
+            "import time as t\nt.monotonic()": "pure module references",
+            "from time import perf_counter as pc\npc()": "pure module references",
+            "from time import time\ntime()": "pure module",
+            "from time import monotonic": "pure module imports clock",
+            "from dataclasses import field\nfrom datetime import datetime\nx = field(default_factory=datetime.now)": (
+                "pure module references"
+            ),
+            "import time\nf = time.time": "pure module references",
+            "import time\nf = time.perf_counter": "pure module references",
+            "open('f')": "pure module uses open",
+            "import os\nos.system('ls')": "pure module uses os.system",
+            "import asyncio\nasyncio.create_subprocess_exec('ls')": "pure module uses .create_subprocess_exec",
         }
         for source, expected in {**everywhere, **pure_only}.items():
             with self.subTest(source=source):
@@ -148,6 +188,7 @@ class ReadOnly(unittest.TestCase):
                 self.assertTrue(any(expected in p for p in problems(source, "page.py")))
         fine = (
             "from datetime import UTC, datetime\nx = datetime(2026, 1, 1)\nimport app.dbx_none\nimport time\ntime.sleep"
+            "\nimport re\nre.compile('x')\ny = datetime.min"
         )
         self.assertEqual(problems(fine, "planner.py"), [])
         # Modules outside the pure set may use the DB and clocks, never the write API.

@@ -107,10 +107,18 @@ def assert_invariants(world, *, coverage=True, exempt=()):
             if b.start < _end(world, a):
                 problems.append(f"two {kind} tasks for {group} at {b.start}")
 
+    # A1: no verify STARTS while the group is written (a backup may start
+    # beside a running verify of its group: the new snapshot is separate).
     for v in (i for i in iv if i.kind == "verify" and i.ours):
         for w_ in iv:
-            if w_.kind in ("backup", "sync") and w_.group == v.group and _overlap_s(world, v, w_) > 0:
-                problems.append(f"verify of {v.group} while a {w_.kind} writes it at {max(v.start, w_.start)}")
+            if w_.kind in ("backup", "sync") and w_.group == v.group and w_.start <= v.start < _end(world, w_):
+                problems.append(f"verify of {v.group} started at {v.start} while a {w_.kind} writes it")
+
+    # No prune stamp for a group while one of our backups, pulls into it or verifies of it runs.
+    for t, key in world.prunes:
+        for i in iv:
+            if i.ours and i.kind in ("backup", "sync", "verify") and i.group == key and i.start <= t < _end(world, i):
+                problems.append(f"prune of {key} at {t} during our {i.kind}")
 
     for v in (i for i in iv if i.kind == "verify" and world.datastores[i.ds].slow):
         for b in iv:
@@ -626,11 +634,19 @@ class Scenarios(unittest.TestCase):
         w.add_guest(101, "pve-node-1", DS_A, inc_s=30 * M, full_s=2 * H)
         w.seed()
         # A backup died after it began (before this run): PBS still lists its unfinished snapshot.
-        w.add_snapshot(w.guest(101).target, SAT + timedelta(minutes=2), None)
-        self.assertIsNone(max(w.snapshots(w.guest(101).target), key=lambda s: s.time).ended)
+        target = w.guest(101).target
+        w.add_snapshot(target, SAT + timedelta(minutes=2), None)
+        w.last_prune[target] = SAT  # before the unfinished snapshot
+        self.assertIsNone(max(w.snapshots(target), key=lambda s: s.time).ended)
+        w.node_maintenance("pve-node-1", hours=1)  # so the backup waits and prune could act alone
         log = w.run(SAT + timedelta(days=1), step_s=60)
         assert_invariants(w)
-        self.assertEqual([t for t, a in starts(log)], [start], "due again at once")
+        self.assertEqual([t for t, a in starts(log)], [start + timedelta(hours=1)], "due again")
+        backup = intervals(w, "backup", "vm/101")[0]
+        self.assertFalse(
+            [t for t, k in w.prunes if k == target and t < backup.end], "the unfinished one prunes nothing"
+        )
+        self.assertTrue([t for t, k in w.prunes if k == target and t >= backup.end], "the finished one does")
 
     def test_pull_needs_a_verified_encrypted_source(self):
         w = world_at(FRI)
@@ -773,6 +789,42 @@ class Scenarios(unittest.TestCase):
         first = sorted({d: min(t for t, a in starts(log) if d <= t < n) for d, n in days}.values())
         self.assertEqual([t.astimezone(berlin).strftime("%H:%M") for t in first], ["18:30", "18:30"])
 
+    def test_backup_may_start_while_its_group_is_verified(self):
+        w = world_at(SAT - timedelta(minutes=30), verify_snap_s=20 * M)
+        w.add_guest(101, "pve-node-1", DS_A, inc_s=30 * M, full_s=2 * H)
+        w.seed(days=4)
+        target = w.guest(101).target
+        w.snaps[target] = [replace(s, verified=None, verified_on=None) for s in w.snaps[target]]
+        w.run(SAT + timedelta(hours=5, minutes=30), step_s=60)
+        assert_invariants(w)
+
+        verify, backup = intervals(w, "verify", "vm/101")[0], intervals(w, "backup", "vm/101")[0]
+        self.assertLess(verify.start, backup.start)
+        self.assertLess(backup.start, verify.end, "the backup started beside its group's running verify")
+        self.assertFalse(verify.aborted, "fast datastore: the verify goes on")
+
+    def test_paused_cluster_starts_no_pulls_another_cluster_does(self):
+        w = world_at(FRI)
+        w.add_cluster(2)
+        w.add_node("pve-node-9", cluster_id=2)
+        w.add_datastore(DS_OFF, last_gc_end=FRI)
+        w.add_route(1, (*DS_A, ""), (*DS_OFF, ""))
+        w.add_route(2, (*DS_A, "c2"), (*DS_OFF, "c2"))
+        for vmid in (101, 102):
+            w.add_guest(vmid, "pve-node-1", DS_A, inc_s=20 * M, full_s=H, route=1, sync_s=H)
+        for vmid in (901, 902):
+            w.add_guest(vmid, "pve-node-9", DS_A, cluster_id=2, ns="c2", inc_s=20 * M, full_s=H, route=2, sync_s=H)
+        w.seed()
+        w.pause(3, cluster_id=1)
+        log = w.run(FRI + timedelta(hours=8), step_s=60)
+        assert_invariants(w)
+
+        until = FRI + timedelta(hours=3)
+        pulls = starts(log, "start_sync")
+        self.assertFalse([a for t, a in pulls if a.cluster_id == 1 and t < until], "the paused cluster pulls nothing")
+        self.assertEqual(sorted(a.group for t, a in pulls if a.cluster_id == 2 and t < until), ["vm/901", "vm/902"])
+        self.assertEqual(sorted(a.group for t, a in pulls if a.cluster_id == 1 and t >= until), ["vm/101", "vm/102"])
+
 
 def random_world(seed):
     """A small random world with random events, for the invariants only."""
@@ -825,14 +877,17 @@ def random_world(seed):
         elif event == 1:
             w.at(at, lambda w, n=node: w.node_online(n))
         elif event == 2:
-            w.at(at, lambda w, h=r.choice(["pbs-a", "pbs-b"]): w.pbs_maintenance_on(h, 2))
+            host = r.choice(["pbs-a", "pbs-b"])
+            w.at(at, lambda w, h=host: w.pbs_maintenance_on(h, 2))
+            if r.random() < 0.5:  # ended early by the operator
+                w.at(at + timedelta(hours=1), lambda w, h=host: w.pbs_maintenance_off(h))
         elif event == 3:
             w.fail_next(r.choice(["backup", "sync", "verify"]), vmid, r.randint(1, 2))
         elif event == 4:
             w.at(at, lambda w: w.stop(1))
             w.at(at + timedelta(hours=2), lambda w: w.continue_(1))
         elif event == 5:
-            w.at(at, lambda w: w.pause(1.5))
+            w.at(at, lambda w, c=r.choice([None, 1]): w.pause(1.5, cluster_id=c))
         elif event == 6:
             w.at(at, lambda w, n=node, v=vmid: w.migrate(v, n))
         elif event == 7:
