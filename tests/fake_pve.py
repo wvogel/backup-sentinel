@@ -166,6 +166,7 @@ class FakePve:
             (re.compile(r"/nodes/(?P<node>[^/]+)/vzdump"), "POST", self._vzdump),
             (re.compile(r"/nodes/(?P<node>[^/]+)/tasks"), "GET", self._tasks_list),
             (re.compile(r"/nodes/(?P<node>[^/]+)/tasks/(?P<upid>[^/]+)/status"), "GET", self._task_status),
+            (re.compile(r"/nodes/(?P<node>[^/]+)/tasks/(?P<upid>[^/]+)/log"), "GET", self._task_log),
             (re.compile(r"/nodes/(?P<node>[^/]+)/tasks/(?P<upid>[^/]+)"), "DELETE", self._task_abort),
         ]
 
@@ -231,9 +232,10 @@ class FakePve:
         """A vzdump someone else started (a scheduled job run: vmid None, id "", user root@pam - seen live)."""
         return self._new_task(node, vmid, user)
 
-    def finish(self, upid: str, exitstatus: str = "OK") -> None:
+    def finish(self, upid: str, exitstatus: str = "OK", log: list[str] | None = None) -> None:
         task = self.tasks[upid]
         assert "endtime" not in task, f"{upid} has finished already"
+        task["_log"] = list(log or [])
         task["endtime"] = int(self.now.timestamp())
         task["status"] = task.pop("_outcome", None) or exitstatus
 
@@ -561,6 +563,14 @@ class FakePve:
         if "endtime" in task:
             out["exitstatus"] = task["status"]
         return out
+
+    def _task_log(self, params: dict[str, str], node: str, upid: str) -> Any:
+        self._check(params, {"start", "limit"})
+        task = self._task(node, upid)
+        lines = ["INFO: starting new backup job", *task.get("_log", [])]
+        if "endtime" in task:
+            lines.append("TASK OK" if task["status"] == "OK" else f"TASK ERROR: {task['status']}")
+        return [{"n": i + 1, "t": line} for i, line in enumerate(lines)]
 
     def _task_abort(self, params: dict[str, str], node: str, upid: str) -> Any:
         self._check(params, set())

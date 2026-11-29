@@ -18,7 +18,7 @@ from starlette.datastructures import FormData
 
 from app import db
 from app.i18n import t
-from app.services.conductor import cluster_takeover, readiness, switch_view, validate
+from app.services.conductor import cluster_takeover, switch_view, validate
 from app.services.conductor.validate import Invalid
 from app.web.common import common_context, settings_actor, templates
 
@@ -61,7 +61,7 @@ def activate_preview(request: Request, cluster_slug: str) -> HTMLResponse:
         raise HTTPException(status_code=403, detail="Forbidden")
     cluster = _cluster(cluster_slug)
     pv = cluster_takeover.preview(cluster["id"])
-    view = readiness.view(pv.checks)
+    view = cluster_takeover.row_groups(pv.checks)
     blocked = bool(cluster_takeover.gate_of(pv.checks)) or bool(pv.error)
     return templates.TemplateResponse(
         request,

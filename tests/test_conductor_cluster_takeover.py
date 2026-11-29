@@ -256,3 +256,63 @@ class CoverageLive(TakeCase):
         self.assertEqual(self.fake.writes(), [])
         with mock.patch.object(ct.pve_tasks, "backup_jobs", side_effect=ct.APIError("down")):
             self.assertEqual(ct.preview(self.cid).error, "down")
+
+
+class GateAllowList(unittest.TestCase):
+    """The cluster's activation blocks only on what Sentinel's own backups need."""
+
+    def rows(self, *checks):
+        return [c.key for c in ct.gate_of(checks)]
+
+    def test_rows_that_do_not_concern_the_backups_never_refuse(self) -> None:
+        self.assertEqual(self.rows(
+            Check("pbs_rights:pbs-frankfurt.example.com", False, "PBS rights", "missing Remote.Read on /remote", ""),
+            Check("pbs_rights:pbs-hamburg.example.com", False, "PBS rights", "missing Datastore.Modify", ""),
+            Check("offsite:3", None, "Offsite A -> B", "unknown", ""),
+            Check("storage_keep", False, "PVE storages without keep limit", "pbs-x (keep-daily=7)", ""),
+            Check("foreign_duties:x", False, "duties", "", ""),
+            Check("versions:pbs-frankfurt.example.com", False, "PBS version", "", ""),
+            Check("verify_ready", None, "verify", "", ""),
+        ), [])  # fmt: skip
+
+    def test_what_the_backups_need_refuses(self) -> None:
+        self.assertEqual(self.rows(
+            Check("pve_rights", False, "PVE rights", "missing VM.Backup on /vms", ""),
+            Check("target_conflicts", False, "One target", "1", ""),
+            Check("pve_running", False, "Running backups", "pve-node-2 unreadable", ""),
+            Check("versions:pve", False, "PVE version", "", ""),
+            Check("target_keep:pbs-a", False, "Target keep", "keep-daily=7", ""),
+            Check("target_pbs:pbs-frankfurt.example.com", False, "Target PBS", "down", ""),
+            Check("cluster_jobs:list", None, "jobs", "note", "", info=True),  # a note never refuses
+        ), ["pve_rights", "target_conflicts", "pve_running", "versions:pve", "target_keep:pbs-a",
+            "target_pbs:pbs-frankfurt.example.com"])  # fmt: skip
+
+    def test_a_new_kind_defaults_to_not_blocking(self) -> None:
+        self.assertEqual(self.rows(Check("some_new_check", False, "new", "", "")), [])
+
+    def test_the_preview_groups_the_rows(self) -> None:
+        groups = ct.row_groups([Check("pve_rights", True, "PVE rights", "ok", ""),
+                                Check("offsite:3", False, "Offsite", "", "")])  # fmt: skip
+        self.assertEqual([r["title"] for r in groups["needed"]], ["PVE rights"])
+        self.assertEqual([r["title"] for r in groups["other"]], ["Offsite"])
+
+
+class TargetRows(TakeCase):
+    """`target_keep` / `target_pbs` look at the guests' target storages only."""
+
+    def ctx(self):
+        from types import SimpleNamespace
+
+        return SimpleNamespace(cluster=dict(next(c for c in db.list_clusters() if c["id"] == self.cid)), mode="dry_run")
+
+    def test_a_keep_limit_blocks_only_on_a_target_storage(self) -> None:
+        from app.services.conductor import readiness_backup
+
+        self.fake.add_storage("pbs-a", "pbs", **{"prune-backups": "keep-daily=7"})
+        self.fake.add_storage("pbs-b", "pbs", **{"prune-backups": "keep-last=2"})  # no guest goes there
+        rows = readiness_backup._target_keep(self.ctx(), readiness._Reader())
+        self.assertEqual([(r.key, r.ok) for r in rows], [("target_keep:pbs-a", False)])
+        self.assertIn("PVE", rows[0].fix)
+        self.fake.storages["pbs-a"]["prune-backups"] = "keep-all=1"
+        rows = readiness_backup._target_keep(self.ctx(), readiness._Reader())
+        self.assertEqual([(r.key, r.ok) for r in rows], [("target_keep:pbs-a", True)])

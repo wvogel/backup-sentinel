@@ -493,3 +493,19 @@ class EndToEnd(ExecCase):
             101: (2, True),
             102: (0, False),
         }
+
+
+class FailureReason(ExecCase):
+    def test_a_max_backup_limit_failure_names_the_cause_and_the_fix(self) -> None:
+        sent = []
+        self.mp.setattr(backup_exec.notifications, "notify_conductor", lambda k, s, d="", **p: sent.append((k, d)))
+        self.act(self.action(100))
+        line = (
+            "ERROR: Backup of VM 100 failed - There is a max backup limit of 7 enforced by the target storage or"
+            " the vzdump parameters. Either increase the limit or delete old backups."
+        )
+        self.fake.finish(self.own()["upid"], "job errors", log=[line])
+        self.act(now=NOW + timedelta(minutes=1))
+        assert self.own()["detail"].startswith("job errors: There is a max backup limit of 7")
+        ((kind, detail),) = sent
+        assert kind == "backup_failed" and "max backup limit" in detail and "keep-all=1" in detail

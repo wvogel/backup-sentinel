@@ -68,6 +68,23 @@ def task_status(cluster: Mapping[str, Any], node: str, upid: str, timeout: float
     return dict(data)
 
 
+def task_log(cluster: Mapping[str, Any], node: str, upid: str, timeout: float = TIMEOUT) -> list[str]:
+    """The task's log lines (`[{n, t}]` seen live), at most 500."""
+    rows = _get(cluster, f"/nodes/{_node(node)}/tasks/{parse.quote(upid, safe='')}/log", {"limit": "500"}, timeout)
+    if not isinstance(rows, list):
+        raise APIError(f"PVE answered the log of {upid} with something that is no list")
+    return [str(r.get("t") or "") for r in rows if isinstance(r, dict)]
+
+
+def failure_reason(lines: list[str]) -> str:
+    """The reason of a guest's failure in a vzdump log (`ERROR: Backup of VM <id> failed - <reason>`, seen live)."""
+    for line in lines:
+        found = re.search(r"ERROR: Backup of VM \d+ failed - (.+)", line)
+        if found:
+            return found.group(1).strip()
+    return ""
+
+
 def vm_resources(cluster: Mapping[str, Any], timeout: float = TIMEOUT) -> dict[int, dict[str, Any]]:
     """vmid -> the guest's row of `/cluster/resources?type=vm` (`node`, `type`, `template` 1 or absent,
     `lock` only while set, `status`, `name`)."""

@@ -58,6 +58,8 @@ _ADOPT_SLACK = timedelta(minutes=2)
 _DETAIL_MAX = 200
 _LOCK_TEXT = "can't acquire lock"
 _VERSION_TTL = timedelta(hours=1)
+# PVE source (VZDump.pm): a storage keep limit with remove=0 - the fix is keep-all=1 on the storage.
+KEEP_LIMIT_TEXT = "max backup limit"
 
 OWN_OPEN = "own_open"
 NO_CONNECTION = "no_connection"
@@ -243,9 +245,23 @@ def _settle_one(row: Mapping[str, Any], cluster: Mapping[str, Any], now: datetim
     exitstatus = status.get("exitstatus")
     ok, detail = result_of(str(exitstatus) if exitstatus is not None else None, row["detail"])
     ended = _time(status["endtime"], now) if status.get("endtime") else now
+    attempt = ok is False and not detail.startswith((LOCK_DETAIL, NOT_STARTED))
+    reason = ""
+    if attempt:  # the guest's reason is in the log only (the exit status says "job errors")
+        try:
+            reason = pve_tasks.failure_reason(pve_tasks.task_log(cluster, node, upid))
+        except Exception as exc:
+            logger.debug("log of %s unreadable: %s", upid, exc)
+        if reason:
+            detail = f"{detail}: {reason}"[:_DETAIL_MAX]
     db.finish_own_task(row["id"], ended_at=ended, ok=ok, detail=detail)
-    if ok is False and not detail.startswith((LOCK_DETAIL, NOT_STARTED, "manual")):
-        _notify("backup_failed", _subject(cluster, row), str(row["id"]), exitstatus=str(exitstatus))
+    if attempt and not detail.startswith("manual"):
+        note = reason or str(exitstatus)
+        if KEEP_LIMIT_TEXT in reason:
+            from app.i18n import ts
+
+            note = f"{reason}\n{ts('conductor_backup.notify_keep_limit_hint')}"
+        _notify("backup_failed", _subject(cluster, row), f"{row['id']}: {note}")
     level = logging.INFO if ok is not False or detail.startswith(LOCK_DETAIL) else logging.WARNING
     logger.log(level, "Conductor: own backup of guest %s on %s ended: %s", row["vmid"], node, exitstatus)
 

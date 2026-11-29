@@ -161,3 +161,89 @@ CHECKS: dict[str, Callable[[Context, _Reader], list[Check]]] = {
     "cluster_jobs": _cluster_jobs,
     "emergency_backup": _emergency_backup,
 }
+
+
+# --- what Sentinel's own backups need of the guests' TARGETS (only those) ---
+
+
+def _targets(ctx: Context) -> list[dict]:
+    """The PVE storages (target rows) the cluster's backed-up guests go to."""
+    from app.services.conductor import page
+
+    vm_rows = db.list_cluster_guests(ctx.cluster["id"])
+    plans, targets = page.load_plans(ctx.cluster["id"], vm_rows)
+    used = {p.storage for p in plans.values() if p.backup and p.storage and not p.problem}
+    return [x for x in targets if x["storage_id"] in used]
+
+
+def _target_pbs(ctx: Context, rd: _Reader) -> list[Check]:
+    """Each target PBS answers, and its connection may list every task (Sys.Audit on /system/tasks): without
+    that Sentinel cannot see the datastore's backup slots and starts nothing there."""
+    from app.services import job_view
+    from app.services.conductor.executor import connection_for
+
+    title = _title("target_pbs")
+    hosts = {c["id"]: job_view.pbs_host(c["api_url"]) for c in db.list_pbs_connections()}
+    rows = []
+    for host in sorted({hosts.get(x.get("pbs_id")) or str(x.get("server") or "") for x in _targets(ctx)}):
+        key = f"target_pbs:{host}"
+        conn = connection_for(host) if host else None
+        if conn is None:
+            rows.append(Check(key, False, title, t("conductor_backup.readiness_pbs_none", host=host),
+                              t("conductor_backup.readiness_fix_pbs")))  # fmt: skip
+            continue
+        try:
+            rd.pbs(conn, "/version")
+            allowed = rd.tasks_allowed(conn)
+        except APIError as exc:
+            rows.append(Check(key, False, title, t("conductor_backup.readiness_pbs_down", host=host, error=str(exc)[:200]),
+                              t("conductor_backup.readiness_fix_pbs")))  # fmt: skip
+            continue
+        if not allowed:
+            rows.append(Check(key, False, title, t("conductor_backup.readiness_pbs_tasks", host=host),
+                              t("conductor_backup.readiness_fix_pbs_tasks")))  # fmt: skip
+            continue
+        rows.append(Check(key, True, title, t("conductor_backup.readiness_pbs_ok", host=host), ""))
+    return rows or [Check("target_pbs", True, title, t("conductor_backup.readiness_no_targets"), "")]
+
+
+def _target_keep(ctx: Context, rd: _Reader) -> list[Check]:
+    """A target storage with a keep limit makes vzdump with remove=0 fail once a guest has that many backups there
+    (PVE source: "There is a max backup limit of N enforced by the target storage"): blocking, per target."""
+    from app.services.conductor.readiness import _keep_limit
+
+    title = _title("target_keep")
+    rows = []
+    for x in sorted(_targets(ctx), key=lambda r: r["storage_id"]):
+        sid = x["storage_id"]
+        try:
+            config = rd.pve(ctx.cluster, f"/storage/{sid}")
+        except APIError as exc:
+            rows.append(Check(f"target_keep:{sid}", None, title, t("conductor_backup.readiness_jobs_unreadable",
+                              error=str(exc)[:200]), ""))  # fmt: skip
+            continue
+        limit = _keep_limit(config) if isinstance(config, dict) else None
+        if limit:
+            rows.append(Check(f"target_keep:{sid}", False, title, t("conductor_backup.readiness_keep_limit", storage=sid,
+                              limit=limit), t("conductor_backup.readiness_fix_keep_limit")))  # fmt: skip
+        else:
+            rows.append(
+                Check(f"target_keep:{sid}", True, title, t("conductor_backup.readiness_keep_ok", storage=sid), "")
+            )
+    return rows or [Check("target_keep", True, title, t("conductor_backup.readiness_no_targets"), "")]
+
+
+CHECKS["target_pbs"] = _target_pbs
+CHECKS["target_keep"] = _target_keep
+KINDS = (*KINDS, "target_pbs", "target_keep")
+
+# The cluster's activation gate blocks ONLY on these (an explicit allow-list: a row of any other kind - offsite
+# pulls, PBS rights for prune/GC/verify, foreign duties, PBS versions, the stage-2 storage keep row - is shown
+# but never refuses). `versions` blocks only by its PVE row.
+GATE_KINDS = frozenset({"pve_rights", "pve_running", "cluster_dry_run", "target_conflicts", "cluster_jobs",
+                        "target_pbs", "target_keep", "emergency_backup"})  # fmt: skip
+GATE_KEYS = frozenset({"versions:pve"})
+
+
+def blocks_activation(check: Check) -> bool:
+    return check.key in GATE_KEYS or check.kind in GATE_KINDS

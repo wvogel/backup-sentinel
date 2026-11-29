@@ -253,9 +253,26 @@ def owner_warnings(cluster_id: int, cov: Coverage | None = None) -> list[OwnerWa
 
 
 def gate_of(checks: Iterable[Check]) -> list[Check]:
-    """The rows that refuse the takeover: every row of DRY_RUN and ACTIVE that is not ready and not informational."""
-    kinds = {*readiness.DRY_RUN, *readiness.ACTIVE}
-    return [c for c in checks if c.kind in kinds and not c.info and c.ok is not True]
+    """The rows that refuse the takeover: of the rows Sentinel's own backups need
+    (`readiness_backup.blocks_activation`, an explicit allow-list), every one that is not ready and not
+    informational. Every other row is shown, never refuses."""
+    from app.services.conductor import readiness_backup
+
+    return [c for c in checks if readiness_backup.blocks_activation(c) and not c.info and c.ok is not True]
+
+
+def row_groups(checks: Iterable[Check]) -> dict[str, list[dict[str, Any]]]:
+    """The preview's rows: `needed` (what the activation checks) and `other` (shown, never refuses)."""
+    from app.i18n import t
+    from app.services.conductor import readiness_backup
+
+    out: dict[str, list[dict[str, Any]]] = {"needed": [], "other": []}
+    for c in checks:
+        state, mark = readiness._INFO_STATE if c.info and c.ok is None else readiness._STATE[c.ok]
+        row = {"state": state, "mark": mark, "word": t(f"readiness.state_{state}"), "title": c.title,
+               "detail": c.detail, "fix": c.fix, "raw": c.raw}  # fmt: skip
+        out["needed" if readiness_backup.blocks_activation(c) and not c.info else "other"].append(row)
+    return out
 
 
 def gate(cluster_id: int) -> list[Check]:

@@ -14,15 +14,18 @@
   <p class="conductor-take-intro">{{ t('conductor_backup.take_intro') }}</p>
   {% if pv.error %}<p class="conductor-takeover-warn">{{ t('conductor_backup.take_jobs_unreadable', error=pv.error) }}</p>{% endif %}
 
-  {% for group in rv.groups %}
   <fieldset class="dash-section conductor-take-section">
-    <legend>{{ group.title }}</legend>
-    {% if group.open %}<ul class="rd-list">{{ rows(group.open) }}</ul>{% endif %}
-    {% if group.done %}
-    <details class="rd-done"><summary>{{ group.done_label }}</summary><ul class="rd-list">{{ rows(group.done) }}</ul></details>
-    {% endif %}
+    <legend>{{ t('conductor_backup.needed_title') }}</legend>
+    {% set open = rv.needed|rejectattr('state', 'equalto', 'ok')|list %}{% set done = rv.needed|selectattr('state', 'equalto', 'ok')|list %}
+    {% if open %}<ul class="rd-list">{{ rows(open) }}</ul>{% endif %}
+    {% if done %}<details class="rd-done"{% if not open %} open{% endif %}><summary>{{ t('readiness.done_one' if done|length == 1 else 'readiness.done_other', count=done|length) }}</summary><ul class="rd-list">{{ rows(done) }}</ul></details>{% endif %}
   </fieldset>
-  {% endfor %}
+  {% if rv.other %}
+  <fieldset class="dash-section conductor-take-section">
+    <legend>{{ t('conductor_backup.other_title') }}</legend>
+    <details class="rd-done"><summary>{{ t('conductor_backup.other_summary', count=rv.other|length) }}</summary><ul class="rd-list">{{ rows(rv.other) }}</ul></details>
+  </fieldset>
+  {% endif %}
 
   <fieldset class="dash-section conductor-take-section">
     <legend>{{ t('conductor_backup.disable_title') }}</legend>
