@@ -564,6 +564,21 @@ class PushTestCase(unittest.TestCase):
         self.assertIn(f"{HOST}/{STORE}", sent[0]["title"])
         self.assertIn("2026-11-29 13:00", sent[0]["message"])
 
+    def test_the_push_reads_only_finished_prune_job_runs_from_the_task_history(self) -> None:
+        self.push()
+        self.sync_configs()
+        self.emergency_run(NOW + timedelta(hours=1))
+        self.db.upsert_pbs_tasks(
+            self.pid,
+            [{"upid": "UPID:pbs-frankfurt:00000009:0000000A:0000000B:00000000:backup:nas\\x2da\\x3avm-100:root@pam:",
+              "kind": "backup", "store": STORE, "ns": "", "group": "vm/100", "started": NOW + timedelta(hours=1),
+              "ended": NOW + timedelta(hours=1, minutes=5), "ok": True}],
+        )  # fmt: skip
+        rows = self.db.list_prune_job_runs([self.pid], NOW)
+        self.assertEqual([(r["kind"], r["group"]) for r in rows], [("prune", "")])
+        with mock.patch.object(self.db, "list_pbs_tasks", side_effect=AssertionError("28 days of everything")):
+            self.push(NOW + timedelta(hours=2))  # notify_runs reads through the narrow query only
+
     def test_a_prune_job_run_with_a_foreign_job_enabled_or_before_the_takeover_is_no_emergency(self) -> None:
         from app.services import notifications
 
@@ -725,6 +740,22 @@ class PushTestCase(unittest.TestCase):
         (row,) = [r for r in rows if r.info]
         self.assertIn("new", row.title)
         self.assertFalse(any(r.ok is False and not r.info for r in rows))
+
+    def test_the_readiness_box_reads_the_retention_inputs_once(self) -> None:
+        from app.services.conductor import readiness
+
+        self.groups({"new": ["vm/103"]})
+        self.push()
+        ctx = readiness.Context(
+            cluster={"id": self.cid}, mode="dry_run", nodes=(), pbs=(), pbs_storages=(), fleecing=(), routes=(),
+            ds_modes={(HOST, STORE): "active"}, guests=0, problems=(), vmids=frozenset(), jobs=(),
+            not_ready=frozenset(),
+        )  # fmt: skip
+        with mock.patch.object(emergency, "_now", return_value=NOW), \
+                mock.patch.object(emergency, "_inputs", wraps=emergency._inputs) as read:  # fmt: skip
+            rows = readiness._CHECKS["emergency"](ctx, None)
+        self.assertEqual(read.call_count, 1)
+        self.assertTrue(any("new" in r.title for r in rows if r.info))
 
     def test_a_job_moved_to_another_namespace_is_foreign_and_replaced(self) -> None:
         self.push()

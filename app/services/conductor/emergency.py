@@ -782,12 +782,23 @@ def _remove(pbs_host: str, store: str, now: datetime) -> bool:
     return complete
 
 
-def uncovered_rows(pbs_host: str, store: str) -> list[tuple[str, str, dict[str, str]]]:
+_UNSET: Any = object()
+
+
+def inputs() -> _Inputs | None:
+    """The retention inputs, read once (None: unreadable this round) - for a page that asks `uncovered_rows`
+    and `missing` of several datastores."""
+    return _inputs(_hosts())
+
+
+def uncovered_rows(pbs_host: str, store: str, inp: _Inputs | None = _UNSET) -> list[tuple[str, str, dict[str, str]]]:
     """(ns, reason, reason parameters) of each namespace of the datastore WITHOUT an emergency job (REASONS):
     if Sentinel dies, nothing prunes there. "unreadable": the inputs cannot be read this round (an existing job
-    stays, nothing is created). "unplaced" names the guest and its cluster. Fresh from the database."""
+    stays, nothing is created). "unplaced" names the guest and its cluster. Fresh from the database (`inp`:
+    inputs read already by `inputs()`)."""
     hosts = _hosts()
-    inp = _inputs(hosts)
+    if inp is _UNSET:
+        inp = _inputs(hosts)
     stored = _stored_jobs(hosts).get((pbs_host, store), {})
     remembered = [r for r in db.list_takeover(pbs_host, store) if r["kind"] == KIND]
     names = _namespaces(pbs_host, store, inp, stored, remembered)
@@ -798,12 +809,14 @@ def uncovered_rows(pbs_host: str, store: str) -> list[tuple[str, str, dict[str, 
     return out
 
 
-def missing(pbs_host: str, store: str) -> list[str]:
+def missing(pbs_host: str, store: str, inp: _Inputs | None = _UNSET) -> list[str]:
     """The namespaces of the datastore whose emergency job is WANTED (a retention is certain) but absent: not
     in the stored job configurations of the hourly sync, nor in the memory of Sentinel's own last write (that
-    wins until the stored row changes). Distinct from `uncovered` (no job wanted). No PBS call."""
+    wins until the stored row changes). Distinct from `uncovered` (no job wanted). No PBS call (`inp`: inputs
+    read already by `inputs()`)."""
     hosts = _hosts()
-    inp = _inputs(hosts)
+    if inp is _UNSET:
+        inp = _inputs(hosts)
     if inp is None:
         return []
     stored = _stored_jobs(hosts).get((pbs_host, store), {})
@@ -885,7 +898,7 @@ def notify_runs(targets: list[tuple[str, str, bool, datetime | None]], hosts: Ma
     ids = [pid for pid, host in hosts.items() if host in {k[0] for k in watched}]
     seen: set[tuple[str, str]] = set()
     history = []
-    for row in db.list_pbs_tasks(ids, min(watched.values())):
+    for row in db.list_prune_job_runs(ids, min(watched.values())):
         host = hosts.get(row["pbs_id"])
         if host and (host, row["upid"]) not in seen:
             seen.add((host, row["upid"]))

@@ -144,6 +144,26 @@ def list_pbs_tasks(pbs_ids: list[int], since: datetime) -> list[dict[str, Any]]:
         return list(cur.fetchall())
 
 
+def list_prune_job_runs(pbs_ids: list[int], since: datetime) -> list[dict[str, Any]]:
+    """The finished prune JOB runs (kind prune, no group: a `prunejob` names the store only) started at or after
+    `since` - the emergency push's only question to the task history (not every task of 28 days)."""
+    if not pbs_ids:
+        return []
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT pbs_id, upid, kind, store, ns, grp AS "group", started_at AS started, ended_at AS ended,
+                   ok, task_user AS "user"
+            FROM pbs_task_history
+            WHERE pbs_id = ANY(%s) AND started_at >= %s AND kind = 'prune' AND coalesce(grp, '') = ''
+                  AND ended_at IS NOT NULL
+            ORDER BY started_at, upid
+            """,
+            (pbs_ids, since),
+        )
+        return list(cur.fetchall())
+
+
 def last_pbs_task_start(pbs_id: int) -> datetime | None:
     with connect() as conn, conn.cursor() as cur:
         cur.execute("SELECT max(started_at) AS latest FROM pbs_task_history WHERE pbs_id = %s", (pbs_id,))

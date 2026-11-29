@@ -796,11 +796,12 @@ def _emergency(ctx: Context, rd: _Reader | None) -> list[Check]:
     now = emergency._now()
     stopped = emergency.stopped(now)
     rows: list[Check] = []
+    inputs = emergency.inputs() if any(ctx.ds_modes.get(k) == "active" for k in datastores) else None  # once
     for host, store in datastores:
         key = f"emergency:{host}/{store}"
         label = _label(ctx, host, store)
         if ctx.ds_modes.get((host, store)) == "active":
-            for ns, reason, params in emergency.uncovered_rows(host, store):
+            for ns, reason, params in emergency.uncovered_rows(host, store, inputs):
                 rows.append(
                     Check(
                         f"{key}/{ns}",
@@ -812,7 +813,7 @@ def _emergency(ctx: Context, rd: _Reader | None) -> list[Check]:
                         info=True,
                     )
                 )  # fmt: skip
-            for ns in emergency.missing(host, store):
+            for ns in emergency.missing(host, store, inputs):
                 rows.append(
                     Check(
                         f"{key}/{ns}:missing",
