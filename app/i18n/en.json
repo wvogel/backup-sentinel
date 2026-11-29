@@ -1460,5 +1460,19 @@
   "takeover.still_off_title": "Still switched off:",
   "takeover.busy": "This datastore is being switched right now.",
   "takeover.notice_handed_back_skipped_title": "Handed back – not everything switched on",
-  "takeover.notice_handed_back_skipped": "{ds} is in dry run."
+  "takeover.notice_handed_back_skipped": "{ds} is in dry run.",
+  "offsite.label": "Offsite sync running",
+  "offsite.tip_snapshot": "snapshot {snapshot}",
+  "offsite.tip_volume": "volume {k} of {n}",
+  "offsite.tip_job": "job {percent} %",
+  "offsite.since": "Offsite sync running since {time}: snapshot of {snapshot} to {target}",
+  "offsite.ambiguous": "The same group number is also backed up by another cluster to this datastore – the volumes show only what the sync's log says.",
+  "offsite.vol_done": "offsite ✓",
+  "offsite.vol_running": "offsite running",
+  "offsite.vol_pending": "offsite pending",
+  "offsite.vol_done_tip": "Copied offsite: {detail}",
+  "conductor.tip_backup": "Backup: {target}",
+  "conductor.tip_offsite": "Offsite: {target}",
+  "offsite.tag": "Offsite sync",
+  "offsite.tag_volume": " · volume {k}/{n}"
 }

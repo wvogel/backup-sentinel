@@ -4,6 +4,7 @@
 {% import "_sync_dots.html" as dots with context %}
 {% import "_nodes_tile.html" as tiles with context %}
 {% import "_volume_bar.html" as vol with context %}
+{% import "_offsite_macros.html" as off with context %}
 {% set critical_count = vm_rows | selectattr("backup_severity", "equalto", "critical") | list | length %}
 {% set warning_count = vm_rows | selectattr("backup_severity", "equalto", "warning") | list | length %}
 {% set severity_labels = {"ok": t('common.ok'), "info": t('cluster.status_info'), "warning": t('common.warning'), "critical": t('common.critical'), "unknown": t('common.unknown'), "open": t('cluster.restore_open')} %}
@@ -105,7 +106,7 @@
 </details>
 {% endif %}
 
-<section class="running-banner js-running-banner{% if not running_backups %} hidden{% endif %}" aria-live="polite"{% if progress_pending %} data-pending="1"{% endif %}>
+<section class="running-banner js-running-banner{% if not running_backups %} hidden{% endif %}" aria-live="polite"{% if progress_pending %} data-pending="1"{% endif %}{% if offsite_watch %} data-offsite-watch="1"{% endif %}>
   {#- The tiles speak for themselves; the count is for screen readers. #}
   <h2 class="sr-only js-running-count">{{ running_count_label }}</h2>
   <ul class="running-list js-running-list">
@@ -163,7 +164,8 @@
       <tbody>
         {% for row in vm_rows %}
         {% set row_tags %}{% if row.backup_severity == 'critical' %}backup-critical {% endif %}{% if row.backup_severity == 'warning' %}backup-warning {% endif %}{% if row.restore_due_status in ['open', 'critical'] %}restore-overdue {% endif %}{% if row.vm_gone %}vm-gone{% endif %}{% if row.is_problem %} problem{% endif %}{% endset %}
-        <tr id="vm-row-{{ row.vmid }}" class="{% if row.vm_gone %}vm-gone-row{% endif %}{% if row.running %} is-running{% endif %}"{% if row.running and row.running.percent is not none %} data-css-pct="{{ row.running.percent }}"{% endif %} data-node-name="{{ row.node_name }}" data-tags="{{ row_tags.strip() }}" data-vmid="{{ row.vmid }}" data-vm-id="{{ row.id }}" aria-expanded="false" data-vm-name="{{ row.vm_name }}"{% if row.live_backup_progress %} data-live="1"{% endif %}{% if row.running %} data-running-warning="{{ row.running.warning }}" data-running-details="{{ row.running.details|join('\n') }}" data-running-disks="{{ row.running.disks|tojson|forceescape }}" title="{{ row.running.line }}{% if row.running.warning %}&#10;{{ row.running.warning }}{% endif %}{% if row.running.title %}&#10;{{ row.running.title }}{% elif row.in_progress_since %}&#10;{{ t('progress.start', time=row.in_progress_since|datetime_local) }}{% endif %}"{% endif %}>
+        {%- set osync = offsite_sync.get(row.vmid|string) %}
+        <tr id="vm-row-{{ row.vmid }}" class="{% if row.vm_gone %}vm-gone-row{% endif %}{% if row.running %} is-running{% endif %}{% if osync %} is-offsite-sync{% endif %}"{% if osync %} data-offsite="{{ osync|tojson|forceescape }}"{% endif %}{% if row.running and row.running.percent is not none %} data-css-pct="{{ row.running.percent }}"{% endif %} data-node-name="{{ row.node_name }}" data-tags="{{ row_tags.strip() }}" data-vmid="{{ row.vmid }}" data-vm-id="{{ row.id }}" aria-expanded="false" data-vm-name="{{ row.vm_name }}"{% if row.live_backup_progress %} data-live="1"{% endif %}{% if row.running %} data-running-warning="{{ row.running.warning }}" data-running-details="{{ row.running.details|join('\n') }}" data-running-disks="{{ row.running.disks|tojson|forceescape }}" title="{{ row.running.line }}{% if row.running.warning %}&#10;{{ row.running.warning }}{% endif %}{% if row.running.title %}&#10;{{ row.running.title }}{% elif row.in_progress_since %}&#10;{{ t('progress.start', time=row.in_progress_since|datetime_local) }}{% endif %}"{% endif %}>
           {%- set protect_lines = [] -%}
           {%- if row.copy_count -%}
             {%- set _ = protect_lines.append(t('cluster.copies_tooltip_one' if row.copy_count == 1 else 'cluster.copies_tooltip_other', count=row.copy_count)) -%}
@@ -194,7 +196,8 @@
             {%- if row.ha.placement %}{% set _ = ha_lines.append(t('cluster.ha_' ~ row.ha.placement, nodes=row.ha.nodes|join(', '))) %}{% else %}{% set _ = ha_lines.append(t('cluster.ha_any')) %}{% endif %}
             <span class="kind-tag ha-tag{% if row.ha.placement in ['only', 'never'] %} is-restricted{% endif %}" data-tooltip="{{ ha_lines|join('\n') }}">HA</span>
             {%- endif %}
-            {%- if row.vm_gone %} <span class="badge unknown vm-gone-badge">{{ t('cluster.vm_gone') }}</span>{% endif %}</span></td>
+            {%- if row.vm_gone %} <span class="badge unknown vm-gone-badge">{{ t('cluster.vm_gone') }}</span>{% endif %}</span>
+            {{ off.tag(osync) }}</td>
           <td class="muted node-cell" data-label="{{ t('common.node') }}" data-sort-value="{{ row.node_name }}"><span class="nowrap-name">{{ row.node_name }}</span></td>
           <td class="col-right muted" data-label="VMID" data-sort-value="{{ row.vmid }}">{{ row.vmid }}</td>
           <td class="col-right vm-size-cell" data-label="{{ t('cluster.th_size') }}" data-sort-value="{{ row.disk_bytes or 0 }}">{{ vol.total(row.disk_bytes, row.disks) }}</td>
@@ -228,19 +231,23 @@
           <span class="conductor-warn" role="img" aria-label="{{ warn_tip }}" data-tooltip="{{ warn_tip }}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5 22 20.5H2z" fill="currentColor"/><path d="M12 9.5v5" stroke="var(--panel-alt)" stroke-width="2.2" stroke-linecap="round"/><circle cx="12" cy="17.6" r="1.25" fill="var(--panel-alt)"/></svg></span>
           {%- endif %}{% endset %}
           {%- set plan_tip = plan.tip %}
-          {%- set edit_label = t('conductor.edit_guest', name=row.vm_name) ~ ': ' ~ plan_tip %}
+          {%- set plan_base = plan_tip|replace('\n', '. ') %}
+          {%- set plan_aria = plan_base ~ ('. ' ~ osync.tip if osync else '') %}
+          {%- set edit_base = t('conductor.edit_guest', name=row.vm_name) ~ ': ' ~ plan_base %}
+          {%- set edit_label = edit_base ~ ('. ' ~ osync.tip if osync else '') %}
           <td class="conductor-cell col-optional{% if conductor.admin %} is-editable{% endif %}" data-label="{{ t('conductor.th_backup') }}" data-sort-value="{{ plan.storage or '' if plan.backup else '~' }}">
-            {%- if conductor.admin %}<button type="button" class="conductor-edit js-open-settings" aria-label="{{ edit_label }}">{% endif %}
+            {%- if conductor.admin %}<button type="button" class="conductor-edit js-open-settings" aria-label="{{ edit_label }}" data-base-label="{{ edit_base }}">{% endif %}
             <span class="conductor-full">
               {%- if not plan.backup %}{{ warn }}<span class="muted">{{ t('conductor.no_backup') }}</span>
               {%- else %}<span class="conductor-plan{% if plan.muted %} muted{% endif %}"><span class="conductor-line">{{ warn }}{{ plan.storage or '–' }}{% if plan.weekly %}&nbsp;·&nbsp;{{ t('conductor.weekly') }}{% endif %}</span>{% if plan.offsite %}<span class="conductor-line">→&nbsp;{{ plan.offsite }}</span>{% endif %}</span>{% endif -%}
+              {{ off.line(osync) }}
             </span>
             {#- Compact form: no backup = crossed circle, offsite copy = arrow into a target, else the plain target. #}
-            <span class="conductor-mini{% if not plan.backup %} is-none{% endif %}" data-tooltip="{{ plan_tip }}"><svg class="conductor-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <span class="conductor-mini{% if not plan.backup %} is-none{% endif %}{% if osync %} is-offsite-sync{% endif %}"{% if osync %} role="img" aria-label="{{ plan_aria }}"{% endif %} data-base-tip="{{ plan_tip }}" data-tooltip="{{ plan_tip }}{% if osync %}&#10;{{ osync.tip }}{% endif %}"><svg class="conductor-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               {%- if not plan.backup %}<circle cx="12" cy="12" r="8"/><path d="M6.5 17.5 17.5 6.5"/>
               {%- elif plan.offsite %}<path d="M3 12h9M9 8l4 4-4 4"/><circle cx="18" cy="12" r="3.5"/>
               {%- else %}<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/>{% endif -%}
-            </svg>{{ warn }}</span>
+            </svg>{{ off.icon("offsite-sync-mini-icon") }}{{ warn }}</span>
             {%- if conductor.admin %}</button>{% endif %}
           </td>
           {%- endif %}

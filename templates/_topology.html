@@ -25,14 +25,15 @@
         {%- if own %}{{ dots.pbs_icon(own) }}{% else %}
         <svg class="topo-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v6c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/></svg>
         {%- endif %}
-        <span>{{ group.server }}</span>
-        {%- if lights and group.conn_id in lights %}{{ light_badge(lights[group.conn_id]) }}{% endif %}
+        <span class="topo-name-gear"><span class="topo-name-text">{{ group.server }}</span>
         {%- if conductor and conductor.admin and group.conn_id in conductor.pbs %}
         <button type="button" class="topo-gear" data-open-dialog="conductor-pbs-{{ group.conn_id }}" title="{{ t('conductor.pbs_open') }}" aria-label="{{ t('conductor.pbs_open') }}">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h0a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h0a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v0a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
         </button>
-        {%- endif %}
+        {%- endif %}</span>
         {%- if not group.registered %}<span class="muted topo-unregistered">{{ t('topology.unregistered') }}</span>{% endif %}
+        {#- Always the last element of the header: right-aligned at the top of the box. #}
+        {%- if lights and group.conn_id in lights %}{{ light_badge(lights[group.conn_id]) }}{% endif %}
       </div>
       <div class="topo-stores">
         {%- for ds in group.stores %}
@@ -51,12 +52,12 @@
             <span>{{ ds.pct ~ '%' if ds.pct is not none else '?' }}</span>
           </div>
           <div class="topo-store-text">
-          <div class="topo-store-name">{{ ds.store }}
+          <div class="topo-store-name"><span class="topo-name-gear"><span class="topo-name-text">{{ ds.store }}</span>
             {%- if conductor and conductor.admin and ds.id in conductor.datastores %}
             <button type="button" class="topo-gear" data-open-dialog="conductor-ds-{{ ds.id }}" title="{{ t('conductor.ds_open') }}" aria-label="{{ t('conductor.ds_open') }}">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h0a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h0a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v0a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
             </button>
-            {%- endif %}
+            {%- endif %}</span>
             {%- if ds.full_soon %}
             <span class="topo-full-soon status-text-{{ ds.full_soon }}" role="img"
                   aria-label="{{ t('topology.full_soon', days=ds.full_in_days) }}"
@@ -64,7 +65,10 @@
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5 22 20.5H2z" fill="currentColor"/><path d="M12 9.5v5" stroke="var(--panel-alt)" stroke-width="2.2" stroke-linecap="round"/><circle cx="12" cy="17.6" r="1.25" fill="var(--panel-alt)"/></svg>
             </span>
             {%- endif %}
-            {#- PVE backs up here directly: tag in the name row, saves a line. #}
+          </div>
+          {%- if ds.primary or ds.synced_vms or ds.stale_vms %}
+          <div class="topo-store-chips">
+            {#- The chips on their own line below the name and its gear. #}
             {%- for e in ds.primary %}
             <span class="topo-tag" data-tooltip="{{ t('topology.primary_tooltip', storage=e.storage_id, ns=e.to_ns or '/') }}">PVE{% if e.vms is not none %} · {{ t('topology.vms_one' if e.vms == 1 else 'topology.vms_other', count=e.vms) }}{% endif %}</span>
             {%- endfor %}
@@ -74,7 +78,9 @@
               {%- if ds.synced_vms %} · {{ t('topology.vms_one' if ds.synced_vms == 1 else 'topology.vms_other', count=ds.synced_vms) }}{% endif %}
               {%- if ds.stale_vms %} · <span class="topo-stale">{{ t('topology.stale_short', count=ds.stale_vms|length) }}</span>{% endif -%}
             </span>
-            {%- endif %}</div>
+            {%- endif %}
+          </div>
+          {%- endif %}
           {#- The warning triangle already says it (date in its tooltip). #}
           {%- if ds.estimated_full_at and ds.status != 'ok' and not ds.full_soon %}
           <div class="topo-full status-text-{{ ds.status }}">{{ t('cluster.datastore_full_short', date=ds.estimated_full_at|datetime_local('%m/%y')) }}</div>

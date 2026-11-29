@@ -10,6 +10,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - **A guest's retention override applies to its primary backup only.** Its offsite copy follows the retention of the namespace the sync writes into (that namespace's row, else the PBS's, the app's or the built-in offsite retention), with or without an override.
 
+## [v3.41.0] - 2026-11-29
+
+### Added
+- **The guest list shows which guest is being synced offsite right now.** While a sync job of the pulling PBS copies a guest's snapshot, the *Backup → Offsite* column marks the row in blue (flowing arrow and the text *Offsite sync running*; icon only in the compact form), clearly apart from a running backup; the expanded row shows per volume *offsite ✓*, *offsite running* or *offsite pending*. Read from the sync task's log (read-only GETs, at most every 20 s per job), updated by the existing poll, visible to every role. For this the guest's disks now remember whether vzdump leaves them out (`backup=0`; filled by the next sync).
+
+### Changed
+- **The tooltip of the *Backup → Offsite* cell has two lines** when the guest has an offsite target: `Backup: <target> · <cadence>` and `Offsite: <offsite target>` (labels and screen readers read them separated by ". "). While the guest is synced offsite, the sync status is a third line.
+- **Diagram *Backup targets and replication*: calmer PBS boxes.** In the header of a PBS box the gear now sits directly after the name (as at a datastore) and the maintenance light is always the last element, right-aligned at the top of the box (on a phone it may drop to its own line, still right-aligned). In a datastore row the name and its gear are line 1, the chips (*PVE · n VMs*, *Sync · n VMs*) line 2, then the sync lines.
+
 ## [v3.40.0] - 2026-11-29
 
 ### Added

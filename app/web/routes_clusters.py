@@ -14,6 +14,7 @@ from app import db
 from app.i18n import get_language, t
 from app.models import RestoreTestCreate
 from app.services import job_view, report_archive, sync_progress, topology_store
+from app.services import offsite_sync as offsite_sync_service
 from app.services.backup_status import RESTORE_CLASSES, assess_slow_backup, format_duration
 from app.services.bootstrap import slugify_cluster
 from app.services.conductor import page as conductor_page
@@ -22,6 +23,7 @@ from app.services.human_format import format_rate, format_size, format_size_coar
 from app.services.proxmox_progress import running_backup_progress_cached, running_backup_progress_peek
 from app.services.reporting import build_compliance_summary
 from app.services.vzdump_log import parse_size
+from app.web import offsite_view
 from app.web.common import common_context, datetime_local, settings_actor, templates, vol_seg_class
 from app.web.sync import background_sync, refresh_sync_job_states, sync_executor, sync_logs, syncing_clusters
 
@@ -185,8 +187,16 @@ def get_sync_status(cluster_slug: str, since: int = 0):
         serializable_progress = {
             str(vmid): running_backup_info(item, typical.get(vmid)) for vmid, item in progress.items()
         }
+        extra: dict[str, Any] = {}
+        try:
+            offsite, offsite_pending, offsite_watch = offsite_view.for_cluster(cluster)
+            # vmid -> the guest being synced offsite right now (marker, tooltip, volume states).
+            extra = {"offsite_sync": offsite, "offsite_pending": offsite_pending, "offsite_watch": offsite_watch}
+        except Exception:  # left out: the page keeps what it shows (and ages it out) instead of clearing it
+            logger.exception("Offsite sync progress of cluster %s not read", cluster_slug)
         cached = {
             "syncing": cid in syncing_clusters,
+            **extra,
             "log": buf,
             "offset": len(buf),
             "backup_progress": serializable_progress,
@@ -337,6 +347,15 @@ def cluster_detail(request: Request, cluster_slug: str) -> HTMLResponse:
     # when nothing recent is cached.
     live_backup_progress, live_complete = running_backup_progress_peek(cluster, [node["name"] for node in nodes])
     progress_pending = live_backup_progress is None
+    # Offsite syncs: only what a recent poll already found (a PBS is never asked while the page loads).
+    offsite_sync = offsite_view.peek(cluster["id"])
+    try:  # the stored job state (what the diagram shows): a sync of this cluster's stores runs
+        offsite_watch = offsite_sync_service.watching(cluster["id"])
+    except Exception:
+        logger.exception("Offsite sync state of cluster %s not read", cluster_slug)
+        offsite_watch = False
+    progress_pending = progress_pending or offsite_sync is None or (offsite_watch and not offsite_sync)
+    offsite_sync = offsite_sync or {}
     # Complete live data from PVE says what runs; the sync's in-progress
     # placeholders (a failed backup leaves one behind) only count without it.
     live_complete = live_backup_progress is not None and live_complete
@@ -373,6 +392,8 @@ def cluster_detail(request: Request, cluster_slug: str) -> HTMLResponse:
         "running_backups": running_backups,
         "running_count_label": running_count_label(len(running_backups)),
         "progress_pending": progress_pending,
+        "offsite_sync": offsite_sync,
+        "offsite_watch": offsite_watch,
         "compliance_summary": build_compliance_summary(vm_rows, restore_tests),
         "pbs_connections": db.list_pbs_connections(cluster["id"]),
         "topology": sync_progress.with_live_progress(topology),

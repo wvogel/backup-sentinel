@@ -283,7 +283,7 @@ class ConductorPageTestCase(unittest.TestCase):
         # pbs-c is not registered: the host stands in for its name (the source, pbs-a, shows its name).
         weekly = self.row(self.page(ADMIN), 101)
         self.assertIn('<span class="conductor-line">→&nbsp;pbs-c.example.de/store-c</span>', weekly)
-        self.assertIn('data-tooltip="pbs-a · weekly → pbs-c.example.de/store-c"', weekly)
+        self.assertIn('data-tooltip="Backup: pbs-a · weekly\nOffsite: pbs-c.example.de/store-c"', weekly)
         # Registered under a short name, the label and the tooltip show that name.
         db.upsert_pbs_connection(
             self.cid,
@@ -297,7 +297,7 @@ class ConductorPageTestCase(unittest.TestCase):
         html = self.page(ADMIN)
         weekly = self.row(html, 101)
         self.assertIn('<span class="conductor-line">→&nbsp;offsite-c/store-c</span>', weekly)
-        self.assertIn('data-tooltip="pbs-a · weekly → offsite-c/store-c"', weekly)
+        self.assertIn('data-tooltip="Backup: pbs-a · weekly\nOffsite: offsite-c/store-c"', weekly)
         self.assertNotIn("→&nbsp;pbs-c.example.de", weekly)
         # One route reads the same in the selects and the dialogs.
         self.assertIn(
@@ -415,7 +415,9 @@ class ConductorPageTestCase(unittest.TestCase):
             self.assertIn("is-editable", cell)
             self.assertNotIn("role=", cell)  # the cell keeps its table role
             # A plain button: the row's script expands the guest (no dialog, no id to hand over).
-            self.assertRegex(row, r'<button type="button" class="conductor-edit js-open-settings" aria-label="[^"]+">')
+            self.assertRegex(
+                row, r'<button type="button" class="conductor-edit js-open-settings" aria-label="[^"]+"[^>]*>'
+            )
             self.assertNotIn("data-conductor-edit", row)
 
     def test_the_compact_icon_tells_the_state_at_a_glance_and_the_tip_the_whole_plan(self) -> None:
@@ -427,7 +429,7 @@ class ConductorPageTestCase(unittest.TestCase):
         self.assertIn('<circle cx="18"', with_offsite)  # arrow into a target
         plain = re.search(r'<span class="conductor-mini"[^>]*>(.*?)</svg>', self.row(html, 100), re.S).group(1)
         self.assertIn('<circle cx="12" cy="12" r="3"/>', plain)
-        self.assertIn('data-tooltip="pbs-a · weekly → pbs-c.example.de/store-c"', self.row(html, 101))
+        self.assertIn('data-tooltip="Backup: pbs-a · weekly\nOffsite: pbs-c.example.de/store-c"', self.row(html, 101))
         self.assertIn('data-tooltip="no backup"', self.row(html, 102))
 
     def test_the_run_tab_marker_comes_from_the_service(self) -> None:
@@ -885,3 +887,28 @@ class LightPageTests(unittest.TestCase):
         self.tick(self.running("gc"))
         set_language("de")
         self.assertIn("Nicht unterbrechen", self.dot(self.case.page(ADMIN)))
+
+
+class PlanTooltipLines(unittest.TestCase):
+    """The plan cell's tooltip: `Backup: …` and, with an offsite target, `Offsite: …` on a second line;
+    labels read the lines separated by ". "."""
+
+    def plan(self, **over):
+        from types import SimpleNamespace
+
+        return SimpleNamespace(**{"backup": True, "storage": "pbs-a", "cadence": "daily", "problem": None, **over})
+
+    def test_one_line_without_an_offsite_target_two_with(self):
+        from app.i18n import set_language
+        from app.services.conductor.page import _plan_tip
+
+        set_language("en")
+        self.addCleanup(set_language, "de")
+        self.assertEqual(_plan_tip(self.plan(), None, []), "Backup: pbs-a")
+        self.assertEqual(
+            _plan_tip(self.plan(cadence="weekly"), "pbs-c/store-c", []),
+            "Backup: pbs-a · weekly\nOffsite: pbs-c/store-c",
+        )
+        set_language("de")
+        self.assertEqual(_plan_tip(self.plan(), "pbs-c/store-c", []), "Backup: pbs-a\nOffsite: pbs-c/store-c")
+        self.assertEqual(_plan_tip(self.plan(backup=False), None, []), "kein Backup")

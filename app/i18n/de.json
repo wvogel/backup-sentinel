@@ -1460,5 +1460,19 @@
   "takeover.still_off_title": "Noch abgeschaltet:",
   "takeover.busy": "Dieser Datastore wird gerade umgeschaltet.",
   "takeover.notice_handed_back_skipped_title": "Zurückgegeben – nicht alles eingeschaltet",
-  "takeover.notice_handed_back_skipped": "{ds} ist im Trockenlauf."
+  "takeover.notice_handed_back_skipped": "{ds} ist im Trockenlauf.",
+  "offsite.label": "Offsite-Sync läuft",
+  "offsite.tip_snapshot": "Snapshot {snapshot}",
+  "offsite.tip_volume": "Volume {k} von {n}",
+  "offsite.tip_job": "Job {percent} %",
+  "offsite.since": "Offsite-Sync läuft seit {time}: Snapshot vom {snapshot} nach {target}",
+  "offsite.ambiguous": "Dieselbe Gruppennummer sichert auch ein anderer Cluster auf dieses Datastore – die Volumes zeigen nur, was das Log des Syncs sagt.",
+  "offsite.vol_done": "offsite ✓",
+  "offsite.vol_running": "offsite läuft",
+  "offsite.vol_pending": "offsite ausstehend",
+  "offsite.vol_done_tip": "Offsite kopiert: {detail}",
+  "conductor.tip_backup": "Backup: {target}",
+  "conductor.tip_offsite": "Offsite: {target}",
+  "offsite.tag": "Offsite-Sync",
+  "offsite.tag_volume": " · Volume {k}/{n}"
 }

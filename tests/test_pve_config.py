@@ -55,3 +55,16 @@ def test_parse_disks_handles_empty():
     assert parse_disks(None) == []
     assert parse_disks({}) == []
     assert total_disk_bytes([]) == 0
+
+
+def test_parse_disks_marks_volumes_vzdump_leaves_out():
+    config = {
+        "scsi0": "local-lvm:vm-1-disk-0,size=20G",
+        "scsi1": "local-lvm:vm-1-disk-1,backup=0,size=8G",
+        "rootfs": "local-lvm:subvol-2-disk-0,size=4G",
+        "mp0": "local-lvm:subvol-2-disk-1,mp=/data,size=1G",
+        "mp1": "local-lvm:subvol-2-disk-2,backup=1,mp=/more,size=1G",
+    }
+    flags = {d["dev"]: d.get("backup") for d in parse_disks(config)}
+    # The key is only there for a volume that is left out: a plain disk keeps its three keys.
+    assert flags == {"scsi0": None, "scsi1": False, "rootfs": None, "mp0": False, "mp1": None}

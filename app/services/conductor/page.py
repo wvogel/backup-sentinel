@@ -177,7 +177,9 @@ def _guest_plans(
 
 
 def _plan_tip(plan: Any, offsite: str | None, conflict: list[str]) -> str:
-    """The whole plan as one text (the compact form of the cell shows nothing else)."""
+    """The whole plan as text (the compact form of the cell shows nothing else): `Backup: <target> · <cadence>`,
+    and on a second line `Offsite: <offsite target>` when the guest has one. Lines are joined by a newline
+    (the tooltip shows them as lines; labels read them separated by ". ")."""
     if conflict:
         return t("conductor.conflict_tip", storages=", ".join(conflict))
     if not plan.backup:
@@ -185,12 +187,13 @@ def _plan_tip(plan: Any, offsite: str | None, conflict: list[str]) -> str:
     parts = [plan.storage or "–"]
     if plan.cadence == "weekly":
         parts.append(t("conductor.weekly"))
-    text = " · ".join(parts)
-    if offsite:
-        text += f" → {offsite}"
+    first = t("conductor.tip_backup", target=" · ".join(parts))
     if plan.problem:
-        text += f" · {t('conductor.problem_' + plan.problem)}"
-    return text
+        first += f" · {t('conductor.problem_' + plan.problem)}"
+    lines = [first]
+    if offsite:
+        lines.append(t("conductor.tip_offsite", target=offsite))
+    return "\n".join(lines)
 
 
 def _datastores(

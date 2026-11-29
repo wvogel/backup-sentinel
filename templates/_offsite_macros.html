@@ -1,0 +1,16 @@
+{#- The marker of a guest whose snapshot is being synced offsite right now (read-only; the data is
+    app/web/offsite_view.py info()). Rendered hidden for every guest so static/js/offsite-sync.js can
+    show and hide it on each poll. Blue like the sync bars of the dry run, two chasing arrows whose arcs
+    flow, and always a text: colour and motion are never the only signal. -#}
+{% macro icon(cls="offsite-sync-icon") -%}
+<svg class="{{ cls }}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path class="offsite-flow" d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path class="offsite-flow" d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg>
+{%- endmacro %}
+
+{% macro line(osync) -%}
+<span class="conductor-line offsite-sync-line"{% if not osync %} hidden{% else %} role="img" aria-label="{{ osync.tip }}" data-tooltip="{{ osync.tip }}"{% endif %}>{{ icon() }}<span class="offsite-sync-text">{{ t('offsite.label') }}</span></span>
+{%- endmacro %}
+
+{#- The tag under the guest's name (where the HA tag sits), for every role and in every form of the table. -#}
+{% macro tag(osync) -%}
+<span class="offsite-sync-tag"{% if not osync %} hidden{% else %} role="img" aria-label="{{ osync.tip }}" data-tooltip="{{ osync.tip }}"{% endif %}>{{ icon() }}<span class="offsite-sync-tag-text">{{ osync.tag if osync else t('offsite.tag') }}</span></span>
+{%- endmacro %}

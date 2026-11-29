@@ -146,9 +146,10 @@
 
     if (frag) {
       const vd = frag.querySelector(".vm-disks");
-      if (vd) {
+      if (vd || row.dataset.offsite) {
         const sv = sectionBox(T("cluster.volumes_title"));
-        sv.append(vd);
+        sv.classList.add("vm-section-volumes");
+        if (vd) sv.append(vd);
         cell.append(sv);
       }
     }
@@ -184,6 +185,7 @@
     }
     detail.append(cell);
     row.after(detail);
+    if (window.BSOffsite) window.BSOffsite.renderVolumes(row);
     row.classList.add("is-expanded");
     row.setAttribute("aria-expanded", "true");
     try {
