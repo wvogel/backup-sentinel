@@ -5,7 +5,7 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## [v3.40.0] - 2026-11-29
 
 ### Added
 - **Maintenance light per PBS.** In the diagram *Backup targets and replication* on the cluster page, every registered PBS box carries a badge with a word: *Free* (green), *Busy* (yellow), *Do not interrupt* (red) or *Unreadable* (grey). A click opens *Maintenance status*: what runs since when, what an interruption costs and what is due within the next hour. Green means nothing runs and nothing is due within the hour; yellow means only a verify of one group, a prune or a backup (cheap to redo); red means a sync (also when another PBS pulls from this one), a GC (an abort loses everything) or a restore. Read-only and visible to every role. It shows only while a cluster or datastore is in dry run and the last look is at most 5 minutes old; it cannot know what the PBS's own schedules or PVE's jobs will start later.
