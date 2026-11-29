@@ -20,12 +20,15 @@ def setUpModule() -> None:
 
 
 class Reader:
-    def __init__(self, jobs):
+    def __init__(self, jobs, rights=None):
         self.jobs = jobs
+        self.rights = {"Datastore.Allocate": 1} if rights is None else rights
 
     def pve(self, cluster, path, query=None):
         if isinstance(self.jobs, Exception):
             raise self.jobs
+        if path == "/access/permissions":
+            return {query["path"]: dict(self.rights)} if self.rights else {}
         assert path == "/cluster/backup"
         return self.jobs
 
@@ -101,3 +104,10 @@ class ReadinessBackup(unittest.TestCase):
             )
             rows = readiness_backup._emergency_backup(self.ctx("active"), Reader([OWN]))
             self.assertEqual([r.key for r in rows], [f"emergency_backup:{OWN['id']}:stale"])
+
+    def test_a_job_to_switch_off_needs_datastore_allocate_on_its_own_storage(self) -> None:
+        job = {**FOREIGN, "storage": "local-dir"}
+        rows = readiness_backup._cluster_jobs(self.ctx("dry_run"), Reader([job], rights={}))
+        self.assertIn(("cluster_jobs:rights", False), [(r.key, r.ok) for r in rows])
+        rows = readiness_backup._cluster_jobs(self.ctx("dry_run"), Reader([job]))
+        self.assertNotIn("cluster_jobs:rights", [r.key for r in rows])

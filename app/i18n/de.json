@@ -1787,7 +1787,7 @@
   "conductor_backup.pause_minutes": "{minutes} min",
   "conductor_backup.pause_button": "Pause",
   "conductor_backup.stop_button": "Stopp",
-  "conductor_backup.stop_confirm": "Stopp bricht Sentinels laufende Backups dieses Clusters ab. Wirklich?",
+  "conductor_backup.stop_confirm": "Stopp bricht Sentinels laufende Backups dieses Clusters ab und schiebt die Notfall-Backup-Jobs nicht mehr vor: sie feuern dann zu ihrem Termin. Wirklich?",
   "conductor_backup.take_not_dry_run": "Der Cluster ist nicht im Dry-Run.",
   "conductor_backup.take_jobs_unreadable": "Die Backup-Jobs des Clusters sind nicht lesbar: {error}",
   "conductor_backup.take_unconfirmed": "Gast {guest} → {storage} entfällt und ist nicht bestätigt.",

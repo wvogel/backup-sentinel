@@ -132,11 +132,12 @@ def test_disable_refuses_an_own_and_a_legacy_job(fake):
     fake.add_job("bs-emg-d-0123456789", storage="pbs-a", schedule="21:00", comment=COMMENT)
     fake.add_job("look-alike", storage="pbs-a", schedule="21:00", comment=COMMENT)
     fake.add_legacy_job("legacy-1", storage="pbs-a", schedule="21:00")
-    for job, error in (("bs-emg-d-0123456789", pve_write.OwnJob), ("look-alike", pve_write.OwnJob),
-                       ("legacy-1", pve_write.LegacyJob)):  # fmt: skip
+    for job, error in (("bs-emg-d-0123456789", pve_write.OwnJob), ("legacy-1", pve_write.LegacyJob)):
         with pytest.raises(error):
             pve_write.set_backup_job_enabled(CLUSTER, job, False)
     assert fake.writes() == []
+    pve_write.set_backup_job_enabled(CLUSTER, "look-alike", False)  # the mark without the prefix: foreign
+    assert fake.writes() == [("PUT", "/cluster/backup/look-alike", {"enabled": "0"})]
 
 
 def test_enabling_an_enabled_job_sends_nothing(fake):

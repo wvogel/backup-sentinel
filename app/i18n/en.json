@@ -1787,7 +1787,7 @@
   "conductor_backup.pause_minutes": "{minutes} min",
   "conductor_backup.pause_button": "Pause",
   "conductor_backup.stop_button": "Stop",
-  "conductor_backup.stop_confirm": "Stop aborts Sentinel's running backups of this cluster. Really?",
+  "conductor_backup.stop_confirm": "Stop aborts Sentinel's running backups of this cluster and stops pushing the emergency backup jobs: they then fire at their time. Really?",
   "conductor_backup.take_not_dry_run": "The cluster is not in dry run.",
   "conductor_backup.take_jobs_unreadable": "The cluster's backup jobs cannot be read: {error}",
   "conductor_backup.take_unconfirmed": "Guest {guest} → {storage} is dropped and not confirmed.",

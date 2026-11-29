@@ -311,7 +311,7 @@ class NotOwn(ValueError):
 
 
 class OwnJob(ValueError):
-    """A backup job that looks like Sentinel's own (id prefix or comment mark): not switched on/off as a takeover."""
+    """One of Sentinel's own backup jobs (id prefix AND comment mark): not switched on/off as a takeover."""
 
 
 @dataclass(frozen=True)
@@ -429,8 +429,8 @@ def set_backup_job_enabled(cluster: Mapping[str, Any], job_id: str, enabled: boo
     Sentinel's own (`OwnJob`), a legacy one (`LegacyJob`) or one with a dumpdir is refused. Already as wanted:
     nothing sent."""
     path, config = _job(cluster, job_id)
-    if str(config.get("id") or "").startswith(OWN_JOB_PREFIX) or str(config.get("comment") or "").startswith(MARK):
-        raise OwnJob(f"backup job {job_id} looks like Sentinel's own; not switched")
+    if is_own_job(config):  # prefix AND mark, as the takeover's list (a look-alike is foreign: switched like any)
+        raise OwnJob(f"backup job {job_id} is Sentinel's own; not switched")
     before = _enabled(config)
     if before == bool(enabled):
         return JobSwitch(before, before, True, False, dict(config))

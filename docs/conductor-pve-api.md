@@ -117,7 +117,7 @@ these two; until it ran, the takeover checklist blocks (creating the emergency j
 `bwlimit` need `Sys.Modify`).
 
 **Emergency backup jobs** (Sentinel's own, `bs-emg-<d|w>-<sha1(storage)[:10]>`, comment `backup-sentinel
-emergency backup — do not edit`): a schedule `YYYY-MM-DD..<last day of month> HH:MM` (weekly
+emergency backup - do not edit`): a schedule `YYYY-MM-DD..<last day of month> HH:MM` (weekly
 `<wkd> YYYY-MM-DD..<last> HH:MM`) in the node's time zone, checked with `schedule-analyze` before every write.
 
 **Open (built against the default named, to be checked live, `live-facts-needed.md`):**

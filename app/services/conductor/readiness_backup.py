@@ -110,6 +110,20 @@ def _cluster_jobs(ctx: Context, rd: _Reader) -> list[Check]:
                               t("conductor_backup.readiness_legacy_job_named", job=job.get("id")),
                               t("conductor_backup.readiness_fix_legacy")))  # fmt: skip
     foreign = sorted(str(j.get("id")) for j in jobs if _enabled(j) and not _own(j))
+    if ctx.mode != "active":  # PVE checks Datastore.Allocate on EACH job's own storage when it is switched off
+        from app.services.conductor.readiness import _list_missing, _missing_rights
+
+        storages = sorted({str(j.get("storage")) for j in jobs if _enabled(j) and not _own(j) and j.get("storage")})
+        try:
+            missing = _missing_rights([(f"/storage/{s}", ("Datastore.Allocate",)) for s in storages],
+                                      lambda path: rd.pve(ctx.cluster, "/access/permissions", {"path": path}))  # fmt: skip
+        except APIError as exc:
+            rows.append(Check("cluster_jobs:rights", None, title, t("conductor_backup.readiness_jobs_unreadable",
+                              error=str(exc)[:200]), ""))  # fmt: skip
+        else:
+            if missing:
+                rows.append(Check("cluster_jobs:rights", False, title, t("readiness.rights_missing",
+                                  list=_list_missing(missing)), t("readiness.fix_rights_script")))  # fmt: skip
     if ctx.mode == "active":
         for jid in foreign:
             rows.append(Check(f"cluster_jobs:{jid}", False, title, t("conductor_backup.readiness_drift", job=jid),

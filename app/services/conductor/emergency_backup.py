@@ -66,7 +66,7 @@ from app.services.conductor.settings import MARK
 logger = logging.getLogger(__name__)
 
 JOB_PREFIX = pve_write.OWN_JOB_PREFIX
-COMMENT = f"{MARK} emergency backup — do not edit"
+COMMENT = f"{MARK} emergency backup - do not edit"  # ASCII only (PVE's comment field)
 KIND = "emergency_backup"
 OFFSET = timedelta(hours=2)
 STALE_AFTER = timedelta(days=2)
