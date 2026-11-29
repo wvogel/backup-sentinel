@@ -431,7 +431,10 @@ def _take(cluster_id: int, by: str, now: datetime, confirmed: set[str], t: Any) 
             result.disabled.append(jid)
         except (APIError, ValueError, psycopg.Error) as exc:
             logger.warning("Conductor: takeover of cluster %s stopped at job %s: %s", cluster_id, jid, exc)
-            refused = isinstance(exc, ValueError) or (isinstance(exc, APIError) and exc.status is not None)
+            # refused: nothing changed (a writer's refusal, or PVE's 4xx); anything else (no answer, >= 500, a proxy's
+            # 595/596) may have switched it off: undone as well (the writer reads first)
+            refused = isinstance(exc, ValueError) or (isinstance(exc, APIError) and exc.status is not None
+                                                      and exc.status < 500)  # fmt: skip
             if row_id is not None and refused:  # nothing was changed on this job: its row goes
                 db.mark_restored(row_id, now)
             elif not refused:  # I2: outcome unknown - it may be off now: undone as well (a read first; on: nothing)

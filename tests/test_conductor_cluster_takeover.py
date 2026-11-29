@@ -413,3 +413,18 @@ class ChangesTests(unittest.TestCase):
         self.assertEqual([(c.vmid, c.kind, c.before, c.after) for c in cov.changes],
                          [(101, "cadence", "daily", "weekly"), (102, "cadence", "weekly", "daily"), (103, "new", "", "daily")])  # fmt: skip
         self.assertEqual(cov.changes[2].token, "new:103:>daily")
+
+
+class ServerErrors(TakeCase):
+    def test_a_5xx_on_a_disable_is_undone(self) -> None:
+        def flaky(method, path, params):
+            if method == "PUT" and path.endswith("backup-b") and params.get("enabled") == "0":
+                self.fake.jobs["backup-b"]["enabled"] = "0"  # PVE did it, the proxy answered 596
+                error = ct.APIError("PVE API returned HTTP 596 for PUT: proxy")
+                error.status = 596
+                self.fake.fail_next["PUT"] = error
+
+        self.fake.before.append(flaky)
+        self.assertFalse(self.take().done)
+        self.assertEqual(str(self.fake.jobs["backup-b"]["enabled"]), "1")
+        self.assertEqual(db.list_cluster_takeover(self.cid, kind="pve_backup_job"), [])
