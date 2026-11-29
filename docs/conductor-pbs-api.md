@@ -20,12 +20,12 @@ Paths below are relative to `/api2/json`. Parameters are form-encoded by
 
 | Call | Parameters | Privilege (ACL path) | Answer |
 |---|---|---|---|
-| **Start GC** `POST /admin/datastore/{store}/gc` | none | `Datastore.Modify` on `/datastore/{store}` | a UPID string. Task `garbage_collection`, id `{store}`. A second start while one runs fails 400 "garbage collection already running" (*source*) |
+| **Start GC** `POST /admin/datastore/{store}/gc` | none | `Datastore.Modify` on `/datastore/{store}` | a UPID string. Task `garbage_collection`, id `{store}`. A second start while one runs fails 400 with the bare text "garbage collection already running" (*source*) |
 | **GC status** `GET /admin/datastore/{store}/gc` | none | `Datastore.Audit` on `/datastore/{store}` | `{store, schedule?, next-run?, last-run-endtime?, last-run-state?, duration?, upid?}` plus the counters of the last run (`disk-bytes`, `removed-bytes`, `pending-bytes`, `still-bad`, ...). `upid` = the last run's task |
-| **Verify** `POST /admin/datastore/{store}/verify` | `backup-type` (vm/ct/host), `backup-id`, `backup-time` (epoch, >= 1), `ns`, `ignore-verified` (default 1), `outdated-after` (days), `read-threads` (1..32, default 1), `verify-threads` (1..32, default 4), `max-depth` (0..7, default 7) | `Datastore.Verify` on `/datastore/{store}[/{ns}]`, or `Datastore.Backup` plus being the group's owner | a UPID. Scope by the parameters: type+id+time = one snapshot (`verify_snapshot`), type+id = one group (`verify_group`), none = the store or `ns` (`verify`) |
-| **Prune one group** `POST /admin/datastore/{store}/prune` | `backup-type`, `backup-id` (both required), `ns`, `keep-last/hourly/daily/weekly/monthly/yearly` (integer **>= 1**), `dry-run`, `use-task` | `Datastore.Modify` on `/datastore/{store}[/{ns}]`, or `Datastore.Prune` plus group ownership | without `use-task`: a **list** `[{backup-type, backup-id, backup-time, keep, protected, ns?}]`, the call blocks until done. With `use-task=1`: a UPID. With `dry-run=1`: the same list, nothing deleted, no task |
+| **Verify** `POST /admin/datastore/{store}/verify` | `backup-type` (vm/ct/host), `backup-id`, `backup-time` (epoch, >= 1), `ns`, `ignore-verified` (default 1), `outdated-after` (days), `read-threads` (1..32, default 1), `verify-threads` (1..32, default 4), `max-depth` (0..7, default 7) | `Datastore.Verify` on `/datastore/{store}[/{ns}]`, or `Datastore.Backup` plus being the group's owner | a UPID. Scope by the parameters: type+id+time = one snapshot (`verify_snapshot`), type+id = one group (`verify_group`), none = the store or `ns` (`verify`). **The filter applies at every scope, a named snapshot included** (*source*, `verify_filter`): while `ignore-verified` is on (the default) and `outdated-after` is unset, a snapshot with any stored verification state (ok **or failed**) is skipped silently and the task still ends `OK`; with `outdated-after=N` it is verified only when its last verify is older than N days. Only `ignore-verified=0` forces a re-verify, at snapshot level too |
+| **Prune one group** `POST /admin/datastore/{store}/prune` | `backup-type`, `backup-id` (both required), `ns`, `keep-last/hourly/daily/weekly/monthly/yearly` (integer **>= 1**), `dry-run`, `use-task` | `Datastore.Modify` on `/datastore/{store}[/{ns}]`, or `Datastore.Prune` plus group ownership | without `use-task`: a **list** `[{backup-type, backup-id, backup-time, keep, protected}]`, the call blocks until done; `ns` is on the rows of a **dry run** in a non-root namespace only, a real synchronous result never carries it (row shape: *source*, the schema leaves the answer shape loose). With `use-task=1`: a UPID. With `dry-run=1`: the same list, nothing deleted, no task |
 | **Abort a task** `DELETE /nodes/{node}/tasks/{upid}` | `node` may be `localhost` | own tasks, or `Sys.Modify` on `/system/tasks` | `null`. "Try to stop": the task ends with an error status; poll the status call |
-| **Task status** `GET /nodes/{node}/tasks/{upid}/status` | none | own tasks, or `Sys.Audit` on `/system/tasks` | `{upid, node, pid, pstart, starttime, type, id, user?, tokenid?, status: "running"\|"stopped", endtime?, exitstatus?}`; `exitstatus` is `'OK'`, `'Error: <msg>'` or `'unknown'` |
+| **Task status** `GET /nodes/{node}/tasks/{upid}/status` | none | own tasks, or `Sys.Audit` on `/system/tasks` | `{upid, node, pid, pstart, starttime, type, id, user, tokenid?, status: "running"\|"stopped", endtime?, exitstatus?}`; `exitstatus` is `'OK'`, `'Error: <msg>'` or `'unknown'` |
 | **Task list** `GET /nodes/{node}/tasks` | `running`, `limit` (default 50, 0 = all), `start`, `since`, `until`, `typefilter` (substring), `store`, `userfilter`, `errors`, `statusfilter` | own tasks, other users' only with `Sys.Audit` on `/system/tasks` | `[{upid, node, pid, pstart, starttime, endtime?, status?, user, worker_type, worker_id}]` (the shape `fetch_running_tasks`/`fetch_pbs_task_history` parse) |
 | **Task log** `GET /nodes/{node}/tasks/{upid}/log` | `start`, `limit`, `test-status` | as task status | log lines |
 | **Prune job config** `GET /config/prune`, `GET /config/prune/{id}` | | `Datastore.Audit` (list); `Datastore.Audit` or `Datastore.Verify` (one) on the job's store | `{id, store, schedule, disable?, ns?, max-depth?, comment?, keep-*}` |
@@ -130,8 +130,20 @@ errors as text); `fetch_pbs_task_history` already reads it.
 ## Other facts worth knowing
 
 - A pull copies the verification state with the manifest, so `verification` on
-  a snapshot in a sync target is the source's. `ignore-verified` must not be
-  relied on there (see the stage-2 constraints).
+  a snapshot in a sync target is the source's. Because the verify filter skips
+  any snapshot with a stored state (ok or failed) at every scope, a verify on
+  a sync target with the default `ignore-verified` (or with `outdated-after`)
+  silently verifies nothing there. The only safe call on a sync target is
+  `ignore-verified=0`, also for a single named snapshot.
+- Validation the fake mirrors (schema): `max-depth` 0..7, `read-threads` and
+  `verify-threads` 1..32 (calls and jobs), job id and store 3..32 characters
+  matching `^[A-Za-z0-9_][A-Za-z0-9._\-]*$`, `digest` `^[a-f0-9]{64}$`,
+  `keep-*` >= 1, schedules must be calendar events (an empty string is refused).
+- Maintenance mode `offline` refuses every data call on the store (GC status,
+  groups, snapshots too), the configuration stays readable and writable;
+  `read-only` refuses writes only.
+- "Garbage collection already running" comes back as that bare text from the
+  start call (*source*).
 - `outdated-after` is in days; `0` is deprecated.
 - Maintenance modes: a datastore in `read-only`/`offline` refuses write
   operations (*source*: GC and prune look the store up for writing); the fake

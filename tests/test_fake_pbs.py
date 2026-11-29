@@ -233,7 +233,7 @@ def test_verify_scopes_and_the_verification_state(fake: FakePbs) -> None:
     snap_upid = fake.request(
         "POST",
         "/api2/json/admin/datastore/nas-a/verify",
-        {"backup-type": "vm", "backup-id": "100", "backup-time": str(stamp)},
+        {"backup-type": "vm", "backup-id": "100", "backup-time": str(stamp), "ignore-verified": "0"},
     )
     snap = running(fake)[0]
     assert (snap["worker_type"], snap["worker_id"]) == ("verify_snapshot", f"nas-a:/vm/100/{stamp:08X}")
@@ -270,3 +270,145 @@ def test_another_host_is_left_alone(fake: FakePbs, monkeypatch) -> None:
     fake.patch(monkeypatch)  # installs itself on top of whatever is there
     api_client.api_get_payload("https://pbs-berlin.example.com:8007", "/api2/json/version", "t")
     assert seen == ["https://pbs-berlin.example.com:8007"]
+
+
+# ----- fix round 1 ---------------------------------------------------------------------
+
+
+def verify(fake: FakePbs, **params: str) -> str:
+    return fake.request(
+        "POST", "/api2/json/admin/datastore/nas-a/verify", {"backup-type": "vm", "backup-id": "100", **params}
+    )
+
+
+def snapshot_rows(fake: FakePbs) -> dict[int, dict]:
+    rows = fake.request("GET", "/api2/json/admin/datastore/nas-a/snapshots", {})
+    return {r["backup-time"]: r for r in rows}
+
+
+def test_verify_filter_applies_to_a_named_snapshot_too(fake: FakePbs) -> None:
+    stamp = fake.add_snapshot("nas-a", "vm", "100", T0 - timedelta(days=1), verified="ok")
+    first_upid = snapshot_rows(fake)[stamp]["verification"]["upid"]
+    upid = verify(fake, **{"backup-time": str(stamp)})  # default ignore-verified
+    fake.finish(upid)
+    assert snapshot_rows(fake)[stamp]["verification"]["upid"] == first_upid  # skipped silently, task OK
+    upid = verify(fake, **{"backup-time": str(stamp), "ignore-verified": "0"})
+    fake.finish(upid)
+    assert snapshot_rows(fake)[stamp]["verification"]["upid"] == upid
+
+
+def test_a_failed_snapshot_is_skipped_too_unless_ignore_verified_is_off(fake: FakePbs) -> None:
+    stamp = fake.add_snapshot("nas-a", "vm", "100", T0 - timedelta(days=1), verified="failed")
+    fake.finish(verify(fake, **{"backup-time": str(stamp)}))
+    assert snapshot_rows(fake)[stamp]["verification"]["state"] == "failed"
+    fake.finish(verify(fake, **{"backup-time": str(stamp), "ignore-verified": "0"}))
+    assert snapshot_rows(fake)[stamp]["verification"]["state"] == "ok"
+
+
+def test_outdated_after_decides_by_the_age_of_the_last_verify(fake: FakePbs) -> None:
+    old = fake.add_snapshot(
+        "nas-a", "vm", "100", T0 - timedelta(days=20), verified="ok", verified_at=T0 - timedelta(days=10)
+    )
+    new = fake.add_snapshot(
+        "nas-a", "vm", "100", T0 - timedelta(days=2), verified="ok", verified_at=T0 - timedelta(days=2)
+    )
+    fake.finish(verify(fake, **{"outdated-after": "7"}))
+    rows = snapshot_rows(fake)
+    assert rows[old]["verification"]["upid"] != ""  # re-verified: older than 7 days
+    assert rows[new]["verification"]["upid"] == ""  # still fresh
+    assert not any(k.startswith("_") for k in rows[old])
+
+
+def test_a_failing_task_marks_only_the_failed_snapshots_and_an_abort_keeps_written_states(fake: FakePbs) -> None:
+    a = fake.add_snapshot("nas-a", "vm", "100", T0 - timedelta(days=3))
+    b = fake.add_snapshot("nas-a", "vm", "100", T0 - timedelta(days=2))
+    c = fake.add_snapshot("nas-a", "vm", "100", T0 - timedelta(days=1))
+    fake.finish(verify(fake), ok=False, failed={b})
+    assert {t: r["verification"]["state"] for t, r in snapshot_rows(fake).items()} == {a: "ok", b: "failed", c: "ok"}
+    fake.add_snapshot("nas-a", "vm", "100", T0, verified=None)
+    upid = verify(fake, **{"ignore-verified": "0"})
+    fake.progress(upid, [a], "ok")
+    fake.request("DELETE", f"/api2/json/nodes/localhost/tasks/{upid}")
+    rows = snapshot_rows(fake)
+    assert rows[a]["verification"]["upid"] == upid  # written before the abort
+    assert rows[c]["verification"]["upid"] != upid  # not reached
+
+
+@pytest.mark.parametrize(
+    ("path", "method", "params"),
+    [
+        ("/admin/datastore/nas-a/verify", "POST", {"max-depth": "8"}),
+        ("/admin/datastore/nas-a/verify", "POST", {"read-threads": "0"}),
+        ("/admin/datastore/nas-a/verify", "POST", {"verify-threads": "33"}),
+        ("/config/verify", "POST", {"id": "vv1", "store": "nas-a", "read-threads": "33"}),
+        ("/config/verify", "POST", {"id": "vv1", "store": "nas-a", "max-depth": "9"}),
+        ("/config/verify", "POST", {"id": "vv1", "store": "nas-a", "schedule": ""}),
+        ("/config/verify", "POST", {"id": "vv1", "store": "nas-a", "schedule": "whenever"}),
+        ("/config/verify", "POST", {"id": "ab", "store": "nas-a"}),
+        ("/config/verify", "POST", {"id": "x" * 33, "store": "nas-a"}),
+        ("/config/verify", "POST", {"id": "-bad", "store": "nas-a"}),
+        ("/config/prune", "POST", {"id": "pp1", "store": "nas-a", "schedule": "daily", "max-depth": "-1"}),
+        ("/config/datastore/nas-a", "PUT", {"gc-schedule": ""}),
+        ("/config/datastore/nas-a", "PUT", {"prune-schedule": "not a schedule"}),
+        ("/config/datastore/nas-a", "PUT", {"digest": "xyz"}),
+        ("/config/datastore/nas-a", "PUT", {"digest": "A" * 64}),
+    ],
+)
+def test_the_fake_validates_what_the_schema_validates(fake: FakePbs, path: str, method: str, params: dict) -> None:
+    with pytest.raises(APIError) as caught:
+        fake.request(method, "/api2/json" + path, params)
+    assert caught.value.status == 400
+
+
+def test_valid_schedules_and_digests_pass(fake: FakePbs) -> None:
+    for text in (
+        "daily",
+        "sat 03:00",
+        "mon..fri 02:00",
+        "*-*-* 02:00",
+        "2026-12-03 02:00",
+        "Sat *-1..7 15:00",
+        "*:00/5",
+    ):
+        fake.request(
+            "PUT", "/api2/json/config/datastore/nas-a", {"gc-schedule": text.lower() if text[0] == "S" else text}
+        )
+    fake.request("PUT", "/api2/json/config/datastore/nas-a", {"digest": "a" * 64})
+    fake.request(
+        "POST", "/api2/json/config/verify", {"id": "vv1", "store": "nas-a", "read-threads": "32", "max-depth": "0"}
+    )
+
+
+def test_prune_rows_carry_ns_only_on_a_dry_run_of_a_nested_namespace(fake: FakePbs) -> None:
+    for day in range(3):
+        fake.add_snapshot("nas-a", "vm", "100", T0 - timedelta(days=day), ns="site1")
+    base = {"backup-type": "vm", "backup-id": "100", "ns": "site1", "keep-last": "1"}
+    dry = fake.request("POST", "/api2/json/admin/datastore/nas-a/prune", {**base, "dry-run": "1"})
+    assert all(r["ns"] == "site1" for r in dry)
+    real = fake.request("POST", "/api2/json/admin/datastore/nas-a/prune", base)
+    assert len(real) == 3 and all("ns" not in r for r in real)
+    root = fake.request(
+        "POST", "/api2/json/admin/datastore/nas-a/prune", {"backup-type": "vm", "backup-id": "9", "dry-run": "1"}
+    )
+    assert root == []
+
+
+def test_gc_already_running_has_the_bare_text(fake: FakePbs) -> None:
+    fake.request("POST", "/api2/json/admin/datastore/nas-a/gc")
+    with pytest.raises(APIError) as caught:
+        fake.request("POST", "/api2/json/admin/datastore/nas-a/gc")
+    assert str(caught.value).endswith(": garbage collection already running")
+
+
+def test_offline_maintenance_refuses_reads_but_not_the_config(fake: FakePbs) -> None:
+    fake.request("PUT", "/api2/json/config/datastore/nas-a", {"maintenance-mode": "offline"})
+    for path in ("gc", "snapshots", "groups"):
+        with pytest.raises(APIError) as caught:
+            fake.request("GET", f"/api2/json/admin/datastore/nas-a/{path}")
+        assert caught.value.status == 400
+    assert fake.request("GET", "/api2/json/config/datastore/nas-a")["maintenance-mode"] == "offline"
+    fake.request("PUT", "/api2/json/config/datastore/nas-a", {"delete": "maintenance-mode"})
+    fake.request("GET", "/api2/json/admin/datastore/nas-a/gc")
+    # read-only still reads
+    fake.request("PUT", "/api2/json/config/datastore/nas-a", {"maintenance-mode": "read-only"})
+    fake.request("GET", "/api2/json/admin/datastore/nas-a/snapshots")

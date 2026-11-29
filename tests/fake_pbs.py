@@ -157,6 +157,8 @@ _INT_KEYS = {
     "worker-threads",
     *KEEP_KEYS,
 }
+_RANGES = {"max-depth": (0, 7), "read-threads": (1, 32), "verify-threads": (1, 32), "outdated-after": (0, None)}
+_SCHEDULE_KEYS = {"schedule", "gc-schedule", "prune-schedule", "counter-reset-schedule"}
 _MAINTENANCE_TYPES = ("read-only", "offline", "delete", "unmount", "s3-refresh")
 _INTERNAL = {"snapshots", "groups", "gc"}
 
@@ -182,6 +184,53 @@ def _int(key: str, value: str, minimum: int | None = None, maximum: int | None =
     if (minimum is not None and number < minimum) or (maximum is not None and number > maximum):
         raise _Reject(400, f"parameter verification errors: {key}: value out of range")
     return number
+
+
+_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._\-]*$")
+_DIGEST = re.compile(r"^[a-f0-9]{64}$")
+_WEEKDAYS = "(?:mon|tue|wed|thu|fri|sat|sun)"
+_WEEKDAY_PART = re.compile(rf"^{_WEEKDAYS}(?:(?:,|\.\.){_WEEKDAYS})*$")
+_DATE_PART = re.compile(r"^[0-9*,./]+(?:-[0-9*,./]+){1,2}$")
+_TIME_PART = re.compile(r"^[0-9*,./]+:[0-9*,./]+(?::[0-9*,./]+)?$")
+_SPECIAL = {
+    "minutely",
+    "hourly",
+    "daily",
+    "weekly",
+    "monthly",
+    "yearly",
+    "annually",
+    "quarterly",
+    "semiannually",
+    "semi-annually",
+}
+
+
+def _calendar(key: str, value: str) -> str:
+    """A calendar event as PBS accepts it: [WEEKDAY] [[YEARS-]MONTHS-DAYS] [HH:MM[:SS]] or a special word."""
+    parts = value.strip().lower().split()
+    ok = bool(parts) and (len(parts) == 1 and parts[0] in _SPECIAL)
+    if not ok and parts and len(parts) <= 3:
+        kinds = [
+            "w" if _WEEKDAY_PART.match(p) else "d" if _DATE_PART.match(p) else "t" if _TIME_PART.match(p) else "?"
+            for p in parts
+        ]
+        ok = "?" not in kinds and "".join(kinds) in {"w", "d", "t", "wd", "wt", "dt", "wdt"}
+    if not ok:
+        raise _Reject(400, f"parameter verification errors: {key}: value does not look like a valid calendar event")
+    return value
+
+
+def _name(key: str, value: str) -> str:
+    if not 3 <= len(value) <= 32 or not _NAME.match(value):
+        raise _Reject(400, f"parameter verification errors: {key}: not a valid name (3..32 characters)")
+    return value
+
+
+def _digest(value: str) -> str:
+    if not _DIGEST.match(value):
+        raise _Reject(400, "parameter verification errors: digest: value does not match the regex pattern")
+    return value
 
 
 class _Reject(Exception):
@@ -255,6 +304,7 @@ class FakePbs:
         ns: str = "",
         protected: bool = False,
         verified: str | None = None,
+        verified_at: datetime | None = None,
         owner: str | None = None,
     ) -> int:
         stamp = int(when.timestamp()) if isinstance(when, datetime) else int(when)
@@ -272,6 +322,7 @@ class FakePbs:
         }
         if verified:
             snapshot["verification"] = {"state": verified, "upid": ""}
+            snapshot["_verified_at"] = int((verified_at or self.now).timestamp())
         entry["snapshots"].append(snapshot)
         return stamp
 
@@ -285,7 +336,20 @@ class FakePbs:
     def advance(self, **delta: float) -> None:
         self.now += timedelta(**delta)
 
-    def finish(self, upid: str, ok: bool = True, status: str | None = None) -> None:
+    def progress(self, upid: str, backup_times: list[int], state: str = "ok") -> None:
+        """A running verify has written the state of these snapshots already (an abort keeps them)."""
+        task = self._task(upid)
+        assert task is not None and "endtime" not in task, f"{upid} is not running"
+        for snap in self.datastores[task["_store"]]["snapshots"]:
+            if snap["backup-time"] in backup_times:
+                self._write_verification(snap, state, task)
+
+    @staticmethod
+    def _write_verification(snap: dict[str, Any], state: str, task: dict[str, Any]) -> None:
+        snap["verification"] = {"state": state, "upid": task["upid"]}
+        snap["_verified_at"] = task["starttime"]
+
+    def finish(self, upid: str, ok: bool = True, status: str | None = None, failed: set[int] | None = None) -> None:
         """End a running task: it moves to the history, its effect is applied."""
         task = self._task(upid)
         assert task is not None, f"unknown task {upid}"
@@ -293,6 +357,7 @@ class FakePbs:
         task["endtime"] = int(self.now.timestamp())
         task["status"] = status or ("OK" if ok else "Error: task failed")
         effect = task.pop("_effect", None)
+        task["_failed"] = failed
         if effect:
             effect(task, task["status"] == "OK" or task["status"].startswith("WARNINGS"))
 
@@ -301,10 +366,13 @@ class FakePbs:
     def request(self, method: str, path: str, data: dict[str, Any] | None = None) -> Any:
         norm, _, raw_query = self._strip(path).partition("?")
         if method == "GET":
-            params = {k: str(v) for k, v in {**dict(parse.parse_qsl(raw_query)), **(data or {})}.items()}
+            params = {
+                k: str(v)
+                for k, v in {**dict(parse.parse_qsl(raw_query, keep_blank_values=True)), **(data or {})}.items()
+            }
         else:
             # api_send form-encodes without doseq: a list becomes its repr, which PBS refuses.
-            params = dict(parse.parse_qsl(parse.urlencode(data or {})))
+            params = dict(parse.parse_qsl(parse.urlencode(data or {}), keep_blank_values=True))
         self.calls.append((method, norm, dict(params)))
         for prefix, only in self._denied:
             if (norm == prefix or norm.startswith(prefix.rstrip("/") + "/")) and only in (None, method):
@@ -403,10 +471,15 @@ class FakePbs:
     def _fail(self, status: int, detail: str) -> _Reject:
         return _Reject(status, detail)
 
-    def _store(self, store: str) -> dict[str, Any]:
+    def _store(self, store: str, data: bool = True) -> dict[str, Any]:
+        """The datastore; `data=False` for its configuration, which an `offline` store still serves."""
         if store not in self.datastores:
             raise self._fail(400, f"datastore '{store}' does not exist.")
-        return self.datastores[store]
+        entry = self.datastores[store]
+        mode = str(entry.get("maintenance-mode") or "")
+        if data and mode.split(",")[0].removeprefix("type=") == "offline":
+            raise self._fail(400, f"datastore '{store}' is in maintenance mode: {mode}")
+        return entry
 
     def _task(self, upid: str) -> dict[str, Any] | None:
         return next((t for t in self.tasks if t["upid"] == upid), None)
@@ -539,9 +612,7 @@ class FakePbs:
             t["worker_type"] == "garbage_collection" and t["worker_id"] == store and "endtime" not in t
             for t in self.tasks
         ):
-            raise self._fail(
-                400, f"unable to start garbage collection job on datastore {store} - garbage collection already running"
-            )
+            raise self._fail(400, "garbage collection already running")
 
         def done(task: dict[str, Any], ok: bool) -> None:
             entry["gc"] = {
@@ -562,12 +633,7 @@ class FakePbs:
         btype, bid, btime = params.get("backup-type"), params.get("backup-id"), params.get("backup-time")
         if btype is not None and btype not in _BACKUP_TYPES:
             raise self._fail(400, "parameter verification errors: backup-type: value is not a valid backup type")
-        for key, low, high in (
-            ("read-threads", 1, 32),
-            ("verify-threads", 1, 32),
-            ("max-depth", 0, 7),
-            ("outdated-after", 0, None),
-        ):
+        for key, (low, high) in _RANGES.items():
             if key in params:
                 _int(key, params[key], low, high)
         stamp = _int("backup-time", btime, 1) if btime is not None else None
@@ -587,6 +653,8 @@ class FakePbs:
         else:
             raise self._fail(400, "parameters do not specify a backup group or snapshot")
 
+        outdated = _int("outdated-after", params["outdated-after"], 0) if "outdated-after" in params else None
+
         def in_scope(snap: dict[str, Any]) -> bool:
             if snap["ns"] != ns and not (max_depth and snap["ns"].startswith(ns + "/" if ns else "")):
                 return False
@@ -594,14 +662,27 @@ class FakePbs:
                 return False
             if stamp is not None and snap["backup-time"] != stamp:
                 return False
-            return not (ignore and snap.get("verification", {}).get("state") == "ok" and stamp is None)
+            # PBS's verify filter, at every scope (a named snapshot too): any stored state, ok or failed,
+            # skips the snapshot silently while ignore-verified is on and outdated-after is unset, or
+            # while the last verify is younger than outdated-after days.
+            last = snap.get("verification")
+            if ignore and last:
+                if outdated is None:
+                    return False
+                if self.now.timestamp() - snap.get("_verified_at", 0) < outdated * 86400:
+                    return False
+            return True
 
         def done(task: dict[str, Any], ok: bool) -> None:
+            failed = task.get("_failed")
             for snap in entry["snapshots"]:
                 if in_scope(snap):
-                    snap["verification"] = {"state": "ok" if ok else "failed", "upid": task["upid"]}
+                    bad = (not ok) if failed is None else snap["backup-time"] in failed
+                    self._write_verification(snap, "failed" if bad else "ok", task)
 
-        return self._new_task(worker_type, worker_id, done)["upid"]
+        task = self._new_task(worker_type, worker_id, done)
+        task["_store"] = store
+        return task["upid"]
 
     # -- prune
 
@@ -630,8 +711,8 @@ class FakePbs:
                 "keep": marks[snap["backup-time"]],
                 "protected": snap["protected"],
             }
-            if ns:
-                row["ns"] = ns
+            if ns and dry_run:
+                row["ns"] = ns  # source: only the dry-run rows carry the namespace
             results.append(row)
         if dry_run:
             return results  # PBS returns before it opens a task
@@ -723,7 +804,7 @@ class FakePbs:
                 continue
             if "backup-id" in params and snap["backup-id"] != params["backup-id"]:
                 continue
-            out.append({k: v for k, v in snap.items() if k != "ns"})
+            out.append({k: v for k, v in snap.items() if k != "ns" and not k.startswith("_")})
         return out
 
     # -- configuration
@@ -736,23 +817,25 @@ class FakePbs:
         return [self._ds_public(s) for s in self.datastores]
 
     def _ds_get(self, params: dict[str, str], store: str) -> Any:
-        self._store(store)
+        self._store(store, data=False)
         return self._ds_public(store)
 
     def _ds_put(self, params: dict[str, str], store: str) -> Any:
-        entry = self._store(store)
+        entry = self._store(store, data=False)
         self._check(params, _DS_PARAMS | {"delete", "digest"})
         deletions = self._deletions(params, _DS_DELETABLE)
         if "maintenance-mode" in params:
             kind = params["maintenance-mode"].split(",")[0].removeprefix("type=")
             if kind not in _MAINTENANCE_TYPES:
                 raise self._fail(400, "parameter verification errors: maintenance-mode: invalid maintenance type")
-        for key, value in params.items():
-            if key in ("delete", "digest"):
-                continue
-            entry[key] = (
-                _int(key, value, 1) if key in KEEP_KEYS else (_bool(key, value) if key in _BOOL_KEYS else value)
-            )
+        if "digest" in params:
+            _digest(params["digest"])
+        changes = {
+            k: (_calendar(k, v) if k in _SCHEDULE_KEYS else self._typed(k, v))
+            for k, v in params.items()
+            if k not in ("delete", "digest")
+        }
+        entry.update(changes)
         for key in deletions:
             entry.pop(key, None)
         return None
@@ -769,7 +852,12 @@ class FakePbs:
         if key in _BOOL_KEYS:
             return _bool(key, value)
         if key in _INT_KEYS:
-            return _int(key, value, 1 if key in KEEP_KEYS else 0)
+            low, high = _RANGES.get(key, (1 if key in KEEP_KEYS else 0, None))
+            return _int(key, value, low, high)
+        if key in _SCHEDULE_KEYS:
+            return _calendar(key, value)
+        if key == "store":
+            return _name(key, value)
         return value
 
     def _job_list(self, params: dict[str, str], kind: str) -> Any:
@@ -780,7 +868,9 @@ class FakePbs:
         self._check(params, _JOB_PARAMS[kind], _JOB_REQUIRED[kind])
         if params["id"] in self.jobs[kind]:
             raise self._fail(400, f"{kind} job '{params['id']}' already exists")
-        self._store(params["store"])
+        _name("id", params["id"])
+        _name("store", params["store"])
+        self._store(params["store"], data=False)
         self.jobs[kind][params["id"]] = {k: self._typed(k, v) for k, v in params.items()}
         return None
 
@@ -796,9 +886,10 @@ class FakePbs:
         config = self._job(kind, job)
         self._check(params, (_JOB_PARAMS[kind] - {"id"}) | {"delete", "digest"})
         deletions = self._deletions(params, _JOB_DELETABLE[kind])
-        for key, value in params.items():
-            if key not in ("delete", "digest"):
-                config[key] = self._typed(key, value)
+        if "digest" in params:
+            _digest(params["digest"])
+        changes = {k: self._typed(k, v) for k, v in params.items() if k not in ("delete", "digest")}
+        config.update(changes)
         for key in deletions:
             config.pop(key, None)
         return None
