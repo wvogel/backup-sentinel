@@ -1058,9 +1058,10 @@ def load_gone(vm_rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
         for row in rows:
             shown, server, store, ns = _backup_place(str(row["place"] or ""))
             size = size_of(server, store, ns, backup_type, vm["vmid"]) if server else None
-            text = t("conductor.rt_gone_place", place=shown, count=row["snapshots"])
+            one = "_one" if row["snapshots"] == 1 else ""  # "1 Snapshot" / "N Snapshots"
+            text = t(f"conductor.rt_gone_place{one}", place=shown, count=row["snapshots"])
             if size:
-                text = t("conductor.rt_gone_place_size", place=shown, count=row["snapshots"],
+                text = t(f"conductor.rt_gone_place_size{one}", place=shown, count=row["snapshots"],
                          size=human_format.format_size_coarse(size))  # fmt: skip
             where.append(text)
         latest = max((r["latest"] for r in rows), default=None)

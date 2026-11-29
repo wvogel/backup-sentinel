@@ -1233,6 +1233,8 @@
   "conductor.rt_gone_since": "missing from PVE since {date}",
   "conductor.rt_gone_place": "{place}: {count} snapshots",
   "conductor.rt_gone_place_size": "{place}: {count} snapshots, about {size}",
+  "conductor.rt_gone_place_one": "{place}: 1 snapshot",
+  "conductor.rt_gone_place_size_one": "{place}: 1 snapshot, about {size}",
   "conductor.rt_th_time": "Started",
   "conductor.rt_th_result": "Result",
   "conductor.rt_result_ok": "ok",

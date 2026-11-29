@@ -323,6 +323,19 @@ class GoneGuestTest(ClusterPageCase):
         night_line = box[box.index('class="rt-night"') :]
         self.assertNotIn("vm100 (100)", night_line[: night_line.index("</p>")])
 
+    def test_one_snapshot_is_singular(self) -> None:
+        """L3: "1 snapshot", "N snapshots" (de: "1 Snapshot" / "N Snapshots")."""
+        from app.i18n import set_language
+
+        self.backup_event(100, self.now - timedelta(days=21))
+        self.missing(100)
+        (gone,) = timeline_view.load_gone(db.list_cluster_guests(self.cid))
+        self.assertIn("pbs-a / store-a: 1 snapshot", " ".join(gone["where"]))
+        set_language("de")
+        self.addCleanup(set_language, "en")
+        (gone,) = timeline_view.load_gone(db.list_cluster_guests(self.cid))
+        self.assertIn("pbs-a / store-a: 1 Snapshot", " ".join(gone["where"]))
+
     def test_the_run_tab_shows_the_most_important_boxes_first(self) -> None:
         """v3.43.11: active operation, settings, timeline; then readiness, PVE prunes itself, gone guests, old jobs."""
         from app.services import proxmox
