@@ -38,7 +38,6 @@ _STALE = 150.0  # a read older than this is no longer shown
 _PEEK_AGE = 45.0  # how old a result may be to be drawn when a page loads
 _WINDOW = 300  # log lines per read
 _MAX_READS = 3  # reads to find the start of every group in flight
-_STALLED = 900.0  # a group whose log shows no progress for this long while others progress has ended
 
 _lock = threading.Lock()
 _executor = ThreadPoolExecutor(max_workers=3, thread_name_prefix="offsite-sync")
@@ -72,8 +71,6 @@ class _Entry:
     tried_at: float = -1e9
     busy: bool = False
     failing: bool = False
-    # (upid, group, snapshot) -> (progress signature, when it last changed): to drop a group that stalled
-    marks: dict[tuple[str, str, str], tuple[tuple, float]] = field(default_factory=dict)
 
 
 _entries: dict[int, _Entry] = {}
@@ -219,42 +216,13 @@ def _read_groups(conn: dict[str, Any], upid: str) -> tuple[SyncNow, ...]:
     return tuple(groups)
 
 
-def _signature(now: SyncNow) -> tuple:
-    return (len(now.archives_done), now.archive_running)
-
-
-def _drop_stalled(
-    marks: dict[tuple[str, str, str], tuple[tuple, float]], upid: str, groups: tuple[SyncNow, ...], at: float
-) -> tuple[tuple[SyncNow, ...], dict[tuple[str, str, str], tuple[tuple, float]]]:
-    """A group whose log made no progress for `_STALLED` seconds (wall time, across reads) while another
-    group of the same job did has ended without an end line: it is dropped. Returns the groups left and
-    the new marks for this task."""
-    new: dict[tuple[str, str, str], tuple[tuple, float]] = {}
-    for g in groups:
-        key = (upid, g.group, g.snapshot)
-        old = marks.get(key)
-        sig = _signature(g)
-        new[key] = old if old and old[0] == sig else (sig, at)
-    kept = []
-    for g in groups:
-        changed = new[(upid, g.group, g.snapshot)][1]
-        others_moving = any(at - new[(upid, o.group, o.snapshot)][1] < _STALLED for o in groups if o is not g)
-        if at - changed >= _STALLED and others_moving:
-            continue
-        kept.append(g)
-    return tuple(kept), new
-
-
 def _refresh(conn: dict[str, Any]) -> None:
     """One read of a PBS: its running sync jobs and the log of each (runs in the background)."""
     pbs_id = conn["id"]
     try:
         listed = pbs.fetch_running_sync_jobs(conn)
-        with _lock:
-            old_marks = dict(_entries.get(pbs_id, _Entry()).marks)
         at = _now()
         tasks = []
-        marks: dict[tuple[str, str, str], tuple[tuple, float]] = {}
         for item in listed:
             key = (pbs_id, item["upid"])
             try:
@@ -270,8 +238,6 @@ def _refresh(conn: dict[str, Any]) -> None:
             else:
                 with _lock:
                     _warned.discard(key)
-                groups, task_marks = _drop_stalled(old_marks, item["upid"], groups, at)
-                marks.update(task_marks)
             tasks.append(_Task(item["upid"], item["job_id"], item["started"], groups))
     except Exception as exc:  # PBS unreachable: what is shown ages out (`_STALE`)
         with _lock:
@@ -283,7 +249,7 @@ def _refresh(conn: dict[str, Any]) -> None:
         return
     with _lock:
         entry = _entries.setdefault(pbs_id, _Entry())
-        entry.tasks, entry.good_at, entry.failing, entry.busy, entry.marks = tasks, at, False, False, marks
+        entry.tasks, entry.good_at, entry.failing, entry.busy = tasks, at, False, False
         live = {(pbs_id, t.upid) for t in tasks}
         for key in [k for k in _warned if k[0] == pbs_id and k not in live]:
             _warned.discard(key)

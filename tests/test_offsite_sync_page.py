@@ -268,22 +268,27 @@ class OffsiteSyncPage(ClusterPageCase):
         self.clock -= 10.0
         self.assertIsNotNone(offsite_sync.peek(self.cid))
 
-    def test_a_group_that_stalls_while_another_progresses_is_dropped_after_15_minutes(self):
+    def test_a_group_with_an_open_archive_stays_in_flight_however_long_it_is_quiet(self):
+        """`sync archive` is logged at the start of a volume, `downloaded` at its end: a multi-hour volume is quiet."""
         self.log[:] = [
             "[vm/100]: 2026-11-20T19:15:01Z: start sync",
             "[vm/101]: 2026-11-20T19:15:02Z: start sync",
             "[vm/100]: 2026-11-20T19:15:01Z/drive-scsi0.img.fidx: sync archive",
-            "[vm/101]: 2026-11-20T19:15:02Z/drive-scsi0.img.fidx: sync archive",
             "[vm/100]: 2026-11-20T19:15:01Z/drive-scsi0.img.fidx: downloaded 1 GiB (9 MiB/s)",
+            "[vm/100]: 2026-11-20T19:15:01Z/drive-scsi1.img.fidx: sync archive",
+            "[vm/101]: 2026-11-20T19:15:02Z/drive-scsi0.img.fidx: sync archive",
         ]
         self.assertEqual(sorted(self.status(advance=0.0)["offsite_sync"]), ["100", "101"])
-        for n in range(1, 4):
-            self.log.append(f"[vm/100]: 2026-11-20T19:15:01Z/drive-scsi{n}.img.fidx: sync archive")
-            self.log.append(f"[vm/100]: 2026-11-20T19:15:01Z/drive-scsi{n}.img.fidx: downloaded 1 GiB (9 MiB/s)")
-            data = self.status(advance=290.0)["offsite_sync"]
-        self.assertEqual(sorted(data), ["100", "101"])  # 870 s without progress: not yet
-        self.log.append("[vm/100]: 2026-11-20T19:15:01Z/drive-scsi4.img.fidx: sync archive")
-        self.assertEqual(sorted(self.status(advance=290.0)["offsite_sync"]), ["100"])  # 1160 s: ended without a line
+        for n in range(2, 8):  # vm/101 progresses for 6 hours, vm/100 writes nothing
+            self.log.append(f"[vm/101]: 2026-11-20T19:15:02Z/drive-scsi{n}.img.fidx: sync archive")
+            self.log.append(f"[vm/101]: 2026-11-20T19:15:02Z/drive-scsi{n}.img.fidx: downloaded 1 GiB (9 MiB/s)")
+            data = self.status(advance=3600.0)["offsite_sync"]
+        self.assertEqual(sorted(data), ["100", "101"])
+        first = data["100"]["volumes"]
+        self.assertEqual(
+            [(v["key"], v["state"]) for v in first if v["key"] in ("scsi0", "scsi1")],
+            [("scsi0", "done"), ("scsi1", "running")],
+        )
 
     def test_the_stored_job_state_makes_the_page_poll_at_the_running_pace(self):
         from datetime import UTC, datetime
