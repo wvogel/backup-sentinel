@@ -318,9 +318,11 @@ a group whose restore test is running.
   re-check age (default 30 days) — `ignore-verified` + `outdated-after`. This
   holds for backup targets only. On a datastore a sync writes into, the pulled
   copy's manifest carries the *source's* verification state, so the executor
-  must not rely on `ignore-verified` there: it verifies the snapshots not
-  verified on this PBS explicitly, per snapshot, or runs the group verify with
-  `ignore-verified=false`. A successful verify that the observer still reports
+  must not rely on `ignore-verified` there. PBS applies that filter at every
+  scope, also to a single named snapshot, so the call always carries
+  `ignore-verified=false`: for the one snapshot not verified on this PBS, or —
+  when several are open — for the whole group in one task (shared chunks are
+  then read once). A successful verify that the observer still reports
   as unverified gets a back-off (`not_before`) and logs a provenance mismatch.
 - Order: first the newest snapshot of guests with an offsite target (so
   something fresh and verified is ready at the cycle start), then the group
