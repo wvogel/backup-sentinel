@@ -35,7 +35,7 @@ Found 4 groups to sync (out of 4 total)
 [vm/100]: 2026-11-20T19:15:01Z/drive-scsi0.img.fidx: sync archive
 [vm/100]: 2026-11-20T19:15:01Z/drive-scsi0.img.fidx: downloaded 22.703 GiB (50.481 MiB/s)
 [vm/100]: 2026-11-20T19:15:01Z/drive-scsi1.img.fidx: sync archive
-[vm/100]: percentage done: 25.00% (1/4 groups)
+[vm/100]: percentage done: 25.00% (0/4 groups, 1/2 snapshots in group #1)
 """.splitlines()
 
 
@@ -69,11 +69,17 @@ class OffsiteSyncPage(ClusterPageCase):
         self.log = list(LOG)
         self.reads: list[tuple] = []
 
+        self.clock = 1000.0
+
         def window(conn, upid, *, before, lines, timeout=5.0):
             self.reads.append((upid, before))
-            return list(self.log), 0, False
+            end = len(self.log) if before is None else min(before, len(self.log))
+            start = max(0, end - lines)
+            return list(self.log[start:end]), start, False
 
         for obj, name, fn in (
+            (offsite_sync, "_run", lambda fn, *args: fn(*args)),  # the background read, at once
+            (offsite_sync, "_now", lambda: self.clock),
             (pbs, "fetch_running_sync_jobs", lambda conn, timeout=5.0: list(self.jobs)),
             (pbs, "task_log_window", window),
             (routes_clusters, "running_backup_progress_cached", lambda cluster, nodes: ({}, True)),
@@ -82,7 +88,8 @@ class OffsiteSyncPage(ClusterPageCase):
             p.start()
             self.addCleanup(p.stop)
 
-    def status(self, headers=ADMIN) -> dict:
+    def status(self, headers=ADMIN, advance=21.0) -> dict:
+        self.clock += advance  # past the throttle of the PBS reads (20 s)
         response = self.client.get("/api/clusters/a/sync-status?since=999999", headers=headers)
         self.assertEqual(response.status_code, 200)
         routes_clusters._sync_status_cache.clear()
@@ -129,23 +136,134 @@ class OffsiteSyncPage(ClusterPageCase):
         self.assertEqual(data["offsite_sync"], {})
         self.assertIn("backup_progress", data)
 
-    def test_the_log_is_read_once_per_window_of_time(self):
+    def test_a_pbs_is_read_at_most_every_20_seconds(self):
         self.status()
-        self.status()
-        self.assertEqual(len(self.reads), 1)
+        windows = lambda: [r for r in self.reads if r[1] is None]  # noqa: E731
+        self.assertEqual(len(windows()), 1)
+        self.status(advance=5.0)
+        self.status(advance=5.0)
+        self.assertEqual(len(windows()), 1)
+        self.status(advance=11.0)
+        self.assertEqual(len(windows()), 2)
+        self.assertEqual(len([r for r in self.reads if r[1] == 40]), 1)  # the head of the log: once per task
 
     def test_an_older_part_of_the_log_is_read_when_the_start_is_missing(self):
-        tail = LOG[5:]  # without `start sync`
-        head = LOG[:5]
-
-        def window(conn, upid, *, before, lines, timeout=5.0):
-            self.reads.append((upid, before))
-            return (tail, 5, False) if before is None else (head, 0, False)
-
-        with mock.patch.object(pbs, "task_log_window", new=window):
+        with mock.patch.object(offsite_sync, "_WINDOW", 5):
             info = self.status()["offsite_sync"]["100"]
-        self.assertEqual(self.reads, [("UPID:pbs-c:1", None), ("UPID:pbs-c:1", 5)])
+        windows = [r for r in self.reads if r[1] != 40]
+        self.assertEqual(windows, [("UPID:pbs-c:1", None), ("UPID:pbs-c:1", len(LOG) - 5)])
         self.assertEqual(info["volumes"][0]["state"], "done")
+
+    def test_a_poll_never_waits_for_a_pbs_and_asks_none_in_the_request(self):
+        import threading
+
+        release = threading.Event()
+        called = []
+
+        def run_later(fn, *args):  # the background thread: here it blocks "in the PBS"
+            called.append(threading.Thread(target=lambda: (release.wait(5), fn(*args)), daemon=True))
+            called[-1].start()
+
+        with mock.patch.object(offsite_sync, "_run", new=run_later):
+            data = self.status()
+            self.assertEqual(data["offsite_sync"], {})
+            self.assertTrue(data["offsite_pending"])  # asks to be polled again soon
+            self.assertEqual(self.reads, [])  # no PBS read in the request
+            data = self.status(advance=30.0)  # one read is still running: no second one, still instant
+            self.assertEqual(len(called), 1)
+        release.set()
+        called[0].join(5)
+        self.assertEqual(list(self.status()["offsite_sync"]), ["100"])
+
+    def test_only_the_pbs_that_pull_from_this_clusters_stores_are_read(self):
+        db.replace_pbs_sync_jobs(self.puller, [{**self.job, "remote_store": "store-x"}])
+        self.status()
+        self.assertEqual(self.reads, [])
+
+    def test_a_pbs_that_stops_answering_ages_the_marker_out_after_150_seconds(self):
+        self.assertEqual(list(self.status()["offsite_sync"]), ["100"])
+
+        def broken(conn, timeout=5.0):
+            raise pbs.PBSSyncError("down")
+
+        with mock.patch.object(pbs, "fetch_running_sync_jobs", new=broken):
+            for _ in range(3):  # failed tries do not renew what the last good read found
+                self.assertEqual(list(self.status(advance=40.0)["offsite_sync"]), ["100"])
+            self.assertEqual(self.status(advance=40.0)["offsite_sync"], {})  # >150 s since the last good read
+            self.assertEqual(self.status(advance=40.0)["offsite_sync"], {})
+
+    def test_an_unreadable_log_claims_nothing(self):
+        def broken(conn, upid, *, before, lines, timeout=5.0):
+            raise pbs.PBSSyncError("log")
+
+        with mock.patch.object(pbs, "task_log_window", new=broken):
+            self.assertEqual(self.status()["offsite_sync"], {})
+
+    def test_two_groups_at_once_mark_two_guests(self):
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO vm_disks (vm_id, ordinal, dev, storage, size_bytes) VALUES (%s, 0, 'scsi0', 's', 1)",
+                (self.ids[101],),
+            )
+            conn.commit()
+        self.log[:] = [
+            "[vm/100]: 2026-11-20T19:15:01Z: start sync",
+            "[vm/101]: 2026-11-20T19:15:02Z: start sync",
+            "[vm/100]: 2026-11-20T19:15:01Z/drive-scsi0.img.fidx: sync archive",
+            "[vm/101]: 2026-11-20T19:15:02Z/drive-scsi0.img.fidx: sync archive",
+            "[vm/100]: 2026-11-20T19:15:01Z/drive-scsi0.img.fidx: downloaded 1 GiB (9 MiB/s)",
+        ]
+        info = self.status()["offsite_sync"]
+        self.assertEqual(sorted(info), ["100", "101"])
+        self.assertEqual(info["101"]["volumes"][0]["state"], "running")
+        html = self.page(ADMIN)
+        self.assertIn("is-offsite-sync", self.row(html, 100))
+        self.assertIn("is-offsite-sync", self.row(html, 101))
+
+    # --- namespaces: the group of a sibling namespace is not marked -----------------------
+
+    def _guest_in_namespace(self, ns):
+        db.replace_pve_pbs_targets(
+            self.cid,
+            [{"storage_id": s, "server": "pbs-a.example.de", "fingerprint": "x", "datastore": d, "namespace": ns}
+             for s, d in (("pbs-a", "store-a"), ("pbs-b", "store-b"))],
+        )  # fmt: skip
+
+    def test_a_guest_in_a_sibling_namespace_is_not_marked_without_a_header(self):
+        self._guest_in_namespace("site-b")  # the job copies the root namespace of store-a
+        self.assertEqual(self.status()["offsite_sync"], {})
+
+    def test_the_header_before_the_group_names_its_namespace(self):
+        self._guest_in_namespace("site-b")
+        self.log[:] = [
+            "Syncing datastore 'store-a', namespace 'site-b' into datastore 'store-c', namespace 'site-b'",
+            *LOG[3:],
+        ]
+        self.assertEqual(list(self.status()["offsite_sync"]), ["100"])
+        self.log[0] = "Syncing datastore 'store-a', namespace 'site-c' into datastore 'store-c', namespace 'site-c'"
+        self.assertEqual(self.status()["offsite_sync"], {})
+
+    def test_a_header_at_the_head_of_a_long_log_applies_when_the_window_misses_it(self):
+        self._guest_in_namespace("site-b")
+        header = "Syncing datastore 'store-a', namespace 'site-b' into datastore 'store-c', namespace 'site-b'"
+        self.log[:] = [header, *["[vm/9]: skipped"] * 10, *LOG[3:]]
+        with mock.patch.object(offsite_sync, "_WINDOW", 8), mock.patch.object(offsite_sync, "_MAX_READS", 1):
+            self.assertEqual(list(self.status()["offsite_sync"]), ["100"])
+
+    # --- a container end to end ----------------------------------------------------------
+
+    def test_a_container_is_marked_with_one_root_volume(self):
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute("UPDATE vms SET guest_type = 'lxc' WHERE id = %s", (self.ids[100],))
+            conn.commit()
+        self.log[:] = [
+            "[ct/100]: 2026-11-20T19:15:01Z: start sync",
+            "[ct/100]: 2026-11-20T19:15:01Z/root.pxar.didx: sync archive",
+            "[ct/100]: 2026-11-20T19:15:01Z/catalog.pcat1.didx: sync archive",
+        ]
+        info = self.status()["offsite_sync"]["100"]
+        self.assertEqual([(v["key"], v["state"]) for v in info["volumes"]], [("root", "running")])
+        self.assertIn("is-offsite-sync", self.row(self.page(ADMIN), 100))
 
     def test_the_same_group_of_another_cluster_is_ambiguous(self):
         db.create_cluster("B", "b", "https://pve-b.example.de:8006", "secret")
@@ -207,13 +325,27 @@ class OffsiteSyncPage(ClusterPageCase):
         self.status()
         self.assertIn("is-offsite-sync", self.row(self.page(VIEWER), 100))
 
-    def test_without_a_plan_column_the_marker_sits_next_to_the_name(self):
-        db.set_conductor_cluster(self.cid, mode="off")
+    def test_a_tag_under_the_name_for_every_role_and_without_a_plan_column(self):
         self.status()
+        for headers in (ADMIN, VIEWER):
+            row = self.row(self.page(headers), 100)
+            tag = re.search(r'<span class="offsite-sync-tag"[^>]*>.*?</span></span>', row, re.S).group(0)
+            self.assertIn(">Offsite sync · volume 2/2</span>", tag)
+            self.assertIn('aria-label="Offsite sync running: ', tag)
+            self.assertLess(row.index("vm-name-cell"), row.index("offsite-sync-tag"))
+            self.assertLess(row.index("offsite-sync-tag"), row.index("sparkline-cell"))
+        db.set_conductor_cluster(self.cid, mode="off")
         row = self.row(self.page(VIEWER), 100)
-        tag = re.search(r'<span class="offsite-sync-tag"[^>]*>.*?</span>', row, re.S).group(0)
-        self.assertIn("Offsite sync running", tag)
-        self.assertIn('aria-label="Offsite sync running: ', tag)
+        self.assertNotIn("conductor-cell", row)
+        self.assertRegex(row, r'<span class="offsite-sync-tag" role="img"')
+
+    def test_the_icon_is_replaced_not_just_tinted_and_the_row_is_not_filled(self):
+        self.status()
+        row = self.row(self.page(ADMIN), 100)
+        self.assertIn('class="offsite-sync-mini-icon"', row)
+        self.assertNotIn("is-running", row)  # no backup look on the row
+        css = (ROOT / "static" / "style.css").read_text()
+        self.assertIn(".conductor-mini.is-offsite-sync svg.conductor-icon { display: none; }", css)
 
     def test_german_words(self):
         from app.i18n import set_language

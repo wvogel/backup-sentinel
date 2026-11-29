@@ -1,12 +1,14 @@
 """Which guests are being synced offsite right now, and how far each of their volumes is.
 
-Read-only. The pulling PBS's running sync jobs (one task list per PBS) and the tail of
-each job's task log (parsed by `sync_log`) say which group is being copied and which of its
-archives are done; the job's stored config says from which host, datastore and namespace.
-A guest of a cluster is matched by the place its backups land in and its group.
+Read-only. The pulling PBS's running sync jobs (one task list per PBS) and the log of each job
+(parsed by `sync_log`) say which groups are being copied and which of their archives are done; the
+job's stored config says from which host, datastore and namespace. A guest of a cluster is matched
+by the place its backups land in and its group.
 
-Everything asked of a PBS is cached for `_TTL` seconds, asked without retries and with a
-short timeout, so the cluster page's poll never waits for a PBS that does not answer.
+A PBS is never asked while a page or a poll waits: the reads run in a background thread, one at a
+time per PBS, started by a request when the last try is older than `_TTL` seconds. A request answers
+at once with what the last good read found, and a result older than `_STALE` seconds is no result
+(a PBS that stopped answering must not keep a sync "running" for ever). When unsure: nothing.
 """
 
 from __future__ import annotations
@@ -16,7 +18,8 @@ import re
 import threading
 import time
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
@@ -24,27 +27,64 @@ from app import db
 from app.services import job_view, pbs, pbs_topology
 from app.services.conductor import page as conductor_page
 from app.services.conductor import proposal_store
-from app.services.sync_log import SyncNow, parse
+from app.services.sync_log import SyncNow, parse_all
 
 logger = logging.getLogger(__name__)
 
 Place = tuple[str, str, str]  # (PBS host, datastore, namespace)
 
-_TTL = 20.0  # a PBS is asked about a task at most this often
-_SHOW_AGE = 150.0  # how old a cluster's result may be to be drawn when its page loads
+_TTL = 20.0  # a PBS is asked at most this often
+_STALE = 150.0  # a read older than this is no longer shown
+_PEEK_AGE = 45.0  # how old a result may be to be drawn when a page loads
 _WINDOW = 300  # log lines per read
-_MAX_READS = 3  # reads to find the current group's `start sync`
+_MAX_READS = 3  # reads to find the start of every group in flight
+_HEAD_LINES = 40  # the first lines of a log hold its first "Syncing datastore" header
 
 _lock = threading.Lock()
-_task_cache: dict[int, tuple[float, list[dict[str, Any]]]] = {}  # pbs id -> running sync jobs
-_log_cache: dict[str, tuple[float, SyncNow | None]] = {}  # upid -> what the log says
-_cluster_cache: dict[int, tuple[float, dict[int, dict[str, Any]]]] = {}  # cluster id -> result
+_executor = ThreadPoolExecutor(max_workers=3, thread_name_prefix="offsite-sync")
+
+
+def _now() -> float:
+    return time.monotonic()
+
+
+def _run(fn: Any, *args: Any) -> None:
+    """Runs a read in the background (tests replace this to run it at once)."""
+    _executor.submit(fn, *args)
+
+
+@dataclass(frozen=True)
+class _Task:
+    """A running sync job as the last good read saw it."""
+
+    upid: str
+    job_id: str
+    started: datetime | None
+    groups: tuple[SyncNow, ...]  # in flight; empty between groups or when its log was unreadable
+
+
+@dataclass
+class _Entry:
+    """What is known of one PBS: the last GOOD read and, separately, when the next try is due."""
+
+    tasks: list[_Task] = field(default_factory=list)
+    good_at: float | None = None  # when `tasks` was read; never moved by a failed try
+    tried_at: float = -1e9
+    busy: bool = False
+    failing: bool = False
+
+
+_entries: dict[int, _Entry] = {}
+_heads: dict[str, str | None] = {}  # upid -> source namespace of the log's first header (None: none seen)
+_warned: set[str] = set()  # upids whose log failed (warned once)
+_cluster_cache: dict[int, tuple[float, dict[int, dict[str, Any]]]] = {}
 
 
 def clear() -> None:
     with _lock:
-        _task_cache.clear()
-        _log_cache.clear()
+        _entries.clear()
+        _heads.clear()
+        _warned.clear()
         _cluster_cache.clear()
 
 
@@ -81,19 +121,13 @@ def guest_places(storages: Iterable[str], targets: Iterable[Mapping[str, Any]], 
 
 
 def is_match(source: Place, now: SyncNow, group: str, places: set[Place]) -> bool:
-    """Whether the group `now` is copying is this guest's: same host and datastore, the namespace
-    the log names (else any namespace below the job's source namespace) and the same group."""
+    """Whether the group `now` is copying is this guest's: same host and datastore, same group, and the
+    namespace the log names for it. Without a header for it only the job's own source namespace counts
+    (a sibling namespace with the same group number must not be marked)."""
     if now.group != group:
         return False
-    for host, store, ns in places:
-        if (host, store) != source[:2]:
-            continue
-        if now.source_ns is not None:
-            if ns == now.source_ns:
-                return True
-        elif _under(ns, source[2]):
-            return True
-    return False
+    wanted = source[2] if now.source_ns is None else now.source_ns
+    return any((host, store) == source[:2] and ns == wanted for host, store, ns in places)
 
 
 _DRIVE_RE = re.compile(r"^drive-([a-z]+\d+)(?:-backup)?\.img\.fidx$")
@@ -152,7 +186,7 @@ def volume_rows(
     return rows
 
 
-# ── Reading the PBS ─────────────────────────────────────────────────────────────────────
+# ── Reading the PBS (background) ────────────────────────────────────────────────────────
 
 
 @dataclass(frozen=True)
@@ -165,76 +199,106 @@ class Running:
     upid: str
     started: datetime | None
     source: Place | None
-    now: SyncNow | None  # the group in flight (None: between groups, or the log is unreadable)
+    groups: tuple[SyncNow, ...]
 
 
-def _running_jobs(conn: Mapping[str, Any]) -> list[dict[str, Any]]:
+def _read_head(conn: dict[str, Any], upid: str) -> str | None:
+    """The source namespace of the first header of the task's log, read once per task."""
     with _lock:
-        hit = _task_cache.get(conn["id"])
-    if hit and time.monotonic() - hit[0] < _TTL:
-        return hit[1]
-    try:
-        jobs = pbs.fetch_running_sync_jobs(dict(conn))
-    except Exception as exc:  # PBS unreachable: the page keeps what it shows
-        logger.warning("Running sync jobs of %s unavailable: %s", conn.get("name"), exc)
-        jobs = hit[1] if hit and time.monotonic() - hit[0] < _SHOW_AGE else []
+        if upid in _heads:
+            return _heads[upid]
+    texts, _start, _finished = pbs.task_log_window(conn, upid, before=_HEAD_LINES, lines=_HEAD_LINES)
+    headers = parse_headers(texts)
+    ns = headers[0] if headers else None
     with _lock:
-        _task_cache[conn["id"]] = (time.monotonic(), jobs)
-    return jobs
+        _heads[upid] = ns
+    return ns
 
 
-def _progress(conn: Mapping[str, Any], upid: str) -> SyncNow | None:
-    with _lock:
-        hit = _log_cache.get(upid)
-    if hit and time.monotonic() - hit[0] < _TTL:
-        return hit[1]
+def parse_headers(texts: Iterable[str]) -> list[str]:
+    """The source namespaces named by the "Syncing datastore ..." header lines, in order."""
+    found = []
+    for text in texts:
+        match = _HEADER_LINE_RE.match(str(text).strip())
+        if match:
+            found.append(match.group(1) or "")
+    return found
+
+
+_HEADER_LINE_RE = re.compile(r"^Syncing datastore '[^']*', (?:root namespace|namespace '([^']*)') into ")
+
+
+def _read_groups(conn: dict[str, Any], upid: str) -> tuple[SyncNow, ...]:
+    """The groups in flight in a task's log: its end, and further back until every group's start is read."""
+    head = _read_head(conn, upid)
     lines: list[str] = []
     before: int | None = None
-    now: SyncNow | None = None
+    groups: list[SyncNow] = []
+    for _ in range(_MAX_READS):
+        texts, start, _finished = pbs.task_log_window(conn, upid, before=before, lines=_WINDOW)
+        lines = texts + lines
+        groups = parse_all(lines, default_ns=head)
+        if start == 0 or not any(not g.complete for g in groups):
+            break
+        before = start
+    return tuple(groups)
+
+
+def _refresh(conn: dict[str, Any]) -> None:
+    """One read of a PBS: its running sync jobs and the log of each (runs in the background)."""
+    pbs_id = conn["id"]
     try:
-        for _ in range(_MAX_READS):
-            texts, start, _finished = pbs.task_log_window(dict(conn), upid, before=before, lines=_WINDOW)
-            lines = texts + lines
-            now = parse(lines)
-            if now is None or now.complete or start == 0:
-                break
-            before = start
-    except Exception as exc:
-        logger.warning("Sync log of %s unavailable: %s", upid, exc)
-        now = hit[1] if hit and time.monotonic() - hit[0] < _SHOW_AGE else None
+        listed = pbs.fetch_running_sync_jobs(conn)
+        tasks = []
+        for item in listed:
+            try:
+                groups = _read_groups(conn, item["upid"])
+            except Exception as exc:  # unreadable log: nothing is claimed about this job
+                if item["upid"] not in _warned:
+                    _warned.add(item["upid"])
+                    logger.warning("Sync log of %s on %s unavailable: %s", item["upid"], conn.get("name"), exc)
+                else:
+                    logger.debug("Sync log of %s still unavailable: %s", item["upid"], exc)
+                groups = ()
+            else:
+                _warned.discard(item["upid"])
+            tasks.append(_Task(item["upid"], item["job_id"], item["started"], groups))
+    except Exception as exc:  # PBS unreachable: what is shown ages out (`_STALE`)
+        with _lock:
+            entry = _entries.setdefault(pbs_id, _Entry())
+            first = not entry.failing
+            entry.failing = True
+            entry.busy = False
+        (logger.warning if first else logger.debug)("Running sync jobs of %s unavailable: %s", conn.get("name"), exc)
+        return
     with _lock:
-        _log_cache[upid] = (time.monotonic(), now)
-    return now
+        entry = _entries.setdefault(pbs_id, _Entry())
+        entry.tasks, entry.good_at, entry.failing, entry.busy = tasks, _now(), False, False
+        live = {t.upid for t in tasks}
+        for upid in [u for u in _heads if u not in live]:
+            del _heads[upid]
+        _warned.intersection_update(live)
 
 
-def collect() -> list[Running]:
-    """Every pull sync job running on a registered PBS, with the group it is copying."""
-    jobs = [j for j in db.list_pbs_sync_jobs() if j.get("direction") == "pull"]
-    by_pbs: dict[int, dict[str, dict[str, Any]]] = {}
-    for job in jobs:
-        by_pbs.setdefault(job["pbs_id"], {})[job["job_id"]] = job
-    if not by_pbs:
-        return []
-    conns = {c["id"]: c for c in db.list_pbs_connections()}
-    hosts = proposal_store.pbs_hosts(list(conns.values()))
-    found: list[Running] = []
-    for pbs_id, configs in by_pbs.items():
-        conn = conns.get(pbs_id)
-        if not conn:
-            continue
-        for task in _running_jobs(conn):
-            job = configs.get(task["job_id"])
-            if job:
-                source = job_source(job, hosts)
-                progress = _progress(conn, task["upid"])
-                found.append(
-                    Running(pbs_id, hosts.get(pbs_id, ""), job, task["upid"], task["started"], source, progress)
-                )
-    live = {r.upid for r in found}
+def _trigger(conn: Mapping[str, Any]) -> bool:
+    """Starts a background read of this PBS unless one runs or the last try is recent; True when started."""
     with _lock:
-        for upid in [u for u in _log_cache if u not in live]:
-            del _log_cache[upid]
-    return found
+        entry = _entries.setdefault(conn["id"], _Entry())
+        if entry.busy or _now() - entry.tried_at < _TTL:
+            return False
+        entry.busy = True
+        entry.tried_at = _now()
+    _run(_refresh, dict(conn))
+    return True
+
+
+def _fresh_tasks(pbs_id: int) -> list[_Task] | None:
+    """What the last good read of this PBS found, None when there is none or it is older than `_STALE`."""
+    with _lock:
+        entry = _entries.get(pbs_id)
+        if entry is None or entry.good_at is None or _now() - entry.good_at > _STALE:
+            return None
+        return list(entry.tasks)
 
 
 # ── The cluster's guests ────────────────────────────────────────────────────────────────
@@ -257,42 +321,82 @@ def _plan_storages(cluster_id: int, vm_rows: list[dict[str, Any]]) -> dict[int, 
     return {vmid: (plan.storage if plan.backup else "") for vmid, plan in plans.items()}
 
 
-def for_cluster(cluster: Mapping[str, Any], vm_rows: list[dict[str, Any]] | None = None) -> dict[int, dict[str, Any]]:
-    """vmid -> what is known of the offsite sync of each guest being copied right now: {"group",
-    "now", "started", "target", "volumes", "ambiguous", "claimed"}. Cached per cluster."""
+def for_cluster(
+    cluster: Mapping[str, Any], vm_rows: list[dict[str, Any]] | None = None
+) -> tuple[dict[int, dict[str, Any]], bool]:
+    """(vmid -> what is known of the offsite sync of each guest being copied right now: {"group", "now",
+    "started", "target", "volumes", "ambiguous", "claimed"}; whether a PBS of this cluster has not been
+    read yet, so the poll should come back soon). Never waits for a PBS: it starts the reads that are
+    due and answers with the last good ones."""
     cid = cluster["id"]
-    result = _compute(cluster, vm_rows)
+    conns = db.list_pbs_connections()
+    hosts = proposal_store.pbs_hosts(conns)
+    targets = db.list_pve_pbs_targets(cid)
+    runs, pending = _runs(conns, hosts, targets)
+    result = _match(cid, runs, conns, hosts, targets, vm_rows) if runs else {}
     with _lock:
-        _cluster_cache[cid] = (time.monotonic(), result)
-    return result
+        _cluster_cache[cid] = (_now(), result)
+    return result, pending
 
 
 def peek(cluster_id: int) -> dict[int, dict[str, Any]] | None:
     """The last result for the cluster if it is recent, else None (never asks a PBS)."""
     with _lock:
         hit = _cluster_cache.get(cluster_id)
-    if hit and time.monotonic() - hit[0] < _SHOW_AGE:
+    if hit and _now() - hit[0] < _PEEK_AGE:
         return hit[1]
     return None
 
 
-def _compute(cluster: Mapping[str, Any], vm_rows: list[dict[str, Any]] | None) -> dict[int, dict[str, Any]]:
-    cid = cluster["id"]
-    runs = [r for r in collect() if r.now and r.source]
-    if not runs:
-        return {}
-    conns = db.list_pbs_connections()
-    hosts = proposal_store.pbs_hosts(conns)
-    targets = db.list_pve_pbs_targets(cid)
+def _runs(
+    conns: list[dict[str, Any]], hosts: Mapping[int, str], targets: list[dict[str, Any]]
+) -> tuple[list[Running], bool]:
+    """The running pull jobs that copy from a datastore this cluster backs up to (from the last good
+    reads of their PBS), and whether one of those PBS has not been read yet."""
     stores = {(proposal_store.target_host(t, hosts), t["datastore"]) for t in targets}
-    runs = [r for r in runs if r.source and r.source[:2] in stores]
-    if not runs:
-        return {}
+    by_id = {c["id"]: c for c in conns}
+    jobs = []
+    for job in db.list_pbs_sync_jobs():
+        source = job_source(job, hosts) if job.get("direction") == "pull" else None
+        if source and source[:2] in stores and job["pbs_id"] in by_id:
+            jobs.append((job, source))
+    pending = False
+    tasks: dict[int, list[_Task]] = {}
+    for pbs_id in sorted({job["pbs_id"] for job, _source in jobs}):
+        _trigger(by_id[pbs_id])
+        fresh = _fresh_tasks(pbs_id)
+        if fresh is None:
+            with _lock:
+                entry = _entries.get(pbs_id)
+                pending = pending or entry is None or (entry.good_at is None and not entry.failing)
+            continue
+        tasks[pbs_id] = fresh
+    runs = []
+    for job, source in jobs:
+        for task in tasks.get(job["pbs_id"], []):
+            if task.job_id == job["job_id"] and task.groups:
+                runs.append(
+                    Running(
+                        job["pbs_id"], hosts.get(job["pbs_id"], ""), job, task.upid, task.started, source, task.groups
+                    )
+                )
+    return runs, pending
+
+
+def _match(
+    cid: int,
+    runs: list[Running],
+    conns: list[dict[str, Any]],
+    hosts: Mapping[int, str],
+    targets: list[dict[str, Any]],
+    vm_rows: list[dict[str, Any]] | None,
+) -> dict[int, dict[str, Any]]:
     rows = vm_rows if vm_rows is not None else db.vm_governance_rows(cid)
     plan_storage = _plan_storages(cid, rows)
     job_storages = db.job_storages_by_vmid(cid)
     names = pbs_topology.display_names(conns)
-    matched: list[tuple[Running, dict[str, Any]]] = []
+    pairs = [(run, now) for run in runs for now in run.groups]
+    matched: list[tuple[Running, SyncNow, dict[str, Any]]] = []
     for row in rows:
         if row.get("vm_gone") or row.get("missing_since"):
             continue
@@ -300,35 +404,34 @@ def _compute(cluster: Mapping[str, Any], vm_rows: list[dict[str, Any]] | None) -
         storages = [planned] if planned else ([] if planned == "" else job_storages.get(row["vmid"], []))
         places = guest_places(storages, targets, hosts)
         group = guest_group(row)
-        for run in runs:
-            if run.source and run.now and is_match(run.source, run.now, group, places):
-                matched.append((run, row))
+        for run, now in pairs:
+            if run.source and is_match(run.source, now, group, places):
+                matched.append((run, now, row))
                 break
     if not matched:
         return {}
-    others = db.guests_backing_up_to_pbs([row["vmid"] for _run, row in matched], cid)
+    others = db.guests_backing_up_to_pbs([row["vmid"] for _run, _now_, row in matched], cid)
     result: dict[int, dict[str, Any]] = {}
-    for run, row in matched:
-        assert run.now and run.source
-        group = guest_group(row)
+    for run, now, row in matched:
+        assert run.source
         ambiguous = any(
             o["vmid"] == row["vmid"]
             and is_match(
                 run.source,
-                run.now,
+                now,
                 guest_group(o),
                 {(proposal_store.target_host(o, hosts), o["datastore"], o.get("namespace") or "")},
             )
             for o in others
         )
         result[row["vmid"]] = {
-            "group": group,
-            "now": run.now,
+            "group": guest_group(row),
+            "now": now,
             "started": run.started,
             "target": _side(names, run.pbs_host, run.job["store"], run.job.get("ns") or ""),
-            "volumes": volume_rows(row.get("guest_type") or "qemu", row.get("disks") or [], run.now, not ambiguous),
+            "volumes": volume_rows(row.get("guest_type") or "qemu", row.get("disks") or [], now, not ambiguous),
             "ambiguous": ambiguous,
             # Whether the volumes still to come are known (else the list is only what the log says).
-            "claimed": run.now.complete and not ambiguous,
+            "claimed": now.complete and not ambiguous,
         }
     return result

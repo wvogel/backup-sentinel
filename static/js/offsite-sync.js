@@ -50,6 +50,10 @@
     }
   }
 
+  // Fixed markup of our own (no data in it): the chasing arrows of a running volume.
+  const RUNNING_ICON =
+    '<svg class="offsite-state-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path class="offsite-flow" d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path class="offsite-flow" d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg>';
+
   function volumeItem(vol) {
     const li = document.createElement("li");
     li.className = "offsite-vol" + (vol.extra ? " is-extra" : "");
@@ -58,7 +62,8 @@
     name.textContent = vol.key;
     const state = document.createElement("span");
     state.className = "offsite-state is-" + vol.state;
-    state.textContent = vol.text;
+    if (vol.state === "running") state.insertAdjacentHTML("beforeend", RUNNING_ICON);
+    state.append(document.createTextNode(vol.text));
     if (vol.tip) state.dataset.tooltip = vol.tip;
     li.append(name, state);
     return li;
@@ -68,13 +73,24 @@
   function renderVolumes(tr) {
     const detail = tr.nextElementSibling;
     if (!detail || !detail.classList.contains("vm-detail-row")) return;
-    const section = detail.querySelector(".vm-section-volumes");
-    if (!section) return;
-    let box = section.querySelector(".offsite-vols");
+    let section = detail.querySelector(".vm-section-volumes");
+    let box = section && section.querySelector(".offsite-vols");
     const info = parse(tr.dataset.offsite);
     if (!info) {
       if (box) box.remove();
       return;
+    }
+    if (!section) {
+      // The row was opened before the sync started (or the guest lists no disks): the section is made now.
+      section = document.createElement("fieldset");
+      section.className = "vm-section vm-section-volumes";
+      const legend = document.createElement("legend");
+      legend.textContent = T("cluster.volumes_title");
+      section.append(legend);
+      const anchor = detail.querySelector(".vm-restore-tests-box");
+      const host = anchor && anchor.closest(".vm-section");
+      if (host) host.before(section);
+      else detail.firstElementChild.append(section);
     }
     if (!box) {
       box = document.createElement("div");
@@ -103,12 +119,23 @@
     if (info) tr.dataset.offsite = JSON.stringify(info);
     else delete tr.dataset.offsite;
     for (const el of tr.querySelectorAll(".offsite-sync-line, .offsite-sync-tag")) setLabel(el, info);
+    const tagText = tr.querySelector(".offsite-sync-tag-text");
+    if (tagText && info) tagText.textContent = info.tag;
     setCompact(tr, info);
     renderVolumes(tr);
   }
 
+  const MAX_AGE_MS = 150000; // the server's rule: a state not renewed for this long is no state
+  let lastApply = Date.now();
+
+  // The poll brought no offsite data: keep what is shown, until it is too old.
+  function expire() {
+    if (Date.now() - lastApply > MAX_AGE_MS) apply({});
+  }
+
   // `map`: vmid -> info of the guests being synced; every other row is not.
   function apply(map) {
+    lastApply = Date.now();
     for (const tr of table.querySelectorAll("tbody tr[data-vmid]")) {
       const info = map[tr.dataset.vmid] || null;
       const had = tr.classList.contains("is-offsite-sync");
@@ -116,5 +143,5 @@
     }
   }
 
-  window.BSOffsite = { apply, renderVolumes };
+  window.BSOffsite = { apply, expire, renderVolumes };
 })();

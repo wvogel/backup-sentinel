@@ -43,7 +43,7 @@ def is_volume(archive: str) -> bool:
 
 @dataclass
 class SyncNow:
-    """The group a sync job is copying."""
+    """A group a sync job is copying."""
 
     group: str  # "vm/103", "ct/200", "host/name"
     snapshot: str  # "2026-11-20T19:15:01Z"
@@ -54,27 +54,42 @@ class SyncNow:
     percent: float | None = None
     # False when the read log starts after the group's `start sync`: archives done earlier are not in it.
     complete: bool = True
-    # The source namespace the job's last header line names (None: not in the lines read; "" = root).
+    # The source namespace of the last "Syncing datastore ..." header before the group ("" = root;
+    # None: no header known for it, then only the job's own source namespace can be assumed).
     source_ns: str | None = None
 
 
-def parse(lines: Iterable[str]) -> SyncNow | None:
-    """The group in flight in these log lines (the whole log or its tail), or None."""
-    current: SyncNow | None = None
+_FAILED_RE = re.compile(r"\b(?:error|failed)\b", re.IGNORECASE)
+_GROUP_DONE_RE = re.compile(
+    r"\bgroups\)"
+)  # "(1/25 groups)": the group is complete; "... groups, 1/2 snapshots ...": not
+
+
+def parse_all(lines: Iterable[str], default_ns: str | None = None) -> list[SyncNow]:
+    """Every group in flight in these log lines (the whole log or its tail).
+
+    PBS may copy several groups at once; every line names its group, so state is kept per group. A group
+    is over at its `sync done` / `no data changes`, at a line that says it failed, and at the job's
+    progress line for it (`percentage done ... (n/m groups)`). A log in which the groups never take
+    turns is read as sequential: only the group of the last line can still be running. `default_ns` is
+    the source namespace of a header outside the lines read, used for groups without one before them."""
+    open_groups: dict[str, SyncNow] = {}
     percent: tuple[float, int, int] | None = None
     total: int | None = None
-    source_ns: str | None = None
+    header: str | None = default_ns
+    sequence: list[str] = []  # group of each line, in order
+    interleaved = False
 
     def open_(group: str, snapshot: str, complete: bool) -> SyncNow:
-        return SyncNow(group=group, snapshot=snapshot, complete=complete)
+        return SyncNow(group=group, snapshot=snapshot, complete=complete, source_ns=header)
 
     for raw in lines:
         text = str(raw).strip()
         if not text:
             continue
-        header = _HEADER_RE.match(text)
-        if header:
-            source_ns = header.group(1) or ""
+        found_header = _HEADER_RE.match(text)
+        if found_header:
+            header = found_header.group(1) or ""
             continue
         found = _FOUND_RE.match(text)
         if found:
@@ -84,36 +99,46 @@ def parse(lines: Iterable[str]) -> SyncNow | None:
         if not bracket:
             continue
         message = bracket.group(2).strip()
-        counted = _PERCENT_RE.search(message)
-        if counted:
-            percent = (float(counted.group(1)), int(counted.group(2)), int(counted.group(3)))
-            continue
         named = _GROUP_RE.search(bracket.group(1).strip())
         if not named:
             continue
         group = named.group(1)
+        if sequence and sequence[-1] != group and group in sequence:
+            interleaved = True  # a group that was left comes back
+        sequence.append(group)
+        current = open_groups.get(group)
+        counted = _PERCENT_RE.search(message)
+        if counted:
+            percent = (float(counted.group(1)), int(counted.group(2)), int(counted.group(3)))
+            if _GROUP_DONE_RE.search(message):
+                open_groups.pop(group, None)
+            continue
         if m := _START_RE.match(message):
-            current = open_(group, m.group(1), True)
+            open_groups[group] = open_(group, m.group(1), True)
         elif m := _END_RE.match(message):
-            if current and (current.group, current.snapshot) == (group, m.group(1)):
-                current = None
+            if current and current.snapshot == m.group(1):
+                del open_groups[group]
         elif m := _ARCHIVE_RE.match(message):
-            if not current or (current.group, current.snapshot) != (group, m.group(1)):
-                current = open_(group, m.group(1), False)  # its start is before the lines read
-            current.archive_running = m.group(2) if is_volume(m.group(2)) else None
+            if not current or current.snapshot != m.group(1):
+                current = open_groups[group] = open_(group, m.group(1), False)  # its start is before the lines read
+            if is_volume(m.group(2)):  # a blob or the catalog changes nothing about the volume running
+                current.archive_running = m.group(2)
         elif m := _DOWNLOADED_RE.match(message):
-            if not current or (current.group, current.snapshot) != (group, m.group(1)):
-                current = open_(group, m.group(1), False)
+            if not current or current.snapshot != m.group(1):
+                current = open_groups[group] = open_(group, m.group(1), False)
             name = m.group(2)
             if is_volume(name):
                 current.archives_done[name] = (m.group(3), m.group(4))
             if current.archive_running == name:
                 current.archive_running = None
-    if current is None:
-        return None
-    current.source_ns = source_ns
-    if percent:
-        current.percent, current.groups_done, current.groups_total = percent[0], percent[1], percent[2]
-    elif total is not None:
-        current.groups_total = total
-    return current
+        elif _FAILED_RE.search(message):
+            open_groups.pop(group, None)
+    if not interleaved and sequence:
+        open_groups = {g: n for g, n in open_groups.items() if g == sequence[-1]}
+    result = list(open_groups.values())
+    for now in result:
+        if percent:
+            now.percent, now.groups_done, now.groups_total = percent[0], percent[1], percent[2]
+        elif total is not None:
+            now.groups_total = total
+    return result

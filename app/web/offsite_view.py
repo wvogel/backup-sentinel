@@ -29,9 +29,12 @@ def info(entry: dict[str, Any]) -> dict[str, Any]:
     listed = [r for r in rows if not r["extra"]]
     percent = None if now.percent is None else math.floor(now.percent)
     parts = [t("offsite.tip_snapshot", snapshot=snap_short)]
+    tag = t("offsite.tag")
     if entry["claimed"] and listed:
         done = sum(1 for r in listed if r["state"] == "done")
-        parts.append(t("offsite.tip_volume", k=min(len(listed), done + 1), n=len(listed)))
+        k = min(len(listed), done + 1)
+        parts.append(t("offsite.tip_volume", k=k, n=len(listed)))
+        tag += t("offsite.tag_volume", k=k, n=len(listed))
     if percent is not None:
         parts.append(t("offsite.tip_job", percent=percent))
     tip = t("offsite.label") + ": " + ", ".join(parts)
@@ -57,6 +60,7 @@ def info(entry: dict[str, Any]) -> dict[str, Any]:
         )
     return {
         "label": t("offsite.label"),
+        "tag": tag,
         "tip": tip,
         "percent": percent,
         "since": since,
@@ -69,8 +73,10 @@ def payload(entries: dict[int, dict[str, Any]]) -> dict[str, dict[str, Any]]:
     return {str(vmid): info(entry) for vmid, entry in entries.items()}
 
 
-def for_cluster(cluster: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    return payload(offsite_sync.for_cluster(cluster))
+def for_cluster(cluster: dict[str, Any]) -> tuple[dict[str, dict[str, Any]], bool]:
+    """(payload, whether a PBS has not been read yet: poll again soon)."""
+    result, pending = offsite_sync.for_cluster(cluster)
+    return payload(result), pending
 
 
 def peek(cluster_id: int) -> dict[str, dict[str, Any]] | None:

@@ -196,8 +196,8 @@
             {%- if row.ha.placement %}{% set _ = ha_lines.append(t('cluster.ha_' ~ row.ha.placement, nodes=row.ha.nodes|join(', '))) %}{% else %}{% set _ = ha_lines.append(t('cluster.ha_any')) %}{% endif %}
             <span class="kind-tag ha-tag{% if row.ha.placement in ['only', 'never'] %} is-restricted{% endif %}" data-tooltip="{{ ha_lines|join('\n') }}">HA</span>
             {%- endif %}
-            {%- if not conductor %} <span class="offsite-sync-tag"{% if not osync %} hidden{% else %} role="img" aria-label="{{ osync.tip }}" data-tooltip="{{ osync.tip }}"{% endif %}>{{ off.icon() }}{{ t('offsite.label') }}</span>{% endif %}
-            {%- if row.vm_gone %} <span class="badge unknown vm-gone-badge">{{ t('cluster.vm_gone') }}</span>{% endif %}</span></td>
+            {%- if row.vm_gone %} <span class="badge unknown vm-gone-badge">{{ t('cluster.vm_gone') }}</span>{% endif %}</span>
+            {{ off.tag(osync) }}</td>
           <td class="muted node-cell" data-label="{{ t('common.node') }}" data-sort-value="{{ row.node_name }}"><span class="nowrap-name">{{ row.node_name }}</span></td>
           <td class="col-right muted" data-label="VMID" data-sort-value="{{ row.vmid }}">{{ row.vmid }}</td>
           <td class="col-right vm-size-cell" data-label="{{ t('cluster.th_size') }}" data-sort-value="{{ row.disk_bytes or 0 }}">{{ vol.total(row.disk_bytes, row.disks) }}</td>
@@ -245,9 +245,9 @@
             {#- Compact form: no backup = crossed circle, offsite copy = arrow into a target, else the plain target. #}
             <span class="conductor-mini{% if not plan.backup %} is-none{% endif %}{% if osync %} is-offsite-sync{% endif %}"{% if osync %} role="img" aria-label="{{ plan_aria }}"{% endif %} data-base-tip="{{ plan_tip }}" data-tooltip="{{ plan_tip }}{% if osync %}&#10;{{ osync.tip }}{% endif %}"><svg class="conductor-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               {%- if not plan.backup %}<circle cx="12" cy="12" r="8"/><path d="M6.5 17.5 17.5 6.5"/>
-              {%- elif plan.offsite %}<path class="offsite-flow" d="M3 12h9"/><path d="M9 8l4 4-4 4"/><circle cx="18" cy="12" r="3.5"/>
+              {%- elif plan.offsite %}<path d="M3 12h9M9 8l4 4-4 4"/><circle cx="18" cy="12" r="3.5"/>
               {%- else %}<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/>{% endif -%}
-            </svg>{{ warn }}</span>
+            </svg>{{ off.icon("offsite-sync-mini-icon") }}{{ warn }}</span>
             {%- if conductor.admin %}</button>{% endif %}
           </td>
           {%- endif %}

@@ -186,15 +186,16 @@ def get_sync_status(cluster_slug: str, since: int = 0):
         serializable_progress = {
             str(vmid): running_backup_info(item, typical.get(vmid)) for vmid, item in progress.items()
         }
+        extra: dict[str, Any] = {}
         try:
-            offsite = offsite_view.for_cluster(cluster)
-        except Exception:  # a PBS that does not answer must not break the running-backup poll
+            offsite, offsite_pending = offsite_view.for_cluster(cluster)
+            # vmid -> the guest being synced offsite right now (marker, tooltip, volume states).
+            extra = {"offsite_sync": offsite, "offsite_pending": offsite_pending}
+        except Exception:  # left out: the page keeps what it shows (and ages it out) instead of clearing it
             logger.exception("Offsite sync progress of cluster %s not read", cluster_slug)
-            offsite = {}
         cached = {
             "syncing": cid in syncing_clusters,
-            # vmid -> the guest being synced offsite right now (marker, tooltip, volume states).
-            "offsite_sync": offsite,
+            **extra,
             "log": buf,
             "offset": len(buf),
             "backup_progress": serializable_progress,

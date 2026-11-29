@@ -57,7 +57,10 @@ class TopologyRendered(ClusterPageCase):
     def test_the_gear_of_a_datastore_follows_its_name_on_the_name_line(self):
         html = self.page(ADMIN)
         line = re.search(r'<div class="topo-store-name">(.*?)</div>', html, re.S).group(1)
-        self.assertRegex(line.strip(), r"^store-[a-c]\s*<button type=\"button\" class=\"topo-gear\"")
+        self.assertRegex(
+            line.strip(),
+            r'^<span class="topo-name-gear"><span class="topo-name-text">store-[a-c]</span>\s*<button type="button" class="topo-gear"',
+        )
 
 
 if __name__ == "__main__":

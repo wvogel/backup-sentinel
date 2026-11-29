@@ -54,14 +54,14 @@ class Matching(unittest.TestCase):
 
     def test_the_namespace_the_log_names_decides(self):
         place = ("pbs-frankfurt.example.de", "nas-a", "site-a")
-        here = now(source_ns="site-a")
-        self.assertTrue(is_match(PLACE, here, "vm/103", {place}))
+        self.assertTrue(is_match(PLACE, now(source_ns="site-a"), "vm/103", {place}))
         self.assertFalse(is_match(PLACE, now(source_ns="site-b"), "vm/103", {place}))
 
-    def test_without_a_header_a_namespace_below_the_source_matches(self):
+    def test_without_a_header_only_the_jobs_own_source_namespace_counts(self):
         below = ("pbs-frankfurt.example.de", "nas-a", "site-a")
-        self.assertTrue(is_match(PLACE, now(), "vm/103", {below}))
-        self.assertFalse(is_match(("pbs-frankfurt.example.de", "nas-a", "site-a"), now(), "vm/103", {PLACE}))
+        self.assertFalse(is_match(PLACE, now(), "vm/103", {below}))  # a sibling namespace is not marked
+        self.assertTrue(is_match(below, now(), "vm/103", {below}))
+        self.assertTrue(is_match(PLACE, now(), "vm/103", {PLACE}))
 
     def test_no_places_no_match(self):
         self.assertFalse(is_match(PLACE, now(), "vm/103", set()))

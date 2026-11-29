@@ -3,7 +3,7 @@ which of its archives are done, running or not yet started."""
 
 import unittest
 
-from app.services.sync_log import SyncNow, parse
+from app.services.sync_log import SyncNow, parse_all
 
 LOG = """\
 Starting datastore sync job 'pbs-frankfurt:nas-a:nas-off:site-a:s-7de8551b-16a1'
@@ -31,6 +31,13 @@ Found 25 groups to sync (out of 26 total)
 [vm/112]: 2026-11-20T19:20:01Z: start sync
 [vm/112]: 2026-11-20T19:20:01Z/drive-scsi0.img.fidx: sync archive
 """
+
+
+def parse(lines, default_ns=None):
+    """The single group in flight (None: none); these tests of one group fail if there are several."""
+    found = parse_all(lines, default_ns)
+    assert len(found) <= 1, found
+    return found[0] if found else None
 
 
 def lines(text=LOG):
@@ -132,9 +139,92 @@ class Parse(unittest.TestCase):
         now = parse(["[site-a/sub/vm/5]: 2026-11-20T19:15:01Z: start sync"])
         self.assertEqual(now.group, "vm/5")
 
+    def test_the_header_before_the_group_decides_not_the_last_one_in_the_log(self):
+        text = [
+            "Syncing datastore 'a', namespace 'x' into datastore 'b', namespace 'x'",
+            "[vm/1]: 2026-11-20T19:15:01Z: start sync",
+            "[vm/1]: 2026-11-20T19:15:01Z: sync done",
+            "Syncing datastore 'a', namespace 'y' into datastore 'b', namespace 'y'",
+            "[vm/2]: 2026-11-20T19:16:01Z: start sync",
+        ]
+        self.assertEqual(parse(text).source_ns, "y")
+        self.assertEqual(parse(text[:2]).source_ns, "x")
+
+    def test_a_header_outside_the_lines_read_is_the_default_else_unknown(self):
+        text = ["[vm/2]: 2026-11-20T19:16:01Z: start sync"]
+        self.assertEqual(parse(text, default_ns="site-a").source_ns, "site-a")
+        self.assertIsNone(parse(text).source_ns)
+
     def test_result_is_a_plain_value(self):
         self.assertIsInstance(parse(lines()), SyncNow)
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+PAR = [
+    "[vm/1]: 2026-11-20T19:00:00Z: start sync",
+    "[vm/2]: 2026-11-20T19:00:01Z: start sync",
+    "[vm/1]: 2026-11-20T19:00:00Z/drive-scsi0.img.fidx: sync archive",
+    "[vm/2]: 2026-11-20T19:00:01Z/drive-scsi0.img.fidx: sync archive",
+    "[vm/2]: 2026-11-20T19:00:01Z/drive-scsi0.img.fidx: downloaded 1 GiB (10 MiB/s)",
+    "[vm/1]: 2026-11-20T19:00:00Z/drive-scsi0.img.fidx: downloaded 2 GiB (20 MiB/s)",
+    "[vm/2]: 2026-11-20T19:00:01Z: sync done",
+    "[vm/1]: 2026-11-20T19:00:00Z/drive-scsi1.img.fidx: sync archive",
+]
+
+
+class SeveralGroupsAtOnce(unittest.TestCase):
+    def groups(self, cut):
+        return {g.group: g for g in parse_all(PAR[:cut])}
+
+    def test_interleaved_groups_are_all_in_flight_until_each_is_done(self):
+        both = self.groups(5)  # 1 and 2 copy their first archive
+        self.assertEqual(sorted(both), ["vm/1", "vm/2"])
+        self.assertEqual(both["vm/1"].archive_running, "drive-scsi0.img.fidx")
+        self.assertEqual(both["vm/2"].archives_done, {"drive-scsi0.img.fidx": ("1 GiB", "10 MiB/s")})
+        self.assertEqual(sorted(self.groups(6)), ["vm/1", "vm/2"])
+        one = self.groups(7)  # vm/2 finished first
+        self.assertEqual(sorted(one), ["vm/1"])
+        self.assertEqual(one["vm/1"].archives_done, {"drive-scsi0.img.fidx": ("2 GiB", "20 MiB/s")})
+        self.assertEqual(self.groups(8)["vm/1"].archive_running, "drive-scsi1.img.fidx")
+
+    def test_a_cut_right_after_the_second_start_shows_only_the_last_one_until_interleaving_is_seen(self):
+        # Without interleaving yet a log is read as sequential: the earlier group has been left behind.
+        self.assertEqual(sorted(self.groups(2)), ["vm/2"])
+
+
+class GroupsThatEndWithoutDone(unittest.TestCase):
+    def test_a_failed_group_is_over(self):
+        text = [
+            "[vm/1]: 2026-11-20T19:00:00Z: start sync",
+            "[vm/1]: 2026-11-20T19:00:00Z/drive-scsi0.img.fidx: sync archive",
+            "[vm/1]: sync group vm/1 failed - connection reset",
+        ]
+        self.assertEqual(parse_all(text), [])
+
+    def test_a_failed_group_followed_by_a_skipped_group_leaves_nothing_in_flight(self):
+        text = [
+            "[vm/1]: 2026-11-20T19:00:00Z: start sync",
+            "[vm/1]: 2026-11-20T19:00:00Z/drive-scsi0.img.fidx: sync archive",
+            "[vm/2]: vm/2: skipped: 1 snapshot(s) (2026-11-15T22:00:01Z .. 2026-11-15T22:00:01Z) - due to transfer-last",
+        ]
+        self.assertEqual(parse_all(text), [])
+
+    def test_the_progress_line_of_a_group_closes_it(self):
+        text = [
+            "[vm/1]: 2026-11-20T19:00:00Z: start sync",
+            "[vm/1]: percentage done: 4.00% (1/25 groups)",
+        ]
+        self.assertEqual(parse_all(text), [])
+        inside = [text[0], "[vm/1]: percentage done: 2.00% (0/25 groups, 1/2 snapshots in group #1)"]
+        self.assertEqual(len(parse_all(inside)), 1)
+
+    def test_a_sequential_log_has_one_group_in_flight(self):
+        text = [
+            "[vm/1]: 2026-11-20T19:00:00Z: start sync",
+            "[vm/2]: 2026-11-20T19:05:00Z: start sync",
+            "[vm/2]: 2026-11-20T19:05:00Z/drive-scsi0.img.fidx: sync archive",
+        ]
+        self.assertEqual([g.group for g in parse_all(text)], ["vm/2"])
