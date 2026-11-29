@@ -915,6 +915,26 @@ def fetch_gc_status(conn: dict[str, Any], store: str, timeout: float = MAINTENAN
     return _timestamp(data.get("last-run-endtime"))
 
 
+def fetch_task_status(conn: dict[str, Any], upid: str, timeout: float = MAINTENANCE_TIMEOUT) -> dict[str, Any]:
+    """The state of one task (`GET /nodes/localhost/tasks/{upid}/status`): {"running" (bool),
+    "exitstatus" (PBS's text, e.g. "OK"; None while running), "ended" (datetime or None)}.
+    One call, no retries; a failure is a PBSSyncError with the HTTP status."""
+    path = f"/api2/json/nodes/localhost/tasks/{parse.quote(upid, safe='')}/status"
+    try:
+        payload = api_get_payload(conn["api_url"].rstrip("/"), path, pbs_auth_header(conn), label="PBS",
+                                  retries=0, timeout=timeout)  # fmt: skip
+    except APIError as exc:
+        failure = PBSSyncError(str(exc))
+        failure.status = exc.status
+        raise failure from exc
+    data = payload.get("data")
+    if not isinstance(data, dict):
+        raise PBSSyncError(f"PBS answered the status of {upid} with something that is no status")
+    running = str(data.get("status") or "") == "running"
+    exitstatus = None if running else str(data.get("exitstatus") or "") or None
+    return {"running": running, "exitstatus": exitstatus, "ended": None if running else _timestamp(data.get("endtime"))}
+
+
 def fetch_group_snapshots(
     conn: dict[str, Any], store: str, ns: str, group: str, timeout: float = MAINTENANCE_TIMEOUT
 ) -> list[dict[str, Any]]:

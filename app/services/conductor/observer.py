@@ -962,6 +962,15 @@ def _merge_backups(pve: list[Task], pbs: list[Task], guests: list[Guest]) -> lis
 _OWN_KINDS = ("gc", "prune", "verify")
 
 
+# conductor_tasks.detail of an own task the executor settled without a result (app.services.conductor.executor).
+LOST_PREFIX = "lost:"
+
+
+def lost_task(task: Mapping[str, Any]) -> bool:
+    """An own task (a conductor_tasks row) closed as lost: ended, no result, detail "lost: ..."."""
+    return task["ended_at"] is not None and task["ok"] is None and str(task["detail"] or "").startswith(LOST_PREFIX)
+
+
 def _own_row(task: Mapping[str, Any]) -> dict[str, Any]:
     """An own task (conductor_tasks) in the shape of a stored history row."""
     return {
@@ -1485,8 +1494,11 @@ def _observe(now: datetime) -> Observation:
         )
     tasks = _merge_backups([t for p in parts for t in p.tasks], pbs_tasks, guests)
     # What Sentinel started itself: read every tick (it changes between two syncs).
-    own = [_own_row(t) for t in db.list_own_tasks(now - timedelta(days=HISTORY_DAYS))]
-    mine = {r["upid"] for r in own if r["upid"] and r["started"] >= now - timedelta(days=HISTORY_DAYS)}
+    own_rows = db.list_own_tasks(now - timedelta(days=HISTORY_DAYS))  # includes every one still open
+    own = [_own_row(t) for t in own_rows]
+    # A task settled as lost (its starting connection is gone) is no longer ours: it looks foreign,
+    # occupies its slot and is never aborted.
+    mine = {t["upid"] for t in own_rows if t["upid"] and not lost_task(t)}
     tasks = [replace(t, ours=True) if t.upid and t.upid in mine else t for t in tasks]
 
     relevant_hosts = {k[0] for k in relevant}

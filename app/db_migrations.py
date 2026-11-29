@@ -349,6 +349,13 @@ MIGRATIONS: list[tuple[int, str, list[str]]] = [
             "ALTER TABLE conductor_decisions ADD COLUMN IF NOT EXISTS task_id BIGINT",
         ],
     ),
+    (
+        26,
+        "Conductor: the PBS connection that started an own task",
+        # Status and abort of a task go through the connection that started it (PBS lets only the starting
+        # auth-id abort without Sys.Modify). Additive only.
+        ["ALTER TABLE conductor_tasks ADD COLUMN IF NOT EXISTS pbs_connection_id BIGINT"],
+    ),
 ]
 
 

@@ -433,6 +433,29 @@ def notify_verify_failed(cluster_name: str, vm_name: str, vmid: int, started_at:
     )
 
 
+# What the conductor reports (app.services.conductor.executor): kind -> Gotify priority.
+CONDUCTOR_KINDS = {"gc_failed": 7, "verify_corrupt": 8, "provenance_mismatch": 6, "gc_overdue": 6}
+
+
+def notify_conductor(kind: str, subject: str, detail: str = "") -> None:
+    """One conductor alert: a failed GC, a verify that found a corrupt snapshot, a provenance mismatch, an
+    overdue GC. `subject` names the datastore ("pbs/store") or the group ("pbs/store/ns/vm/100"); at most
+    once per 24 h per kind and subject. `detail` is PBS's text (not translated)."""
+    if kind not in CONDUCTOR_KINDS:
+        raise ValueError(f"unknown conductor notification {kind!r}")
+    if not _should_send(f"conductor:{kind}:{subject}"):
+        return
+    message = ts(f"notify.conductor_{kind}_message", subject=subject)
+    if detail:
+        message += "\n" + detail[:500]
+    send_gotify(
+        title=ts(f"notify.conductor_{kind}_title", subject=subject),
+        message=message,
+        priority=CONDUCTOR_KINDS[kind],
+        notification_type=f"conductor_{kind}",
+    )
+
+
 def notify_unencrypted_backups(cluster_name: str, unencrypted_count: int, vm_names: list[str]) -> None:
     key = f"unencrypted:{cluster_name}"
     if not _should_send(key):

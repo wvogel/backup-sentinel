@@ -493,6 +493,42 @@ class ConductorOwnStateTestCase(unittest.TestCase):
         db.set_conductor_datastore("pbs-frankfurt.example.com", "store-a", mode="active")
         self.assertTrue(db.conductor_active())
 
+    def test_migration_26_adds_the_connection_of_an_own_task(self) -> None:
+        from app import db_migrations
+
+        self.addCleanup(db_migrations.run_migrations)
+        db.record_own_task(pbs_host="h", store="s", kind="gc", upid="UPID:h:1", started_at=self.T0)
+        with db.connect() as conn, conn.cursor() as cur:  # the v3.40 schema
+            cur.execute("ALTER TABLE conductor_tasks DROP COLUMN pbs_connection_id")
+            cur.execute("DELETE FROM schema_migrations WHERE version = 26")
+            conn.commit()
+        self.assertEqual(db_migrations.run_migrations(), [26])
+        (statements,) = [s for v, _d, s in db_migrations.MIGRATIONS if v == 26]
+        with db.connect() as conn, conn.cursor() as cur:  # idempotent
+            for statement in statements:
+                cur.execute(statement)
+            conn.commit()
+        (kept,) = db.open_own_tasks()
+        self.assertEqual((kept["upid"], kept["pbs_connection_id"]), ("UPID:h:1", None))
+        task_id = db.record_own_task(pbs_host="h", store="s", kind="gc", upid="UPID:h:2", started_at=self.T0,
+                                     pbs_connection_id=7)  # fmt: skip
+        self.assertEqual([t["pbs_connection_id"] for t in db.open_own_tasks() if t["id"] == task_id], [7])
+
+    def test_own_upids_include_open_tasks_older_than_since(self) -> None:
+        old = self.T0 - timedelta(days=40)
+        db.record_own_task(pbs_host="h", store="s", kind="verify", upid="UPID:h:open", started_at=old)
+        done = db.record_own_task(pbs_host="h", store="s", kind="verify", upid="UPID:h:done", started_at=old)
+        db.finish_own_task(done, ended_at=old, ok=True)
+        self.assertEqual(db.own_upids(self.T0 - timedelta(days=1)), {"UPID:h:open"})
+        self.assertEqual({r["upid"] for r in db.list_own_tasks(self.T0 - timedelta(days=1))}, {"UPID:h:open"})
+
+    def test_note_and_adopt_own_task(self) -> None:
+        task_id = db.record_own_task(pbs_host="h", store="s", kind="gc", started_at=self.T0, detail="outcome unknown")
+        db.adopt_own_task(task_id, "UPID:h:9")
+        db.note_own_task(task_id, "aborted on stop")
+        (row,) = db.open_own_tasks()
+        self.assertEqual((row["upid"], row["detail"], row["ended_at"]), ("UPID:h:9", "aborted on stop", None))
+
     def test_migration_25_is_idempotent(self) -> None:
         from app import db_migrations
 
@@ -523,10 +559,10 @@ class ConductorOwnStateTestCase(unittest.TestCase):
             cur.execute("DROP TABLE conductor_tasks, conductor_switches, conductor_takeover")
             cur.execute("ALTER TABLE conductor_datastore DROP COLUMN active_since")
             cur.execute("ALTER TABLE conductor_decisions DROP COLUMN task_id")
-            cur.execute("DELETE FROM schema_migrations WHERE version = 25")
+            cur.execute("DELETE FROM schema_migrations WHERE version IN (25, 26)")
             conn.commit()
         before = (db.list_conductor_datastores(), db.list_conductor_decisions(self.T0))
-        self.assertEqual(db_migrations.run_migrations(), [25])
+        self.assertEqual(db_migrations.run_migrations(), [25, 26])  # 26 adds to a table 25 creates
         (statements,) = [s for v, _d, s in db_migrations.MIGRATIONS if v == 25]
         with db.connect() as conn, conn.cursor() as cur:
             for statement in statements:

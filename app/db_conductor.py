@@ -555,8 +555,10 @@ def record_own_task(
     detail: str = "",
     snapshot_time: datetime | None = None,
     keep: dict[str, Any] | None = None,
+    pbs_connection_id: int | None = None,
 ) -> int:
-    """Remember a task Sentinel started on a PBS; returns its id. The UPID is unique when not empty."""
+    """Remember a task Sentinel started on a PBS; returns its id. The UPID is unique when not empty.
+    `pbs_connection_id`: the registration that started it (status and abort go through the same one)."""
     fields = _wrap(
         {
             "pbs_host": pbs_host,
@@ -571,6 +573,7 @@ def record_own_task(
             "detail": detail,
             "snapshot_time": snapshot_time,
             "keep": keep,
+            "pbs_connection_id": pbs_connection_id,
         },
         _TASK_JSON,
     )
@@ -584,7 +587,8 @@ def record_own_task(
     return int(task_id)
 
 
-def finish_own_task(task_id: int, *, ended_at: datetime, ok: bool, detail: str = "") -> None:
+def finish_own_task(task_id: int, *, ended_at: datetime, ok: bool | None, detail: str = "") -> None:
+    """End an own task: ok True/False, or None when its result is unknown (lost, aborted)."""
     with connect() as conn, conn.cursor() as cur:
         cur.execute(
             "UPDATE conductor_tasks SET ended_at = %s, ok = %s, detail = %s WHERE id = %s",
@@ -604,10 +608,23 @@ def list_own_tasks(since: datetime) -> list[dict[str, Any]]:
 
 
 def own_upids(since: datetime) -> set[str]:
-    """The UPIDs of own tasks started at or after `since` (synchronous tasks have none)."""
+    """The UPIDs of own tasks started at or after `since`, plus those of every one still open
+    (synchronous tasks have none). The same rows as `list_own_tasks`: one source."""
+    return {row["upid"] for row in list_own_tasks(since) if row["upid"]}
+
+
+def adopt_own_task(task_id: int, upid: str) -> None:
+    """Give an own task of unknown outcome the UPID of the task observed for it (detail cleared)."""
     with connect() as conn, conn.cursor() as cur:
-        cur.execute("SELECT upid FROM conductor_tasks WHERE started_at >= %s AND upid <> ''", (since,))
-        return {row["upid"] for row in cur.fetchall()}
+        cur.execute("UPDATE conductor_tasks SET upid = %s, detail = '' WHERE id = %s AND upid = ''", (upid, task_id))
+        conn.commit()
+
+
+def note_own_task(task_id: int, detail: str) -> None:
+    """Set the detail of an own task without ending it (e.g. that an abort was sent)."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute("UPDATE conductor_tasks SET detail = %s WHERE id = %s", (detail, task_id))
+        conn.commit()
 
 
 def open_own_tasks() -> list[dict[str, Any]]:
@@ -778,6 +795,7 @@ def list_cluster_backup_runs(cluster_id: int, since: datetime, until: datetime) 
 _DECISION_COLUMNS = (
     "decided_at", "cluster_id", "pbs_host", "store", "ns", "grp", "node", "kind", "reason",
     "virtual_start", "virtual_end", "mode", "upid", "route_id", "aborted_at", "ended", "src_host", "src_store",
+    "task_id",
 )  # fmt: skip
 
 

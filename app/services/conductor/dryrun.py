@@ -162,8 +162,9 @@ def _in_dry_run(action: Action, state: State) -> bool:
     return any(d.key == action.ds and d.mode == "dry_run" for d in state.datastores)
 
 
-def _seconds(action: Action, state: State, obs: observer.Observation) -> int:
-    """How long the virtual task will take (a prune: no time)."""
+def expected_seconds(action: Action, state: State, obs: observer.Observation) -> int:
+    """How long the task an action starts will take (a prune: no time): the virtual task's length here,
+    the expected end of a real one in the executor's decision row (one estimate for both)."""
     group = (*action.ds, action.ns, action.group) if action.ds else None
     if action.kind == "start_backup":
         guest = next(
@@ -180,7 +181,8 @@ def _seconds(action: Action, state: State, obs: observer.Observation) -> int:
     return 0
 
 
-def _row(action: Action, now: datetime, seconds: int) -> dict[str, Any]:
+def decision_row(action: Action, now: datetime, seconds: int, mode: str = MODE) -> dict[str, Any]:
+    """One conductor_decisions row of an action (the dry run's, or with mode "active" the executor's)."""
     ds = action.ds or ("", "")
     src = action.src or ("", "")
     return {
@@ -195,7 +197,7 @@ def _row(action: Action, now: datetime, seconds: int) -> dict[str, Any]:
         "reason": action.reason,
         "virtual_start": now,
         "virtual_end": now + timedelta(seconds=seconds),
-        "mode": "dry_run",
+        "mode": mode,
         "upid": action.upid,
         "route_id": action.route_id,
         "aborted_at": None,
@@ -233,9 +235,9 @@ def record(obs: observer.Observation, now: datetime) -> None:
                 continue
             if action.kind == "abort":
                 db.abort_conductor_decision(int(action.upid.removeprefix(VIRTUAL_PREFIX)), now)
-                new.append(_row(action, now, 0))
+                new.append(decision_row(action, now, 0))
                 continue
-            candidate = _row(action, now, _seconds(action, state, obs))
+            candidate = decision_row(action, now, expected_seconds(action, state, obs))
             if any(_same(r, candidate) for r in running):  # already running virtually (belt and braces)
                 continue
             new.append(candidate)

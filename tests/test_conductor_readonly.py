@@ -140,7 +140,7 @@ def problems(source, name):
 
 class ReadOnly(unittest.TestCase):
     def test_conductor_package_never_imports_api_send(self):
-        modules = sorted(PACKAGE.glob("*.py"))
+        modules = sorted(PACKAGE.rglob("*.py"))  # recursive: a sub-package cannot hide
         self.assertTrue({p.name for p in modules} >= PURE, "the pure modules exist")
         found = {p.name: problems(p.read_text(), p.name) for p in modules}
         self.assertEqual({k: v for k, v in found.items() if v}, {})
@@ -165,10 +165,10 @@ class ReadOnly(unittest.TestCase):
             with self.subTest(source=source):
                 self.assertTrue(problems(source, WRITER_MODULE), source)
         # the real package: the writer exists, and the package scan passes with it and finds api_send nowhere else
-        real = {p.name for p in PACKAGE.glob("*.py")}
+        real = {p.name for p in PACKAGE.rglob("*.py")}
         self.assertIn(WRITER_MODULE, real)
         sending = {
-            p.name for p in PACKAGE.glob("*.py") if "api_send" in _all_names(ast.parse(p.read_text(encoding="utf-8")))
+            p.name for p in PACKAGE.rglob("*.py") if "api_send" in _all_names(ast.parse(p.read_text(encoding="utf-8")))
         }
         self.assertEqual(sending, {WRITER_MODULE})
 
@@ -315,3 +315,89 @@ class WholeAppScan(unittest.TestCase):
         stray = ast.parse("from app.services import api_client\napi_client.api_send(1)")
         self.assertTrue(_all_names(stray) & READ_PATH_WRITERS)
         self.assertFalse(_may_write(PACKAGE / "observer.py"))
+
+
+# Who may use the writer at all. A write THROUGH pbs_write is as much a write as api_send itself, so any
+# reference to it (an import of the module or from it, relative or absolute, an attribute, the name as a
+# string) is reported everywhere in app/services and app/web except in these files.
+PBS_WRITE_USERS = {
+    PACKAGE / "executor.py",  # stage 2, task 8: starts, prunes, aborts own verifies
+    # later tasks of stage 2 (not written yet): PACKAGE / "takeover.py", PACKAGE / "emergency.py"
+}
+
+
+def pbs_write_refs(source, filename="<src>"):
+    """Every reference to the writer module in `source`."""
+    found = []
+    for node in ast.walk(ast.parse(source, filename=filename)):
+        if isinstance(node, ast.Import):
+            found += [
+                f"import {a.name}" for a in node.names if "pbs_write" in a.name or "pbs_write" in (a.asname or "")
+            ]
+        elif isinstance(node, ast.ImportFrom):
+            module = "." * node.level + (node.module or "")
+            if "pbs_write" in module:
+                found.append(f"from {module} import ...")
+            found += [f"from {module} import {a.name}" for a in node.names if "pbs_write" in a.name]
+        elif isinstance(node, ast.Name) and "pbs_write" in node.id:
+            found.append(f"uses {node.id}")
+        elif isinstance(node, ast.Attribute) and "pbs_write" in node.attr:
+            found.append(f"uses .{node.attr}")
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and "pbs_write" in node.value:
+            found.append("names 'pbs_write'")
+    return found
+
+
+def _may_use_pbs_write(path):
+    return path in PBS_WRITE_USERS or path == PACKAGE / WRITER_MODULE
+
+
+class WriterUsers(unittest.TestCase):
+    def test_only_the_listed_modules_reference_pbs_write(self):
+        app = SERVICES.parent
+        files = sorted([*SERVICES.rglob("*.py"), *(app / "web").rglob("*.py")])
+        self.assertIn(PACKAGE / "executor.py", files)
+        offenders = {}
+        for path in files:
+            if _may_use_pbs_write(path):
+                continue
+            refs = pbs_write_refs(path.read_text(encoding="utf-8"), str(path))
+            if refs:
+                offenders[str(path.relative_to(app))] = refs
+        self.assertEqual(offenders, {})
+        self.assertTrue(pbs_write_refs((PACKAGE / "executor.py").read_text(encoding="utf-8")), "the executor uses it")
+
+    def test_every_way_of_reaching_the_writer_is_reported(self):
+        for source in (
+            "from app.services.conductor import pbs_write\npbs_write.prune_group(1)",
+            "from .pbs_write import abort_task",
+            "from . import pbs_write",
+            "import app.services.conductor.pbs_write as w",
+            "from app.services.conductor.pbs_write import start_gc as go",
+            "import importlib\nimportlib.import_module('app.services.conductor.pbs_write')",
+            "from app.services import conductor\nconductor.pbs_write.start_gc(1)",
+        ):
+            with self.subTest(source=source):
+                self.assertTrue(pbs_write_refs(source), source)
+        self.assertEqual(pbs_write_refs("from app.services.conductor import observer\nobserver.observe(1)"), [])
+
+    def test_a_reference_outside_the_allow_list_is_an_offender(self):
+        # observer, dry run, page, readiness, light, a pure module and app/web may not use it
+        for path in (
+            PACKAGE / "observer.py",
+            PACKAGE / "dryrun.py",
+            PACKAGE / "page.py",
+            PACKAGE / "readiness.py",
+            PACKAGE / "light.py",
+            PACKAGE / "planner.py",
+            PACKAGE / "sub" / "executor.py",
+            SERVICES.parent / "web" / "sync.py",
+            SERVICES.parent / "web" / "executor.py",
+        ):
+            with self.subTest(path=path):
+                self.assertFalse(_may_use_pbs_write(path))
+        self.assertTrue(_may_use_pbs_write(PACKAGE / "executor.py"))
+        for source in ("from app.services.conductor import pbs_write", "from .pbs_write import abort_task"):
+            self.assertTrue(pbs_write_refs(source, "observer.py"))
+            self.assertTrue(pbs_write_refs(source, "planner.py"))
+            self.assertTrue(pbs_write_refs(source, "app/web/sync.py"))
