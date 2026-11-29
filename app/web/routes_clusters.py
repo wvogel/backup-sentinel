@@ -17,7 +17,7 @@ from app.services import job_view, report_archive, sync_progress, topology_store
 from app.services.backup_status import RESTORE_CLASSES, assess_slow_backup, format_duration
 from app.services.bootstrap import slugify_cluster
 from app.services.conductor import page as conductor_page
-from app.services.conductor import readiness, timeline_view
+from app.services.conductor import proposal_store, readiness, timeline_view
 from app.services.human_format import format_rate, format_size, format_size_coarse
 from app.services.proxmox_progress import running_backup_progress_cached, running_backup_progress_peek
 from app.services.reporting import build_compliance_summary
@@ -359,8 +359,14 @@ def cluster_detail(request: Request, cluster_slug: str) -> HTMLResponse:
     except Exception:
         logger.exception("Conductor settings of cluster %s could not be read", cluster_slug)
         conductor = None
+    try:
+        lights = conductor_page.lights(topology, proposal_store.pbs_hosts(db.list_pbs_connections()))
+    except Exception:
+        logger.exception("Maintenance lights of cluster %s could not be built", cluster_slug)
+        lights = {}
     context = {
         "cluster": cluster,
+        "lights": lights,
         "run": _dry_run_on(cluster, topology),
         "nodes": nodes,
         "vm_rows": vm_rows,

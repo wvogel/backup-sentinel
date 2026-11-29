@@ -31,6 +31,7 @@ from app.i18n import get_language, t
 from app.services import job_view, pbs_topology, topology_store
 from app.services.api_client import APIError, quiet_reads
 from app.services.conductor import page, proposal_store
+from app.services.conductor.settings import MARK
 from app.services.pbs import _pbs_get_payload, may_list_all_tasks
 from app.services.proxmox import _pve_get_payload, build_token_header
 from app.services.proxmox_progress import running_backups
@@ -47,7 +48,7 @@ DEADLINE = 20.0  # seconds for the whole run; what is not done by then is "could
 
 # The checks (kinds) in the order they are shown, per group.
 DRY_RUN = ("pbs_reachable", "pbs_tasks", "pve_running", "guest_targets", "modes", "verify_ready")
-ACTIVE = ("versions", "pve_rights", "pbs_rights", "storage_keep", "offsite", "foreign_jobs")
+ACTIVE = ("versions", "pve_rights", "pbs_rights", "storage_keep", "offsite", "foreign_jobs", "foreign_duties")
 # Notes that belong to the dry-run group but are no check (not counted): PBS not registered in Sentinel.
 INFO = ("pbs_unregistered",)
 
@@ -606,6 +607,61 @@ def _foreign_jobs(ctx: Context, rd: _Reader) -> list[Check]:
     return [Check("foreign_jobs", True, title, t("readiness.foreign_jobs", count=total, list=_join(parts)), "")]
 
 
+_DUTY_KINDS = ("prune", "verify", "gc")
+
+
+def _foreign_duties(ctx: Context, rd: _Reader) -> list[Check]:
+    """Datastores Sentinel conducts (dry run or active) that still carry a prune or verify job or a GC schedule
+    without Sentinel's mark. Active: missing (the job and Sentinel would both work); dry run: a note only.
+    A job without a schedule never starts by itself, so it is no duty even when enabled."""
+    title = t("readiness.foreign_duties_title")
+    host_of = {int(c["id"]): p.host for p in ctx.pbs for c in p.conns if c.get("id") is not None}
+    found: dict[tuple[str, str], dict[str, int]] = {}
+    seen: set[tuple[str, str, str]] = set()
+    for job in ctx.jobs:
+        host = host_of.get(job.get("owner_id")) if job.get("owner_kind") == "pbs" else None
+        kind = job.get("kind")
+        if host is None or kind not in _DUTY_KINDS or (host, job.get("store")) not in ctx.ds_modes:
+            continue
+        if not job.get("enabled", True) or not str(job.get("schedule") or "").strip():
+            continue
+        if MARK in str(job.get("comment") or ""):
+            continue
+        ident = (host, kind, str(job.get("job_id")))
+        if ident in seen:  # one PBS registered twice lists its jobs twice
+            continue
+        seen.add(ident)
+        counts = found.setdefault((host, job["store"]), {})
+        counts[kind] = counts.get(kind, 0) + 1
+    rows: list[Check] = []
+    for (host, store), counts in sorted(found.items()):
+        mode = ctx.ds_modes[(host, store)]
+        if mode not in ("dry_run", "active"):
+            continue
+        parts = _join(t(f"readiness.duties_{kind}", count=n) for kind, n in counts.items())
+        label = _label(ctx, host, store)
+        active = mode == "active"
+        rows.append(
+            Check(
+                f"foreign_duties:{host}/{store}",
+                False if active else None,
+                t("readiness.foreign_duties_row", store=label),
+                t(
+                    "readiness.foreign_duties_active" if active else "readiness.foreign_duties_dry",
+                    list=parts,
+                    mark=MARK,
+                ),
+                t("readiness.fix_foreign_duties", mark=MARK) if active else "",
+                info=not active,
+            )
+        )
+    if rows:
+        return rows
+    if not any(m in ("dry_run", "active") for m in ctx.ds_modes.values()):
+        return [Check("foreign_duties", None, title, t("readiness.foreign_duties_no_ds"), "", info=True)]
+    return [Check("foreign_duties", True, title, t("readiness.foreign_duties_none"), "")]
+
+
 _CHECKS: dict[str, Callable[[Context, _Reader], list[Check]]] = {
     "pbs_reachable": _pbs_reachable,
     "pbs_tasks": _pbs_tasks,
@@ -619,6 +675,7 @@ _CHECKS: dict[str, Callable[[Context, _Reader], list[Check]]] = {
     "storage_keep": _storage_keep,
     "offsite": _offsite,
     "foreign_jobs": _foreign_jobs,
+    "foreign_duties": _foreign_duties,
 }
 
 
@@ -797,7 +854,7 @@ def view(checks: list[Check]) -> dict[str, Any]:
                     "raw": check.raw,
                 }
             )
-            if check.kind not in INFO:
+            if check.kind not in INFO and not check.info:
                 by_kind[check.kind] = by_kind.get(check.kind, True) and check.ok is True
         done = [r for r in rows if r["state"] == "ok"]
         groups.append(

@@ -618,6 +618,72 @@ class ForeignJobs(unittest.TestCase):
         self.assertIs(one(run(context(), healthy()), "foreign_jobs").ok, True)
 
 
+class ForeignDuties(unittest.TestCase):
+    """Prune/verify jobs and GC schedules without Sentinel's mark on a datastore under conduction."""
+
+    def setUp(self) -> None:
+        set_language("en")
+        self.addCleanup(set_language, "de")
+
+    def job(self, kind="prune", **over) -> dict:
+        base = {
+            "owner_kind": "pbs",
+            "owner_id": 1,
+            "kind": kind,
+            "job_id": f"{kind}-1",
+            "store": "store-a",
+            "schedule": "daily",
+            "enabled": True,
+            "comment": "",
+        }
+        return base | over
+
+    def rows(self, jobs, mode="active"):
+        ctx = context(jobs=tuple(jobs), ds_modes={(HOST_A, "store-a"): mode})
+        return of(run(ctx, healthy()), "foreign_duties")
+
+    def test_foreign_duties_missing_on_active_info_on_dry_run(self) -> None:
+        jobs = [self.job("prune"), self.job("verify"), self.job("gc", job_id="gc:store-a")]
+        (active,) = self.rows(jobs, "active")
+        self.assertIs(active.ok, False)
+        self.assertFalse(active.info)
+        self.assertEqual(active.key, f"foreign_duties:{HOST_A}/store-a")
+        for word in ("Prune jobs: 1", "Verify jobs: 1", "GC schedule: 1", "backup-sentinel"):
+            self.assertIn(word, active.detail)
+        self.assertTrue(active.fix)
+        (dry,) = self.rows(jobs, "dry_run")
+        self.assertIsNone(dry.ok)
+        self.assertTrue(dry.info)
+
+    def test_marked_disabled_and_unscheduled_jobs_are_not_foreign(self) -> None:
+        jobs = [
+            self.job("prune", comment="managed by backup-sentinel"),
+            self.job("verify", enabled=False, job_id="v2"),
+            self.job("verify", schedule="", job_id="v3"),  # enabled, but PBS never starts it by itself
+            self.job("sync", job_id="s1"),
+            self.job("prune", store="store-other", job_id="p9"),  # not a datastore under conduction
+        ]
+        (check,) = self.rows(jobs)
+        self.assertIs(check.ok, True)
+
+    def test_datastores_that_are_off_are_not_watched(self) -> None:
+        (check,) = self.rows([self.job()], "off")
+        self.assertIsNone(check.ok)
+        self.assertTrue(check.info)
+
+    def test_one_pbs_registered_twice_counts_its_job_once(self) -> None:
+        pbs = (Pbs(HOST_A, "Vault One", (conn(1, HOST_A), conn(2, HOST_A)), ("store-a",)),)
+        jobs = [self.job(), self.job(owner_id=2)]
+        ctx = context(pbs=pbs, jobs=tuple(jobs), ds_modes={(HOST_A, "store-a"): "active"})
+        (check,) = of(run(ctx, healthy()), "foreign_duties")
+        self.assertIn("Prune jobs: 1", check.detail)
+
+    def test_the_mark_is_the_one_constant(self) -> None:
+        from app.services.conductor.settings import MARK
+
+        self.assertEqual(MARK, "backup-sentinel")
+
+
 class Isolation(unittest.TestCase):
     def test_one_failing_fetcher_leaves_the_other_checks(self) -> None:
         remote = healthy()
@@ -867,8 +933,19 @@ class View(unittest.TestCase):
         dry = view["groups"][0]
         self.assertEqual([r["state"] for r in dry["rows"]], ["ok", "info", "info"])
         self.assertEqual(dry["rows"][1]["word"], "Note")
-        self.assertEqual(dry["total"], 2)  # the unregistered one is not a check
+        self.assertEqual(dry["total"], 1)  # neither the unregistered PBS nor the modes row is a check
         self.assertEqual(dry["ready"], 1)
+
+    def test_info_rows_are_not_counted(self) -> None:
+        checks = [
+            Check("versions:pve", True, "v", "d", ""),
+            Check("foreign_duties:h/s", None, "dry", "d", "", info=True),
+            Check("pbs_reachable", None, "none", "no PBS", "", info=True),
+        ]
+        view = readiness.view(checks)
+        self.assertEqual((view["groups"][1]["ready"], view["groups"][1]["total"]), (1, 1))
+        self.assertEqual((view["groups"][0]["ready"], view["groups"][0]["total"]), (0, 0))
+        self.assertEqual([r["state"] for r in view["groups"][1]["rows"]], ["ok", "info"])
 
     def test_the_raw_text_travels_with_the_row(self) -> None:
         row = readiness.view([Check("pbs_reachable:a", False, "a", "d", "f", raw="PBS API request failed")])["groups"][

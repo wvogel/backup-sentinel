@@ -6,16 +6,19 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from app import db
 from app.i18n import t
 from app.services import pbs_topology, topology_store
-from app.services.conductor import app_defaults, proposal_store, validate
+from app.services.backup_status import format_duration
+from app.services.conductor import app_defaults, light, proposal_store, validate
 from app.services.conductor import settings as chain
 from app.services.conductor.prefill import KEEP_KEYS
 from app.services.conductor.settings import GuestPlan, resolve_guest
 from app.services.conductor.storages import fleecing_candidates
+from app.services.proxmox_progress import APP_TIMEZONE
 
 
 @dataclass(frozen=True)
@@ -710,3 +713,78 @@ def guest_settings(cluster: dict[str, Any], vm: Mapping[str, Any], admin: bool) 
         "placeholder_title": placeholder["source"],
         "summary": _summary(guest, labels, routes),
     }
+
+
+# --- the maintenance light of each registered PBS box --------------------------------------------
+
+LIGHT_MAX_AGE = timedelta(minutes=5)  # a tick older than this is not shown (ticks run every minute)
+
+
+def _clock(value: datetime) -> str:
+    return value.astimezone(APP_TIMEZONE).strftime("%H:%M")
+
+
+def _light_line(line: light.LightLine, now: datetime) -> dict[str, str]:
+    kind = line.kind
+    text = t(f"light.line_{kind}", what=line.what)
+    if kind.startswith("due_"):
+        when = (
+            t("light.due_at", time=_clock(line.since)) if kind == "due_gc" and line.since and line.since > now else ""
+        )
+        return {"text": text, "since": when, "cost": t("light.cost_due")}
+    since = t("light.since", time=_clock(line.since), duration=format_duration(int((now - line.since).total_seconds())))
+    return {"text": text, "since": since, "cost": t(f"light.cost_{line.cost_key}")}
+
+
+def lights(
+    topology: Mapping[str, Any], hosts: Mapping[int, str], now: datetime | None = None
+) -> dict[int, dict[str, Any]]:
+    """Per registered PBS box of the diagram (by connection id): the view of its maintenance light, from the
+    last tick's observation and real plan (never a new read). Empty without a recent tick (the conductor is
+    off): no dot and no guessed colour. A PBS whose datastores the last tick could not read is "unknown"."""
+    from app.services.conductor import engine
+
+    last = engine.last()
+    if last is None:
+        return {}
+    obs, plan = last
+    state = obs.state
+    now = now or datetime.now(UTC)
+    if now - state.now > LIGHT_MAX_AGE:
+        return {}
+    result: dict[int, dict[str, Any]] = {}
+    for column in topology.get("columns", []):
+        for group in column:
+            conn_id = group.get("conn_id")
+            host = hosts.get(conn_id)
+            mine = [d for d in state.datastores if d.key[0] == host]
+            if not host or not mine:
+                continue  # the tick does not look at this PBS: no data
+            name = group.get("server") or host
+            found = light.pbs_light(state, plan, host, state.now, gc_est_s=obs.gc_est_s, verify_est_s=obs.verify_est_s)
+            unread = [d.key[1] for d in mine if not d.known]
+            color = found.color
+            if unread and color == "green":
+                color = "unknown"
+            running = [_light_line(line, state.now) for line in found.lines if not line.kind.startswith("due_")]
+            due = [_light_line(line, state.now) for line in found.lines if line.kind.startswith("due_")]
+            notes = []
+            if unread:
+                notes.append(t("light.unread", stores=", ".join(sorted(unread))))
+            if color == "green":
+                notes.append(t("light.free"))
+            free = _clock(found.free_from) if found.free_from and color == "red" else ""
+            word = t(f"light.word_{color}")
+            result[conn_id] = {
+                "id": conn_id,
+                "color": color,
+                "word": word,
+                "aria": t("light.aria", pbs=name, word=word),
+                "title": t("light.title", pbs=name),
+                "running": running,
+                "due": due,
+                "notes": notes,
+                "free_from": t("light.free_from", time=free) if free else "",
+                "as_of": t("light.as_of", time=_clock(state.now)),
+            }
+    return result

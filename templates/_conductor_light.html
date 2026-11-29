@@ -1,0 +1,36 @@
+{#- The maintenance light of a PBS box (read-only; every role sees it): a dot with a word beside it (colour is
+    never the only signal) that opens the lines — what runs since when, what an interruption costs. `l` is one
+    entry of `lights` (app/services/conductor/page.py, from the last tick). -#}
+{% macro badge(l) %}
+<button type="button" class="topo-light topo-light-{{ l.color }}" data-open-dialog="pbs-light-{{ l.id }}" title="{{ t('light.open') }}" aria-label="{{ l.aria }}">
+  <span class="topo-light-dot" aria-hidden="true"></span><span class="topo-light-word">{{ l.word }}</span>
+</button>
+{% endmacro %}
+
+{% macro dialog(l) %}
+<dialog class="log-dialog light-dialog" id="pbs-light-{{ l.id }}" aria-labelledby="pbs-light-title-{{ l.id }}">
+  <div class="log-dialog-head">
+    <h3 id="pbs-light-title-{{ l.id }}">{{ l.title }}</h3>
+    <button type="button" class="log-dialog-btn" data-close-dialog title="{{ t('common.close') }}" aria-label="{{ t('common.close') }}">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+    </button>
+  </div>
+  <div class="light-dialog-body">
+    <p class="light-state topo-light-{{ l.color }}"><span class="topo-light-dot" aria-hidden="true"></span><strong>{{ l.word }}</strong></p>
+    {%- for key, lines in (('running', l.running), ('due', l.due)) if lines %}
+    <fieldset class="light-box">
+      <legend>{{ t('light.' + key) }}</legend>
+      <ul class="light-lines">
+        {%- for line in lines %}
+        <li><span class="light-what">{{ line.text }}{% if line.since %} <span class="muted">· {{ line.since }}</span>{% endif %}</span>
+          <span class="muted light-cost">{{ line.cost }}</span></li>
+        {%- endfor %}
+      </ul>
+    </fieldset>
+    {%- endfor %}
+    {%- for note in l.notes %}<p class="muted">{{ note }}</p>{% endfor %}
+    {%- if l.free_from %}<p>{{ l.free_from }}</p>{% endif %}
+    <p class="muted light-asof">{{ l.as_of }}</p>
+  </div>
+</dialog>
+{% endmacro %}

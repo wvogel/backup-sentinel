@@ -773,3 +773,115 @@ class ConductorPageTestCase(unittest.TestCase):
             "Langsamer Datastore (nur 1 schwerer Vorgang gleichzeitig)",
         ):
             self.assertIn(text, html)
+
+
+class LightPageTests(unittest.TestCase):
+    """The maintenance light at the PBS box: from the last tick, never from a new read."""
+
+    HOST = "pbs-a.example.de"
+
+    def setUp(self) -> None:
+        from conductor_page_fixture import ClusterPageCase
+
+        self.case = ClusterPageCase()
+        self.case.setUp()
+        self.addCleanup(self.case.doCleanups)
+        from app.services.conductor import engine
+
+        engine.reset()
+        self.addCleanup(engine.reset)
+        self.engine = engine
+
+    def tick(self, *tasks, known=True, plan=()):
+        from datetime import UTC, datetime, timedelta
+
+        from app.services.conductor.model import Datastore, State
+        from app.services.conductor.observer import Observation
+
+        now = datetime.now(UTC)
+        stores = tuple(
+            Datastore((self.HOST, s), "dry_run", False, 7, 30, now - timedelta(days=1), known)
+            for s in ("store-a", "store-b")
+        )
+        state = State(now=now, datastores=stores, tasks=tuple(t(now) for t in tasks))
+        self.engine._last = (Observation(state), list(plan))
+
+    @staticmethod
+    def running(kind, **kw):
+        from datetime import timedelta
+
+        from app.services.conductor.model import Task
+
+        def make(now):
+            return Task(kind, ("pbs-a.example.de", "store-a"), "", kw.pop("group", ""), "", kw.pop("src", None),
+                        now - timedelta(minutes=25), False)  # fmt: skip
+
+        return make
+
+    def dot(self, html: str) -> str:
+        found = re.findall(r'<button type="button" class="topo-light [^>]*>.*?</button>', html, re.S)
+        self.assertEqual(len(found), 1, html[:200])
+        return found[0]
+
+    def test_no_dot_before_the_first_tick(self) -> None:
+        self.assertNotIn("topo-light", self.case.page(ADMIN))
+
+    def test_no_dot_when_the_last_tick_is_old(self) -> None:
+        from datetime import timedelta
+
+        self.tick()
+        obs, plan = self.engine._last
+        from dataclasses import replace
+
+        self.engine._last = (replace(obs, state=replace(obs.state, now=obs.state.now - timedelta(minutes=30))), plan)
+        self.assertNotIn("topo-light", self.case.page(ADMIN))
+
+    def test_the_dot_has_a_text_label_and_an_aria_label_for_every_colour(self) -> None:
+        cases = {
+            "green": ((), "Free"),
+            "yellow": ((self.running("verify", group="vm/100"),), "Busy"),
+            "red": ((self.running("gc"),), "Do not interrupt"),
+        }
+        for color, (tasks, word) in cases.items():
+            with self.subTest(color=color):
+                self.tick(*tasks)
+                dot = self.dot(self.case.page(ADMIN))
+                self.assertIn(f"topo-light-{color}", dot)
+                self.assertRegex(dot, rf'<span class="topo-light-word">{word}</span>')
+                self.assertIn(f'aria-label="Maintenance status of pbs-a: {word}"', dot)
+
+    def test_a_viewer_sees_the_dot_and_its_lines_but_no_gear(self) -> None:
+        self.tick(self.running("gc"))
+        html = self.case.page(VIEWER)
+        self.dot(html)
+        dialog = re.search(r'<dialog class="log-dialog light-dialog" id="pbs-light-\d+".*?</dialog>', html, re.S).group(
+            0
+        )
+        self.assertIn("<legend>Running now</legend>", dialog)
+        self.assertIn("Garbage collection on store-a", dialog)
+        self.assertRegex(dialog, r"since \d\d:\d\d \(25 min\)")
+        self.assertIn("An abort loses everything", dialog)
+        self.assertNotIn("<form", dialog)
+        self.assertNotIn('class="topo-gear"', html)
+
+    def test_what_is_due_is_listed_apart(self) -> None:
+        from app.services.conductor.model import Action
+
+        self.tick(plan=[Action(kind="start_verify", ds=(self.HOST, "store-a"), group="vm/100")])
+        html = self.case.page(ADMIN)
+        self.assertIn("topo-light-yellow", self.dot(html))
+        self.assertIn("<legend>Due within the next hour</legend>", html)
+
+    def test_an_unreadable_pbs_is_neither_green_nor_a_guess(self) -> None:
+        self.tick(known=False)
+        html = self.case.page(ADMIN)
+        dot = self.dot(html)
+        self.assertIn("topo-light-unknown", dot)
+        self.assertIn("Unreadable", dot)
+        self.assertNotIn("topo-light-green", html)
+        self.assertIn("Whether anything runs there is unknown", html)
+
+    def test_german_words(self) -> None:
+        self.tick(self.running("gc"))
+        set_language("de")
+        self.assertIn("Nicht unterbrechen", self.dot(self.case.page(ADMIN)))

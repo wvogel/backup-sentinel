@@ -4,6 +4,7 @@
 {% import "_sync_dots.html" as dots with context %}
 {% from "_conductor_datastore.html" import dialog as conductor_dialog with context %}
 {% from "_conductor_pbs.html" import dialog as conductor_pbs_dialog with context %}
+{% from "_conductor_light.html" import badge as light_badge, dialog as light_dialog with context %}
 {%- set state_icons = {"ok": "✓", "warning": "!", "failed": "✗", "never": "–", "running": "⟳"} %}
 {%- set top_lane = topology.lines | selectattr("span", "gt", 1) | rejectattr("back") | list %}
 {%- set bottom_lane = topology.lines | selectattr("back") | list %}
@@ -25,6 +26,7 @@
         <svg class="topo-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v6c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/></svg>
         {%- endif %}
         <span>{{ group.server }}</span>
+        {%- if lights and group.conn_id in lights %}{{ light_badge(lights[group.conn_id]) }}{% endif %}
         {%- if conductor and conductor.admin and group.conn_id in conductor.pbs %}
         <button type="button" class="topo-gear" data-open-dialog="conductor-pbs-{{ group.conn_id }}" title="{{ t('conductor.pbs_open') }}" aria-label="{{ t('conductor.pbs_open') }}">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h0a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h0a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v0a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
@@ -107,6 +109,13 @@
   {#- Where running backups write to, so their PVE line can light up live. #}
   <script type="application/json" class="topology-vm-storages">{{ storages_by_vmid|tojson }}</script>
 </div>
+{%- if lights %}
+{%- set shown = namespace(ids=[]) %}
+{%- for column in topology.columns %}{% for group in column %}
+{#- Two boxes of one PBS share one dialog (one id). #}
+{%- if group.conn_id in lights and group.conn_id not in shown.ids %}{% set shown.ids = shown.ids + [group.conn_id] %}{{ light_dialog(lights[group.conn_id]) }}{% endif %}
+{%- endfor %}{% endfor %}
+{%- endif %}
 {%- if conductor and conductor.admin %}
 {%- for column in topology.columns %}{% for group in column %}
 {%- if group.conn_id in conductor.pbs %}{{ conductor_pbs_dialog(group.conn_id, conductor.pbs[group.conn_id], conductor, cluster) }}{% endif %}
