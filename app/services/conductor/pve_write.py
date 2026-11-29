@@ -295,7 +295,7 @@ _FLEECING_ON = re.compile(r"1,storage=(?P<storage>[^,]+)")
 _UPID = re.compile(r"UPID:([^:]+):[0-9A-Fa-f]{8}:[0-9A-Fa-f]{8,9}:[0-9A-Fa-f]{8}:([^:]+):([^:]*):([^:]+):")
 _VMID_LIST = re.compile(r"\d{1,9}(?:,\d{1,9})*")
 _SCHEDULE = re.compile(r"[A-Za-z0-9 :.,*/\-]{1,128}")
-_NOTIFICATION = ("auto", "legacy-sendmail", "notification-system", "none")
+_NOTIFICATION = ("auto", "legacy-sendmail", "notification-system")
 _CREATE_KEYS = frozenset({"storage", "schedule", "all", "exclude", "vmid", "mode", "fleecing", "remove", "repeat-missed",
                           "notification-mode", "comment", "enabled", "notes-template", "performance"})  # fmt: skip
 _UPDATE_KEYS = frozenset({"schedule", "all", "exclude", "vmid", "fleecing", "storage"})
@@ -389,8 +389,10 @@ def start_vzdump(
     node = _node_name(node)
     vmid = _vmid(vmid)
     data = {"vmid": str(vmid), "storage": _storage_id(storage), "remove": "0", "lockwait": "1", **_options(options)}
-    if notify_none:
-        data["notification-mode"] = "none"
+    # `notification-mode=none` is NOT sent: PVE 9.2 refuses it for vzdump ("value 'none' does not have a value in
+    # the enumeration 'auto, legacy-sendmail, notification-system'", seen live 2026-11-29 on every start). Without the
+    # parameter PVE's default applies (auto: its notification system reports the run).
+    _ = notify_none
     path = f"/nodes/{parse.quote(node, safe='')}/vzdump"
     answer = _send(cluster, path, f"start backup of guest {vmid} to {storage}", data, method="POST")
     text = answer if isinstance(answer, str) else repr(answer)

@@ -505,14 +505,18 @@ class FakePve:
 
     def _vzdump(self, params: dict[str, str], node: str) -> Any:
         self._check(params, _VZDUMP_PARAMS)
-        info = self._node(node)
+        self._node(node)
         if "vmid" not in params or not re.fullmatch(r"\d+", params["vmid"]):
             raise _Reject(400, "vmid: the fake starts one guest per call")
         mode = params.get("notification-mode")
         if mode is not None and mode not in _NOTIFICATION_MODES:
             raise _Reject(400, f"notification-mode: value '{mode}' does not have a value in the enumeration")
-        if mode == "none" and int(info["version"].split(".")[0]) < 9:
-            raise _Reject(400, "notification-mode: value 'none' does not have a value in the enumeration")
+        if mode == "none":  # seen live on PVE 9.2: vzdump's enumeration has no `none`
+            raise _Reject(
+                400,
+                "notification-mode: value 'none' does not have a value in the enumeration "
+                "'auto, legacy-sendmail, notification-system'",
+            )
         if params.get("mode", "snapshot") not in ("snapshot", "suspend", "stop"):
             raise _Reject(400, "mode: value does not have a value in the enumeration")
         if ("performance" in params or "bwlimit" in params) and not self._effective("/").get("Sys.Modify"):

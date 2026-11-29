@@ -5,6 +5,11 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v3.43.8] - 2026-11-29
+
+### Fixed
+- **PVE refused every backup start of an active cluster** ("notification-mode: value 'none' does not have a value in the enumeration"): PVE 9.2 does not accept `notification-mode=none` for a single backup. Sentinel no longer sends the parameter; PVE's own notification system reports these runs as it does for any backup.
+
 ## [v3.43.7] - 2026-11-29
 
 ### Fixed

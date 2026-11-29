@@ -176,12 +176,8 @@ class StartAndSettle(ExecCase):
         self.act(self.action(100))
         ((_m, path, params),) = self.posts()
         assert path == "/nodes/pve-node-1/vzdump"
-        assert (params["vmid"], params["storage"], params["remove"], params["notification-mode"]) == (
-            "100",
-            "pbs-a",
-            "0",
-            "none",
-        )
+        assert (params["vmid"], params["storage"], params["remove"]) == ("100", "pbs-a", "0")
+        assert "notification-mode" not in params  # PVE 9.2 refuses `none` for vzdump (seen live)
         row = self.own()
         assert row["upid"].startswith("UPID:pve-node-1:") and row["ended_at"] is None and row["detail"] == ""
         assert self.decisions() == [("vm/100", "due_daily", "UPID:")]

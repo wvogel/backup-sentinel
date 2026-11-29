@@ -57,12 +57,11 @@ def test_vzdump_rejects_an_unknown_parameter(fake: FakePve, extra: dict) -> None
     assert fake.tasks == {}
 
 
-def test_notification_mode_none_is_refused_below_pve_9(fake: FakePve) -> None:
-    fake.add_node("pve-old", version="8.4.1")
-    fake.add_guest(200, "pve-old")
-    assert refused(lambda: vzdump(fake, "pve-old", vmid="200", **{"notification-mode": "none"})).status == 400
-    assert vzdump(fake, **{"notification-mode": "none"}).startswith("UPID:")
+def test_notification_mode_none_is_refused_as_on_a_real_pve(fake: FakePve) -> None:
+    # seen live on PVE 9.2: vzdump's enumeration is auto, legacy-sendmail, notification-system
+    assert refused(lambda: vzdump(fake, **{"notification-mode": "none"})).status == 400
     assert refused(lambda: vzdump(fake, vmid="101", **{"notification-mode": "silent"})).status == 400
+    assert vzdump(fake, **{"notification-mode": "notification-system"}).startswith("UPID:")
 
 
 def test_a_second_vzdump_on_a_busy_node_ends_with_the_lock_timeout(fake: FakePve) -> None:
