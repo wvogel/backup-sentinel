@@ -1018,13 +1018,13 @@ def list_backup_durations(cluster_id: int, since: datetime) -> list[dict[str, An
 
 
 def list_backup_failures(cluster_ids: Collection[int], since: datetime) -> list[dict[str, Any]]:
-    """{cluster_id, vmid, started_at} of the failed backups of these clusters since `since`."""
+    """{cluster_id, vmid, started_at, upid} of the failed backups of these clusters since `since`."""
     if not cluster_ids:
         return []
     with connect() as conn, conn.cursor() as cur:
         cur.execute(
             """
-            SELECT v.cluster_id, v.vmid, be.started_at
+            SELECT v.cluster_id, v.vmid, be.started_at, be.upid
             FROM backup_events be JOIN vms v ON v.id = be.vm_id
             WHERE v.cluster_id = ANY(%s) AND be.started_at >= %s AND be.status = 'failed'
             """,

@@ -329,6 +329,8 @@ def _can_start(ctx: _Ctx, g: Guest) -> bool:
     node = ctx.nodes.get((g.cluster_id, g.node))
     if node is None or not node.online or _active(node.maintenance_until, now):
         return False
+    if _active(node.settle_until, now):  # stage 3: an emergency job's run just ended on the node
+        return False
     if ctx.occ.node_busy(g.cluster_id, g.node):
         return False
     pbs_host, store = g.target[0], g.target[1]

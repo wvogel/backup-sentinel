@@ -128,6 +128,9 @@ class Node:
     name: str
     online: bool
     maintenance_until: datetime | None
+    # Stage 3: nothing new starts on the node before this (an emergency job's run just ended there: its guests'
+    # snapshots are listed only after the next sync).
+    settle_until: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
