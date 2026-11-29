@@ -21,6 +21,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta, tzinfo
+from functools import lru_cache
 from typing import Any
 
 from app.services.conductor.prefill import KEEP_KEYS
@@ -144,14 +145,39 @@ def follows(ns: str, roots: Iterable[str], direct: Iterable[str]) -> str | None:
 # options, so with different options no general order exists).
 
 
-def parse_pve(text: str | None) -> dict[str, int] | None:
-    """A PVE retention (`keep-daily=7,keep-last=3`, `keep-all=1`, `maxfiles=4`) as keep values; None = PVE
-    does not prune (empty, keep-all=1, maxfiles=0) or the text cannot be read (then nothing is claimed)."""
+def prune_text(value: Any) -> str | None:
+    """THE normaliser of a PVE `prune-backups` value (pure): ONE canonical property string, None when not set.
+    PVE answers a storage's value as a property string (`keep-daily=7,keep-last=3`) and a backup job's as a JSON
+    OBJECT with string values (`{"keep-daily": "7"}`; seen live, PVE 9); both read the same here. Order: keep-all
+    first, then keep-last, -hourly, -daily, -weekly, -monthly, -yearly; unknown keys at the end in their order.
+    Used by the sync (storages), `pve_prune` (jobs) and `pve_write` (before and after a write)."""
+    if value in (None, ""):
+        return None
+    if isinstance(value, Mapping):
+        items = [(str(k), "1" if v is True else "0" if v is False else str(v)) for k, v in value.items()]
+    else:
+        items = [tuple(part.strip().partition("=")[::2]) for part in str(value).split(",") if part.strip()]
+    if not items:
+        return None
+    order = ("keep-all", *KEEP_KEYS)
+    known = sorted((kv for kv in items if kv[0] in order), key=lambda kv: order.index(kv[0]))
+    rest = [kv for kv in items if kv[0] not in order]
+    return ",".join(f"{k}={v}" for k, v in [*known, *rest])
+
+
+def parse_pve(text: str | Mapping[str, Any] | None) -> dict[str, int] | None:
+    """A PVE retention as keep values: the property string of a storage (`keep-daily=7,keep-last=3`,
+    `keep-all=1`, `maxfiles=4`) or the JSON object a backup job comes back with (`{"keep-daily": "7"}`, values
+    string or int; seen live, PVE 9). None = PVE does not prune (empty, keep-all=1, maxfiles=0) or the value
+    cannot be read (then nothing is claimed)."""
     items: dict[str, str] = {}
-    for part in str(text or "").split(","):
-        key, sep, value = part.strip().partition("=")
-        if sep:
-            items[key.strip()] = value.strip()
+    if isinstance(text, Mapping):
+        items = {str(k): str(v).strip().lower() for k, v in text.items()}
+    else:
+        for part in str(text or "").split(","):
+            key, sep, value = part.strip().partition("=")
+            if sep:
+                items[key.strip()] = value.strip()
     if items.get("keep-all") in ("1", "true"):
         return None
     try:
@@ -172,74 +198,96 @@ def parse_pve(text: str | None) -> dict[str, int] | None:
 # history (one snapshot a day, or a week) for each rule alone and for all of them together.
 
 
-def _period(option: str, at: datetime) -> tuple:
-    if option == "keep-hourly":
-        return (at.year, at.month, at.day, at.hour)
-    if option == "keep-daily":
-        return (at.year, at.month, at.day)
-    if option == "keep-weekly":
-        iso = at.isocalendar()
-        return (iso[0], iso[1])
-    if option == "keep-monthly":
-        return (at.year, at.month)
-    return (at.year,)
+_FORMATS = {
+    "keep-hourly": "%Y/%m/%d/%H",
+    "keep-daily": "%Y/%m/%d",
+    "keep-weekly": "%G/%V",  # ISO week year / week
+    "keep-monthly": "%Y/%m",
+    "keep-yearly": "%Y",
+}
 
 
-def kept(times: Iterable[datetime], keep: Mapping[str, int], tz: tzinfo = UTC) -> set[datetime]:
+@lru_cache(maxsize=200_000)
+def _select_id(option: str, at: datetime, tz: tzinfo) -> str:
+    if option == "keep-last":
+        return at.isoformat()
+    return at.astimezone(tz).strftime(_FORMATS[option])
+
+
+def kept(
+    times: Iterable[datetime], keep: Mapping[str, int], tz: tzinfo = UTC, *, protected: Iterable[datetime] = ()
+) -> set[datetime]:
     """The snapshots a PBS prune with `keep` leaves of `times` (no keep option: all of them).
 
-    Follows PBS's selection (`pbs-datastore` prune: `compute_prune_info` / `mark_selections`, as the PBS
-    documentation "Prune" describes it): newest first; keep-last N keeps the N newest; then each of keep-hourly,
-    -daily, -weekly (ISO week), -monthly, -yearly in this order keeps the newest snapshot of each of its next N
-    periods, skipping every snapshot already kept and every period that already holds a kept one (so each option
-    only reaches past what the earlier ones cover); periods are taken in `tz`. Cross-checked against
-    tests/fake_pbs.py (`_marks`) on random sets. Protected snapshots and snapshots from the future are not modelled."""
+    A port of PBS's `compute_prune_info` / `mark_selections` (pbs-datastore src/prune.rs): the list newest first;
+    keep-last, then keep-hourly, -daily, -weekly (ISO week, `%G/%V`), -monthly, -yearly, each in its own
+    `mark_selections`: the periods of the snapshots already marked KEEP are `already_included`; going newest
+    first, a snapshot that already has ANY mark (keep or remove) is skipped, a protected one is marked protected
+    (always kept, takes no slot), one of an already included period is skipped; the first snapshot of a new
+    period is KEEP - unless N periods are chosen already, then the option stops (`break`) - and every further one
+    of a chosen period is REMOVE (later options skip it too). Unmarked ones are removed. Periods use `tz` (PBS:
+    `strftime_local`). Incomplete snapshots and snapshots from the future are not modelled."""
     order = sorted(set(times), reverse=True)
     if not keep:
         return set(order)
-    marked: set[datetime] = set(order[: max(0, int(keep.get("keep-last", 0)))])
-    for option in KEEP_KEYS[1:]:
-        count = int(keep.get(option, 0))
-        if count <= 0:
+    shielded = set(protected)
+    mark: dict[datetime, str] = {}
+    for option in KEEP_KEYS:
+        count = int(keep.get(option, 0) or 0)
+        if option not in keep:
             continue
-        local = {t: t.astimezone(tz) for t in order}
-        covered = {_period(option, local[t]) for t in order if t in marked}
-        chosen: set[tuple] = set()
+        already = {_select_id(option, t, tz) for t, m in mark.items() if m == "keep"}
+        chosen: set[str] = set()
         for t in order:
-            if t in marked:
+            if t in mark:
                 continue
-            period = _period(option, local[t])
-            if period in covered or period in chosen:
+            if t in shielded:
+                mark[t] = "protected"
                 continue
-            if len(chosen) >= count:
-                break
-            chosen.add(period)
-            marked.add(t)
-    return marked
+            sel = _select_id(option, t, tz)
+            if sel in already:
+                continue
+            if sel not in chosen:
+                if len(chosen) >= count:
+                    break
+                chosen.add(sel)
+                mark[t] = "keep"
+            else:
+                mark[t] = "remove"
+    return {t for t in order if t in shielded or mark.get(t) == "keep"}
 
 
-def survivors(times: Iterable[datetime], keeps: Iterable[Mapping[str, int]], tz: tzinfo = UTC) -> set[datetime]:
-    """What is left when every rule prunes the same group: each prunes what the others left, again and again,
-    until nothing changes (a fixed point)."""
-    left = set(times)
-    rules = [k for k in keeps if k]
-    while True:
-        before = len(left)
-        for keep in rules:
+def replay(times: Iterable[datetime], rules: Iterable[Mapping[str, int]], tz: tzinfo = UTC) -> set[datetime]:
+    """What really remains when every rule prunes the same group over time: the snapshots in chronological
+    order; after each one PVE's rule (first in `rules`; it prunes right after the backup) and then the others
+    (the PBS jobs and Sentinel prune once a day - with one snapshot a day or a week, pruning after each one is
+    the same, a prune of an unchanged set changes nothing). Each rule prunes what the others left, so its
+    keep-last/keep-daily reaches further back next time. Rules that keep everything do not prune."""
+    pruning = [dict(r) for r in rules if r]
+    left: set[datetime] = set()
+    for t in sorted(set(times)):
+        left.add(t)
+        for keep in pruning:
             left = kept(left, keep, tz)
-        if len(left) == before:
-            return left
+    return left
 
 
 HISTORY_YEARS = 11  # long enough for every option in play (keep-yearly 10 needs ten years back)
 
 
 def history(now: datetime, cadence: str, tz: tzinfo = UTC) -> list[datetime]:
-    """A regular history up to `now`: one snapshot a day (daily guests) or a week (weekly guests), newest first,
-    HISTORY_YEARS long. The time of day is `now`'s; the newest is `now` itself."""
-    step = timedelta(days=7 if cadence == "weekly" else 1)
-    count = (HISTORY_YEARS * 366) // step.days + 1
-    return [now - i * step for i in range(count)]
+    """A regular history up to `now`, newest first, HISTORY_YEARS long: one snapshot a day (daily guests) or a
+    week (weekly guests) at `now`'s local time of day, stepping by LOCAL calendar days (no drift across DST)."""
+    local = now.astimezone(tz)
+    step = 7 if cadence == "weekly" else 1
+    count = (HISTORY_YEARS * 366) // step + 1
+    day = local.date()
+    result = []
+    for i in range(count):
+        d = day - timedelta(days=i * step)
+        at = datetime(d.year, d.month, d.day, local.hour, local.minute, tzinfo=tz)
+        result.append(at.astimezone(UTC))
+    return result
 
 
 @dataclass(frozen=True)
@@ -251,13 +299,15 @@ class Kept:
 
 @dataclass(frozen=True)
 class Simulated:
-    """`verdict`: "decisive" (what is left is exactly what PVE alone keeps, and less than the other rules keep),
-    "laxer" (PVE has no effect: what is left is exactly what the other rules keep), "both" (only what both keep).
-    `pbs` None: no PBS job prunes there; `sentinel` None: Sentinel's retention is not in force there."""
+    """`verdict`: "decisive" (what remains is exactly what PVE alone keeps, and less than the other rules keep),
+    "laxer" (PVE has no effect: what remains is exactly what the other rules keep), "both" (several rules limit
+    it). `pbs` None: no PBS job prunes there; `sentinel` None: Sentinel's retention is not in force there (it
+    prunes only on an ACTIVE datastore); `sentinel_dry`: what it WOULD keep alone in a dry run."""
 
     pve: Kept
     pbs: Kept | None
     sentinel: Kept | None
+    sentinel_dry: Kept | None
     combined: Kept
     verdict: str
     others_prune: bool
@@ -274,28 +324,54 @@ def simulate(
     now: datetime,
     cadence: str,
     tz: tzinfo = UTC,
+    *,
+    sentinel_active: bool = True,
 ) -> Simulated:
-    """Which rule decides in a namespace for one cadence: PVE's retention, the PBS prune jobs covering it (all
-    of them run), and Sentinel's resolved retention (None: not in force) - each alone, and all together."""
+    """Which rule decides in a namespace for one cadence: PVE's retention, the PBS prune jobs covering it (all of
+    them run), and Sentinel's resolved retention (None: none; in force only when `sentinel_active`) - each alone
+    and all together, by `replay`. Cached per (rules, cadence, hour of `now`, tz)."""
+    hour = now.replace(minute=0, second=0, microsecond=0)
+    return _simulate(
+        _frozen(pve), tuple(_frozen(k) for k in pbs), None if sentinel is None else _frozen(sentinel),
+        hour, cadence, tz, sentinel_active,
+    )  # fmt: skip
+
+
+def _frozen(keep: Mapping[str, int]) -> tuple[tuple[str, int], ...]:
+    return tuple(sorted((str(k), int(v)) for k, v in keep.items()))
+
+
+@lru_cache(maxsize=512)
+def _simulate(
+    pve: tuple, pbs: tuple, sentinel: tuple | None, now: datetime, cadence: str, tz: tzinfo, active: bool
+) -> Simulated:
     times = history(now, cadence, tz)
-    pruning = [k for k in pbs if k]
-    pve_set = kept(times, pve, tz)
-    pbs_set = survivors(times, pruning, tz) if pruning else None
-    sentinel_set = kept(times, sentinel, tz) if sentinel else None
-    others = survivors(times, [*pruning, *([sentinel] if sentinel else [])], tz)
-    combined = survivors(times, [pve, *pruning, *([sentinel] if sentinel else [])], tz)
-    others_prune = bool(pruning or sentinel)
-    if others_prune and combined == others:
+    pve_keep = dict(pve)
+    pruning = [dict(k) for k in pbs if k]
+    in_force = dict(sentinel) if (sentinel and active) else None
+    others = [*pruning, *([in_force] if in_force else [])]
+    pve_set = replay(times, [pve_keep], tz)
+    pbs_set = replay(times, pruning, tz) if pruning else None
+    others_set = replay(times, others, tz) if others else set(times)
+    combined = replay(times, [pve_keep, *others], tz)
+    if others and combined == others_set:
         verdict = "laxer"
-    elif combined == pve_set and len(pve_set) < len(others):
+    elif combined == pve_set and len(pve_set) < len(others_set):
         verdict = "decisive"
     else:
         verdict = "both"
+    if sentinel is None:
+        shown = dry = None
+    elif not sentinel:
+        shown, dry = (Kept(0, None, True), None) if active else (None, Kept(0, None, True))
+    elif active:
+        shown, dry = _summary(replay(times, [in_force], tz)), None
+    else:
+        shown, dry = None, _summary(replay(times, [dict(sentinel)], tz))
     return Simulated(
-        _summary(pve_set),
-        _summary(pbs_set) if pbs_set is not None else None,
-        (_summary(sentinel_set) if sentinel_set is not None else (Kept(0, None, True) if sentinel == {} else None)),
-        _summary(combined),
-        verdict,
-        others_prune,
-    )
+        _summary(pve_set), _summary(pbs_set) if pbs_set is not None else None, shown, dry,
+        _summary(combined), verdict, bool(others),
+    )  # fmt: skip
+
+
+simulate.cache_clear = _simulate.cache_clear  # type: ignore[attr-defined]

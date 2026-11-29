@@ -25,6 +25,30 @@ def setUpModule() -> None:
 
 
 class StoredRetention(unittest.TestCase):
+    def test_each_pbs_storage_is_read_on_its_own_and_unknown_is_not_none(self) -> None:
+        from unittest import mock
+
+        from app.services.proxmox import ProxmoxSyncError
+
+        def payload(base, path, auth, **kw):
+            if path.endswith("/pbs-a"):
+                return {
+                    "data": {"storage": "pbs-a", "type": "pbs", "prune-backups": {"keep-last": "3", "keep-daily": "7"}}
+                }
+            if path.endswith("/pbs-b"):
+                return {"data": {"storage": "pbs-b", "type": "pbs", "maxfiles": 2}}
+            raise ProxmoxSyncError("timed out")
+
+        config = [storage("pbs-a"), storage("pbs-b"), storage("pbs-c"), {"storage": "local", "type": "dir"}]
+        with mock.patch.object(proxmox, "_pve_get_payload", side_effect=payload) as seen:
+            found = proxmox.fetch_storage_retention("https://pve", "auth", config)
+        self.assertEqual(
+            found, {"pbs-a": "keep-last=3,keep-daily=7", "pbs-b": "maxfiles=2", "pbs-c": proxmox.RETENTION_UNKNOWN}
+        )
+        self.assertEqual(seen.call_count, 3)  # PBS storages only
+        rows = proxmox.pve_storages(config, found)
+        self.assertEqual([r["prune_backups"] for r in rows], ["keep-last=3,keep-daily=7", "maxfiles=2", "?", ""])
+
     def test_the_storage_retention_is_kept_from_the_config(self) -> None:
         rows = proxmox.pve_storages(
             [storage("pbs-a", **{"prune-backups": "keep-daily=7"}), storage("pbs-b", maxfiles=3), storage("pbs-c")]
@@ -39,7 +63,7 @@ class PvePruneCase(unittest.TestCase):
         with db.connect() as conn, conn.cursor() as cur:
             cur.execute(
                 "TRUNCATE clusters, scheduled_jobs, conductor_datastore, conductor_namespace, conductor_route,"
-                " conductor_pbs RESTART IDENTITY CASCADE"
+                " conductor_pbs, conductor_takeover RESTART IDENTITY CASCADE"
             )
             conn.commit()
         db.create_cluster("pve-berlin", "pve-berlin", "https://pve-berlin.example.de:8006", "secret")
@@ -68,12 +92,19 @@ class PvePruneCase(unittest.TestCase):
         )
 
     def jobs(self, *jobs: dict) -> None:
-        rows = []
+        """Backup jobs as the sync stores them: PVE's `/cluster/backup` rows through `normalise_pve_jobs`, a job's
+        `prune-backups` as PVE answers it - a JSON OBJECT with string values (seen live, PVE 9)."""
+        from app.services.job_inventory import normalise_pve_jobs
+
+        answer = []
         for job in jobs:
-            raw = {"id": job["id"], "storage": "pbs-a", "schedule": "21:00", **job.get("raw", {})}
-            rows.append({"kind": "backup", "job_id": job["id"], "storage": "pbs-a", "schedule": "21:00",
-                         "enabled": True, "comment": "", "node": "", "vmids": job["vmids"], "raw": raw})  # fmt: skip
-        db.replace_scheduled_jobs(("cluster", self.cid), rows)
+            raw = dict(job.get("raw", {}))
+            if isinstance(raw.get("prune-backups"), str):
+                raw["prune-backups"] = dict(p.split("=", 1) for p in raw["prune-backups"].split(","))
+            answer.append({"id": job["id"], "type": "vzdump", "storage": "pbs-a", "schedule": "21:00", "enabled": 1,
+                           "vmid": ",".join(str(v) for v in job["vmids"]), **raw})  # fmt: skip
+        vms = [{"vmid": v, "node_name": "n1"} for v in (100, 101, 102)]
+        db.replace_scheduled_jobs(("cluster", self.cid), normalise_pve_jobs(answer, vms))
 
     def pbs_job(self, **config) -> None:
         raw = {"id": "daily-prune", "store": STORE, "schedule": "0:30", **config}
@@ -121,6 +152,52 @@ class PvePruneCase(unittest.TestCase):
         self.storages("keep-all=1")
         self.assertEqual(pve_prune.entries(self.cid), [])
 
+    def test_a_job_retention_as_pve_answers_it_a_json_object(self) -> None:
+        self.storages()
+        self.jobs({"id": "backup-1", "vmids": [100], "raw": {"prune-backups": {"keep-daily": "7", "keep-last": "3"}}})
+        (entry,) = pve_prune.entries(self.cid)
+        self.assertEqual(
+            (entry.text, dict(entry.keep)), ("keep-last=3,keep-daily=7", {"keep-last": 3, "keep-daily": 7})
+        )
+
+    def test_a_job_with_remove_0_prunes_nothing_and_a_job_maxfiles_overrides(self) -> None:
+        self.storages("keep-last=3")
+        self.jobs(
+            {"id": "no-remove", "vmids": [100], "raw": {"remove": 0}},
+            {"id": "legacy", "vmids": [101], "raw": {"maxfiles": 5}},
+            {"id": "plain", "vmids": [102]},
+        )
+        found = {(e.kind, e.ident): e for e in pve_prune.entries(self.cid)}
+        self.assertEqual([v for v, _n in found[("storage", "pbs-a")].guests], [102])  # not 100: remove=0
+        self.assertEqual(dict(found[("job", "legacy")].keep), {"keep-last": 5})
+        self.assertNotIn(("job", "no-remove"), found)
+
+    def test_an_unknown_storage_retention_is_said(self) -> None:
+        db.replace_pve_storages(
+            self.cid, proxmox.pve_storages([storage("pbs-a")], {"pbs-a": proxmox.RETENTION_UNKNOWN})
+        )
+        self.jobs({"id": "backup-1", "vmids": [100]})
+        (entry,) = pve_prune.entries(self.cid)
+        self.assertTrue(entry.unknown)
+        (item,) = pve_prune.box(db.get_cluster_by_slug("pve-berlin"))["items"]
+        self.assertIn("kann nicht festgestellt werden", item["keep"])
+        self.assertEqual(item["namespaces"], [])
+        self.assertEqual(pve_prune.counts(), {self.cid: 1})
+
+    def test_three_rules_are_named_and_a_dry_run_sentinel_is_only_shown(self) -> None:
+        self.storages("keep-last=10")
+        self.jobs({"id": "backup-1", "vmids": [100]})
+        self.pbs_job(**{"keep-daily": 7, "keep-monthly": 6})
+        db.set_conductor_datastore(HOST, STORE, mode="dry_run")
+        db.set_conductor_namespace(HOST, STORE, "berlin", {"keep-daily": 8, "keep-monthly": 1}, None)
+        (entry,) = pve_prune.entries(self.cid)
+        (line,) = pve_prune.sentences(entry)
+        self.assertIn("Sentinel (Trockenlauf) würde allein", line["sentence"])
+        self.assertIn("PVE und der PBS-Job begrenzen", line["sentence"])
+        db.set_conductor_datastore(HOST, STORE, mode="active")
+        (line,) = pve_prune.sentences(entry)
+        self.assertNotIn("beide", line["sentence"])
+
     def test_the_comparison_against_the_pbs_job_and_sentinel(self) -> None:
         self.storages("keep-last=3")
         self.jobs({"id": "backup-1", "vmids": [100]})
@@ -130,8 +207,8 @@ class PvePruneCase(unittest.TestCase):
         self.assertEqual(
             (found.pve.count, found.pbs.count, found.combined.count, found.verdict), (3, 30, 3, "decisive")
         )
-        # Sentinel's retention counts once the datastore is in dry run (or active).
-        db.set_conductor_datastore(HOST, STORE, mode="dry_run")
+        # Sentinel's retention counts once the datastore is ACTIVE (a dry run prunes nothing).
+        db.set_conductor_datastore(HOST, STORE, mode="active")
         db.set_conductor_namespace(HOST, STORE, "berlin", {"keep-last": 2}, None)
         found = pve_prune.compare(entry)["daily"]
         self.assertEqual((found.sentinel.count, found.combined.count, found.verdict), (2, 2, "laxer"))

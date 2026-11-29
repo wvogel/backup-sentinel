@@ -1143,6 +1143,14 @@ class PvePrunesDriftGuard(unittest.TestCase):
         (row,) = self.rows(ns_rows={(HOST_A, "store-a", "berlin"): {"no_prune": True}})
         self.assertIn("Namespace berlin ist auf „nicht prunen“ gesetzt – PVE prunt ihn trotzdem.", row.detail)
 
+    def test_an_unknown_storage_retention_is_not_determinable(self) -> None:
+        pve = ({"host": HOST_A, "store": "store-a", "ns": "berlin", "what": "Storage pbs-a", "unknown": True,
+                "keep": "kann nicht festgestellt werden"},)  # fmt: skip
+        (row,) = self.rows(pve=pve)
+        self.assertIsNone(row.ok)
+        self.assertFalse(row.info)
+        self.assertIn("kann nicht festgestellt werden", row.title)
+
     def test_dry_run_and_no_pve_retention(self) -> None:
         (dry,) = self.rows("dry_run")
         self.assertTrue(dry.info)

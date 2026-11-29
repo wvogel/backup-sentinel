@@ -92,7 +92,9 @@ class PveRetentionCase(unittest.TestCase):
     def stored_jobs(self, job2: str | None) -> None:
         rows = []
         for job_id, vmids, prune in (("backup-1", [100, 101], None), ("backup-2", [102], job2)):
-            raw = {"id": job_id, "storage": "pbs-a", "schedule": "21:00", **({"prune-backups": prune} if prune else {})}
+            # As the sync stores it: PVE answers a job's prune-backups as a JSON object with string values.
+            obj = dict(p.split("=", 1) for p in prune.split(",")) if prune else None
+            raw = {"id": job_id, "storage": "pbs-a", "schedule": "21:00", **({"prune-backups": obj} if obj else {})}
             rows.append({"kind": "backup", "job_id": job_id, "storage": "pbs-a", "schedule": "21:00",
                          "enabled": True, "comment": "", "node": "", "vmids": vmids, "raw": raw})  # fmt: skip
         db.replace_scheduled_jobs(("cluster", self.cid), rows)
@@ -197,7 +199,7 @@ class PveRetentionCase(unittest.TestCase):
         outcome = pve_retention.switch_off(self.cluster, "storage", "pbs-a", ADMIN, NOW)
         self.assertEqual(outcome.code, "denied")
         self.assertEqual(db.list_pve_retention(self.cid), [])
-        self.assertEqual(self.stored_value(), "keep-daily=7,keep-last=3")
+        self.assertEqual(self.stored_value(), "keep-last=3,keep-daily=7")  # stored canonical (pve_write.canonical)
         self.assertIn("NOT changed", self.audit("conductor.pve_retention_off")[0]["new_value"])
 
     def test_an_unknown_outcome_keeps_the_row(self) -> None:
@@ -206,7 +208,9 @@ class PveRetentionCase(unittest.TestCase):
         self.assertEqual(outcome.code, "unknown")
         (row,) = db.list_pve_retention(self.cid)
         self.assertEqual(row["original"]["outcome"], "unknown")
-        self.assertEqual(self.stored_value(), "keep-daily=7,keep-last=3")  # the next sync shows the truth
+        self.assertEqual(
+            self.stored_value(), "keep-last=3,keep-daily=7"
+        )  # stored canonical (pve_write.canonical)  # the next sync shows the truth
         card = pve_retention.cards(self.cluster, pve_prune.entries(self.cid))[("storage", "pbs-a")]
         self.assertEqual(card["state"], "pending")
 

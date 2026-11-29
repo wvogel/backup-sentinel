@@ -853,45 +853,52 @@ class FakePbs:
         return results
 
     @staticmethod
-    def _marks(group: list[dict[str, Any]], keep: dict[str, int]) -> dict[int, bool]:
-        """Which snapshots (newest first in `group`) the retention keeps. No keep-* keeps all.
-        Simplified (UTC buckets); protected snapshots are always kept and take no slot."""
-        marks = {s["backup-time"]: (not keep) or s["protected"] for s in group}
+    def _marks(group: list[dict[str, Any]], keep: dict[str, int], tz: Any = UTC) -> dict[int, bool]:
+        """Which snapshots (newest first in `group`) the retention keeps. No keep-* keeps all. As PBS's
+        `compute_prune_info` / `mark_selections` (pbs-datastore src/prune.rs): per option the periods already
+        holding a KEPT snapshot are skipped; the newest of each new period is kept up to N (then the option stops);
+        further snapshots of a chosen period are marked REMOVE and every later option skips any marked snapshot.
+        Protected snapshots are always kept and take no slot. Periods in `tz` (PBS: local time; UTC here)."""
         if not keep:
-            return marks
-        rest = [s for s in group if not s["protected"]]
-        if "keep-last" in keep:
-            for snap in rest[: keep["keep-last"]]:
-                marks[snap["backup-time"]] = True
-        buckets = {
+            return {s["backup-time"]: True for s in group}
+        formats = {
+            "keep-last": None,
             "keep-hourly": "%Y/%m/%d/%H",
             "keep-daily": "%Y/%m/%d",
             "keep-weekly": "%G/%V",
             "keep-monthly": "%Y/%m",
             "keep-yearly": "%Y",
         }
-        for option, fmt in buckets.items():
+        mark: dict[int, str] = {}
+        for option, fmt in formats.items():
             if option not in keep:
                 continue
 
-            # As PBS's `mark_selections` (pbs-datastore prune): a period that already holds a kept snapshot (from
-            # an earlier option) is skipped altogether; of every other period the newest snapshot is kept, up to N.
-            def bucket(snap: dict[str, Any], fmt: str = fmt) -> str:
-                return datetime.fromtimestamp(snap["backup-time"], UTC).strftime(fmt)
+            def select(snap: dict[str, Any], fmt: str | None = fmt) -> str:
+                if fmt is None:
+                    return str(snap["backup-time"])
+                return datetime.fromtimestamp(snap["backup-time"], tz).strftime(fmt)
 
-            covered = {bucket(s) for s in rest if marks[s["backup-time"]]}
+            already = {select(s) for s in group if mark.get(s["backup-time"]) == "keep"}
             chosen: set[str] = set()
-            for snap in rest:
-                if marks[snap["backup-time"]]:
+            for snap in group:
+                stamp = snap["backup-time"]
+                if stamp in mark:
                     continue
-                period = bucket(snap)
-                if period in covered or period in chosen:
+                if snap["protected"]:
+                    mark[stamp] = "protected"
                     continue
-                if len(chosen) >= keep[option]:
-                    break
-                chosen.add(period)
-                marks[snap["backup-time"]] = True
-        return marks
+                period = select(snap)
+                if period in already:
+                    continue
+                if period not in chosen:
+                    if len(chosen) >= keep[option]:
+                        break
+                    chosen.add(period)
+                    mark[stamp] = "keep"
+                else:
+                    mark[stamp] = "remove"
+        return {s["backup-time"]: s["protected"] or mark.get(s["backup-time"]) == "keep" for s in group}
 
     # -- protection (schema + source: PUT/GET /admin/datastore/{store}/protected)
 

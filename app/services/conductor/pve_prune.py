@@ -31,6 +31,7 @@ from app.services import pbs_topology
 from app.services.conductor import app_defaults, job_retention, page, proposal_store
 from app.services.conductor import settings as chain
 from app.services.conductor.settings import MARK
+from app.services.proxmox import RETENTION_UNKNOWN
 
 MAX_NAMES = 10
 Place = tuple[str, str, str]  # (pbs_host, store, ns)
@@ -49,6 +50,7 @@ class Entry:
     guests: tuple[tuple[int, str], ...]  # (vmid, label)
     cadences: frozenset[str]  # "daily" / "weekly" of the guests covered
     place: Place
+    unknown: bool = False  # the storage's own config could not be read: whether PVE prunes is not known
 
     @property
     def token(self) -> str:
@@ -86,7 +88,10 @@ def entries(cluster_id: int, cluster_name: str = "") -> list[Entry]:
     by_storage: dict[str, set[int]] = {}
     found: list[Entry] = []
 
-    def entry(kind: str, ident: str, text: str, keep: Mapping[str, int], vmids: set[int], storage_id: str) -> None:
+    def entry(
+        kind: str, ident: str, text: str, keep: Mapping[str, int], vmids: set[int], storage_id: str,
+        unknown: bool = False,
+    ) -> None:  # fmt: skip
         target = targets.get(storage_id)
         if target is None:
             return  # not a PBS storage
@@ -97,25 +102,41 @@ def entries(cluster_id: int, cluster_name: str = "") -> list[Entry]:
         )
         guests = tuple((v, labels.get(v, str(v))) for v in sorted(vmids))
         cadences = frozenset(plans[v].cadence for v in vmids if v in plans) or frozenset({"daily"})
-        found.append(Entry(cluster_id, cluster_name, kind, ident, text, keep, guests, cadences, place))
+        found.append(Entry(cluster_id, cluster_name, kind, ident, text, keep, guests, cadences, place, unknown))
 
     for job in jobs:
         raw = job.get("raw") or {}
         storage_id = str(job.get("storage") or raw.get("storage") or "")
         vmids = set(job.get("vmids") or [])
-        if "prune-backups" in raw:  # the job's own retention overrides the storage's for its guests
-            text = str(raw.get("prune-backups") or "")
-            keep = job_retention.parse_pve(text)
+        if str(raw.get("remove", 1)).strip().lower() in ("0", "false"):
+            continue  # vzdump prunes only with remove=1 (the default): this job prunes nothing at all
+        own = job_text(raw)
+        if own is not None:  # the job's own retention (or legacy maxfiles) overrides the storage's for its guests
+            keep = job_retention.parse_pve(own)
             if keep:
-                entry("job", str(job["job_id"]), text, keep, vmids, storage_id)
+                entry("job", str(job["job_id"]), own, keep, vmids, storage_id)
             continue
         by_storage.setdefault(storage_id, set()).update(vmids)
     for storage_id, row in storages.items():
         text = str(row.get("prune_backups") or "")
+        if text == RETENTION_UNKNOWN:
+            if storage_id in targets:
+                entry("storage", storage_id, text, {}, by_storage.get(storage_id, set()), storage_id, unknown=True)
+            continue
         keep = job_retention.parse_pve(text)
         if keep:
             entry("storage", storage_id, text, keep, by_storage.get(storage_id, set()), storage_id)
     return sorted(found, key=lambda e: (e.kind != "storage", e.ident))
+
+
+def job_text(raw: Mapping[str, Any]) -> str | None:
+    """A backup job's own retention as ONE canonical text (None: it has none, the storage's applies): its
+    `prune-backups` - PVE answers it as a JSON object with string values (seen live, PVE 9), older as a property
+    string; both through `job_retention.prune_text` - else its legacy `maxfiles=N`."""
+    if "prune-backups" in raw:
+        return job_retention.prune_text(raw.get("prune-backups")) or ""
+    files = str(raw.get("maxfiles") or "").strip()
+    return f"maxfiles={files}" if files and files != "0" else None
 
 
 def _all_entries() -> list[Entry]:
@@ -184,13 +205,19 @@ def _sentinel_keep(place: Place, cadence: str) -> dict[str, int] | None:
 
 
 def compare(entry: Entry, now: datetime | None = None) -> dict[str, job_retention.Simulated]:
-    """Per cadence of the guests covered: PVE alone, the PBS jobs alone, Sentinel alone, all together
-    (`job_retention.simulate` on a regular history)."""
+    """Per cadence of the guests covered: PVE alone, the PBS jobs together, Sentinel (in force only on an ACTIVE
+    datastore; in a dry run what it WOULD keep), all together - by `job_retention.simulate` (a chronological
+    replay on a regular history, cached)."""
+    if entry.unknown:
+        return {}
     now = now or datetime.now(UTC)
     tz = ZoneInfo(DEFAULT_TIMEZONE)
     pbs = _pbs_keeps(entry.place)
+    active = mode_of(entry.place) == "active"
     return {
-        cadence: job_retention.simulate(entry.keep, pbs, _sentinel_keep(entry.place, cadence), now, cadence, tz)
+        cadence: job_retention.simulate(
+            entry.keep, pbs, _sentinel_keep(entry.place, cadence), now, cadence, tz, sentinel_active=active
+        )
         for cadence in sorted(entry.cadences)
     }
 
@@ -215,26 +242,41 @@ def _alone(kept: job_retention.Kept, now: datetime) -> str:
 
 def sentence(found: job_retention.Simulated, cadence: str, pbs_jobs: int, now: datetime) -> str:
     """ "Bei täglichen Sicherungen behält PVE allein 3 (bis 2 Tage zurück) · der PBS-Job allein 36 (bis ca. 6 Monate
-    zurück) · zusammen bleiben 3 → PVE ist die ausschlaggebende Regel." """
+    zurück) · zusammen bleiben 3 → PVE ist die ausschlaggebende Regel." Sentinel in a dry run is shown as what it
+    WOULD keep; it is not among the rules in force."""
+    pbs_name = "one" if pbs_jobs == 1 else "many"
     parts = [t("pve_prune.part_pve", kept=_alone(found.pve, now))]
     if found.pbs is not None:
-        key = "pve_prune.part_pbs_one" if pbs_jobs == 1 else "pve_prune.part_pbs_many"
-        parts.append(t(key, kept=_alone(found.pbs, now)))
+        parts.append(t(f"pve_prune.part_pbs_{pbs_name}", kept=_alone(found.pbs, now)))
     if found.sentinel is not None:
         parts.append(t("pve_prune.part_sentinel", kept=_alone(found.sentinel, now)))
     parts.append(t("pve_prune.part_combined", count=found.combined.count))
+    others = []
+    if found.pbs is not None:
+        others.append(t(f"pve_prune.who_pbs_{pbs_name}"))
+    if found.sentinel is not None and not found.sentinel.everything:
+        others.append(t("pve_prune.who_sentinel"))
     if found.verdict == "decisive" and not found.others_prune:
         verdict = t("pve_prune.verdict_alone")
     elif found.verdict == "laxer":
-        who = []
-        if found.pbs is not None:
-            who.append(t("pve_prune.who_pbs_one" if pbs_jobs == 1 else "pve_prune.who_pbs_many"))
-        if found.sentinel is not None and not found.sentinel.everything:
-            who.append(t("pve_prune.who_sentinel"))
-        verdict = t("pve_prune.verdict_laxer", who=t("pve_prune.and").join(who) or "–")
+        verdict = t("pve_prune.verdict_laxer", who=_names(others) or "–")
+    elif found.verdict == "both":
+        rules = ["PVE", *others]
+        key = "pve_prune.verdict_both_two" if len(rules) == 2 else "pve_prune.verdict_both_many"
+        verdict = t(key, rules=_names(rules))
     else:
-        verdict = t(f"pve_prune.verdict_{found.verdict}")
-    return t(f"pve_prune.cadence_{cadence}") + " " + " · ".join(parts) + " → " + verdict
+        verdict = t("pve_prune.verdict_decisive")
+    text = t(f"pve_prune.cadence_{cadence}") + " " + " · ".join(parts) + " → " + verdict
+    if found.sentinel_dry is not None:
+        text += " " + t("pve_prune.sentinel_dry", kept=_alone(found.sentinel_dry, now))
+    return text
+
+
+def _names(names: list[str]) -> str:
+    """ "A", "A und B", "A, B und C"."""
+    if len(names) <= 1:
+        return "".join(names)
+    return ", ".join(names[:-1]) + t("pve_prune.and") + names[-1]
 
 
 def note(cadence: str) -> str:
@@ -244,11 +286,14 @@ def note(cadence: str) -> str:
 def sentences(entry: Entry, now: datetime | None = None) -> list[dict[str, str]]:
     """Per cadence: the sentence, its verdict key and the muted note."""
     now = now or datetime.now(UTC)
+    simulated = compare(entry, now)
+    if not simulated:
+        return []
     pbs_jobs = len([k for k in _pbs_keeps(entry.place) if k])
     return [
         {"cadence": cadence, "sentence": sentence(found, cadence, pbs_jobs, now), "verdict": found.verdict,
          "note": note(cadence)}
-        for cadence, found in compare(entry, now).items()
+        for cadence, found in simulated.items()
     ]  # fmt: skip
 
 
@@ -268,8 +313,9 @@ def _guests_text(entry: Entry) -> str:
 def item(entry: Entry, names: Mapping[str, str]) -> dict[str, Any]:
     return {
         "title": t("pve_prune.item_title", what=entry.label),
-        "keep": keep_text(entry.keep),
-        "text": entry.text,
+        "keep": t("pve_prune.unknown") if entry.unknown else keep_text(entry.keep),
+        "text": "" if entry.unknown else entry.text,
+        "unknown": entry.unknown,
         "guests": _guests_text(entry),
         "place": _place_label(entry.place, names),
         "namespaces": [

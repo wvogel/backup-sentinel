@@ -24,6 +24,9 @@ def setUpModule() -> None:
 class PvePrunePage(ClusterPageCase):
     def setUp(self) -> None:
         super().setUp()
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute("TRUNCATE conductor_takeover RESTART IDENTITY")  # what the switch-off remembers
+            conn.commit()
         patch = mock.patch.object(auth, "OPERATORS", auth.parse_names("it-operations"))
         patch.start()
         self.addCleanup(patch.stop)

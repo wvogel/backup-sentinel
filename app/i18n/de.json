@@ -1619,8 +1619,6 @@
   "pve_prune.guests": "{count} VMs: {names}",
   "pve_prune.guests_none": "keine VM über einen Backup-Job (gilt auch für manuelle Backups)",
   "pve_prune.where_label": "Namespace:",
-  "pve_prune.rule_pbs_job": "PBS-Job {id}",
-  "pve_prune.rule_sentinel": "Sentinel ({kind})",
   "pve_prune.verdict_decisive": "PVE ist die ausschlaggebende Regel.",
   "pve_prune.verdict_alone": "PVE ist die einzige Regel, die prunt – sie entscheidet allein.",
   "pve_prune.verdict_laxer": "PVE ist lascher – ohne Wirkung: es bleibt, was {who} behält.",
@@ -1659,7 +1657,6 @@
   "pve_prune.part_combined": "zusammen bleiben {count}",
   "pve_prune.cadence_daily": "Bei täglichen Sicherungen",
   "pve_prune.cadence_weekly": "Bei wöchentlichen Sicherungen",
-  "pve_prune.verdict_both": "beide begrenzen: es bleibt nur, was beide behalten.",
   "pve_prune.who_pbs_one": "der PBS-Job",
   "pve_prune.who_pbs_many": "die PBS-Jobs",
   "pve_prune.who_sentinel": "Sentinel",
@@ -1716,5 +1713,9 @@
   "pve_retention.notice_restored": "PVE-Aufbewahrung wiederhergestellt: {what}.",
   "pve_retention.notice_restored_already": "{what} hatte den alten Wert schon wieder; nichts gesendet, erledigt.",
   "pve_retention.notice_changed": "Nicht wiederhergestellt ({what}): in PVE wurde es inzwischen geändert; Sentinel überschreibt das nicht.",
-  "pve_retention.no_token_reason": "Kein PVE-Token hinterlegt – den Cluster mit proxmox-bootstrap.sh registrieren, dann proxmox-bootstrap.sh --conductor"
+  "pve_retention.no_token_reason": "Kein PVE-Token hinterlegt – den Cluster mit proxmox-bootstrap.sh registrieren, dann proxmox-bootstrap.sh --conductor",
+  "pve_prune.unknown": "kann nicht festgestellt werden – die Konfiguration des Storages war beim letzten Sync nicht lesbar",
+  "pve_prune.verdict_both_two": "{rules} begrenzen: es bleibt nur, was beide behalten.",
+  "pve_prune.verdict_both_many": "{rules} begrenzen: es bleibt nur, was alle behalten.",
+  "pve_prune.sentinel_dry": "(Sentinel (Trockenlauf) würde allein {kept} behalten – im Trockenlauf prunt es noch nicht.)"
 }

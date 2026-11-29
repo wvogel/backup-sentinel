@@ -592,6 +592,22 @@ class TakeoverTestCase(unittest.TestCase):
         (audit,) = self.audits("conductor.activate")
         self.assertIn(f"pve:{self.cid}:storage:pbs-x", audit["new_value"])
 
+    def test_an_unknown_storage_retention_blocks_until_confirmed(self) -> None:
+        from app.services import proxmox
+
+        db.replace_pve_storages(
+            self.cid, proxmox.pve_storages([{"storage": "pbs-x", "type": "pbs"}], {"pbs-x": proxmox.RETENTION_UNKNOWN})
+        )
+        db.replace_pve_pbs_targets(
+            self.cid,
+            [{"storage_id": "pbs-x", "server": HOST, "fingerprint": "x", "datastore": STORE, "namespace": "",
+              "pbs_id": self.conn["id"]}],
+        )  # fmt: skip
+        (row,) = [c for c in self.take().refused if c.key.startswith("ds_pve:")]
+        self.assertIsNone(row.ok)
+        self.assertIn("kann nicht festgestellt werden", row.title)
+        self.assertTrue(self.take(confirmed=[row.confirm]).ok)
+
     def test_the_preview_names_pves_rule_per_namespace(self) -> None:
         from app.i18n import set_language
         from app.services.conductor import takeover_view

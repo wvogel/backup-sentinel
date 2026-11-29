@@ -184,15 +184,17 @@ def before_after(
 ) -> tuple[job_retention.Kept, job_retention.Kept | None]:
     """The ONE place this module simulates: what all `rules` keep together today (BEFORE, `without` among
     them) and what the others keep once `without` is gone (AFTER; None: no rule prunes there any more). On the
-    regular history of `job_retention.history`; the selection itself is job_retention's."""
+    regular history of `job_retention.history`, by `job_retention.replay` (each rule prunes what the others left,
+    in the order the backups come; PVE's rule - `without`, first - right after each one)."""
     tz = ZoneInfo(DEFAULT_TIMEZONE)
     times = job_retention.history(now, cadence, tz)
     pruning = [r for r in rules if r]
     others = list(pruning)
     if without in others:
         others.remove(without)
-    before = job_retention.survivors(times, pruning, tz)
-    after = job_retention.survivors(times, others, tz) if others else None
+        pruning = [without, *others]  # PVE prunes right after the backup, the others later
+    before = job_retention.replay(times, pruning, tz)
+    after = job_retention.replay(times, others, tz) if others else None
 
     def summary(found: set[datetime]) -> job_retention.Kept:
         return job_retention.Kept(len(found), min(found) if found else None)

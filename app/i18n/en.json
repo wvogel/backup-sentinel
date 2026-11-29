@@ -1619,8 +1619,6 @@
   "pve_prune.guests": "{count} guests: {names}",
   "pve_prune.guests_none": "no guest through a backup job (applies to manual backups too)",
   "pve_prune.where_label": "Namespace:",
-  "pve_prune.rule_pbs_job": "PBS job {id}",
-  "pve_prune.rule_sentinel": "Sentinel ({kind})",
   "pve_prune.verdict_decisive": "PVE is the decisive rule.",
   "pve_prune.verdict_alone": "PVE is the only rule that prunes – it decides alone.",
   "pve_prune.verdict_laxer": "PVE is laxer – without effect: what {who} keeps remains.",
@@ -1659,7 +1657,6 @@
   "pve_prune.part_combined": "together {count} remain",
   "pve_prune.cadence_daily": "With daily backups",
   "pve_prune.cadence_weekly": "With weekly backups",
-  "pve_prune.verdict_both": "both limit: only what both keep remains.",
   "pve_prune.who_pbs_one": "the PBS job",
   "pve_prune.who_pbs_many": "the PBS jobs",
   "pve_prune.who_sentinel": "Sentinel",
@@ -1716,5 +1713,9 @@
   "pve_retention.notice_restored": "PVE's retention restored: {what}.",
   "pve_retention.notice_restored_already": "{what} had its old value again already; nothing sent, done.",
   "pve_retention.notice_changed": "Not restored ({what}): it was changed in PVE meanwhile; Sentinel does not overwrite that.",
-  "pve_retention.no_token_reason": "No PVE token stored – register the cluster with proxmox-bootstrap.sh, then run proxmox-bootstrap.sh --conductor"
+  "pve_retention.no_token_reason": "No PVE token stored – register the cluster with proxmox-bootstrap.sh, then run proxmox-bootstrap.sh --conductor",
+  "pve_prune.unknown": "cannot be determined – the storage's configuration could not be read at the last sync",
+  "pve_prune.verdict_both_two": "{rules} limit it: only what both keep remains.",
+  "pve_prune.verdict_both_many": "{rules} limit it: only what all of them keep remains.",
+  "pve_prune.sentinel_dry": "(Sentinel (dry run) would keep {kept} alone – in a dry run it does not prune yet.)"
 }

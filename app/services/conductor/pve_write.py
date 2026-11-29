@@ -33,6 +33,7 @@ from typing import Any
 from urllib import parse
 
 from app.services.api_client import APIError, api_send
+from app.services.conductor.job_retention import prune_text
 from app.services.proxmox import _pve_get_payload, build_token_header
 
 logger = logging.getLogger(__name__)
@@ -100,23 +101,8 @@ def _original(value: str | None) -> str | None:
     return value
 
 
-def canonical(value: Any) -> str | None:
-    """The object's `prune-backups` as ONE canonical property string (None: not set): keep-all first, then the
-    keep options in PVE's order (last, hourly, daily, weekly, monthly, yearly). PVE answers a storage's value as a
-    property string and a backup job's as a JSON object with string values (seen live, PVE 9); both read the
-    same here. Unknown keys are kept at the end in their order (`_original` refuses them before a write)."""
-    if value in (None, ""):
-        return None
-    if isinstance(value, Mapping):
-        items = [(str(k), str(v)) for k, v in value.items()]
-    else:
-        items = [part.strip().partition("=")[::2] for part in str(value).split(",") if part.strip()]
-    if not items:
-        return None
-    order = ("keep-all", *_KEEP)
-    known = sorted((kv for kv in items if kv[0] in order), key=lambda kv: order.index(kv[0]))
-    rest = [kv for kv in items if kv[0] not in order]
-    return ",".join(f"{k}={v}" for k, v in [*known, *rest])
+# The ONE normaliser lives in the pure module job_retention (the sync and the box use it too).
+canonical = prune_text
 
 
 _text = canonical

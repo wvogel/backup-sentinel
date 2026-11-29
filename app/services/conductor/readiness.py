@@ -714,7 +714,7 @@ def _pve_prunes(ctx: Context, rd: _Reader) -> list[Check]:
         rows.append(
             Check(
                 f"pve_prunes:{item['host']}/{item['store']}/{item['ns']}:{item['what']}",
-                False,
+                None if item.get("unknown") else False,
                 t(
                     "readiness.pve_prunes_row",
                     store=_label(ctx, item["host"], item["store"]),
@@ -1022,7 +1022,7 @@ def _load(cluster_id: int) -> Context:
         observed=cluster_id in observer.observed_clusters(),
         ns_rows={(n["pbs_host"], n["store"], n["ns"]): n for n in db.list_conductor_namespaces()},
         roots=frozenset(proposal_store.pull_targets()),
-        pve=_pve_items(cluster_id),
+        pve=_pve_items(cluster_id, [k for k, m in ds_modes.items() if m == "active"]),
         direct=frozenset(
             (host, store, ns)
             for (host, store), mode in ds_modes.items()
@@ -1559,17 +1559,21 @@ def _inspect(host: str, store: str, now: datetime, conn: Mapping[str, Any] | Non
     )  # fmt: skip
 
 
-def _pve_items(cluster_id: int) -> tuple[dict[str, str], ...]:
+def _pve_items(cluster_id: int, active: Iterable[tuple[str, str]] = ()) -> tuple[dict[str, Any], ...]:
+    """The cluster's PVE storages/jobs that prune on a PBS; the simulated sentence only for ACTIVE datastores
+    (the drift guard shows nothing else)."""
     from app.services.conductor import pve_prune
 
+    active = set(active)
     return tuple(
         {
             "host": e.place[0],
             "store": e.place[1],
             "ns": e.place[2],
             "what": e.label,
-            "keep": pve_prune.keep_text(e.keep),
-            "said": " ".join(line["sentence"] for line in pve_prune.sentences(e)),
+            "keep": t("pve_prune.unknown") if e.unknown else pve_prune.keep_text(e.keep),
+            "unknown": e.unknown,
+            "said": (" ".join(line["sentence"] for line in pve_prune.sentences(e)) if e.place[:2] in active else ""),
         }
         for e in pve_prune.entries(cluster_id)
     )
@@ -1577,32 +1581,30 @@ def _pve_items(cluster_id: int) -> tuple[dict[str, str], ...]:
 
 def _pve_rows(host: str, store: str, plans: tuple[NsPlan, ...]) -> tuple[tuple[NsPlan, ...], list[Check]]:
     """Task 9c (A8): one ✗ row per (cluster, PVE storage or job) that prunes into the datastore - confirmable
-    per row ("PVE prunt weiter selbst") - and, per namespace, PVE's rules for the retention preview."""
+    per row ("PVE prunt weiter selbst"); `?` where the storage's own config could not be read (unknown is not
+    "none"), confirmable as well - and, per namespace, PVE's rules for the retention preview."""
     from app.services.conductor import pve_prune
 
     found = pve_prune.for_datastore(host, store)
+    said = {e.token: tuple(line["sentence"] for line in pve_prune.sentences(e)) for e in found}
     rows = []
     for entry in found:
-        lines = pve_prune.sentences(entry)
-        verdict = " ".join(line["sentence"] for line in lines)
+        keep = t("pve_prune.unknown") if entry.unknown else pve_prune.keep_text(entry.keep)
         rows.append(
             Check(
                 f"ds_pve:{entry.token}",
-                False,
-                t(
-                    "readiness.ds_pve_title",
-                    cluster=entry.cluster_name,
-                    what=entry.label,
-                    keep=pve_prune.keep_text(entry.keep),
-                ),
-                t("readiness.ds_pve_detail", ns=_ns_label(entry.place[2]), verdict=verdict),
+                None if entry.unknown else False,
+                t("readiness.ds_pve_title", cluster=entry.cluster_name, what=entry.label, keep=keep),
+                t("readiness.ds_pve_detail", ns=_ns_label(entry.place[2]), verdict=" ".join(said[entry.token])),
                 t("pve_prune.fix"),
                 confirm=entry.token,
             )
         )
-    said = {e.token: tuple(line["sentence"] for line in pve_prune.sentences(e)) for e in found}
     plans = tuple(
-        replace(plan, pve=tuple((e.label, dict(e.keep), said[e.token]) for e in found if e.place[2] == plan.ns))
+        replace(
+            plan,
+            pve=tuple((e.label, dict(e.keep), said[e.token]) for e in found if e.place[2] == plan.ns and not e.unknown),
+        )
         for plan in plans
     )
     return plans, rows

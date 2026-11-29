@@ -197,7 +197,11 @@ def fetch_cluster_inventory(
         backup_jobs=[j for j in backup_jobs if isinstance(j, dict)],
         fetch_errors=fetch_errors,
         pbs_targets=pbs_storage_targets(storage_config) if storage_config is not None else None,
-        storages=pve_storages(storage_config) if storage_config is not None else None,
+        storages=(
+            pve_storages(storage_config, fetch_storage_retention(base_url, auth_header, storage_config, timeout))
+            if storage_config is not None
+            else None
+        ),
         qdevice=fetch_qdevice(base_url, auth_header, timeout=timeout),
         ha=fetch_ha(base_url, auth_header, timeout=timeout),
     )
@@ -351,19 +355,53 @@ def _csv(value: Any) -> list[str]:
     return [part.strip() for part in str(value or "").split(",") if part.strip()]
 
 
-def _storage_retention(storage: dict[str, Any]) -> str:
-    text = str(storage.get("prune-backups") or "").strip()
+RETENTION_UNKNOWN = "?"  # pve_storages.prune_backups when the storage's own config could not be read
+
+
+def storage_retention(config: dict[str, Any]) -> str:
+    """A storage's own retention as ONE canonical text: `prune-backups` (a property string, or an object in
+    the shape a backup job comes back with) in `job_retention.prune_text`'s form, else the legacy `maxfiles=N`, else ''."""
+    from app.services.conductor.job_retention import prune_text
+
+    text = prune_text(config.get("prune-backups"))
     if text:
         return text
-    files = str(storage.get("maxfiles") or "").strip()
+    files = str(config.get("maxfiles") or "").strip()
     return f"maxfiles={files}" if files and files != "0" else ""
 
 
-def pve_storages(storage_config: list[dict[str, Any]]) -> list[dict[str, Any]]:
+_storage_retention = storage_retention
+
+
+def fetch_storage_retention(
+    base_url: str, auth_header: str, storage_config: list[dict[str, Any]], timeout: float = 10.0
+) -> dict[str, str]:
+    """The own retention of every PBS storage, each read on its own (`GET /storage/<id>`: the list is not relied
+    on to carry `prune-backups` / `maxfiles`); a storage whose read fails is RETENTION_UNKNOWN - unknown is not
+    "none" (task 9c)."""
+    found: dict[str, str] = {}
+    for cfg in storage_config:
+        if not isinstance(cfg, dict) or cfg.get("type") != "pbs" or not cfg.get("storage"):
+            continue
+        storage_id = str(cfg["storage"])
+        try:
+            data = _pve_get_payload(
+                base_url, f"/api2/json/storage/{parse.quote(storage_id, safe='')}", auth_header, timeout=timeout
+            ).get("data")
+        except ProxmoxSyncError as exc:
+            logger.warning("Cannot read the config of storage %s: %s", storage_id, exc)
+            found[storage_id] = RETENTION_UNKNOWN
+            continue
+        found[storage_id] = storage_retention(data) if isinstance(data, dict) else RETENTION_UNKNOWN
+    return found
+
+
+def pve_storages(storage_config: list[dict[str, Any]], retention: dict[str, str] | None = None) -> list[dict[str, Any]]:
     """Every storage of the config: {"storage_id", "type", "content" (list),
     "nodes" (list, empty = all nodes), "shared", "disabled", "prune_backups"} - the last is the storage's own
-    retention as configured (`prune-backups`, else the legacy `maxfiles=N`, else ''): PVE prunes by it after
-    each backup (the conductor shows it, task 9c)."""
+    retention (`retention` - per storage, from `fetch_storage_retention` - else what the list carries):
+    PVE prunes by it after each backup (the conductor shows it, task 9c); RETENTION_UNKNOWN = not readable."""
+    retention = retention or {}
     return [
         {
             "storage_id": str(s["storage"]),
@@ -372,7 +410,7 @@ def pve_storages(storage_config: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "nodes": _csv(s.get("nodes")),
             "shared": str(s.get("shared")).lower() in ("1", "true"),
             "disabled": str(s.get("disable")).lower() in ("1", "true"),
-            "prune_backups": _storage_retention(s),
+            "prune_backups": retention.get(str(s["storage"])) or storage_retention(s),
         }
         for s in storage_config
         if isinstance(s, dict) and s.get("storage")
