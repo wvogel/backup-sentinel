@@ -988,6 +988,9 @@ class FakePbs:
         entry = self._store(store)
         self._check(params, {"ns"})
         ns = params.get("ns", "")
+        known = {""} | set(entry.get("namespaces", set())) | {n for n, _t, _i in entry["groups"]}
+        if ns not in known and not any(k.startswith(ns + "/") for k in known):
+            raise self._fail(400, f"namespace '{ns}' does not exist")  # guess of the text; 400 as a lookup error
         out = []
         for (g_ns, btype, bid), info in sorted(entry["groups"].items()):
             snaps = [s for s in entry["snapshots"] if (s["ns"], s["backup-type"], s["backup-id"]) == (g_ns, btype, bid)]

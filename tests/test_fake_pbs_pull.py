@@ -135,3 +135,18 @@ def test_remotes_are_listed_and_the_timezone_is_stripped(pair) -> None:
 
     dst._routes = [(p, m, with_newline if h == original else h) for p, m, h in dst._routes]
     assert pbs.fetch_pbs_timezone(CONN) == "Europe/Berlin"
+
+
+def test_own_sync_jobs_are_left_out_of_the_job_inventory(pair) -> None:
+    _src, dst = pair
+    job(dst)
+    dst.add_job("sync", "s-1234abcd-0001", store="nas-off", remote="berlin", schedule="sat 18:15",
+                **{"remote-store": "nas-a"})  # fmt: skip
+    dst.add_job("sync", "bs-pull-foreign000000000-0", store="nas-off", comment="a human's",
+                **{"remote-store": "nas-a"})  # fmt: skip
+    ids = {j["job_id"] for j in pbs.fetch_pbs_job_configs(CONN) if j["kind"] == "sync"}
+    assert ids == {"s-1234abcd-0001", "bs-pull-foreign000000000-0"}
+
+
+def test_a_group_in_an_offsite_namespace_not_created_yet_is_new(pair) -> None:
+    assert pbs.fetch_group_owner(CONN, "nas-off", "site-new", "vm/100") is None

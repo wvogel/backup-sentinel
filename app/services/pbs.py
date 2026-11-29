@@ -741,6 +741,15 @@ _JOB_CONFIGS = (
 )
 
 
+def _own_sync_job(row: Mapping[str, Any]) -> bool:
+    """A sync job of Sentinel's own (stage 4): id `bs-pull-…` / `bs-esync-…` AND a comment with the mark."""
+    from app.services.conductor.settings import MARK
+
+    return str(row.get("id") or "").startswith(("bs-pull-", "bs-esync-")) and str(row.get("comment") or "").startswith(
+        MARK
+    )
+
+
 def fetch_pbs_job_configs(conn: dict[str, Any], failed: dict[str, str] | None = None) -> list[dict[str, Any]]:
     """Scheduled jobs on this PBS: prune, verify and sync jobs, and one
     pseudo-job ("gc:<store>") per datastore with a gc-schedule. Each is
@@ -768,6 +777,8 @@ def fetch_pbs_job_configs(conn: dict[str, Any], failed: dict[str, str] | None = 
             else:
                 if not row.get("id"):
                     continue
+                if kind == "sync" and _own_sync_job(row):
+                    continue  # stage 4: Sentinel's own pull slot / emergency sync jobs are not inventoried
                 job_id, store, ns = str(row["id"]), str(row.get("store") or ""), str(row.get("ns") or "")
                 schedule = str(row.get("schedule") or "")
             jobs.append(
@@ -1072,13 +1083,20 @@ def fetch_group_owner(
     pull is prepared with exactly this group's owner."""
     backup_type, _, backup_id = group.partition("/")
     query = {"ns": ns} if ns else {}
-    payload = _pbs_get_payload(
-        conn,
-        f"/api2/json/admin/datastore/{parse.quote(store, safe='')}/groups",
-        query=query,
-        retries=0,
-        timeout=timeout,
-    )
+    try:
+        payload = _pbs_get_payload(
+            conn,
+            f"/api2/json/admin/datastore/{parse.quote(store, safe='')}/groups",
+            query=query,
+            retries=0,
+            timeout=timeout,
+        )
+    except PBSSyncError as exc:
+        # the offsite namespace does not exist yet: the group is new (PBS creates the namespace on the pull)
+        text = str(exc).lower()
+        if ns and exc.status == 400 and "namespace" in text and ("not exist" in text or "not found" in text):
+            return None
+        raise
     rows = payload.get("data")
     if not isinstance(rows, list):
         raise PBSSyncError(f"groups of {store}/{ns} unreadable")
