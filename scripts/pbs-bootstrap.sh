@@ -175,13 +175,25 @@ if [[ "$CONDUCTOR" == 1 ]]; then
     done
   done
   # stage 4: offsite - Remote.Read on exactly each source datastore of a route
+  other_token_has() {  # path role: a token of the user other than this cluster's has that line
+    printf '%s\n' "$ACL_FLAT" \
+      | grep -F -- "\"path\":\"$1\"" \
+      | grep -F -- "\"roleid\":\"$2\"" \
+      | grep -F -- "\"ugid\":\"${API_USER}!" \
+      | grep -vF -- "\"ugid\":\"${CONDUCTOR_TOKEN_ID}\"" >/dev/null
+  }
   for REMOTE_STORE in "${CONDUCTOR_REMOTES[@]+"${CONDUCTOR_REMOTES[@]}"}"; do
-    for AUTH_ID in "$API_USER" "$CONDUCTOR_TOKEN_ID"; do
-      apply_line "/remote/${REMOTE_STORE}" "RemoteSyncOperator" "$AUTH_ID"
-    done
+    REMOTE_PATH="/remote/${REMOTE_STORE}"
+    apply_line "$REMOTE_PATH" "RemoteSyncOperator" "$CONDUCTOR_TOKEN_ID"
+    if [[ "$REVOKE" == 1 ]] && other_token_has "$REMOTE_PATH" "RemoteSyncOperator"; then
+      # another cluster's token of the same user still pulls through this path: its user line stays
+      echo "kept: ${REMOTE_PATH} RemoteSyncOperator ${API_USER} (another token of ${API_USER} still has a line there)"
+    else
+      apply_line "$REMOTE_PATH" "RemoteSyncOperator" "$API_USER"
+    fi
   done
 
-  if [[ "$REVOKE" != 1 ]]; then
+  if [[ "$REVOKE" != 1 && ${#CONDUCTOR_STORES[@]} -gt 0 ]]; then
     echo ""
     echo "WARNING: the role ${CONDUCTOR_ROLE} could also delete snapshots and groups on these"
     echo "datastores. Backup Sentinel has no call that does; it only starts prune, garbage"

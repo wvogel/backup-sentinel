@@ -320,6 +320,26 @@ class ConductorBootstrapTests(unittest.TestCase):
             f"acl update /remote/berlin/nas-a RemoteSyncOperator --auth-id {who} --delete 1" for who in (USER, TOKEN)
         ))  # fmt: skip
 
+    def test_conductor_remote_revoke_keeps_the_user_line_another_token_still_needs(self):
+        other = "backup-sentinel@pbs!pve-hamburg-collector"
+        self.set_acl([acl("/remote/berlin/nas-a", "RemoteSyncOperator", USER),
+                      acl("/remote/berlin/nas-a", "RemoteSyncOperator", TOKEN),
+                      acl("/remote/berlin/nas-a", "RemoteSyncOperator", other)])  # fmt: skip
+        r = self.run_script("--conductor-remote", "berlin/nas-a", "--cluster-slug", "pve-berlin", "--revoke")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.updates(), [
+            f"acl update /remote/berlin/nas-a RemoteSyncOperator --auth-id {TOKEN} --delete 1"
+        ])  # fmt: skip
+        self.assertIn(f"kept: /remote/berlin/nas-a RemoteSyncOperator {USER}", r.stdout)
+
+    def test_the_datastore_admin_warning_only_with_conductor_stores(self):
+        r = self.run_script("--conductor-remote", "berlin/nas-a", "--cluster-slug", "pve-berlin", "--dry-run")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("DatastoreAdmin", r.stdout)
+        r = self.run_script("--conductor", "nas-off", "--conductor-remote", "berlin/nas-a", "--cluster-slug",
+                            "pve-berlin", "--dry-run")  # fmt: skip
+        self.assertIn("WARNING: the role DatastoreAdmin", r.stdout)
+
     # --- end stage 4 ---
 
 
