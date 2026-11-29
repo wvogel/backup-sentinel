@@ -5,6 +5,11 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v3.42.2] - 2026-11-29
+
+### Fixed
+- **"Switch off in PVE" on an object that keeps everything already** no longer answers "it is not (any more) as the box shows it. Reload the page." It says that PVE keeps everything there already and that there is nothing to do, and the card leaves the box at once instead of after the next sync.
+
 ## [v3.42.1] - 2026-11-29
 
 ### Fixed

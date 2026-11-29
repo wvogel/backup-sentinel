@@ -1728,6 +1728,7 @@
   "pve_prune.verdict_both_many": "{rules} begrenzen: es bleibt nur, was alle behalten.",
   "pve_prune.sentinel_dry": "(Sentinel (Dry-Run) würde allein {kept} behalten – im Dry-Run prunt es noch nicht.)",
   "pve_retention.notice_legacy": "{what}: älterer Job (vzdump.cron): bitte in PVE selbst umstellen – Sentinel ändert ihn nicht (PVE würde ihn dabei in jobs.cfg umschreiben).",
+  "pve_retention.notice_already": "{what}: behält in PVE schon alles – dort prunt PVE nicht (mehr). Nichts zu tun.",
   "pve_retention.notice_maxfiles": "{what}: alte maxfiles-Einstellung – in PVE von Hand umstellen. Sentinel hat nichts gesendet.",
   "pve_retention.rights_pending": "Rechte werden beim Klick geprüft.",
   "pve_retention.restore_confirm": "Zurück kommt: {value}.",

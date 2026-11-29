@@ -62,6 +62,10 @@ class LegacyMaxfiles(ValueError):
     """A storage or backup job carrying the legacy `maxfiles`: refused, nothing sent - changed in PVE by hand."""
 
 
+class AlreadyKeepAll(ValueError):
+    """The object keeps everything already (`keep-all=1`): nothing to switch off, nothing sent."""
+
+
 class NotAsLeft(ValueError):
     """Restore refused: the object no longer carries what Sentinel set (a human changed it); nothing sent."""
 
@@ -206,7 +210,7 @@ def _keep_all(
     raw = config.get(_FIELD)
     before = canonical(raw)
     if _keeps_all(before):
-        raise ValueError(f"{path} keeps everything already ({before}); nothing to switch off")
+        raise AlreadyKeepAll(f"{path} keeps everything already ({before}); nothing to switch off")
     if remember is not None:
         remember(before, raw)  # BEFORE the write: if it raises, nothing is sent
     _send(cluster, path, f"switch off prune-backups ({before or 'none'} -> {KEEP_ALL})", {_FIELD: KEEP_ALL, **guard})
