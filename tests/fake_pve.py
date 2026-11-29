@@ -165,6 +165,7 @@ class FakePve:
             (re.compile(r"/version"), "GET", self._version),
             (re.compile(r"/nodes/(?P<node>[^/]+)/time"), "GET", self._time),
             (re.compile(r"/nodes/(?P<node>[^/]+)/vzdump"), "POST", self._vzdump),
+            (re.compile(r"/nodes/(?P<node>[^/]+)/vzdump/defaults"), "GET", self._vzdump_defaults),
             (re.compile(r"/nodes/(?P<node>[^/]+)/tasks"), "GET", self._tasks_list),
             (re.compile(r"/nodes/(?P<node>[^/]+)/tasks/(?P<upid>[^/]+)/status"), "GET", self._task_status),
             (re.compile(r"/nodes/(?P<node>[^/]+)/tasks/(?P<upid>[^/]+)/log"), "GET", self._task_log),
@@ -526,6 +527,17 @@ class FakePve:
     @staticmethod
     def _row(task: dict[str, Any]) -> dict[str, Any]:
         return {k: v for k, v in task.items() if not k.startswith("_")}
+
+    def _vzdump_defaults(self, params: dict[str, str], node: str) -> Any:
+        """Seen live: the node's defaults with the storage's `prune-backups` (a string), else the node's
+        vzdump.conf one (`nodes[node]["prune-backups"]`); without `storage` it fails on 'local'."""
+        self._check(params, {"storage"})
+        info = self._node(node)
+        if "storage" not in params:
+            raise _Reject(500, "can't use storage 'local' for backups - wrong content type")
+        storage = self.storages.get(params["storage"], {})
+        prune = storage.get("prune-backups") or info.get("prune-backups") or "keep-all=1"
+        return {"storage": params["storage"], "remove": 1, "mode": "snapshot", "prune-backups": prune, "lockwait": 180}
 
     def _tasks_list(self, params: dict[str, str], node: str) -> Any:
         self._check(params, {"source", "typefilter", "vmid", "since", "limit", "start", "userfilter", "errors"})

@@ -237,6 +237,23 @@ def _target_keep(ctx: Context, rd: _Reader) -> list[Check]:
                               error=str(exc)[:200]), ""))  # fmt: skip
             continue
         limit = _keep_limit(config) if isinstance(config, dict) else None
+        for node in (
+            () if limit else ctx.nodes
+        ):  # R8: vzdump takes the node's vzdump.conf rule when the storage has none
+            try:
+                defaults = rd.pve(ctx.cluster, f"/nodes/{node}/vzdump/defaults", {"storage": sid})
+            except APIError as exc:
+                rows.append(Check(f"target_keep:{sid}:{node}", None, title, t("conductor_backup.readiness_jobs_unreadable",
+                                  error=str(exc)[:200]), ""))  # fmt: skip
+                continue
+            node_limit = (
+                _keep_limit({"prune-backups": (defaults or {}).get("prune-backups")})
+                if isinstance(defaults, dict)
+                else None
+            )
+            if node_limit:
+                limit = f"{node_limit} ({node})"
+                break
         if limit:
             rows.append(Check(f"target_keep:{sid}", False, title, t("conductor_backup.readiness_keep_limit", storage=sid,
                               limit=limit), t("conductor_backup.readiness_fix_keep_limit")))  # fmt: skip

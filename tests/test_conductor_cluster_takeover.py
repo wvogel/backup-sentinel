@@ -332,7 +332,23 @@ class TargetRows(TakeCase):
     def ctx(self):
         from types import SimpleNamespace
 
-        return SimpleNamespace(cluster=dict(next(c for c in db.list_clusters() if c["id"] == self.cid)), mode="dry_run")
+        return SimpleNamespace(
+            cluster=dict(next(c for c in db.list_clusters() if c["id"] == self.cid)),
+            mode="dry_run",
+            nodes=("pve-node-1",),
+        )
+
+    def test_a_node_vzdump_conf_keep_limit_blocks(self) -> None:
+        from app.services.conductor import readiness_backup
+
+        self.fake.add_storage("pbs-a", "pbs", **{"prune-backups": "keep-all=1"})
+        (row,) = readiness_backup._target_keep(self.ctx(), readiness._Reader())
+        self.assertTrue(row.ok)
+        self.fake.add_storage("pbs-a", "pbs")  # the storage has none: the node's vzdump.conf applies
+        self.fake.nodes["pve-node-1"]["prune-backups"] = "keep-last=5"
+        (row,) = readiness_backup._target_keep(self.ctx(), readiness._Reader())
+        self.assertFalse(row.ok)
+        self.assertIn("keep-last=5 (pve-node-1)", row.detail)
 
     def test_a_keep_limit_blocks_only_on_a_target_storage(self) -> None:
         from app.services.conductor import readiness_backup
