@@ -3235,6 +3235,7 @@ html[data-theme="dark"] .node-filter-button.is-active {
   min-width: min-content;
 }
 .topo-store-text .topo-store-name,
+.topo-store-text .topo-store-chips,
 .topo-store-text .topo-tag { overflow: visible; }
 
 .topo-ring {
@@ -3452,7 +3453,17 @@ html[data-theme="dark"] .space-dialog {
 
 .topo-full { font-size: 0.7rem; font-weight: 600; }
 
-.topo-store-name .topo-tag { font-weight: 400; }
+/* The chips (PVE · n VMs, Sync · n VMs) sit on their own line below the name and its gear. */
+.topo-store-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 6px;
+  max-width: 100%;
+  font-size: 0.82rem;
+  white-space: nowrap;
+}
+.topo-store-chips .topo-tag { margin: 0; font-weight: 400; }
 /* Warning sign: the PBS expects the datastore to be full within 30 days. */
 .topo-full-soon { display: inline-flex; flex: none; cursor: default; }
 .topo-full-soon svg { width: 17px; height: 17px; }
@@ -3725,9 +3736,11 @@ html[data-theme="dark"] .space-dialog {
 .settings-cluster-meta-value,
 .settings-subcard { overflow-wrap: anywhere; }
 
-/* Phones: a running sync's ring moves below rather than overlap the text. */
+/* Phones: a running sync's ring moves below rather than overlap the text; the light of a
+   PBS may drop to its own line (right-aligned: its margin-left is auto). */
 @media (max-width: 640px) {
   .topo-store { flex-wrap: wrap; }
+  .topo-server-name { flex-wrap: wrap; }
 }
 
 /* ============================================================================
@@ -5138,7 +5151,6 @@ button.topo-light:hover { transform: none; box-shadow: none; background: var(--p
 .topo-light-yellow { --light-color: var(--warn); }
 .topo-light-red { --light-color: var(--critical); }
 .topo-light-unknown { --light-color: var(--muted); }
-.topo-light + .topo-gear { margin-left: 0; }
 .light-dialog { width: min(560px, calc(100vw - 32px)); }
 .light-dialog-body { padding: 14px 16px 16px; display: flex; flex-direction: column; gap: 10px; }
 .light-dialog-body p { margin: 0; }
