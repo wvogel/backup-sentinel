@@ -52,7 +52,8 @@ STARTING = "starting"  # recorded, the POST not answered yet
 UNKNOWN = "outcome unknown"
 STOP_DETAIL = "aborted on stop"
 ABORT_PREFIX = "aborted"
-LOST_AFTER = timedelta(hours=24)
+LOST_AFTER = timedelta(hours=24)  # measured from the row's start (L5: survives a restart)
+NO_UPID_LOST_AFTER = timedelta(hours=2)  # a start without UPID whose node's tasks stay unreadable
 UNKNOWN_TICKS = 2
 PERMISSION_HOLD = timedelta(hours=1)
 _ADOPT_SLACK = timedelta(minutes=2)
@@ -346,7 +347,8 @@ def _settle_one(row: Mapping[str, Any], cluster: Mapping[str, Any], now: datetim
         status = pve_tasks.task_status(cluster, node, upid)
     except Exception as exc:
         first = _unreadable_since.setdefault(row["id"], now)
-        if now - first >= LOST_AFTER:
+        # L5: measured from the row (it survives a restart; the memo only keeps the first warning to once)
+        if now - row["started_at"] >= LOST_AFTER:
             logger.warning("Conductor: status of own backup %s unreadable for 24 h; settled as lost", upid)
             db.finish_own_task(row["id"], ended_at=now, ok=None,
                                detail=f"{LOST_PREFIX} status unreadable for 24 h: {_short(exc)}"[:_DETAIL_MAX])  # fmt: skip
@@ -397,6 +399,12 @@ def _adopt_or_wait(row: Mapping[str, Any], cluster: Mapping[str, Any], now: date
         seen = pve_tasks.node_tasks(cluster, row["node"], running=True, vmid=row["vmid"])
         seen += pve_tasks.node_tasks(cluster, row["node"], running=False, vmid=row["vmid"], since=since)
     except Exception as exc:
+        if now - row["started_at"] >= NO_UPID_LOST_AFTER:  # L5: from the row - a restart does not reset it
+            db.finish_own_task(row["id"], ended_at=now, ok=None,
+                               detail=f"{LOST_PREFIX} no UPID and the node's tasks unreadable for 2 h: {_short(exc)}"[:_DETAIL_MAX])  # fmt: skip
+            _notify("backup_unknown", _subject(cluster, row), f"{now:%Y-%m-%d}")
+            logger.warning("Conductor: own backup %s without UPID closed as lost after 2 h", row["id"])
+            return
         logger.warning("Conductor: tasks of node %s unreadable (%s); own backup %s waits", row["node"], exc, row["id"])
         return
     candidates = sorted(

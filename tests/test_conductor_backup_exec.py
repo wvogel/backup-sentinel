@@ -365,6 +365,32 @@ class StartAndSettle(ExecCase):
         self.act(now=NOW + timedelta(hours=25))
         assert self.own()["ok"] is None and self.own()["detail"].startswith("lost:")
 
+    def test_the_lost_timer_survives_restarts(self) -> None:
+        """L5: measured from the row's start, not from memory - every deploy used to start the 24 h again."""
+        self.act(self.action(100))
+        del self.fake.tasks[self.own()["upid"]]
+        for hours in (1, 10, 20):  # a restart before each tick: the memo is gone
+            backup_exec.reset()
+            self.act(now=NOW + timedelta(hours=hours))
+            assert self.own()["ended_at"] is None
+        sent = []
+        self.mp.setattr(backup_exec.notifications, "notify_conductor", lambda k, s, d="", **p: sent.append(k))
+        backup_exec.reset()
+        self.act(now=NOW + timedelta(hours=24, minutes=1))
+        assert self.own()["ok"] is None and self.own()["detail"].startswith("lost:")
+        assert sent == ["backup_unknown"]
+
+    def test_a_start_without_upid_on_an_unreadable_node_is_lost_after_two_hours(self) -> None:
+        self.fake.fail_next["POST"] = observer.APIError("PVE API request failed for POST: timed out")
+        self.act(self.action(100))
+        self.mp.setattr(backup_exec.pve_tasks, "node_tasks", mock.Mock(side_effect=observer.APIError("timed out")))
+        backup_exec.reset()
+        self.act(now=NOW + timedelta(minutes=30))
+        assert self.own()["ended_at"] is None  # waits while the node cannot be read
+        backup_exec.reset()
+        self.act(now=NOW + timedelta(hours=2, minutes=1))
+        assert self.own()["ok"] is None and self.own()["detail"].startswith("lost:")
+
 
 class StopAndPause(ExecCase):
     def test_stop_aborts_own_running_backups_once_and_never_a_foreign_one(self) -> None:
