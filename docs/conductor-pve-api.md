@@ -9,14 +9,14 @@ thing: switching off PVE's own pruning on the PBS ("In PVE abstellen") and putti
 **Source of every fact: schema** - the public API viewer data `https://pve.proxmox.com/pve-docs/api-viewer/apidoc.js`
 as served on 2026-11-29 (PVE 9.x) - or, where the schema is silent, the PVE source (marked *source*:
 `pve-manager` `PVE/API2/Backup.pm` read; `pve-storage` `PVE/API2/Storage/Config.pm` *recalled*, not re-read).
-Nothing here is seen live yet. Paths are relative to `/api2/json`; parameters form-encoded by
+Seen live is marked as such; the rest is not seen live yet. Paths are relative to `/api2/json`; parameters form-encoded by
 `api_client.api_send`. The token header is `PVEAPIToken=<user>@<realm>!<token name>=<secret>`.
 
 ## Calls
 
 | Call | Parameters | Privilege (ACL path) | Answer |
 |---|---|---|---|
-| **Read a storage** `GET /storage/{storage}` | none | `Datastore.Allocate` on `/storage/{storage}` | the storage's config (`type`, `content`, `datastore`, `server`, `prune-backups`?, ...). The schema says only "object". *Source (recalled)*: PVE adds `storage` and storage.cfg's `digest` (SHA-1, 40 hex) INTO the data. An unknown storage: an error ("storage '<id>' does not exist") |
+| **Read a storage** `GET /storage/{storage}` | none | `Datastore.Allocate` on `/storage/{storage}` | the storage's config (`type`, `content`, `datastore`, `server`, `prune-backups`?, ...). The schema says only "object". *Source (recalled)*, and **seen live (PVE 9)** for the digest: PVE adds `storage` and storage.cfg's `digest` (SHA-1, 40 hex) INTO the data. An unknown storage: an error ("storage '<id>' does not exist") |
 | **Change a storage** `PUT /storage/{storage}` | the properties of the storage's TYPE (schema: `oneOf` by `type`; for `pbs`: `content`, `disable`, `encryption-key`, `fingerprint`, `master-pubkey`, `max-protected-backups`, `namespace`, `nodes`, `password`, `port`, `prune-backups`, `username`), plus `delete` (pve-configid-list) and `digest` ("Prevent changes if current configuration file has a different digest", maxLength 64). No `type`, no `maxfiles` (gone from the schema) | **`Datastore.Allocate` on `/storage`** (not on `/storage/{storage}`) | `{storage, type, config?}`. *Source*: merges - properties not sent stay as they are |
 | **Read a backup job** `GET /cluster/backup/{id}` | none | `Sys.Audit` on `/` | the job's config with `id` (`storage`, `schedule`, `vmid`/`all`/`pool`, `mode`, `prune-backups`?, `next-run`, ...). **No digest** (schema and *source*). An unknown id: an error ("no such vzdump job", *source*) |
 | **Change a backup job** `PUT /cluster/backup/{id}` | every job property of the schema (all optional), `delete`; **no `digest`** (the schema has none) | `Sys.Modify` on `/` (`tmpdir`, `dumpdir`, `script` additionally only for `root@pam`) | `null` |
@@ -28,8 +28,14 @@ A property string, format `prune-backups`:
 `[keep-all=<1|0>] [,keep-daily=<N>] [,keep-hourly=<N>] [,keep-last=<N>] [,keep-monthly=<N>] [,keep-weekly=<N>] [,keep-yearly=<N>]`.
 `keep-all` "Keep all backups. Conflicts with the other options when true." On a backup job:
 "Use these retention options instead of those from the storage configuration"; the job PUT's schema states the
-default as `keep-all=1`. The job GET's return schema describes the value as a property object; Sentinel reads
-both a string and an object and writes back a string.
+default as `keep-all=1`.
+
+**Seen live (PVE 9, 2026-11-29):** `GET /cluster/backup` answers a job's `prune-backups` as a JSON OBJECT with
+STRING values (`{"keep-daily": "30", "keep-hourly": "24", "keep-monthly": "12", "keep-yearly": "10"}`), as the
+job GET's return schema describes it; `GET /storage/<id>` answers a storage's as a property STRING
+(`"keep-all=1"`) and carries a `digest`. Sentinel reads both shapes, remembers the original in one canonical
+property-string form (keep-all first, then last, hourly, daily, weekly, monthly, yearly) plus the raw value as
+read, and always SENDS the property string (the PUT schema's type is `string`).
 
 ### The two traps, and what Sentinel does
 
