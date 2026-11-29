@@ -3275,6 +3275,12 @@ html[data-theme="dark"] .node-filter-button.is-active {
   max-width: 100%;
 }
 
+/* A datastore Sentinel maintains itself: the shield sits on the ring's upper left corner (takes no width). */
+.topo-store { position: relative; }
+.topo-store-shield { position: absolute; left: -7px; top: -7px; margin: 0; z-index: 1; }
+.topo-store-shield svg { width: 18px; height: 18px; }
+.topo-store-shield .conducted-shield-body { fill: var(--panel); }
+
 /* Name and PVE tag never shrink; only sync lines may wrap. */
 .topo-store-text {
   display: grid;

@@ -474,6 +474,7 @@
   "cluster.guest_ct": "Container",
   "topology.label": "Backup targets and replication",
   "topology.unregistered": "not registered",
+  "topology.ds_conducted": "Sentinel runs prune, GC and verify here itself (switched to active)",
   "topology.no_usage": "Datastore {store}: usage unknown",
   "topology.sync_tooltip": "Sync job {job}: {source} → {target}",
   "topology.schedule": "Schedule: {schedule}",
