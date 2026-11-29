@@ -1189,3 +1189,16 @@ class PvePrunesDriftGuard(unittest.TestCase):
         self.assertTrue(dry.info)
         (clean,) = self.rows(pve=())
         self.assertIs(clean.ok, True)
+
+
+def test_a_datastore_in_dry_run_without_a_recorded_start_is_ready() -> None:
+    # no minimum time in dry run: the mode alone counts, also for rows from before the start was recorded
+    from datetime import UTC, datetime
+
+    from app.services.conductor import readiness
+
+    check = readiness._dry_run_row({"mode": "dry_run", "dry_run_since": None}, datetime(2026, 11, 29, tzinfo=UTC))
+    assert check.ok is True
+    assert (
+        readiness._dry_run_row({"mode": "off", "dry_run_since": None}, datetime(2026, 11, 29, tzinfo=UTC)).ok is False
+    )
