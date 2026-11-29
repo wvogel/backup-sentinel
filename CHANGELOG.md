@@ -5,6 +5,25 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Added
+- **Cadence "every N hours" within a daytime window:** a guest of an active cluster can be backed up every N hours (1–12) from the cluster's window start (*Stündlich ab* / *Stündlich bis* in the box *Ablauf*, default 07:00–19:00), with its nightly daily backup kept (box *zusätzlich nachts sichern*, on by default) or not. The hourly run is the one exception to the night window; one backup per node and the datastore slots still apply, a guest whose run is still open is not started twice, a missed slot is not caught up (the next counts). The retention must keep hourly snapshots: the form refuses *stündlich* without keep-hourly, and the readiness row *Aufbewahrung der stündlich gesicherten Gäste* is ✗ otherwise. Offsite copies are not hourly; emergency jobs and monitoring treat these guests as daily. Dry run and timeline show the hourly runs; the takeover preview lists *täglich → stündlich* as a cadence change. Migration 33.
+- **The day's hourly runs on the Run tab:** under the night line "Tagsüber: X von Y stündlichen Läufen gesichert, Z fehlgeschlagen." The night line keeps counting the night only.
+- **"braucht Aufmerksamkeit" in the guest table:** a guest whose own backup failed twice in one night or whose start PVE refused carries a red mark until an admin acknowledges it (*Gesehen* in the expanded row, audited); such guests are listed under *Fehlgeschlagen* in the night line.
+- **Notifications:** an hourly guest without any successful run in the whole window (once per guest and day; single missed slots are not reported), one of Sentinel's emergency backup jobs ran, an enabled PVE backup job that is not Sentinel's on an active cluster (once a day), a target datastore not reachable at night (once a night), a guest that is no longer in PVE (once), and "Inventar unvollständig?" when many guests are missing from PVE's answer at once.
+
+### Changed
+- **A suspiciously incomplete inventory is not taken for deleted guests:** when more than 3 and more than 20 % of a cluster's guests are missing in one sync, they stay normal guests (backed up, counted, covered by the emergency jobs, monitored) until the next sync confirms it.
+- **The night summary counts any OK backup since the night began** (an emergency job, a PVE job, a manual run), not only Sentinel's own.
+- **Slow datastores:** a guest gone from PVE never holds verifies back; after an own verify was aborted for a backup in a night, no new verify starts there for the rest of that night while a guest is still due. The silent 6 h hold after a verify PBS skipped entirely ends as soon as a new unverified snapshot is listed.
+- **Readiness, the takeover preview and the proposal** leave guests gone from PVE out.
+- **"Aktiver Betrieb":** the duration, *Pause* and *Stopp* stay in order on one line; at narrow widths *Pause* never ends up alone under *Stopp*. An active cluster's settings form shows *aktiv* and can be saved again.
+- "1 Snapshot" / "N Snapshots" in the box *In PVE nicht mehr vorhanden*.
+
+### Fixed
+- An own backup whose status stays unreadable is closed as lost 24 h after its start even across restarts (the timer lived in memory and restarted with every deploy, so the guest could stay out of the plan every night).
+
 ## [v3.43.11] - 2026-11-29
 
 ### Added

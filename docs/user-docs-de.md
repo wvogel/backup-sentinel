@@ -117,6 +117,14 @@ Die Liste wird beim Öffnen des Reiters geladen, nicht gespeichert und eine Minu
 
 Wie ein Admin das einrichtet, mit den nötigen Rechten, steht im Admin-Handbuch unter *Aktiver Betrieb je Datastore*.
 
+### Takt „alle N Stunden“ (stündliche Backups tagsüber)
+
+Wichtige Gäste können tagsüber öfter gesichert werden. So stellst Du es ein (nur Admins): Zeile des Gasts aufklappen (oder mehrere Gäste auswählen und *Takt setzen…*), bei *Takt* **alle N Stunden (tagsüber)** wählen, den **Abstand** (alle 1 bis 12 Stunden) und ob der Gast **zusätzlich nachts gesichert** wird (Standard: ja). Das Tagesfenster gilt für den ganzen Cluster: *Stündlich ab* / *Stündlich bis* in der Box *Ablauf* (Standard 07:00–19:00). Die Aufbewahrung des Gasts (oder seines Namespace) muss **stündliche** Snapshots behalten (keep-hourly) – sonst lehnt das Formular den Takt ab.
+
+Was es tut: Sentinel sichert den Gast ab Fensterbeginn im gewählten Abstand (07:00, 09:00, … bei „alle 2 h“), nur innerhalb des Fensters und nur, wenn der Cluster aktiv ist. Was es nicht tut: Ein verpasster Lauf wird nicht nachgeholt (der nächste zählt) und nicht gemeldet – erst wenn den ganzen Tag kein Lauf gelang, kommt eine Meldung. Offsite-Kopien werden nicht stündlich gezogen, die Notfall-Backup-Jobs sichern den Gast täglich, und die Überwachung erwartet weiter ein tägliches Backup. Die Nacht-Zeile im Reiter *Ablauf* zählt nur die Nacht; darunter steht *Tagsüber: X von Y stündlichen Läufen gesichert, Z fehlgeschlagen.*
+
+**Braucht Aufmerksamkeit:** Schlug Sentinels Backup eines Gasts in einer Nacht zweimal fehl oder lehnte PVE den Start ab, trägt der Gast in der Tabelle die rote Markierung *braucht Aufmerksamkeit*. Ein Admin quittiert sie in der aufgeklappten Zeile mit *Gesehen*.
+
 ### Statistik-Kacheln
 
 Interaktive Statistik-Kacheln zeigen Node-Anzahl, VM-Anzahl, Kritisch/Warnung-Zähler, Verschlüsselungsgrad und Restore-fällig-Anzahl. Klicken Sie auf eine Kachel, um die VM-Tabelle darunter auf passende Zeilen zu filtern (aus dem Reiter *Ablauf* wechselt sie zuerst zur *Übersicht*).
