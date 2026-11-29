@@ -7,7 +7,7 @@
     <select name="notification_type" class="js-autosubmit">
       <option value="">{{ t('notifications.filter_all_types') }}</option>
       {% for type in filter_types %}
-      <option value="{{ type }}" {% if active_filters.notification_type == type %}selected{% endif %}>{{ t('notifications.type_' + type) }}</option>
+      <option value="{{ type }}" {% if active_filters.notification_type == type %}selected{% endif %}>{% set _k = 'notifications.type_' + type %}{{ t(_k) if t(_k) != _k else t('conductor_backup.type_' + type) }}</option>
       {% endfor %}
     </select>
     <select name="cluster_name" class="js-autosubmit">
@@ -42,7 +42,7 @@
         {% for n in notifications %}
         <tr class="notification-row" data-notification-id="{{ n.id }}">
           <td>{{ n.created_at|datetime_local }}</td>
-          <td><span class="badge notification-type-{{ n.notification_type }}">{{ t('notifications.type_' + n.notification_type) }}</span></td>
+          <td><span class="badge notification-type-{{ n.notification_type }}">{% set _k = 'notifications.type_' + n.notification_type %}{{ t(_k) if t(_k) != _k else t('conductor_backup.type_' + n.notification_type) }}</span></td>
           <td>{{ n.cluster_name or '–' }}</td>
           <td class="notification-message" title="{{ t('notifications.click_for_details') }}">{{ n.message }}</td>
           <td><span class="pill pill-channel pill-{{ n.channel }}">{{ n.channel|capitalize }}</span></td>

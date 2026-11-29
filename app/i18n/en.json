@@ -1843,5 +1843,17 @@
   "conductor_backup.reason.not_started": "PVE started nothing.",
   "conductor_backup.reason.global_stop": "Aborted: global stop.",
   "conductor_backup.reason.cluster_stop": "Aborted: the cluster's stop.",
+  "conductor_backup.notify_backup_failed_title": "Backup failed: {subject}",
+  "conductor_backup.notify_backup_failed_message": "The backup Sentinel started for {subject} failed. Sentinel tries once more today (at the end of the node's queue).",
+  "conductor_backup.notify_backup_unknown_title": "Backup without result: {subject}",
+  "conductor_backup.notify_backup_unknown_message": "No result is known of the backup Sentinel started for {subject} (no answer from PVE or status unreadable). Please look in PVE.",
+  "conductor_backup.notify_backup_failed_twice_title": "Needs attention: {subject}",
+  "conductor_backup.notify_backup_failed_twice_message": "The backup of {subject} failed twice this backup day; Sentinel does not try again today.",
+  "conductor_backup.notify_emergency_backup_stale_title": "Emergency backup job not pushed: {subject}",
+  "conductor_backup.notify_emergency_backup_stale_message": "The emergency backup job {subject} has not been pushed for over 2 days; it may fire although Sentinel runs.",
+  "conductor_backup.type_conductor_backup_failed": "Backup failed",
+  "conductor_backup.type_conductor_backup_unknown": "Backup without result",
+  "conductor_backup.type_conductor_backup_failed_twice": "Backup needs attention",
+  "conductor_backup.type_conductor_emergency_backup_stale": "Emergency backup job not pushed",
   "readiness.foreign_duties_clean": "No foreign prune/verify jobs or GC schedules."
 }

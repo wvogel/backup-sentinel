@@ -34,7 +34,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from app import db
-from app.services import pve_tasks
+from app.services import notifications, pve_tasks
 from app.services.api_client import APIError
 from app.services.conductor import dryrun, job_options, observer, pve_write, readiness
 from app.services.conductor.model import Action, DsKey, Guest
@@ -195,6 +195,33 @@ def settle(now: datetime) -> set[tuple[int, int]]:
     return {(r["cluster_id"], r["vmid"]) for r in rows}
 
 
+def _notify(kind: str, subject: str, detail: str = "", **params: Any) -> None:
+    try:
+        notifications.notify_conductor(kind, subject, detail, **params)
+    except Exception:  # a notification never stops the backups
+        logger.exception("Conductor: notification %s for %s failed", kind, subject)
+
+
+def _subject(cluster: Mapping[str, Any], row: Mapping[str, Any]) -> str:
+    return f"{cluster.get('name') or cluster.get('id')}/{row['vmid']}"
+
+
+def notify_state(obs: Observation, now: datetime) -> None:
+    """The state's own alerts: a guest that failed twice this backup day (once per guest and day), an own
+    emergency backup job not pushed for two days (once per job and day)."""
+    from app.services.conductor import emergency_backup
+
+    names = {c["id"]: c.get("name") or str(c["id"]) for c in db.list_clusters()}
+    days = {c.id: c.day_start for c in obs.state.clusters}
+    for cid, vmid in observer.attention(obs.state):
+        if cid in days and next((c.mode for c in obs.state.clusters if c.id == cid), "") == MODE:
+            _notify("backup_failed_twice", f"{names.get(cid, cid)}/{vmid}", f"{days[cid]:%Y-%m-%d}")
+    for c in obs.state.clusters:
+        if c.mode == MODE:
+            for jid in emergency_backup.stale(c.id, now):
+                _notify("emergency_backup_stale", f"{names.get(c.id, c.id)}/{jid}")
+
+
 def _settle_one(row: Mapping[str, Any], cluster: Mapping[str, Any], now: datetime) -> None:
     upid = row["upid"]
     node = row["node"] or pve_tasks.upid_node(upid) or ""
@@ -206,6 +233,7 @@ def _settle_one(row: Mapping[str, Any], cluster: Mapping[str, Any], now: datetim
             logger.warning("Conductor: status of own backup %s unreadable for 24 h; settled as lost", upid)
             db.finish_own_task(row["id"], ended_at=now, ok=None,
                                detail=f"{LOST_PREFIX} status unreadable for 24 h: {_short(exc)}"[:_DETAIL_MAX])  # fmt: skip
+            _notify("backup_unknown", _subject(cluster, row), str(row["id"]))
         elif first == now:
             logger.warning("Conductor: status of own backup %s unreadable (%s); asked again next tick", upid, exc)
         return
@@ -216,6 +244,8 @@ def _settle_one(row: Mapping[str, Any], cluster: Mapping[str, Any], now: datetim
     ok, detail = result_of(str(exitstatus) if exitstatus is not None else None, row["detail"])
     ended = _time(status["endtime"], now) if status.get("endtime") else now
     db.finish_own_task(row["id"], ended_at=ended, ok=ok, detail=detail)
+    if ok is False and not detail.startswith((LOCK_DETAIL, NOT_STARTED, "manual")):
+        _notify("backup_failed", _subject(cluster, row), str(row["id"]), exitstatus=str(exitstatus))
     level = logging.INFO if ok is not False or detail.startswith(LOCK_DETAIL) else logging.WARNING
     logger.log(level, "Conductor: own backup of guest %s on %s ended: %s", row["vmid"], node, exitstatus)
 
@@ -259,6 +289,7 @@ def _adopt_or_wait(row: Mapping[str, Any], cluster: Mapping[str, Any], now: date
     if ticks >= UNKNOWN_TICKS:
         _unknown_ticks.pop(row["id"], None)
         db.finish_own_task(row["id"], ended_at=now, ok=False, detail=f"{NOT_STARTED}: {UNKNOWN}")
+        _notify("backup_unknown", _subject(cluster, row), str(row["id"]))
         logger.warning("Conductor: own backup of guest %s of unknown outcome: no task seen; closed", row["vmid"])
 
 
@@ -567,6 +598,10 @@ def act(actions: list[Action], obs: Observation, now: datetime) -> None:
         settled = settle(now)
     except Exception:
         logger.exception("Conductor: settling own backups failed")
+    try:
+        notify_state(obs, now)
+    except Exception:
+        logger.exception("Conductor: backup notifications failed")
     try:
         abort_on_stop(obs, now, rows)
     except Exception:

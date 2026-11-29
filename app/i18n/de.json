@@ -1843,5 +1843,17 @@
   "conductor_backup.reason.not_started": "PVE hat nichts gestartet.",
   "conductor_backup.reason.global_stop": "Abgebrochen: globaler Stopp.",
   "conductor_backup.reason.cluster_stop": "Abgebrochen: Stopp des Clusters.",
+  "conductor_backup.notify_backup_failed_title": "Backup fehlgeschlagen: {subject}",
+  "conductor_backup.notify_backup_failed_message": "Das Backup, das Sentinel für {subject} gestartet hat, ist fehlgeschlagen. Sentinel versucht es heute noch einmal (am Ende der Warteschlange des Knotens).",
+  "conductor_backup.notify_backup_unknown_title": "Backup ohne Ergebnis: {subject}",
+  "conductor_backup.notify_backup_unknown_message": "Vom Backup, das Sentinel für {subject} gestartet hat, ist kein Ergebnis bekannt (keine Antwort von PVE oder Status nicht lesbar). Bitte in PVE nachsehen.",
+  "conductor_backup.notify_backup_failed_twice_title": "Braucht Aufmerksamkeit: {subject}",
+  "conductor_backup.notify_backup_failed_twice_message": "Das Backup von {subject} ist an diesem Backup-Tag zweimal fehlgeschlagen; Sentinel versucht es heute nicht mehr.",
+  "conductor_backup.notify_emergency_backup_stale_title": "Notfall-Backup-Job nicht vorgeschoben: {subject}",
+  "conductor_backup.notify_emergency_backup_stale_message": "Der Notfall-Backup-Job {subject} wurde seit über 2 Tagen nicht vorgeschoben; er kann feuern, obwohl Sentinel läuft.",
+  "conductor_backup.type_conductor_backup_failed": "Backup fehlgeschlagen",
+  "conductor_backup.type_conductor_backup_unknown": "Backup ohne Ergebnis",
+  "conductor_backup.type_conductor_backup_failed_twice": "Backup braucht Aufmerksamkeit",
+  "conductor_backup.type_conductor_emergency_backup_stale": "Notfall-Backup-Job nicht vorgeschoben",
   "readiness.foreign_duties_clean": "Keine fremden Prune-/Verify-Jobs oder GC-Zeitpläne."
 }

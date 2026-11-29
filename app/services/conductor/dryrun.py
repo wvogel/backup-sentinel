@@ -367,8 +367,9 @@ def timeline(
         found = observer.match_own(
             [h for _, h in of_kind],
             [
-                {"host": t["pbs_host"], "store": t["store"], "ns": t["ns"], "group": t["grp"], "upid": t["upid"],
-                 "started": t["started_at"]}
+                {"host": t["pbs_host"], "store": t["store"], "ns": t["ns"], "group": t["grp"],
+                 # stage 3: an own backup's UPID is PVE's; its PBS writer is matched by group and start
+                 "upid": "" if t["kind"] == "backup" else t["upid"], "started": t["started_at"]}
                 for t in mine
             ],
         )  # fmt: skip
@@ -393,6 +394,11 @@ def timeline(
         )
     for own in sorted(own_rows, key=lambda t: t["id"]):
         lane = ds_lane(own["pbs_host"], own["store"])
+        if own["kind"] == "backup" and f"node:{own.get('node')}" in lane_ids:
+            # --- stage 3: Sentinel's own backup on its node's lane; the run the PVE sync stored of it goes ---
+            lane = f"node:{own['node']}"
+            real = [r for r in real if not (r["lane"] == lane and r["kind"] == "backup" and not r.get("ours")
+                    and r["group"] == own["grp"] and abs(r["start"] - own["started_at"]) <= timedelta(minutes=5))]  # fmt: skip
         ended, ok = own["ended_at"], own["ok"]
         seen_row = own["seen"]
         if ended is None and seen_row is not None and seen_row["ended"] is not None:
