@@ -367,6 +367,7 @@ def reset() -> None:
     _observed = frozenset()
     _ambiguous_logged.clear()
     _recent.clear()  # stage 3
+    _unsettled_since.clear()
     with _state_lock:
         _ds_down.clear()
         _fresh.clear()
@@ -1053,44 +1054,77 @@ def _with_own(history: _History, own: list[dict[str, Any]]) -> dict[str, list[Ma
     return rows
 
 
-def _unsettled_own(own_rows: Iterable[Mapping[str, Any]], tasks: Iterable[Task], readable: set[str]) -> list[Task]:
+UNSETTLED_HOLD = timedelta(minutes=5)
+# own task id -> when the observer first found it open but no longer running (in memory: a restart starts it
+# again, once - at most UNSETTLED_HOLD more)
+_unsettled_since: dict[int, datetime] = {}
+
+
+def _unsettled_own(
+    own_rows: Iterable[Mapping[str, Any]],
+    tasks: Iterable[Task],
+    readable: set[str],
+    read_nodes: set[tuple[int, str]],
+    now: datetime,
+) -> tuple[list[Task], frozenset[GroupKey]]:
     """An own verify or GC still open in conductor_tasks that PBS no longer lists as running: it ENDED since
     the last tick, but the executor settles it only after this tick's plan (engine: observe, plan, act). Its
     effect is not known yet (the overlay of an own verify needs its end, `last_gc_end` the GC's end), so it
-    keeps occupying its slot for this one plan - otherwise the plan, made on the state before the task,
-    starts the same verify or GC again (seen live, v3.43.6: a second verify of a group a minute after the
-    first, which PBS skipped entirely as recently verified). Foreign-looking (`ours` False, no UPID): it is
-    never aborted, and the executor's settle does not take it for running.
+    keeps occupying its slot - otherwise the plan, made on the state before the task, starts the same verify
+    or GC again (seen live, v3.43.6). Foreign-looking (`ours` False, no UPID): it is never aborted, and the
+    executor's settle does not take it for running.
 
     The same for an own BACKUP (stage 3, seen live v3.43.8): open in conductor_tasks, no longer running on PVE.
-    Without it the plan right after its end - the listing and the overlay know no snapshot yet - plans the guest
-    again and the executor holds it as `own_open`. It occupies its group, node and a backup slot of its target
-    for this one plan; once settled OK, `_overlay_own_backups` counts it as the guest's backup."""
+    Without it the plan right after its end plans the guest again and the executor holds it as `own_open`.
+
+    Bounded: the FULL occupancy (the node and a backup slot of its target; the verify/GC slot) lasts at most
+    UNSETTLED_HOLD from the first tick it was found so, a backup's only while its node was read this tick and no
+    PBS writer of its group is counted already (never twice). A settle that fails longer (status unreadable, a
+    start without UPID) must not hold a node or a datastore: after that a backup occupies only its guest (the
+    returned groups; the planner starts no backup of it), a verify/GC nothing (the executor's live guards).
+    Returns the occupying tasks and those groups."""
     seen = {t.upid for t in tasks if t.upid}
-    out = []
+    written = {(t.ds, t.ns, t.group) for t in tasks if t.kind == "backup" and t.group}
+    open_ids = {row["id"] for row in own_rows if row["ended_at"] is None}
+    for task_id in [i for i in _unsettled_since if i not in open_ids]:
+        del _unsettled_since[task_id]
+    out: list[Task] = []
+    groups: set[GroupKey] = set()
     for row in own_rows:
         if row["ended_at"] is not None or (row["upid"] or "") in seen:
             continue
-        if row["kind"] in ("verify", "gc") and row["pbs_host"] in readable:
-            out.append(
-                Task(
-                    kind=row["kind"],
-                    ds=(row["pbs_host"], row["store"]),
-                    ns=row["ns"] or "",
-                    group=(row["grp"] or "") if row["kind"] == "verify" else "",
-                    node="",
-                    src=None,
-                    started=row["started_at"],
-                    ours=False,
+        if row["kind"] not in ("verify", "gc", "backup"):
+            continue
+        if row["kind"] == "backup" and row.get("cluster_id") is None:
+            continue
+        fresh = now - _unsettled_since.setdefault(row["id"], now) <= UNSETTLED_HOLD
+        ds = (row["pbs_host"], row["store"])
+        if row["kind"] in ("verify", "gc"):
+            if fresh and row["pbs_host"] in readable:
+                out.append(
+                    Task(
+                        kind=row["kind"],
+                        ds=ds,
+                        ns=row["ns"] or "",
+                        group=(row["grp"] or "") if row["kind"] == "verify" else "",
+                        node="",
+                        src=None,
+                        started=row["started_at"],
+                        ours=False,
+                    )
                 )
-            )
-        elif row["kind"] == "backup" and row.get("cluster_id") is not None:
+            continue
+        ns, grp = row["ns"] or "", row["grp"] or ""
+        groups.add((*ds, ns, grp))
+        if (ds, ns, grp) in written:  # PBS still lists its writer: counted already
+            continue
+        if fresh and (row["cluster_id"], row["node"] or "") in read_nodes:
             out.append(
                 Task(
                     kind="backup",
-                    ds=(row["pbs_host"], row["store"]),
-                    ns=row["ns"] or "",
-                    group=row["grp"] or "",
+                    ds=ds,
+                    ns=ns,
+                    group=grp,
                     node=row["node"] or "",
                     src=None,
                     started=row["started_at"],
@@ -1098,7 +1132,7 @@ def _unsettled_own(own_rows: Iterable[Mapping[str, Any]], tasks: Iterable[Task],
                     cluster_id=row["cluster_id"],
                 )
             )
-    return out
+    return out, frozenset(groups)
 
 
 def _own_start(row: Mapping[str, Any]) -> datetime:
@@ -1929,7 +1963,9 @@ def _observe(now: datetime) -> Observation:
     # occupies its slot and is never aborted.
     mine = {t["upid"] for t in own_rows if t["upid"] and not lost_task(t)}
     tasks = [replace(t, ours=True) if t.upid and t.upid in mine else t for t in tasks]
-    tasks += _unsettled_own(own_rows, tasks, readable)
+    read_nodes = {(n.cluster_id, n.name) for p in parts for n in p.nodes if n.online}
+    unsettled, open_backup_groups = _unsettled_own(own_rows, tasks, readable, read_nodes, now)
+    tasks += unsettled
 
     relevant_hosts = {k[0] for k in relevant}
     observed = [c for c in connections if hosts[c["id"]] in relevant_hosts]
@@ -2094,6 +2130,7 @@ def _observe(now: datetime) -> Observation:
         own_protected=own_protected,
         own_unknown=own_unknown,
         copies=copies,
+        open_backup_groups=open_backup_groups,
     )
     _log_ambiguous(state)
     global _not_ready, _observed

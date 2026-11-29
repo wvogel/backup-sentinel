@@ -1330,6 +1330,13 @@ class ObserverTestCase(unittest.TestCase):
         gc = self.upid("pbsa", "garbage_collection", NOW - timedelta(minutes=4), "store-a")
         self.own("gc", NOW - timedelta(minutes=4), None, upid=gc)  # ended on PBS, not settled yet
         self.assertNotIn("start_gc", [a.kind for a in plan(observer.observe_full(NOW).state)])
+        # its settle keeps failing: after five minutes it no longer holds the datastore (the executor's live
+        # guards stand), and a restart starts that clock once more, at most five minutes
+        self.assertNotIn("start_gc", [a.kind for a in plan(observer.observe_full(NOW + timedelta(minutes=5)).state)])
+        self.assertIn("start_gc", [a.kind for a in plan(observer.observe_full(NOW + timedelta(minutes=6)).state)])
+        observer.reset()
+        self.assertNotIn("start_gc", [a.kind for a in plan(observer.observe_full(NOW + timedelta(minutes=7)).state)])
+        self.assertIn("start_gc", [a.kind for a in plan(observer.observe_full(NOW + timedelta(minutes=13)).state)])
 
     def test_a_snapshot_that_arrived_after_the_verify_started_is_not_expected_of_it(self) -> None:
         key = self.verify_setup()

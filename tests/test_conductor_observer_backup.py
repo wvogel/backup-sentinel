@@ -54,10 +54,12 @@ class ObserverBackupCase(unittest.TestCase):
                                                "datastore": "store-a", "namespace": "", "pbs_id": self.pbs}])  # fmt: skip
         db.set_conductor_cluster(self.cid, mode="dry_run", default_storage="pbs-a")
         self.vzdump: dict[int, dict] = {}
+        self.failed_nodes: set[str] = set()
+        self.writers: list[dict] = []
         self.recent: dict[str, list[dict]] = {}
         self.recent_asked: list[str] = []
         patches = [
-            mock.patch.object(observer, "fetch_running_tasks", return_value=[]),
+            mock.patch.object(observer, "fetch_running_tasks", side_effect=lambda *_a, **_k: list(self.writers)),
             mock.patch.object(observer, "may_list_all_tasks", return_value=True),
             mock.patch.object(observer, "fetch_datastore_maintenance", return_value={}),
             mock.patch.object(observer, "fetch_gc_status", return_value=None),
@@ -73,7 +75,7 @@ class ObserverBackupCase(unittest.TestCase):
             self.addCleanup(p.stop)
 
     def fake_vzdump(self, cluster: dict, nodes: list[str]):
-        return {v: i for v, i in self.vzdump.items() if i["node"] in nodes}, set()
+        return {v: i for v, i in self.vzdump.items() if i["node"] in nodes}, set(self.failed_nodes) & set(nodes)
 
     def fake_recent(self, cluster: dict, node: str, *, running: bool, since=None, **_kw):
         assert running is False
@@ -145,6 +147,42 @@ class OwnBackupTests(ObserverBackupCase):
         self.assertFalse(planner.is_due(g, state.snaps.get(g.target), state.clusters[0]))  # backed up tonight
         self.assertNotIn("vm/100", starts(state))
         self.assertNotIn("backup", {t.kind for t in state.tasks if t.group == "vm/100"})  # occupies no more
+
+    def backups_on_target(self, state) -> list:
+        return [t for t in state.tasks if t.kind == "backup" and t.ds == TARGET[:2]]
+
+    def test_an_unsettled_backup_on_an_unread_node_frees_its_slots_and_is_never_counted_twice(self) -> None:
+        db.set_conductor_cluster(self.cid, mode="active")
+        self.own(ended=None, started=NOW - timedelta(minutes=20))
+        self.failed_nodes = {"pve1"}  # the node's tasks cannot be read mid-backup
+        self.writers = [{"kind": "backup", "store": TARGET[1], "ns": "", "group": "vm/100",
+                         "started": NOW - timedelta(minutes=20), "upid": "UPID:pbs-a:writer"}]  # fmt: skip
+        state = observer.observe(NOW)
+        self.assertEqual(len(self.backups_on_target(state)), 1)  # PBS's writer only, not the row as well
+        self.writers = []  # the writer is gone, the row stays open (its settle cannot read PVE)
+        for minute in (1, 3, 5, 6, 30):
+            state = observer.observe(NOW + timedelta(minutes=minute))
+            self.assertEqual(self.backups_on_target(state), [], minute)  # its node was not read: no slot held
+            self.assertIn(TARGET, state.open_backup_groups)
+            self.assertNotIn("vm/100", [a.group for a in plan(state) if a.kind == "start_backup"], minute)
+
+    def test_an_unsettled_backup_holds_node_and_slot_five_minutes_then_only_its_guest(self) -> None:
+        db.set_conductor_cluster(self.cid, mode="active")
+        self.own(ended=None, started=NOW - timedelta(minutes=20))  # ended on PVE, its status unreadable
+        starts = lambda state: [a.group for a in plan(state) if a.kind == "start_backup"]  # noqa: E731
+        for minute in (0, 5):
+            state = observer.observe(NOW + timedelta(minutes=minute))
+            self.assertEqual(len(self.backups_on_target(state)), 1, minute)
+            self.assertNotIn("vm/102", starts(state), minute)  # the same node is held
+        observer.reset()  # a restart starts the clock once more, at most five minutes
+        for minute in (6, 11):
+            state = observer.observe(NOW + timedelta(minutes=minute))
+            self.assertEqual(len(self.backups_on_target(state)), 1, minute)
+        for minute in (12, 60):
+            state = observer.observe(NOW + timedelta(minutes=minute))
+            self.assertEqual(self.backups_on_target(state), [], minute)
+            self.assertNotIn("vm/100", starts(state), minute)  # the guest itself is never planned again
+            self.assertIn("vm/102", starts(state), minute)  # its node is free
 
     def test_the_overlay_goes_once_the_listing_has_the_snapshot(self) -> None:
         self.own()

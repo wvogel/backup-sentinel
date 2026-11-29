@@ -187,6 +187,9 @@ class State:
     own_unknown: frozenset[tuple[GroupKey, datetime]] = frozenset()
     # Every guest's group with an offsite copy (see `Copy`); the protection duty works on these.
     copies: tuple[Copy, ...] = ()
+    # Groups of an own backup still open in conductor_tasks that occupies nothing more (stage 3): the planner
+    # starts no backup of that guest (the executor's `own_open` is the guard); node and slots are free.
+    open_backup_groups: frozenset[GroupKey] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)

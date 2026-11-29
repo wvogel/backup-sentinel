@@ -320,6 +320,8 @@ def _backup_candidates(ctx: _Ctx) -> list[Guest]:
             continue
         if ctx.occ.has_group("backup", g.target):  # its backup is running right now
             continue
+        if g.target in ctx.state.open_backup_groups:  # an own backup of it is still open (not settled yet)
+            continue
         if is_due(g, ctx.state.snaps.get(g.target), cluster):
             out.append(g)
     return out
