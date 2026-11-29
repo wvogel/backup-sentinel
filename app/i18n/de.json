@@ -1218,7 +1218,7 @@
   "readiness.needs_js": "Die Bereitschaft wird mit JavaScript geladen.",
   "readiness.refresh": "Erneut prüfen",
   "readiness.group_dry_run": "Für den Dry-Run",
-  "readiness.group_active": "Für den aktiven Betrieb (später)",
+  "readiness.group_active": "Für den aktiven Betrieb",
   "readiness.summary": "Dry-Run: {dry_ok} von {dry_total} bereit · Aktiver Betrieb: {active_ok} von {active_total} bereit",
   "readiness.state_ok": "Bereit",
   "readiness.state_missing": "Fehlt",
@@ -1729,5 +1729,8 @@
   "offsite.took": "Dauer {duration}",
   "readiness.emergency_missing": "Notfall-Job fehlt: {ns} auf {store}",
   "readiness.emergency_missing_detail": "Sentinel will dort einen Notfall-Prune-Job, aber auf dem PBS ist keiner (laut der gespeicherten Job-Konfiguration). Fällt Sentinel aus, prunt dort nichts.",
-  "readiness.fix_emergency_missing": "Sentinel legt ihn beim nächsten Lauf neu an; schlägt das weiter fehl, die Rechte des Tokens und das Log prüfen."
+  "readiness.fix_emergency_missing": "Sentinel legt ihn beim nächsten Lauf neu an; schlägt das weiter fehl, die Rechte des Tokens und das Log prüfen.",
+  "conductor.ret_unplaced_one": "1 Gruppe wird nicht geprunt (Gäste ohne Backup-Ziel)",
+  "conductor.ret_unplaced_other": "{count} Gruppen werden nicht geprunt (Gäste ohne Backup-Ziel)",
+  "readiness.foreign_duties_clean": "Keine fremden Prune-/Verify-Jobs oder GC-Zeitpläne."
 }

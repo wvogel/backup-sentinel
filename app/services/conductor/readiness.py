@@ -688,7 +688,19 @@ def _foreign_duties(ctx: Context, rd: _Reader) -> list[Check]:
             )
         )
     if rows:
-        return rows
+        # A clean ACTIVE datastore keeps its ✓ row beside the findings of another datastore.
+        for (host, store), mode in sorted(ctx.ds_modes.items()):
+            if mode == "active" and (host, store) not in found:
+                rows.append(
+                    Check(
+                        f"foreign_duties:{host}/{store}",
+                        True,
+                        t("readiness.foreign_duties_row", store=_label(ctx, host, store)),
+                        t("readiness.foreign_duties_clean"),
+                        "",
+                    )
+                )
+        return sorted(rows, key=lambda c: c.key)
     if not any(m in ("dry_run", "active") for m in ctx.ds_modes.values()):
         return [Check("foreign_duties", None, title, t("readiness.foreign_duties_no_ds"), "", info=True)]
     return [Check("foreign_duties", True, title, t("readiness.foreign_duties_none"), "")]

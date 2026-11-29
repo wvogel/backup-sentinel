@@ -666,6 +666,21 @@ class ForeignDuties(unittest.TestCase):
         (check,) = self.rows(jobs)
         self.assertIs(check.ok, True)
 
+    def test_a_sentinel_marked_gc_schedule_is_no_foreign_duty(self) -> None:
+        (check,) = self.rows([self.job("gc", job_id="gc:store-a", comment="backup-sentinel: GC")])
+        self.assertIs(check.ok, True)
+
+    def test_a_clean_active_datastore_keeps_its_ok_row_when_a_dry_run_one_has_findings(self) -> None:
+        pbs = (Pbs(HOST_A, "Vault One", (conn(1, HOST_A),), ("store-a", "store-b")),)
+        ctx = context(pbs=pbs, jobs=(self.job("prune", store="store-b"),),
+                      ds_modes={(HOST_A, "store-a"): "active", (HOST_A, "store-b"): "dry_run"})  # fmt: skip
+        rows = {c.key: c for c in of(run(ctx, healthy()), "foreign_duties")}
+        self.assertEqual(set(rows), {f"foreign_duties:{HOST_A}/store-a", f"foreign_duties:{HOST_A}/store-b"})
+        clean = rows[f"foreign_duties:{HOST_A}/store-a"]
+        self.assertIs(clean.ok, True)
+        self.assertFalse(clean.info)
+        self.assertTrue(rows[f"foreign_duties:{HOST_A}/store-b"].info)
+
     def test_datastores_that_are_off_are_not_watched(self) -> None:
         (check,) = self.rows([self.job()], "off")
         self.assertIsNone(check.ok)
@@ -900,7 +915,7 @@ class View(unittest.TestCase):
         view = readiness.view(checks_for_view())
         self.assertEqual([g["id"] for g in view["groups"]], ["dry_run", "active"])
         self.assertEqual(view["groups"][0]["title"], "For the dry run")
-        self.assertEqual(view["groups"][1]["title"], "For active operation (later)")
+        self.assertEqual(view["groups"][1]["title"], "For active operation")
         rows = [r for g in view["groups"] for r in g["rows"]]
         self.assertEqual([r["state"] for r in rows], ["ok", "missing", "unknown", "ok", "missing"])
         self.assertEqual([r["word"] for r in rows], ["Ready", "Missing", "Unknown", "Ready", "Missing"])
@@ -962,7 +977,7 @@ class View(unittest.TestCase):
         set_language("de")
         view = readiness.view(checks_for_view())
         self.assertEqual(view["groups"][0]["title"], "Für den Dry-Run")
-        self.assertEqual(view["groups"][1]["title"], "Für den aktiven Betrieb (später)")
+        self.assertEqual(view["groups"][1]["title"], "Für den aktiven Betrieb")
         self.assertTrue(view["summary"].startswith("Dry-Run: 1 von 3 bereit · Aktiver Betrieb: 1 von 2 bereit"))
         self.assertEqual(view["groups"][0]["done_label"], "1 Punkt bereit")
 
@@ -1002,7 +1017,7 @@ if os.environ.get("BSENTINEL_DB_TESTS") == "1":
             html = response.text
             self.assertIn("<legend>Readiness<span", html)  # the heading sits in the border, the button with it
             self.assertIn("For the dry run", html)
-            self.assertIn("For active operation (later)", html)
+            self.assertIn("For active operation", html)
             self.assertIn("Dry run: 1 of 3 ready · Active operation: 1 of 2 ready", html)
             self.assertIn("Check again", html)
             self.assertEqual(self.seen, [{"cluster_id": self.cid, "fresh": False}])

@@ -485,18 +485,48 @@ def _retention_block(
     """The Run tab's retention block: a grid for each namespace the cluster's guests back up into and one
     for each namespace its offsite routes copy into (the same grids and rows as the datastore dialog)."""
     places = _places(cluster_id, targets, hosts, used_routes, connections, route_rows)
+    not_pruned = unplaced_counts(hosts, route_rows) if places else {}
     grids = []
     for (host, store, ns), offsite_only in places.items():
         grid = retention_grid(inh, host, store, ns, pull=(host, store, ns) in pulled_into)
         place = f"{store}/{ns}" if ns else store
+        count = not_pruned.get((host, store, ns), 0)
+        unplaced_key = "conductor.ret_unplaced_one" if count == 1 else "conductor.ret_unplaced_other"
         grids.append(
             {
                 **grid,
                 "parts": [names.get(host) or host, place],
                 "prefix": t("conductor.offsite_prefix") if offsite_only else "",
+                "unplaced": count,
+                "unplaced_text": t(unplaced_key, count=count) if count else "",
             }
         )
     return sorted(grids, key=lambda g: (g["prefix"] != "", g["parts"]))
+
+
+def unplaced_counts(hosts: Mapping[int, str], route_rows: list[dict[str, Any]]) -> dict[tuple[str, str, str], int]:
+    """(host, store, ns) -> how many LISTED groups there Sentinel does not prune because their guest has no backup
+    target (no backup, a template, the target unknown): the observer's `unplaced` keys (every registered
+    cluster's guests, in the namespaces its cluster writes into), counted where such a group really lies.
+    The same DB-only computation as the observer's (no PBS or PVE call); {} when it cannot be read."""
+    from app.services.conductor import observer  # (the observer imports this module)
+
+    try:
+        clusters = {c["id"]: c for c in db.list_clusters()}
+        settings = {s["cluster_id"]: s for s in db.list_conductor_clusters() if s["cluster_id"] in clusters}
+        keys = observer._retention_guests(clusters, settings, hosts, route_rows).unplaced
+        if not keys:
+            return {}
+        counts: dict[tuple[str, str, str], int] = {}
+        for row in db.list_snapshot_groups(list(hosts)):
+            host = hosts.get(row["pbs_id"])
+            key = (host, row["store"], row["ns"] or "", f"{row['backup_type']}/{row['backup_id']}")
+            if host and key in keys:
+                counts[key[:3]] = counts.get(key[:3], 0) + 1
+        return counts
+    except Exception:
+        logger.exception("Conductor: the groups that are not pruned could not be counted")
+        return {}
 
 
 def build(

@@ -1218,7 +1218,7 @@
   "readiness.needs_js": "Readiness is loaded with JavaScript.",
   "readiness.refresh": "Check again",
   "readiness.group_dry_run": "For the dry run",
-  "readiness.group_active": "For active operation (later)",
+  "readiness.group_active": "For active operation",
   "readiness.summary": "Dry run: {dry_ok} of {dry_total} ready · Active operation: {active_ok} of {active_total} ready",
   "readiness.state_ok": "Ready",
   "readiness.state_missing": "Missing",
@@ -1729,5 +1729,8 @@
   "offsite.took": "took {duration}",
   "readiness.emergency_missing": "Emergency job missing: {ns} on {store}",
   "readiness.emergency_missing_detail": "Sentinel wants an emergency prune job there, but the PBS has none (by the stored job configuration). If Sentinel fails, nothing prunes there.",
-  "readiness.fix_emergency_missing": "Sentinel creates it again on the next run; if that keeps failing, check the token's rights and the log."
+  "readiness.fix_emergency_missing": "Sentinel creates it again on the next run; if that keeps failing, check the token's rights and the log.",
+  "conductor.ret_unplaced_one": "1 group is not pruned (guests without a backup target)",
+  "conductor.ret_unplaced_other": "{count} groups are not pruned (guests without a backup target)",
+  "readiness.foreign_duties_clean": "No foreign prune/verify jobs or GC schedules."
 }

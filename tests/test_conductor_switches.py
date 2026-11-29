@@ -259,6 +259,34 @@ class LightTests(SwitchTestCase):
         self.assertIn('action="/conductor/pbs/continue"', admin)
         self.assertNotIn("/conductor/pbs/continue", viewer)
 
+    def test_two_registrations_of_one_pbs_host_get_the_same_light(self) -> None:
+        engine._set_last((observer.Observation(self.state(self.gc_task(NOW - timedelta(minutes=10))),
+                                               gc_est_s={DS: 1800}, verify_est_s={}), []))  # fmt: skip
+        topology = {"columns": [[{"conn_id": 1, "server": "pbs-frankfurt"}, {"conn_id": 2, "server": "pbs-frankfurt"}]]}
+        lights = page.lights(topology, {1: HOST, 2: HOST}, NOW)
+        self.assertEqual(set(lights), {1, 2})
+        same = lambda light: {k: v for k, v in light.items() if k != "id"}  # noqa: E731
+        self.assertEqual(same(lights[1]), same(lights[2]))
+        self.assertEqual(lights[1]["color"], "red")
+
+    def test_a_task_name_with_markup_is_escaped_in_the_dialog(self) -> None:
+        odd = Task(kind="verify", ds=DS, ns="", group="vm/<b>9</b>", node="", src=None, started=NOW, ours=False,
+                   upid="u3")  # fmt: skip
+        html = self.render(self.lights(self.state(odd))[1], "admin")
+        self.assertNotIn("<b>9</b>", html)
+        self.assertIn("&lt;b&gt;9&lt;/b&gt;", html)
+
+    def test_page_lights_makes_no_pbs_or_pve_call(self) -> None:
+        from app.services import api_client
+
+        with (
+            mock.patch.object(api_client, "_send", side_effect=AssertionError("no PBS/PVE call")),
+            mock.patch.object(api_client, "_send_body", side_effect=AssertionError("no PBS/PVE call")),
+            mock.patch.object(api_client, "_https", side_effect=AssertionError("no PBS/PVE call")),
+        ):
+            light = self.lights(self.state(self.gc_task(NOW - timedelta(minutes=10))))[1]
+        self.assertEqual(light["color"], "red")
+
 
 class NavMarkerTests(SwitchTestCase):
     def test_no_marker_without_anything(self) -> None:

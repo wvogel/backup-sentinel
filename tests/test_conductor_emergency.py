@@ -404,6 +404,33 @@ class PushTestCase(unittest.TestCase):
         )  # fmt: skip
         self.assertEqual(resolved, {(HOST, STORE, "b", "vm/100"): {"keep-last": 7}})
 
+    def test_on_a_shared_namespace_an_unplaced_guest_of_cluster_a_blocks_the_same_vmid_of_cluster_b(self) -> None:
+        """Pinned as intended: both clusters write into the SAME namespace, so A's unplaceable vm 100 and B's
+        vm 100 are the same group there; it cannot be told whose snapshots it holds - no retention (fail closed)."""
+        self.db.create_cluster("pve-hamburg", "pve-hamburg", "https://pve-hamburg.example.de:8006", "secret")
+        other = self.db.get_cluster_by_slug("pve-hamburg")["id"]
+        self.db.upsert_pbs_connection(
+            other, {"name": "pbs-frankfurt", "api_url": f"https://{HOST}:8007", "api_token_id": AUTHID,
+                    "api_token_secret": "s"},
+        )  # fmt: skip
+        self.groups({"": ["vm/100"], "a": ["vm/100", "vm/101"]})
+        self.guest(self.cid, 100, "a", c_backup="none")  # cluster A's vm 100: unplaced, writes into a
+        self.guest(other, 100, "a", c_retention={"keep-last": 7})  # cluster B's vm 100: placed in the same a
+        hosts = {self.pid: HOST}
+        clusters = {c["id"]: c for c in self.db.list_clusters()}
+        settings = {s["cluster_id"]: s for s in self.db.list_conductor_clusters()}
+        found = observer._retention_guests(clusters, settings, hosts, [])
+        self.assertIn((HOST, STORE, "a", "vm/100"), found.unplaced)
+        ns_rows = {(n["pbs_host"], n["store"], n["ns"]): n for n in self.db.list_conductor_namespaces()}
+        resolved = observer._retention(
+            [(HOST, STORE, "a", "vm/100"), (HOST, STORE, "a", "vm/101")], found.guests, set(), ns_rows, {}, {},
+            found.unplaced, active={(HOST, STORE)},
+        )  # fmt: skip
+        self.assertNotIn((HOST, STORE, "a", "vm/100"), resolved)  # B's guest gets no retention there either
+        self.assertIn((HOST, STORE, "a", "vm/101"), resolved)
+        self.push()
+        self.assertNotIn(emergency.job_id(STORE, "a"), self.fake.jobs["prune"])
+
     def test_a_namespace_set_to_do_not_prune_gets_no_job_and_loses_its_job(self) -> None:
         self.push()
         self.db.set_conductor_namespace(HOST, STORE, "a", None, None, no_prune=True)

@@ -600,6 +600,28 @@ class ConductorPageTestCase(unittest.TestCase):
         self.assertEqual(block.count(">Weekly guests<"), 2)
         self.assertEqual(block.count(">Offsite copies<"), 1)
 
+    def grid_of(self, block: str, store: str) -> str:
+        parts = block.split('<div class="conductor-ns">')[1:]
+        return next(p for p in parts if f'name="ns_store" value="{store}"' in p)
+
+    def test_the_run_tab_says_how_many_groups_are_not_pruned_per_namespace(self) -> None:
+        pid = next(c["id"] for c in db.list_pbs_connections(self.cid) if c["name"] == "pbs-a")
+        rows = lambda *ids: [{"backup_type": "vm", "backup_id": str(i), "backup_time": 1000} for i in ids]  # noqa: E731
+        # vm102 has no backup target (backup "none"): its old group is not pruned where it lies.
+        db.replace_pbs_snapshots(pid, {("store-a", ""): rows(100, 102), ("store-b", ""): rows(103)})
+        block = self.block(self.page(ADMIN))
+        self.assertIn("1 group is not pruned (guests without a backup target)", self.grid_of(block, "store-a"))
+        self.assertNotIn("not pruned (guests", self.grid_of(block, "store-b"))  # none there: no line
+        set_language("de")
+        block = self.block(self.page(ADMIN))
+        self.assertIn("1 Gruppe wird nicht geprunt (Gäste ohne Backup-Ziel)", self.grid_of(block, "store-a"))
+
+    def test_the_not_pruned_line_makes_no_pbs_call(self) -> None:
+        from app.services import pbs
+
+        with mock.patch.object(pbs, "_pbs_get_payload", side_effect=AssertionError("no PBS call")):
+            self.block(self.page(ADMIN))
+
     def test_a_namespace_that_is_both_a_target_and_a_pull_destination_appears_once(self) -> None:
         db.upsert_conductor_route(
             src_host="pbs-c.example.de", src_store="store-c", src_ns="", dst_host="pbs-a.example.de",

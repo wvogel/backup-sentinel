@@ -900,6 +900,26 @@ class FixRoundTests(ViewTestCase):
         self.assertIn(301, ids)
         self.assertLessEqual(len(rows), tv.LATEST_DECISIONS)
 
+    def test_held_failed_and_aborted_rows_are_never_cut_at_the_cap(self) -> None:
+        night = NOW - timedelta(hours=8)
+        many = tv.LATEST_DECISIONS + 7
+        held = [active_row(500 + i, "verify", "already_running", night - timedelta(minutes=i), None, group=f"vm/{i}",
+                           decided_at=night - timedelta(minutes=i)) for i in range(many - 2)]  # fmt: skip
+        failed = active_row(700, "verify", "due_daily", night, {"end": night, "ok": False, "detail": "boom"},
+                            decided_at=night)  # fmt: skip
+        aborted = active_row(701, "verify", "due_daily", night, {"end": night, "ok": None, "detail": "aborted"},
+                             decided_at=night + timedelta(minutes=1))  # fmt: skip
+        ordinary = [active_row(800 + i, "gc", "due_daily", NOW - timedelta(minutes=i), {"end": NOW, "ok": True,
+                               "detail": ""}, decided_at=NOW - timedelta(minutes=i)) for i in range(5)]  # fmt: skip
+        rows = self.view(active=[*held, failed, aborted, *ordinary])["decisions"]
+        ids = {r["id"] for r in rows}
+        self.assertTrue({r["id"] for r in held} <= ids)
+        self.assertIn(700, ids)
+        self.assertIn(701, ids)
+        self.assertEqual(len(rows), many)  # the ordinary rows give way; the important ones all stay
+        order = [(r["decided_at"], r["id"]) for r in rows]
+        self.assertEqual(order, sorted(order, reverse=True))  # newest first
+
     def test_reason_texts_fit_the_kind(self) -> None:
         pairs = {
             "no_connection": ("gc", "verify", "prune", "protect", "unprotect"),

@@ -633,7 +633,8 @@ def _own_counts(real: Iterable[Mapping[str, Any]], lanes: Collection[str]) -> di
 def _table(rows: list[dict[str, Any]], tz: tzinfo) -> list[dict[str, Any]]:
     """The decision list: successful instantaneous rows of the executor (prune, protect, unprotect) fold into
     one line per hour, datastore and kind ("23 prunes carried out", the rows inside); at most
-    LATEST_DECISIONS lines, newest first, where held, failed, aborted and unknown rows are kept first."""
+    LATEST_DECISIONS lines, newest first - except that held, failed, aborted and unknown rows are never cut (the
+    ordinary lines give way to them)."""
     groups: dict[tuple, list[dict[str, Any]]] = {}
     lines: list[dict[str, Any]] = []
     for row in rows:
@@ -666,8 +667,12 @@ def _table(rows: list[dict[str, Any]], tz: tzinfo) -> list[dict[str, Any]]:
     def important(r: Mapping[str, Any]) -> bool:  # held, failed, aborted, unknown: never cut
         return r["mode"] == "active" and r["outcome"] in ("held", "failed", "aborted", "unknown")
 
-    kept = sorted(lines, key=lambda r: (not important(r), -r["decided_at"].timestamp(), -r["id"]))
-    kept = kept[:LATEST_DECISIONS]
+    # Every held, failed, aborted and unknown row stays; only the ordinary and folded lines are capped, filling
+    # up to LATEST_DECISIONS lines in all (none when the important ones fill it already).
+    newest = lambda r: (-r["decided_at"].timestamp(), -r["id"])  # noqa: E731
+    first = sorted((r for r in lines if important(r)), key=newest)
+    rest = sorted((r for r in lines if not important(r)), key=newest)
+    kept = first + rest[: max(0, LATEST_DECISIONS - len(first))]
     kept.sort(key=lambda r: (r["decided_at"], r["id"]), reverse=True)
     return kept
 
