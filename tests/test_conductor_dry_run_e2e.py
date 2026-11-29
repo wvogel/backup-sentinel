@@ -16,7 +16,7 @@ from fake_pbs import FakePbs
 from fake_pve import FakePve
 
 from app import db
-from app.services import notifications
+from app.services import notifications, proxmox_progress
 from app.services.conductor import emergency, engine, executor, observer, readiness
 from app.web import sync
 
@@ -38,6 +38,10 @@ class DryRunWritesNothing(unittest.TestCase):
         observer.reset()
         engine.reset()
         executor.reset()
+        # The running-backups cache is keyed by cluster id; an earlier test's cluster with the same id (ids
+        # restart after the TRUNCATE) must not answer for this one's fake PVE (order-dependent before).
+        with proxmox_progress._cache_lock:
+            proxmox_progress._cache.clear()
         emergency.reset()
         readiness.reset()
         with db.connect() as conn, conn.cursor() as cur:
