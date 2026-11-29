@@ -373,18 +373,20 @@ def guests_of(cid: int, settings: Mapping[str, Any]) -> list[EmGuest]:
     return out
 
 
-def _carried(cid: int) -> dict[tuple[str, str], Mapping[str, Any]]:
-    """(storage, cadence) -> the taken-over job of that storage and cadence with the lowest id."""
+def carried_from(jobs: Iterable[Mapping[str, Any]]) -> dict[tuple[str, str], Mapping[str, Any]]:
+    """(storage, cadence) -> the job of that storage and cadence with the lowest id."""
     out: dict[tuple[str, str], Mapping[str, Any]] = {}
-    rows = sorted(db.list_cluster_takeover(cid, kind="pve_backup_job"), key=lambda r: r["job_id"])
-    for row in rows:
-        job = dict(row["original"] or {})
-        key = (str(job.get("storage") or ""), job_options.job_cadence(job))
-        out.setdefault(key, job)
+    for job in sorted(jobs, key=lambda j: str(j.get("id") or "")):
+        out.setdefault((str(job.get("storage") or ""), job_options.job_cadence(job)), job)
     return out
 
 
-def _load(cid: int, now: datetime) -> _Cluster | None:
+def _carried(cid: int) -> dict[tuple[str, str], Mapping[str, Any]]:
+    """The taken-over jobs (their configs as remembered), as `carried_from`."""
+    return carried_from(dict(r["original"] or {}) for r in db.list_cluster_takeover(cid, kind="pve_backup_job"))
+
+
+def _load(cid: int, now: datetime, jobs: Iterable[Mapping[str, Any]] | None = None) -> _Cluster | None:
     row = next((c for c in db.list_clusters() if c["id"] == cid), None)
     if row is None or not (row.get("api_user") and row.get("token_id") and row.get("token_secret")):
         return None
@@ -394,7 +396,8 @@ def _load(cid: int, now: datetime) -> _Cluster | None:
                              for f in ("start_time", "night_end", "weekly_day")}}  # fmt: skip
     wanted = wanted_jobs(guests_of(cid, settings), stored.get("default_storage"), stored.get("default_fleecing") or "")
     return _Cluster(cid, row, stored.get("mode") or "off", _zone(cid, row, now), _time_of(settings["start_time"]),
-                    _time_of(settings["night_end"]), int(settings["weekly_day"]), wanted, _carried(cid))  # fmt: skip
+                    _time_of(settings["night_end"]), int(settings["weekly_day"]), wanted,
+                    carried_from(jobs) if jobs is not None else _carried(cid))  # fmt: skip
 
 
 def wanted_for(cluster_id: int, now: datetime) -> list[WantedJob]:
@@ -607,13 +610,16 @@ def _locked(work: Any, what: str, cid: int) -> Any:
         _lock.release()
 
 
-def ensure(cluster_id: int, now: datetime, *, locked: bool = False) -> EnsureResult:
+def ensure(
+    cluster_id: int, now: datetime, *, locked: bool = False, jobs: Iterable[Mapping[str, Any]] | None = None
+) -> EnsureResult:
     """Create every emergency job the cluster needs and push its schedule (the takeover, BEFORE any job of the
     cluster is disabled). `failed`: the wanted jobs that do not exist with a confirmed schedule afterwards. With
-    `locked` the caller holds the engine's advisory lock already."""
+    `locked` the caller holds the engine's advisory lock already. `jobs`: the cluster's jobs the takeover is about
+    to switch off (their notes template and performance are carried; before the takeover no row remembers them)."""
 
     def work() -> EnsureResult:
-        c = _load(cluster_id, now)
+        c = _load(cluster_id, now, jobs)
         if c is None:
             return EnsureResult(failed=["no_connection"])
         return _sync(c, now, create=True)

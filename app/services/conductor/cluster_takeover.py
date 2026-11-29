@@ -374,7 +374,7 @@ def _take(cluster_id: int, by: str, now: datetime, confirmed: set[str], t: Any) 
     if open_pairs:
         return TakeResult(refused=[_refusal(f"dropped:{d.token}", t("conductor_backup.take_unconfirmed", guest=d.vmid,
                                             storage=d.storage)) for d in open_pairs])  # fmt: skip
-    ensured = emergency_backup.ensure(cluster_id, now, locked=True)
+    ensured = emergency_backup.ensure(cluster_id, now, locked=True, jobs=to_disable(jobs))  # I7: carried from these
     if ensured.failed:
         return TakeResult(created=ensured.created, error=t("conductor_backup.take_emergency_failed",
                                                            list=", ".join(ensured.failed)))  # fmt: skip

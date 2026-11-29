@@ -366,3 +366,9 @@ class TakeEdges(TakeCase):
         self.assertEqual([r["job_id"] for r in db.list_cluster_takeover(self.cid, kind="pve_backup_job")], ["backup-a"])
         ct.hand_back(self.cid, BY, NOW + timedelta(hours=1))
         self.assertEqual(str(self.fake.jobs["backup-b"]["enabled"]), "0")  # stays off: Sentinel never changed it
+
+    def test_the_emergency_jobs_carry_notes_and_performance_of_the_jobs_taken_over(self) -> None:
+        self.fake.jobs["backup-a"]["performance"] = "max-workers=4"
+        self.assertTrue(self.take().done)
+        (emg,) = [j for jid, j in self.fake.jobs.items() if jid.startswith("bs-emg-")]
+        self.assertEqual((emg["notes-template"], emg["performance"]), ("{{guestname}}", "max-workers=4"))
