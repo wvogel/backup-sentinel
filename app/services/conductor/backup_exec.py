@@ -308,7 +308,7 @@ def _settle_one(row: Mapping[str, Any], cluster: Mapping[str, Any], now: datetim
             logger.warning("Conductor: status of own backup %s unreadable for 24 h; settled as lost", upid)
             db.finish_own_task(row["id"], ended_at=now, ok=None,
                                detail=f"{LOST_PREFIX} status unreadable for 24 h: {_short(exc)}"[:_DETAIL_MAX])  # fmt: skip
-            _notify("backup_unknown", _subject(cluster, row), str(row["id"]))
+            _notify("backup_unknown", _subject(cluster, row), f"{now:%Y-%m-%d}")  # once per guest and day
         elif first == now:
             logger.warning("Conductor: status of own backup %s unreadable (%s); asked again next tick", upid, exc)
         return
@@ -384,7 +384,7 @@ def _adopt_or_wait(row: Mapping[str, Any], cluster: Mapping[str, Any], now: date
     if ticks >= UNKNOWN_TICKS:
         _unknown_ticks.pop(row["id"], None)
         db.finish_own_task(row["id"], ended_at=now, ok=False, detail=f"{NOT_STARTED}: {UNKNOWN}")
-        _notify("backup_unknown", _subject(cluster, row), str(row["id"]))
+        _notify("backup_unknown", _subject(cluster, row), f"{now:%Y-%m-%d}")  # once per guest and day
         logger.warning("Conductor: own backup of guest %s of unknown outcome: no task seen; closed", row["vmid"])
 
 

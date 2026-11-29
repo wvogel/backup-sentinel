@@ -233,6 +233,8 @@ Im Schaubild *Backup-Ziele und Replikation* trägt jeder registrierte PBS eine M
 
 **Notfall-Backup-Jobs**: je Ziel-Storage und Takt ein PVE-Job von Sentinel (`bs-emg-…`, Kommentar *backup-sentinel emergency backup - do not edit*), den Sentinel jeden Takt vorschiebt, sodass er nie feuert, solange Sentinel läuft. Fällt Sentinel aus, feuert er nachts etwa zwei Stunden später, sonst am Abend; danach täglich bis Monatsende. Stündliche Gäste sind im täglichen Job; das eigene Fleecing eines Gasts oder Knotens wird nicht übernommen. Prüfen, dass die Benachrichtigungen von PVE Sie erreichen.
 
+**Zeitzonen:** Das Nachtfenster (Beginn des Backup-Tags bis Nachtende) gilt in der Zeitzone der App; die Termine der Notfall-Jobs in der Zeitzone des ersten erreichbaren Knotens des Clusters.
+
 **Pause / Stopp / Weiter** für den Cluster: Pause startet nichts Neues und bricht nichts ab; Stopp bricht Sentinels laufende Backups des Clusters ab und schiebt die Notfall-Jobs nicht mehr vor (sie übernehmen).
 
 **Zurückgeben …**: Der Cluster geht zuerst in den Dry-Run, laufende Backups laufen zu Ende, jeder gemerkte Job wird genau so wieder eingeschaltet; ein seitdem geänderter oder gelöschter Job wird nicht angefasst, sondern gemeldet, und die Notfall-Jobs bleiben dann. Benachrichtigungen: ein fehlgeschlagenes Backup, ein Backup ohne Ergebnis, ein Gast mit zwei Fehlschlägen, ein seit zwei Tagen nicht vorgeschobener Notfall-Job.

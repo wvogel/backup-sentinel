@@ -375,10 +375,11 @@ class Why(TakeCase):
         self.assertTrue(self.take().done)
         self.assertIsNone(ct.last_outcome(self.cid))
 
-    def test_an_emergency_failure_is_shown(self) -> None:
+    def test_an_emergency_failure_is_shown_and_audited(self) -> None:
         self.fake.permissions["/"] = {"Sys.Audit": 1}
         self.take()
         self.assertTrue(ct.page_view(self.cid, NOW)["refused"]["lines"])
+        self.assertIn("emergency backup jobs not created", self.audits("conductor.cluster_activate_refused")[0])
 
 
 class TakeEdges(TakeCase):

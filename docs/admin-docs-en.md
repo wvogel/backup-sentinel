@@ -233,6 +233,8 @@ In the diagram *Backup targets and replication* every registered PBS carries a b
 
 **Emergency backup jobs**: one PVE job of Sentinel's per target storage and cadence (`bs-emg-…`, comment *backup-sentinel emergency backup - do not edit*), moved forward every tick so it never fires while Sentinel runs. Should Sentinel stop, it fires about two hours later at night, else in the evening; then daily until the end of the month. Hourly guests are in the daily job; a guest's or node's own fleecing is not carried. Check that PVE's notifications reach you.
 
+**Time zones:** the night window (backup day start until night end) is read in the app's time zone; the emergency jobs' schedules in the time zone of the cluster's first online node.
+
 **Pause / Stop / Continue** for the cluster: pause starts nothing new and aborts nothing; stop aborts Sentinel's running backups of the cluster and stops pushing the emergency jobs (they take over).
 
 **Hand back …**: the cluster goes to dry run first, running backups finish, every remembered job is switched on again exactly; a job changed or deleted since is not touched but reported, and the emergency jobs then stay. Notifications: a failed backup, a backup without result, a guest that failed twice, an emergency job not pushed for two days.

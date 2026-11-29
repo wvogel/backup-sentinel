@@ -41,7 +41,7 @@ class Notify(base.ExecCase):
         self.act(self.action(100))
         for minutes in (1, 2):
             self.act(now=base.NOW + base.timedelta(minutes=minutes))
-        self.assertEqual([k for k, _s, _d in self.sent], ["backup_unknown"])
+        self.assertEqual([(k, d) for k, _s, d in self.sent], [("backup_unknown", "2026-11-29")])  # per guest and day
 
     def test_failed_twice_is_notified_from_the_state(self) -> None:
         from dataclasses import replace

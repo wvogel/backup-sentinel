@@ -409,6 +409,8 @@ def _take(cluster_id: int, by: str, now: datetime, confirmed: set[str], t: Any) 
                              for c in open_changes])  # fmt: skip
     ensured = emergency_backup.ensure(cluster_id, now, locked=True, jobs=to_disable(jobs))  # I7: carried from these
     if ensured.failed:
+        _audit(by, "conductor.cluster_activate_refused", cluster_id,
+               f"emergency backup jobs not created: {', '.join(ensured.failed)}; nothing switched off")  # fmt: skip
         return TakeResult(created=ensured.created, error=t("conductor_backup.take_emergency_failed",
                                                            list=", ".join(ensured.failed)))  # fmt: skip
     result = TakeResult(created=ensured.created)
