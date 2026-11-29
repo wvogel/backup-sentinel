@@ -417,6 +417,20 @@ MIGRATIONS: list[tuple[int, str, list[str]]] = [
             " ON conductor_tasks (pbs_host, store, started_at)",
         ],
     ),
+    # 32-37: stages 3 and 4 of the conductor (merged before this one; keep the entries sorted by number).
+    (
+        38,
+        "Conductor: decisions per day for the reports",
+        # conductor_decisions are trimmed after 14 days; the monthly report needs how often the executor and the
+        # restore gate held something back over the whole month. One row per local day, datastore, kind and
+        # reason (mode 'active' only), rebuilt for the last days by conductor_report.rollup. Additive;
+        # running it again changes nothing.
+        [
+            "CREATE TABLE IF NOT EXISTS conductor_decision_days (day DATE NOT NULL, pbs_host TEXT NOT NULL DEFAULT '',"
+            " store TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '', n INTEGER NOT NULL,"
+            " PRIMARY KEY (day, pbs_host, store, kind, reason))",
+        ],
+    ),
 ]
 
 

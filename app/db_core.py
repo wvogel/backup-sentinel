@@ -662,6 +662,12 @@ def init_db() -> None:
             cur.execute("ALTER TABLE conductor_decisions ADD COLUMN IF NOT EXISTS src_ns TEXT NOT NULL DEFAULT ''")
             for column in ("src_host", "src_store", "src_ns"):
                 cur.execute(f"ALTER TABLE conductor_tasks ADD COLUMN IF NOT EXISTS {column} TEXT NOT NULL DEFAULT ''")
+            # Decisions per day for the reports (migration 38).
+            cur.execute(
+                "CREATE TABLE IF NOT EXISTS conductor_decision_days (day DATE NOT NULL, pbs_host TEXT NOT NULL"
+                " DEFAULT '', store TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '',"
+                " n INTEGER NOT NULL, PRIMARY KEY (day, pbs_host, store, kind, reason))"
+            )
             # The PBS connection that started an own task (migration 26).
             cur.execute("ALTER TABLE conductor_tasks ADD COLUMN IF NOT EXISTS pbs_connection_id BIGINT")
             cur.execute("ALTER TABLE pbs_sync_jobs ADD COLUMN IF NOT EXISTS remote_pbs_id BIGINT")

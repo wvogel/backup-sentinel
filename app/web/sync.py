@@ -716,6 +716,10 @@ async def auto_sync_loop() -> None:
             await asyncio.get_event_loop().run_in_executor(sync_executor, notify_overdue_cluster_syncs)
         except Exception as exc:
             logger.error("Sync-overdue check failed: %s", exc)
+        try:  # stage 5: the conductor's decisions per day for the reports (before the monthly run)
+            await asyncio.get_event_loop().run_in_executor(sync_executor, _conductor_rollup)
+        except Exception as exc:
+            logger.error("Conductor report roll-up failed: %s", exc)
         try:  # before the monthly run: a rebuilt last month needs no second report
             await asyncio.get_event_loop().run_in_executor(sync_executor, rebuild_report_archive)
         except Exception as exc:
@@ -734,6 +738,12 @@ async def auto_sync_loop() -> None:
             logger.error("Restore self-heal failed: %s", exc)
         _kick_restore_queue()
         await asyncio.sleep(interval)
+
+
+def _conductor_rollup() -> None:
+    from app.services import conductor_report
+
+    conductor_report.rollup(datetime.now(UTC))
 
 
 def _recover_stuck_restores() -> None:

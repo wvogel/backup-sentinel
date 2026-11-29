@@ -1,0 +1,216 @@
+"""Conductor activity for the reports (stage 5, pure): counts per datastore and kind, superseded attempts,
+held moments, events without detail. Neutral names only."""
+
+import unittest
+from datetime import UTC, date, datetime, timedelta
+
+from app.services import conductor_report as cr
+
+T0 = datetime(2026, 11, 10, 9, 0, tzinfo=UTC)
+HOST = "pbs-a.example.com"
+CTX = {
+    "names": {HOST: "pbs-a"},
+    "slugs_by_store": {(HOST, "store-a"): ["pve-berlin"], (HOST, "store-b"): ["pve-hamburg"]},
+    "cluster_slugs": {"Berlin": "pve-berlin"},
+    "tz": "Europe/Berlin",
+}
+
+
+def t(kind, *, ok=True, at=0, store="store-a", grp="vm/100", detail="", ended=True, snap=None):
+    start = T0 + timedelta(hours=at)
+    return {
+        "pbs_host": HOST,
+        "store": store,
+        "ns": "",
+        "grp": grp,
+        "kind": kind,
+        "started_at": start,
+        "ended_at": start + timedelta(minutes=5) if ended else None,
+        "ok": ok,
+        "detail": detail,
+        "snapshot_time": snap,
+    }
+
+
+def day(kind, reason, n=1, store="store-a"):
+    return {"day": date(2026, 11, 10), "pbs_host": HOST, "store": store, "kind": kind, "reason": reason, "n": n}
+
+
+def audit(key, target, details, at=0):
+    return {"key": key, "target": target, "details": details, "created_at": T0 + timedelta(hours=at)}
+
+
+def summarize(tasks=(), days=(), events=()):
+    return cr.summarize(list(tasks), list(days), list(events), **CTX)
+
+
+def rows_of(result, i=0):
+    return result["datastores"][i]["rows"]
+
+
+class Counting(unittest.TestCase):
+    def test_counts_per_datastore_and_kind_in_kind_order(self):
+        result = summarize(
+            [t("gc"), t("prune", grp="vm/1"), t("prune", grp="vm/2"), t("prune", grp="vm/3"), t("verify", ok=False)]
+        )
+        self.assertEqual([r["kind"] for r in rows_of(result)], ["verify", "gc", "prune"])
+        prune = rows_of(result)[2]
+        self.assertEqual((prune["ok"], prune["failed"], prune["pct"]), (3, 0, 100))
+        verify = rows_of(result)[0]
+        self.assertEqual((verify["ok"], verify["failed"], verify["pct"]), (0, 1, 0))
+        self.assertEqual(result["datastores"][0]["label"], "pbs-a · store-a")
+        self.assertEqual(result["datastores"][0]["slugs"], ["pve-berlin"])
+
+    def test_a_failure_followed_by_success_is_not_counted(self):
+        rows = summarize([t("verify", ok=False, at=1), t("verify", ok=True, at=2)])["datastores"][0]["rows"]
+        self.assertEqual(
+            rows, [{"kind": "verify", "ok": 1, "failed": 0, "aborted": 0, "unknown": 0, "held": 0, "pct": 100}]
+        )
+
+    def test_a_success_before_a_failure_does_not_hide_it(self):
+        rows = rows_of(summarize([t("verify", ok=True, at=1), t("verify", ok=False, at=2)]))
+        self.assertEqual((rows[0]["ok"], rows[0]["failed"]), (1, 1))
+
+    def test_another_snapshot_is_not_a_retry(self):
+        snaps = (T0 - timedelta(days=1), T0 - timedelta(days=2))
+        rows = rows_of(
+            summarize([t("protect", ok=False, at=1, snap=snaps[0]), t("protect", ok=True, at=2, snap=snaps[1])])
+        )
+        self.assertEqual((rows[0]["ok"], rows[0]["failed"]), (1, 1))
+
+    def test_aborted_and_unknown_are_told_apart(self):
+        rows = rows_of(
+            summarize([t("verify", ok=None, detail="aborted on stop"), t("gc", ok=None, detail="outcome unknown")])
+        )
+        verify, gc = rows
+        self.assertEqual((verify["aborted"], verify["unknown"]), (1, 0))
+        self.assertEqual((gc["aborted"], gc["unknown"]), (0, 1))
+
+    def test_a_running_task_is_not_counted(self):
+        self.assertIsNone(summarize([t("gc", ok=None, ended=False)]))
+
+    def test_percent_is_whole_and_truncated(self):
+        rows = rows_of(summarize([t("prune", grp="vm/1"), t("prune", grp="vm/2"), t("prune", grp="vm/3", ok=False)]))
+        self.assertEqual(rows[0]["pct"], 66)
+
+    def test_held_counts_come_from_the_day_rollup(self):
+        rows = rows_of(summarize([], [day("start_gc", "gc_running"), day("start_gc", ""), day("abort", "abort_sent")]))
+        self.assertEqual(
+            rows, [{"kind": "gc", "ok": 0, "failed": 0, "aborted": 0, "unknown": 0, "held": 1, "pct": None}]
+        )
+
+    def test_restore_test_row_counts_releases_and_holds(self):
+        days = [
+            day("restore_test", "restore_start", 2),
+            day("restore_test", "restore_wait_gc", 1),
+            day("restore_test_manual", "restore_wait_gc", 5),
+        ]
+        (row,) = rows_of(summarize([], days))
+        self.assertEqual(
+            row,
+            {"kind": "restore_test", "ok": 2, "failed": None, "aborted": None, "unknown": None, "held": 1, "pct": None},
+        )
+
+    def test_unknown_kinds_appear_after_the_known_ones(self):
+        rows = rows_of(summarize([t("zz_new"), t("gc"), t("backup")]))
+        self.assertEqual([r["kind"] for r in rows], ["backup", "gc", "zz_new"])
+
+    def test_datastores_sorted_by_label(self):
+        result = summarize([t("gc", store="store-b"), t("gc", store="store-a")])
+        self.assertEqual([d["store"] for d in result["datastores"]], ["store-a", "store-b"])
+
+    def test_nothing_at_all_is_none(self):
+        self.assertIsNone(summarize())
+        self.assertIsNone(summarize([], [day("start_gc", "")]))  # an ordinary start is no hold
+
+
+class Events(unittest.TestCase):
+    def test_every_event_is_listed_with_its_date_only(self):
+        rows = [
+            audit("conductor.switch", "global", "running -> pause until 2026-11-10T12:00+00:00", at=i)
+            for i in range(25)
+        ]
+        result = summarize(events=rows)
+        self.assertEqual(len(result["events"]), 25)
+        first = result["events"][0]
+        self.assertIsInstance(first["date"], date)
+        self.assertNotIsInstance(first["date"], datetime)
+        self.assertEqual(
+            (first["event"], first["target"], first["change"], first["slugs"]),
+            ("switch", "global", "running → pause", None),
+        )
+
+    def test_events_of_each_key(self):
+        rows = [
+            audit("conductor.activate", f"{HOST}/store-a", "mode dry_run -> active; disabled: gc schedule"),
+            audit("conductor.hand_back", f"{HOST}/store-a", "mode active -> dry_run; restored: x", at=1),
+            audit("conductor.datastore", f"{HOST}/store-b", "mode=active, slow=False, namespaces=2", at=2),
+            audit("conductor.datastore", f"{HOST}/store-b", "slow=True, namespaces=2", at=3),  # no mode: no event
+            audit("conductor.cluster", "pve-berlin", "mode=dry_run, start_time=18:30", at=4),
+            audit(
+                "conductor.pve_retention_off", "Berlin · storage pbs-a", "prune-backups keep-last=3 -> keep-all=1", at=5
+            ),
+            audit(
+                "conductor.pve_retention_off", "Berlin · storage pbs-a", "prune-backups NOT changed: PVE refused", at=6
+            ),
+            audit(
+                "conductor.pve_retention_restore",
+                "Berlin · storage pbs-a",
+                "prune-backups keep-all=1 -> keep-last=3",
+                at=7,
+            ),
+            audit("conductor.cluster_takeover", "pve-berlin", "whatever", at=8),
+            audit("conductor.retention", "pve-berlin", "namespaces=1", at=9),  # not reported
+            audit("conductor.switch", HOST, "running -> maintenance", at=10),
+        ]
+        events = summarize(events=rows)["events"]
+        self.assertEqual(
+            [(e["event"], e["target"], e["change"], e["slugs"]) for e in events],
+            [
+                ("activate", "pbs-a/store-a", "dry_run → active", ["pve-berlin"]),
+                ("hand_back", "pbs-a/store-a", "active → dry_run", ["pve-berlin"]),
+                ("datastore_mode", "pbs-a/store-b", "active", ["pve-hamburg"]),
+                ("cluster_mode", "pve-berlin", "dry_run", ["pve-berlin"]),
+                ("pve_off", "Berlin · storage pbs-a", "", ["pve-berlin"]),
+                ("pve_restore", "Berlin · storage pbs-a", "", ["pve-berlin"]),
+                ("other_takeover", "pve-berlin", "", None),
+                ("switch", "pbs-a", "running → maintenance", None),
+            ],
+        )
+
+    def test_no_failure_detail_reaches_the_report(self):
+        rows = [
+            audit(
+                "conductor.pve_retention_off",
+                "Berlin · storage pbs-a",
+                "prune-backups NOT changed: PVE refused (HTTP 500 boom)",
+            ),
+            audit("conductor.activate", f"{HOST}/store-a", "mode dry_run -> active; NOT restored: refused (HTTP 500)"),
+        ]
+        result = summarize([t("verify", ok=False, detail="verify failed: chunk refused")], events=rows)
+        text = repr(result)
+        for word in ("refused", "HTTP", "boom", "chunk"):
+            self.assertNotIn(word, text)
+
+    def test_for_cluster_keeps_its_datastores_and_global_events(self):
+        rows = [
+            audit("conductor.switch", "global", "running -> stop"),
+            audit("conductor.activate", f"{HOST}/store-b", "mode dry_run -> active", at=1),
+        ]
+        result = summarize([t("gc", store="store-a"), t("gc", store="store-b")], events=rows)
+        berlin = cr.for_cluster(result, "pve-berlin")
+        self.assertEqual([d["store"] for d in berlin["datastores"]], ["store-a"])
+        self.assertEqual([e["event"] for e in berlin["events"]], ["switch"])
+        hamburg = cr.for_cluster(result, "pve-hamburg")
+        self.assertEqual([e["event"] for e in hamburg["events"]], ["switch", "activate"])
+        self.assertIsNone(cr.for_cluster(summarize([t("gc", store="store-b")]), "pve-berlin"))
+        self.assertIsNone(cr.for_cluster(None, "pve-berlin"))
+
+
+class Outcome(unittest.TestCase):
+    def test_outcome(self):
+        self.assertEqual(cr.outcome(t("gc")), "ok")
+        self.assertEqual(cr.outcome(t("gc", ok=False)), "failed")
+        self.assertEqual(cr.outcome(t("gc", ok=None, detail="aborted: window_end")), "aborted")
+        self.assertEqual(cr.outcome(t("gc", ok=None)), "unknown")
+        self.assertEqual(cr.outcome(t("gc", ended=False, ok=None)), "running")

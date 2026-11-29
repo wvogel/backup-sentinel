@@ -1,0 +1,305 @@
+"""Conductor activity for the reports (stage 5): what Sentinel ran itself, what it held back on purpose,
+and every switch and takeover — per datastore, for a period.
+
+`summarize(...)` is pure; `section(...)` reads (no call to PVE or PBS) and summarizes. Counting rules (the
+operator's report rules):
+
+- per datastore and kind: carried out (ok), failed, aborted, outcome unknown — from Sentinel's own tasks
+  (`conductor_tasks`) started in the period; a running one is not counted. A failed, aborted or unknown
+  attempt followed later in the period by a successful one of the same group, kind and snapshot is
+  superseded and not counted at all;
+- held: the moments the executor or the restore gate waited on purpose (`conductor_decision_days`, mode
+  'active'); for restore tests: released (`restore_start`) and held (a wait);
+- percent: whole and truncated (`nis2_metrics.whole_pct`), never for restore tests;
+- events: every switch, activation, hand-back and change of mode, with its date only and without any
+  detail text (no failure text reaches a report).
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterable, Mapping
+from datetime import date, datetime, timedelta
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from app.config import DEFAULT_TIMEZONE
+from app.services.nis2_metrics import whole_pct
+
+DsKey = tuple[str, str]
+
+ROLLUP_DAYS = 12  # the decisions are kept 14 days: the last 12 local days are rebuilt each time
+REPORT_HORIZON_DAYS = 85  # own tasks are kept 90 days: an older period shows no section rather than a wrong one
+KIND_ORDER = ("backup", "sync", "verify", "gc", "prune", "protect", "unprotect", "restore_test")
+RESTORE_KIND = "restore_test"
+RESTORE_START = "restore_start"
+# Decision kind -> task kind (dryrun.TASK_KIND; restore_test stays itself). abort and restore_test_manual
+# rows are not counted.
+_DECISION_KIND = {
+    "start_backup": "backup",
+    "start_sync": "sync",
+    "start_verify": "verify",
+    "start_gc": "gc",
+    "prune": "prune",
+    "protect": "protect",
+    "unprotect": "unprotect",
+    RESTORE_KIND: RESTORE_KIND,
+}
+_FAILED_OUTCOMES = ("failed", "aborted", "unknown")
+_EVENT_KEYS = {
+    "conductor.switch": "switch",
+    "conductor.activate": "activate",
+    "conductor.hand_back": "hand_back",
+    "conductor.datastore": "datastore_mode",
+    "conductor.cluster": "cluster_mode",
+    "conductor.pve_retention_off": "pve_off",
+    "conductor.pve_retention_restore": "pve_restore",
+}
+_MODE = re.compile(r"(?:^|[,;]\s*)mode=(\w+)")
+_MODE_CHANGE = re.compile(r"\bmode (\w+) -> (\w+)")
+# A PVE write that did not take effect (refused, outcome unknown) is not an event of the report.
+_PVE_NOT_DONE = ("NOT changed", "NOT restored", "UNKNOWN")
+
+
+def held_reasons() -> frozenset[str]:
+    """Reasons of a decision that held something back on purpose: the executor's (minus what it carried
+    out anyway) and every wait of the restore gate."""
+    from app.services.conductor import executor, planner, restore_gate
+
+    executed = {executor.OUTCOME_UNKNOWN, executor.GLOBAL_STOP}
+    return frozenset((set(executor.REASONS) - executed) | set(planner.RESTORE_WAITS) | set(restore_gate.GATE_WAITS))
+
+
+def outcome(task: Mapping[str, Any]) -> str:
+    """ok | failed | aborted | unknown | running of an own task's row."""
+    from app.services.conductor.executor import ABORT_PREFIX
+
+    if task.get("ended_at") is None:
+        return "running"
+    if task.get("ok") is True:
+        return "ok"
+    if task.get("ok") is False:
+        return "failed"
+    return "aborted" if str(task.get("detail") or "").startswith(ABORT_PREFIX) else "unknown"
+
+
+def _kind_sort(kind: str) -> tuple[int, str]:
+    return (KIND_ORDER.index(kind), "") if kind in KIND_ORDER else (len(KIND_ORDER), kind)
+
+
+def _attempt_key(task: Mapping[str, Any]) -> tuple:
+    return (
+        task["pbs_host"],
+        task["store"],
+        task.get("ns") or "",
+        task.get("grp") or "",
+        task["kind"],
+        task.get("snapshot_time"),
+    )
+
+
+def _counted(tasks: Iterable[Mapping[str, Any]]) -> list[tuple[Mapping[str, Any], str]]:
+    """(task, outcome) of the ended tasks that count: a failed/aborted/unknown attempt with a later
+    successful one of the same group, kind and snapshot is superseded."""
+    ended = [(t, outcome(t)) for t in sorted(tasks, key=lambda t: t["started_at"]) if outcome(t) != "running"]
+    last_ok: dict[tuple, datetime] = {}
+    for t, result in ended:
+        if result == "ok":
+            key = _attempt_key(t)
+            last_ok[key] = max(last_ok.get(key, t["started_at"]), t["started_at"])
+    return [
+        (t, result)
+        for t, result in ended
+        if result == "ok" or not (_attempt_key(t) in last_ok and last_ok[_attempt_key(t)] > t["started_at"])
+    ]
+
+
+def _date(moment: datetime, tz: ZoneInfo) -> date:
+    return moment.astimezone(tz).date()
+
+
+def _pbs_name(names: Mapping[str, str], host: str) -> str:
+    return names.get(host) or names.get(host.lower()) or host
+
+
+def _event(
+    row: Mapping[str, Any],
+    names: Mapping[str, str],
+    slugs_by_store: Mapping[DsKey, list[str]],
+    cluster_slugs: Mapping[str, str],
+    tz: ZoneInfo,
+) -> dict[str, Any] | None:
+    key = str(row["key"])
+    target = str(row.get("target") or "")
+    details = str(row.get("details") or "")
+    event = _EVENT_KEYS.get(key)
+    if event is None:
+        last = key.rsplit(".", 1)[-1]
+        if any(word in last for word in ("activate", "hand_back", "takeover")):
+            event = "other_takeover"
+        else:
+            return None
+    change = ""
+    if event == "switch":
+        old, _sep, new = details.partition(" -> ")
+        change = f"{(old.split() or [''])[0]} → {(new.split() or [''])[0]}" if new else ""
+    elif event in ("activate", "hand_back"):
+        found = _MODE_CHANGE.search(details)
+        change = f"{found.group(1)} → {found.group(2)}" if found else ""
+    elif event in ("datastore_mode", "cluster_mode"):
+        found = _MODE.search(details)
+        if found is None:
+            return None  # a datastore's or cluster's settings without a change of its switch
+        change = found.group(1)
+    elif event in ("pve_off", "pve_restore") and any(marker in details for marker in _PVE_NOT_DONE):
+        return None  # it did not take effect
+    slugs: list[str] | None = None
+    shown = target
+    if event == "cluster_mode":
+        slugs = [target]
+    elif event in ("pve_off", "pve_restore"):
+        cluster_name = target.split(" · ", 1)[0]
+        slug = cluster_slugs.get(cluster_name)
+        slugs = [slug] if slug else None
+    elif event == "switch":
+        shown = target if target == "global" else _pbs_name(names, target)
+    elif "/" in target:
+        host, store = target.split("/", 1)
+        shown = f"{_pbs_name(names, host)}/{store}"
+        slugs = list(slugs_by_store.get((host, store), []))
+    return {"date": _date(row["created_at"], tz), "event": event, "target": shown, "change": change, "slugs": slugs}
+
+
+def summarize(
+    tasks: Iterable[Mapping[str, Any]],
+    decision_days: Iterable[Mapping[str, Any]],
+    audit: Iterable[Mapping[str, Any]],
+    *,
+    names: Mapping[str, str],
+    slugs_by_store: Mapping[DsKey, list[str]],
+    cluster_slugs: Mapping[str, str],
+    tz: str,
+) -> dict[str, Any] | None:
+    """The report section's data (see the module docstring); None when nothing at all happened."""
+    zone = ZoneInfo(tz)
+    counts: dict[DsKey, dict[str, dict[str, int]]] = {}
+
+    def cell(key: DsKey, kind: str) -> dict[str, int]:
+        return counts.setdefault(key, {}).setdefault(
+            kind, {"ok": 0, "failed": 0, "aborted": 0, "unknown": 0, "held": 0}
+        )
+
+    for t, result in _counted(tasks):
+        cell((t["pbs_host"], t["store"]), t["kind"])[result] += 1
+    holds = held_reasons()
+    for row in decision_days:
+        kind = _DECISION_KIND.get(str(row["kind"]))
+        if kind is None:
+            continue
+        key = (row["pbs_host"], row["store"])
+        n = int(row["n"])
+        if kind == RESTORE_KIND:
+            if row["reason"] == RESTORE_START:
+                cell(key, kind)["ok"] += n
+            elif row["reason"] in holds:
+                cell(key, kind)["held"] += n
+        elif row["reason"] in holds:
+            cell(key, kind)["held"] += n
+
+    datastores = []
+    for key, kinds in counts.items():
+        rows = []
+        for kind in sorted(kinds, key=_kind_sort):
+            c = kinds[kind]
+            if not any(c.values()):
+                continue
+            if kind == RESTORE_KIND:
+                rows.append(
+                    {"kind": kind, "ok": c["ok"], "failed": None, "aborted": None, "unknown": None,
+                     "held": c["held"], "pct": None}
+                )  # fmt: skip
+                continue
+            done = c["ok"] + c["failed"] + c["aborted"] + c["unknown"]
+            rows.append({"kind": kind, **c, "pct": whole_pct(c["ok"], done)})
+        if rows:
+            datastores.append(
+                {
+                    "host": key[0],
+                    "store": key[1],
+                    "label": f"{_pbs_name(names, key[0])} · {key[1]}",
+                    "slugs": list(slugs_by_store.get(key, [])),
+                    "rows": rows,
+                }
+            )
+    datastores.sort(key=lambda d: (d["label"], d["host"], d["store"]))
+    events = [
+        e
+        for row in sorted(audit, key=lambda r: r["created_at"])
+        if (e := _event(row, names, slugs_by_store, cluster_slugs, zone)) is not None
+    ]
+    if not datastores and not events:
+        return None
+    return {"datastores": datastores, "events": events}
+
+
+def for_cluster(section: Mapping[str, Any] | None, slug: str) -> dict[str, Any] | None:
+    """The section narrowed to one cluster: its datastores and the events that concern it (a global or PBS
+    switch concerns every cluster); None when nothing is left."""
+    if not section:
+        return None
+    datastores = [d for d in section["datastores"] if slug in (d.get("slugs") or [])]
+    events = [e for e in section["events"] if e.get("slugs") is None or slug in e["slugs"]]
+    if not datastores and not events:
+        return None
+    return {"datastores": datastores, "events": events}
+
+
+# --- I/O ---
+
+
+def rollup(now: datetime) -> None:
+    """Rebuild the decisions per day of the last ROLLUP_DAYS local days (idempotent)."""
+    from app import db_conductor_report
+
+    tz = DEFAULT_TIMEZONE
+    since_day = now.astimezone(ZoneInfo(tz)).date() - timedelta(days=ROLLUP_DAYS)
+    db_conductor_report.rollup_decision_days(since_day, tz)
+
+
+def _context() -> tuple[dict[str, str], dict[DsKey, list[str]], dict[str, str]]:
+    """PBS display names, the clusters whose stored diagram shows a datastore, cluster name -> slug."""
+    from app import db
+    from app.services import job_view, pbs_topology
+    from app.services.conductor import dryrun
+
+    connections = db.list_pbs_connections()
+    hosts = {c["id"]: job_view.pbs_host(c["api_url"]) for c in connections}
+    clusters = {c["id"]: c for c in db.list_clusters()}
+    slugs_by_store: dict[DsKey, list[str]] = {}
+    for cid, topology in sorted(db.list_cluster_topologies().items()):
+        cluster = clusters.get(cid)
+        if cluster is None:
+            continue
+        for key in dryrun.topology_stores(topology or {}, hosts):
+            slugs_by_store.setdefault(key, []).append(cluster["slug"])
+    cluster_slugs = {c["name"]: c["slug"] for c in clusters.values()}
+    return pbs_topology.display_names(connections), slugs_by_store, cluster_slugs
+
+
+def section(start: datetime, end: datetime, *, now: datetime, tz: str) -> dict[str, Any] | None:
+    """The conductor's activity in [start, end) for the reports; None when nothing happened or the period
+    lies before REPORT_HORIZON_DAYS (own tasks are kept 90 days)."""
+    from app import db_conductor_report
+
+    if start < now - timedelta(days=REPORT_HORIZON_DAYS):
+        return None
+    rollup(now)
+    zone = ZoneInfo(tz)
+    tasks = db_conductor_report.own_tasks_between(start, end)
+    last_day = (end - timedelta(microseconds=1)).astimezone(zone).date()
+    days = db_conductor_report.decision_days_between(start.astimezone(zone).date(), last_day)
+    audit = db_conductor_report.conductor_audit_between(start, end)
+    if not tasks and not days and not audit:
+        return None
+    names, slugs_by_store, cluster_slugs = _context()
+    return summarize(tasks, days, audit, names=names, slugs_by_store=slugs_by_store, cluster_slugs=cluster_slugs, tz=tz)
