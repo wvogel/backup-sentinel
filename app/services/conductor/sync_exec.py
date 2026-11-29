@@ -389,7 +389,9 @@ def _start(run: Any, action: Action) -> None:
     encrypted, verified = route_flags(route["id"])
     try:
         db.prepare_pull_slot(job_id, ns=action.ns, remote_ns=action.src_ns, grp=action.group, owner=owner, at=run.now)
-        pbs_write.prepare_pull(conn, job_id, ns=action.ns, remote_ns=action.src_ns, group=action.group, owner=owner,
+        pbs_write.prepare_pull(conn, job_id, store=store, remote=str(route["remote_name"]),
+                               remote_store=str(route["src_store"]), ns=action.ns, remote_ns=action.src_ns,
+                               group=action.group, owner=owner,
                                rate_in=str(route.get("rate_in") or ""), encrypted_only=encrypted,
                                verified_only=verified)  # fmt: skip
     except (APIError, ValueError) as exc:
@@ -406,7 +408,10 @@ def _start(run: Any, action: Action) -> None:
         tick.started_out_of[action.src[0]] = tick.started_out_of.get(action.src[0], 0) + 1
     snapshot = _newest_pullable(run.obs.state, (*action.src, action.src_ns, action.group)) if action.src else None
     try:
-        upid = pbs_write.run_pull(conn, job_id)
+        upid = pbs_write.run_pull(conn, job_id, expect={
+            "store": store, "remote": str(route["remote_name"]), "remote_store": str(route["src_store"]),
+            "ns": action.ns, "remote_ns": action.src_ns, "group": action.group, "owner": owner,
+        })  # fmt: skip
     except (APIError, ValueError) as exc:
         if executor._unknown(exc):
             logger.warning("Conductor: pull of %s: no answer (%s); outcome unknown", action.group, exc)

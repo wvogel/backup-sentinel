@@ -276,7 +276,7 @@ NOW_F = NOW
 def test_api_error_without_status_on_run_is_unknown_and_not_repeated(w, monkeypatch) -> None:
     from app.services.conductor import pbs_write
 
-    def no_answer(conn, job_id):
+    def no_answer(conn, job_id, **_kw):
         raise APIError("connection lost")
 
     monkeypatch.setattr(pbs_write, "run_pull", no_answer)

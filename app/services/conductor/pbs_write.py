@@ -570,6 +570,9 @@ def prepare_pull(
     conn: Mapping[str, Any],
     job_id: str,
     *,
+    store: str,
+    remote: str,
+    remote_store: str,
     ns: str,
     remote_ns: str,
     group: str,
@@ -578,12 +581,15 @@ def prepare_pull(
     encrypted_only: bool = True,
     verified_only: bool = True,
 ) -> None:
-    """Make an own pull slot job pull exactly ONE group: one PUT (digest of the read) with
-    `group-filter=group:<group>`, `owner` (the group's existing owner: PBS compares it exactly), `ns` /
-    `remote-ns` when not the root, `rate-in` when set, `transfer-last=1`, `max-depth=0`, `remove-vanished=0`;
-    then, each after a fresh read and with its digest, one PUT `delete=<key>` for `ns`, `remote-ns`, `rate-in`
-    the job has but must not have. Refuses (nothing sent but the read) a job that is not ours and an own job
-    that has a schedule (it could fire with this group by itself)."""
+    """Make an own pull slot job pull exactly ONE group, in ONE PUT (the read's digest): `store`, `remote`,
+    `remote-store` (a route's remote may have been renamed since the job was made), `group-filter=group:<group>`,
+    `owner` (the group's existing owner: PBS compares it exactly), `ns` / `remote-ns` when not the root, `rate-in`
+    when set, `transfer-last=1`, `max-depth=0`, `remove-vanished=0`, `resync-corrupt=0`, and a repeated `delete`
+    for each of `ns`, `remote-ns`, `rate-in` the job has but must not have. Refuses (nothing sent but the read) a
+    job that is not ours and an own job that has a schedule (it could fire with this group by itself)."""
+    _name("datastore", store)
+    _name("remote", remote)
+    _name("remote datastore", remote_store)
     _ns(ns)
     _ns(remote_ns)
     backup_type, backup_id = _group(group)
@@ -593,11 +599,15 @@ def prepare_pull(
     if str(job.get("schedule") or "").strip():
         raise ValueError(f"own pull job {job_id} has a schedule ({job['schedule']!r}); not prepared")
     data: list[tuple[str, str]] = [
+        ("store", store),
+        ("remote", remote),
+        ("remote-store", remote_store),
         ("group-filter", f"group:{backup_type}/{backup_id}"),
         ("owner", who),
         ("transfer-last", "1"),
         ("max-depth", "0"),
         ("remove-vanished", "0"),
+        ("resync-corrupt", "0"),
         ("verified-only", _flag("verified_only", verified_only)),
         ("encrypted-only", _flag("encrypted_only", encrypted_only)),
     ]
@@ -607,25 +617,47 @@ def prepare_pull(
         data.append(("remote-ns", remote_ns))
     if rate:
         data.append(("rate-in", rate))
-    data.append(("digest", digest))
-    path = _job_path("sync", job_id)
-    _send(conn, "PUT", path, f"prepare own pull of {group} as {who}", job_id, data)
     wanted = {"ns": ns, "remote-ns": remote_ns, "rate-in": rate}
-    for key in _PULL_KEYS_REMOVABLE:
-        if key in job and str(job.get(key) or "") and not wanted[key]:
-            _, digest = _own_pull_job(conn, job_id)
-            _send(conn, "PUT", path, f"remove {key} of own pull job", job_id, {"delete": key, "digest": digest})
+    data += [("delete", key) for key in _PULL_KEYS_REMOVABLE if str(job.get(key) or "") and not wanted[key]]
+    data.append(("digest", digest))
+    _send(conn, "PUT", _job_path("sync", job_id), f"prepare own pull of {group} as {who}", job_id, data)
 
 
-def run_pull(conn: Mapping[str, Any], job_id: str) -> str | None:
+_EXPECT_KEYS = ("store", "remote", "remote_store", "ns", "remote_ns", "group", "owner")
+
+
+def run_pull(conn: Mapping[str, Any], job_id: str, *, expect: Mapping[str, str]) -> str | None:
     """Run an own pull slot job now (`POST /admin/sync/{id}/run`); its UPID, or None when PBS answers without
-    one (the schema says `null`, LF 7/13). Refused for any job that is not ours or has a schedule.
+    one (the schema says `null`, LF 7/13). The job read right before the run must be exactly what was prepared
+    (`expect`: store, remote, remote_store, ns, remote_ns, group, owner): one group filter `group:<group>`, that
+    owner, those namespaces, no schedule, `remove-vanished` not set - else refused (ValueError, nothing sent): a
+    human's edit between prepare and run must not make Sentinel pull something else. Refused for a job that is
+    not ours.
 
     An `APIError` without `.status` (timeout, connection lost) means "unknown": the PBS may have started it.
     Observe the task list; do not run again."""
+    missing = [k for k in _EXPECT_KEYS if k not in expect]
+    if missing:
+        raise ValueError(f"run_pull needs what was prepared: {', '.join(missing)}")
     job, _digest = _own_pull_job(conn, job_id)
+    found = {
+        "store": str(job.get("store") or ""),
+        "remote": str(job.get("remote") or ""),
+        "remote_store": str(job.get("remote-store") or ""),
+        "ns": str(job.get("ns") or ""),
+        "remote_ns": str(job.get("remote-ns") or ""),
+        "owner": str(job.get("owner") or ""),
+    }
+    differs = [k for k, v in found.items() if v != str(expect[k] or "")]
+    filters = job.get("group-filter") or []
+    if [str(f) for f in (filters if isinstance(filters, list) else [filters])] != [f"group:{expect['group']}"]:
+        differs.append("group-filter")
     if str(job.get("schedule") or "").strip():
-        raise ValueError(f"own pull job {job_id} has a schedule; not run")
+        differs.append("schedule")
+    if job.get("remove-vanished") not in (None, False, 0, "0", "false"):
+        differs.append("remove-vanished")
+    if differs:
+        raise ValueError(f"own pull job {job_id} is not as prepared ({', '.join(differs)}); not run")
     answer = _send(conn, "POST", f"/admin/sync/{parse.quote(job_id, safe='')}/run", "run own pull job", job_id)
     if answer is None:
         return None

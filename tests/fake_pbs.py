@@ -503,6 +503,8 @@ class FakePbs:
             params = {**query, **dict(pairs)}
             if any(k == "group-filter" for k, _v in pairs):
                 params["group-filter"] = [v for k, v in pairs if k == "group-filter"]
+            if sum(1 for k, _v in pairs if k == "delete") > 1:  # `delete` is an array too (repeated keys)
+                params["delete"] = [v for k, v in pairs if k == "delete"]
         self.calls.append((method, norm, dict(params)))
         if len([part for part in params.get("ns", "").split("/") if part]) > _MAX_NS_DEPTH:
             raise _error(400, method, API_PREFIX + norm, "parameter verification errors: ns: namespace too deep")
@@ -1068,10 +1070,11 @@ class FakePbs:
     def _deletions(self, params: dict[str, str], allowed: set[str]) -> list[str]:
         if "delete" not in params:
             return []
-        value = params["delete"]
-        if value not in allowed:
-            raise self._fail(400, f"parameter verification errors: delete: '{value}' is not a deletable property")
-        return [value]
+        values = params["delete"] if isinstance(params["delete"], list) else [params["delete"]]
+        for value in values:
+            if value not in allowed:
+                raise self._fail(400, f"parameter verification errors: delete: '{value}' is not a deletable property")
+        return list(values)
 
     def _typed(self, key: str, value: Any) -> Any:
         if key == "group-filter":
