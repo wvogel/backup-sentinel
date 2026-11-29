@@ -27,6 +27,7 @@ from app.services import job_view, notifications
 from app.services.api_client import APIError
 from app.services.conductor import app_defaults, emergency, engine, executor, offsite_ids, pbs_write, sync_exec
 from app.services.conductor import settings as chain
+from app.services.conductor.engine import CONDUCTOR_LOCK_ID
 from app.services.conductor.model import Guest
 from app.services.conductor.observer import cycle_start
 from app.services.conductor.settings import MARK
@@ -146,7 +147,7 @@ def _wanted(route: Mapping[str, Any], conn: Mapping[str, Any], now: datetime) ->
     }
 
 
-def wanted(route: Mapping[str, Any]) -> bool:
+def needs_job(route: Mapping[str, Any]) -> bool:
     """Whether a route needs its emergency sync job: switched to active, or a taken-over sync job of it is still
     without its schedule (a take that stopped half-way, an incomplete hand back)."""
     return route.get("mode") == "active" or bool(db.list_route_jobs(route["id"], kind="sync_job"))
@@ -164,22 +165,25 @@ def _open_row(route_id: int) -> dict[str, Any] | None:
 # --- entry points ---
 
 
-def ensure(route_id: int, now: datetime) -> bool:
-    """Create the route's emergency sync job (the takeover, before the route is switched to active). The row is
-    remembered BEFORE the write. Never raises; False = not done (the push tries again)."""
+def ensure(route_id: int, now: datetime, *, taking: bool = False) -> bool:
+    """Create the route's emergency sync job. The row is remembered BEFORE the write. The route is read again right
+    before: only a route that needs the job (`needs_job`) gets one - or the takeover (`taking`), which creates it
+    before it switches the route to active. Never raises; False = not done (the push tries again)."""
     try:
-        return _ensure(route_id, now)
+        return _ensure(route_id, now, taking=taking)
     except Exception:
         logger.exception("Conductor: creating the emergency sync job of route %s failed", route_id)
         return False
 
 
-def _ensure(route_id: int, now: datetime) -> bool:
+def _ensure(route_id: int, now: datetime, *, taking: bool = False) -> bool:
     if _open_row(route_id) is not None:
         return True
-    route = db.get_conductor_route(route_id)
-    conn = _route_conn(route) if route else None
-    if route is None or conn is None:
+    route = db.get_conductor_route(route_id)  # read again: a hand back may have come since the caller read it
+    if route is None or not (taking or needs_job(route)):
+        return False
+    conn = _route_conn(route)
+    if conn is None:
         return False
     jobs = {str(j["id"]): j for j in fetch_sync_job_configs(dict(conn))}
     wanted = _wanted(route, conn, now)
@@ -251,7 +255,14 @@ def push(now: datetime) -> None:
     """Keep every active route's emergency sync job ahead (see the module docstring). Never raises for a PBS."""
     if emergency.stopped(now):
         return
-    routes = [r for r in db.list_conductor_routes() if wanted(r)]
+    with db.advisory_lock(CONDUCTOR_LOCK_ID) as lock:  # never beside a take, a hand back or a tick
+        if not lock.acquired:
+            return
+        _push_all(now)
+
+
+def _push_all(now: datetime) -> None:
+    routes = [r for r in db.list_conductor_routes() if needs_job(r)]
     for route in routes:
         try:
             _push(route, now)
@@ -278,6 +289,10 @@ def _notify(kind: str, subject: str, detail: str = "") -> None:
 
 
 def _push(route: Mapping[str, Any], now: datetime) -> None:
+    fresh = db.get_conductor_route(route["id"])  # the route as it is now, not as the caller listed it
+    if fresh is None or not needs_job(fresh):
+        return
+    route = fresh
     row = _open_row(route["id"])
     if row is None:
         _ensure(route["id"], now)

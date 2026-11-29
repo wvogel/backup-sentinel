@@ -124,7 +124,7 @@ def _take(route_id: int, by: str, now: datetime, confirmed: bool) -> RouteTakeRe
             _audit(by, "conductor.route_activate", _target(route),
                    f"mode {old} -> {old} (stopped: {result.failed}); disabled: {', '.join(result.disabled) or '-'}")  # fmt: skip
             return result
-        result.emergency_pending = not emergency_sync.ensure(route_id, now)
+        result.emergency_pending = not emergency_sync.ensure(route_id, now, taking=True)
         _prepare_slot0(route, conn, now)
         db.set_route_mode(route_id, "active")
     result.ok = True
@@ -185,7 +185,24 @@ def _hand_back(route_id: int, by: str, now: datetime) -> RouteHandBackResult:
         if not lock.acquired:
             result.busy = True
             return result
-        db.set_route_mode(route_id, "dry_run")  # first: no new pull from now on; running ones run on (D4)
+        # Under the lock to the end: no push or tick between the mode switch, the restores and the removal.
+        _restore_all(route, result, now)
+    details = (f"mode {old} -> dry_run; restored: {', '.join(result.restored) or '-'}; left as they are:"
+               f" {', '.join(result.skipped) or '-'}")  # fmt: skip
+    if result.failed:
+        details += "; not done: " + "; ".join(result.failed)
+    if result.emergency_left:
+        details += "; emergency sync job left to remove"
+    if not result.ok:
+        details += "; emergency sync job kept"
+    _audit(by, "conductor.route_hand_back", _target(route), details)
+    readiness.reset()
+    return result
+
+
+def _restore_all(route: dict[str, Any], result: RouteHandBackResult, now: datetime) -> None:
+    route_id = route["id"]
+    db.set_route_mode(route_id, "dry_run")  # first: no new pull from now on; running ones run on (D4)
     conn = executor.connection_for(route["dst_host"])
     rows = db.list_route_jobs(route_id, kind="sync_job")
     jobs: dict[str, dict[str, Any]] | None = None
@@ -231,17 +248,6 @@ def _hand_back(route_id: int, by: str, now: datetime) -> RouteHandBackResult:
         executor._notify("offsite_hand_back_incomplete", _target(route), "; ".join(result.failed)[:400])
     if conn is not None:
         _delete_idle_slots(route_id, conn)
-    details = (f"mode {old} -> dry_run; restored: {', '.join(result.restored) or '-'}; left as they are:"
-               f" {', '.join(result.skipped) or '-'}")  # fmt: skip
-    if result.failed:
-        details += "; not done: " + "; ".join(result.failed)
-    if result.emergency_left:
-        details += "; emergency sync job left to remove"
-    if not result.ok:
-        details += "; emergency sync job kept"
-    _audit(by, "conductor.route_hand_back", _target(route), details)
-    readiness.reset()
-    return result
 
 
 def _delete_idle_slots(route_id: int, conn: Any) -> None:

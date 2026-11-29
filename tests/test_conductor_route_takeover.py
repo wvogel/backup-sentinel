@@ -213,3 +213,32 @@ def test_the_route_notice_line() -> None:
     bad = route_view.notice({"route_takeover": "hand_back_partial", "route": "3"})
     assert not bad["ok"] and bad["sticky"] and bad["msg"]
     assert route_view.notice({"route_takeover": "<script>", "route": "3"}) is None
+
+
+# --- review I1: the emergency push never recreates the job of a route just handed back ---
+
+
+def test_a_push_with_a_stale_route_after_a_hand_back_recreates_nothing(w) -> None:
+    from app.services.conductor import emergency_sync
+
+    assert route_takeover.take(w.route_id, "admin", NOW, confirmed=True).ok
+    stale = db.get_conductor_route(w.route_id)  # what a push listed just before the hand back
+    assert route_takeover.hand_back(w.route_id, "admin", NOW + timedelta(minutes=1)).ok
+    emergency_sync._push(stale, NOW + timedelta(minutes=1))
+    assert not [j for j in w.dst.jobs["sync"] if j.startswith("bs-esync-")]
+    assert db.list_route_jobs(w.route_id, kind="emergency_sync") == []
+    assert emergency_sync.ensure(w.route_id, NOW) is False  # not wanted any more
+
+
+def test_the_push_waits_for_nobody_and_skips_while_the_engine_lock_is_held(w) -> None:
+    from app.services.conductor import emergency_sync
+    from app.services.conductor.engine import CONDUCTOR_LOCK_ID
+
+    assert route_takeover.take(w.route_id, "admin", NOW, confirmed=True).ok
+    before = len(w.writes())
+    with db.advisory_lock(CONDUCTOR_LOCK_ID) as lock:
+        assert lock.acquired
+        emergency_sync.push(NOW + timedelta(days=7))
+    assert len(w.writes()) == before
+    emergency_sync.push(NOW + timedelta(days=7))
+    assert len(w.writes()) == before + 1
