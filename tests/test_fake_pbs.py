@@ -85,6 +85,16 @@ def test_finish_moves_the_task_to_the_history(fake: FakePbs) -> None:
         fake.finish(upid2)
 
 
+def test_abort_of_another_auth_ids_task_is_refused(fake: FakePbs) -> None:
+    # PBS lets a token without Sys.Modify abort only its own tasks (A2): another user's is a 403.
+    upid = fake.request("POST", "/api2/json/admin/datastore/nas-a/gc")
+    fake.authid = "someone@pbs!other"  # the caller is now another token
+    with pytest.raises(APIError) as refused:
+        fake.request("DELETE", f"/api2/json/nodes/localhost/tasks/{upid}")
+    assert refused.value.status == 403
+    assert [t["upid"] for t in running(fake)] == [upid]
+
+
 def test_abort_stops_a_running_task(fake: FakePbs) -> None:
     upid = fake.request("POST", "/api2/json/admin/datastore/nas-a/gc")
     assert fake.request("DELETE", f"/api2/json/nodes/localhost/tasks/{upid}") is None

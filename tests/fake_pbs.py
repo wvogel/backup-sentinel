@@ -702,6 +702,8 @@ class FakePbs:
         task = self._task(upid)
         if task is None:
             raise self._fail(400, f"no such task '{upid}'")
+        if task["user"] != self.authid:  # the caller (`authid`) may abort only its own tasks (no Sys.Modify)
+            raise self._fail(403, "permission check failed.")
         if "endtime" not in task:
             task["endtime"] = int(self.now.timestamp())
             task["status"] = "Error: aborted"
