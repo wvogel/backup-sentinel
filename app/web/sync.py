@@ -23,6 +23,7 @@ from app.services import email_assets, pbs_space, topology_store, weekly_report
 from app.services.backup_location import CachedLookups, assign_pbs_servers, match_pbs_connection
 from app.services.backup_status import assess_slow_backup
 from app.services.conductor import dryrun, proposal_store
+from app.services.conductor.settings import HISTORY_DAYS
 from app.services.job_inventory import normalise_pve_jobs
 from app.services.notifications import (
     channel_enabled,
@@ -514,7 +515,7 @@ def record_job_configs(conn: dict, pbs_log: list[str]) -> None:
 
 
 # How long the PBS task history is kept.
-PBS_TASK_KEEP_DAYS = 35
+PBS_TASK_KEEP_DAYS = HISTORY_DAYS
 
 
 # A replication starting or ending between two syncs: the PBS feeding a

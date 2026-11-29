@@ -259,3 +259,19 @@ def test_app_default_text_round_trips():
         ("weekly_day", 0),
     ):
         assert chain.parse_app_defaults({"conductor." + field: chain.app_default_text(value)}) == {field: value}
+
+
+def test_a_stored_gc_interval_over_the_history_resolves_to_30_days():
+    assert chain.resolve_gc_interval({"gc_interval_days": 60}, None, None) == chain.Resolved(30, "namespace")
+    assert chain.resolve_gc_interval(None, {"gc_interval_days": 90}, None) == chain.Resolved(30, "pbs")
+    app = chain.parse_app_defaults({"conductor.gc_interval_days": "60"})
+    assert chain.resolve_gc_interval(None, None, app) == chain.Resolved(30, "app")
+    assert chain.resolve_gc_interval({"gc_interval_days": 30}, None, None).value == 30
+
+
+def test_one_history_constant_for_the_observer_and_the_sync():
+    from app.services.conductor import observer
+    from app.web import sync
+
+    assert observer.HISTORY_DAYS == sync.PBS_TASK_KEEP_DAYS == chain.HISTORY_DAYS
+    assert chain.GC_INTERVAL_MAX_DAYS < chain.HISTORY_DAYS

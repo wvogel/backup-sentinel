@@ -5,6 +5,16 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Fixed
+- **A GC interval over 30 days no longer makes GC "always due".** The conductor reads 35 days of PBS task history, so a longer interval could never be satisfied from it. The interval is now limited to 1 to 30 days in the datastore dialog, the PBS dialog and Settings → Run, and a larger stored value counts as 30.
+- **A snapshot a failed backup left behind is no backup.** An unfinished snapshot without a running task, for which the stored PBS task history shows a failed backup at that time, no longer counts as a successful backup.
+- **A GC no longer starts while a prune runs on the datastore** (prune comes before GC).
+- **The datastore dialog no longer resets *slow* on a partial request, and takes an offsite retention row only for a namespace a sync writes into** (as the Run tab already did).
+- **Audit:** a failed audit write of the conductor routes is now logged instead of swallowed, the route entry names the cycle start, and the unused `POST /clusters/{slug}/backup-policy`, which wrote the expected backup kind without the cadence and without an audit entry, is removed (the guest box is the one place that sets a guest's backup frequency).
+- Tests: the read-only scan now covers all of `app/services` and `app/web`; only the API client and the restore code may name a write function.
+
 ## [v3.39.0] - 2026-11-29
 
 ### Added

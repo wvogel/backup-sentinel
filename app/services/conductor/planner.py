@@ -606,8 +606,10 @@ def _gc_due(d: Datastore, now: datetime) -> bool:
 
 def _plan_gcs(ctx: _Ctx) -> None:
     """GC starts only when due and the datastore is idle: nothing heavy running
-    or chosen (a GC included) and no prune chosen in this plan (a prune held
-    back by `not_before` is not chosen, so it does not block). Never aborted."""
+    or chosen (a GC included), no prune running and none chosen in this plan
+    (prune comes before GC; a prune held back by `not_before` is not chosen, so
+    it does not block). Never aborted."""
     for d in ctx.maintained():
-        if _gc_due(d, ctx.state.now) and not ctx.occ.heavy(d.key) and not ctx.occ.chosen("prune", d.key):
+        idle = not ctx.occ.heavy(d.key) and not ctx.occ.count(d.key, "prune")
+        if _gc_due(d, ctx.state.now) and idle and not ctx.occ.chosen("prune", d.key):
             ctx.emit(Action(kind="start_gc", ds=d.key))

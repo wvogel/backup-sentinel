@@ -811,14 +811,15 @@ class ConductorRoutesTestCase(unittest.TestCase):
         self.post("/conductor/datastore", self.datastore())
         self.post("/conductor/datastore", {"pbs_host": "pbs-a.example.de", "store": "store-a"})
         self.assertEqual(db.get_conductor_datastore("pbs-a.example.de", "store-a")["mode"], "dry_run")
-        # Unticked slow flag: not slow.
-        self.post("/conductor/datastore", self.datastore())
+        # Unticked slow flag (the form posts its marker): not slow.
+        self.post("/conductor/datastore", self.datastore(slow_field="1"))
         self.assertFalse(db.get_conductor_datastore("pbs-a.example.de", "store-a")["slow"])
 
     def test_datastore_rejects_bad_values(self) -> None:
         for data, expected in (
             (self.datastore(mode="active"), 400),
             (self.datastore(gc_interval_days="0"), 400),
+            (self.datastore(gc_interval_days="31"), 400),
             (self.datastore(gc_interval_days="91"), 400),
             (self.datastore(verify_recheck_days="366"), 400),
             (self.datastore(ns=["../x"]), 400),
@@ -949,6 +950,53 @@ class ConductorRoutesTestCase(unittest.TestCase):
         bad = {"pbs_host": self.HOST, "store": "store-a", "ns_host": [self.HOST], "ns_store": ["store-b"], "ns": [""]}
         self.assertEqual(self.post("/conductor/datastore", bad | {"ret.0.daily.keep-daily": "1"}).status_code, 400)
         self.assertEqual(db.get_conductor_namespace(self.HOST, "store-a", "")["retention_daily"], {"keep-daily": 22})
+
+    def test_the_gc_interval_is_capped_at_30_days_everywhere(self) -> None:
+        # The observer reads 35 days of task history: a longer interval could never be satisfied.
+        self.assertEqual(self.post("/conductor/datastore", self.datastore(gc_interval_days="30")).status_code, 303)
+        self.assertEqual(
+            self.post("/conductor/pbs", {"pbs_host": self.HOST, "gc_interval_days": "30"}).status_code, 303
+        )
+        for path, data in (
+            ("/conductor/datastore", self.datastore(gc_interval_days="31")),
+            ("/conductor/pbs", {"pbs_host": self.HOST, "gc_interval_days": "31"}),
+        ):
+            self.assertEqual(self.post(path, data).status_code, 400, path)
+        self.assertEqual(db.get_conductor_datastore(self.HOST, "store-a")["gc_interval_days"], 30)
+
+    def test_a_partial_datastore_post_keeps_slow(self) -> None:
+        self.post("/conductor/datastore", self.datastore(slow="1", slow_field="1"))
+        self.assertTrue(db.get_conductor_datastore(self.HOST, "store-a")["slow"])
+        self.post("/conductor/datastore", {"pbs_host": self.HOST, "store": "store-a", "gc_interval_days": "5"})
+        self.assertTrue(db.get_conductor_datastore(self.HOST, "store-a")["slow"])  # not posted: unchanged
+        self.post("/conductor/datastore", self.datastore(slow_field="1"))  # the form with the box unticked
+        self.assertFalse(db.get_conductor_datastore(self.HOST, "store-a")["slow"])
+
+    def test_the_datastore_dialog_takes_an_offsite_row_only_for_a_pull_target(self) -> None:
+        base = {"pbs_host": self.HOST, "store": "store-a", "ns": [""], "ret.0.offsite.keep-last": "2"}
+        self.assertEqual(self.post("/conductor/datastore", base).status_code, 400)
+        self.assertIsNone(db.get_conductor_namespace(self.HOST, "store-a", ""))
+        self.pull_into("store-a", "")
+        self.assertEqual(self.post("/conductor/datastore", base).status_code, 303)
+        self.assertEqual(db.get_conductor_namespace(self.HOST, "store-a", "")["retention_daily"], {"keep-last": 2})
+
+    def test_a_failed_audit_write_is_logged_and_does_not_fail_the_request(self) -> None:
+        with (
+            mock.patch.object(db, "append_audit_event", side_effect=RuntimeError("disk full")),
+            self.assertLogs("app.web.routes_conductor", level="ERROR") as logged,
+        ):
+            response = self.post("/clusters/a/conductor/cluster", {"mode": "dry_run"})
+        self.assertEqual(response.status_code, 303)
+        self.assertEqual(len(logged.records), 1)
+        self.assertIn("conductor.cluster", logged.output[0])
+
+    def test_the_route_audit_names_the_cycle_start(self) -> None:
+        rid = self.route_id()
+        self.post(f"/conductor/route/{rid}", {"cycle_day": "4", "cycle_time": "18:00", "inherit_windows": "1"})
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT * FROM settings_audit_log WHERE key = 'conductor.route' ORDER BY id DESC LIMIT 1")
+            entry = dict(cur.fetchone())
+        self.assertIn("cycle_start=[4, '18:00']", " ".join(str(v) for v in entry.values()))
 
     def test_retention_route_validation(self) -> None:
         ok = {"cluster": "a", "ns_host": self.HOST, "ns_store": "store-a", "ns": "", "ret.0.daily.keep-daily": "1"}

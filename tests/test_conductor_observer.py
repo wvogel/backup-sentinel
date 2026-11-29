@@ -808,6 +808,33 @@ class ObserverTestCase(unittest.TestCase):
         # It finished since the last sync: the PBS task's end, else its own time.
         self.assertEqual([s.ended for s in snaps], [at - timedelta(days=1), at + timedelta(minutes=40)])
 
+    def test_unfinished_snapshot_of_a_failed_backup_is_no_backup(self) -> None:
+        key = ("pbs-a.example.de", "store-a", "", "vm/100")
+        at = NOW - timedelta(hours=2)
+        earlier = at - timedelta(days=1)
+        self.snapshot(self.pbs_a, "store-a", "vm/100", earlier, finished=True)
+        self.snapshot(self.pbs_a, "store-a", "vm/100", at, finished=False)
+        self.history(self.pbs_a, "backup", "store-a", "vm/100", at, 40, False)
+        self.assertEqual([s.time for s in observer.observe(NOW).snaps[key]], [earlier])
+
+    def test_unfinished_snapshot_with_a_failed_and_a_good_task_still_counts(self) -> None:
+        key = ("pbs-a.example.de", "store-a", "", "vm/100")
+        at = NOW - timedelta(hours=2)
+        self.snapshot(self.pbs_a, "store-a", "vm/100", at, finished=False)
+        self.history(self.pbs_a, "backup", "store-a", "vm/100", at, 5, False, ns="")
+        db.upsert_pbs_tasks(
+            self.pbs_a,
+            [
+                {
+                    "upid": self.upid(self.node_of(self.pbs_a), "backup", at, "store-a::vm/100-retry"),
+                    "kind": "backup", "store": "store-a", "ns": "", "group": "vm/100",
+                    "started": at + timedelta(seconds=30), "ended": at + timedelta(minutes=30), "ok": True,
+                }
+            ],
+        )  # fmt: skip
+        (snap,) = observer.observe(NOW).snaps[key]
+        self.assertEqual(snap.ended, at + timedelta(minutes=30))
+
     def test_unfinished_snapshot_on_an_unreadable_pbs_stays_in_progress(self) -> None:
         self.unreachable.add("pbs-a.example.de")
         at = NOW - timedelta(hours=2)

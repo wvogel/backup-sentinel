@@ -52,7 +52,7 @@ logger = logging.getLogger(__name__)
 __all__ = ["APIError", "Observation", "observe", "observe_full"]
 
 # How far back the stored PBS task history is read (it is kept 35 days).
-HISTORY_DAYS = 35
+HISTORY_DAYS = chain.HISTORY_DAYS
 # Backup durations for the estimates: the last full read may be months old.
 DURATION_DAYS = 180
 # After a failure: wait 1 h, doubling per further failure, at most a day.
@@ -610,9 +610,11 @@ def _snapshots(stored: _Stored, ctx: _SnapContext) -> _Snapshots:
                 events[((*place, _group(event)), event["started_at"].replace(second=0, microsecond=0))] = event
 
     backups: dict[GroupKey, list[Mapping[str, Any]]] = {}
+    failed_backups: dict[GroupKey, list[Mapping[str, Any]]] = {}
     for row in history.of("backup"):
-        if row["ok"] and row["ended"] is not None and row["group"]:
-            backups.setdefault((row["host"], row["store"], row["ns"], row["group"]), []).append(row)
+        if row["ended"] is not None and row["group"]:
+            place = (row["host"], row["store"], row["ns"], row["group"])
+            (backups if row["ok"] else failed_backups).setdefault(place, []).append(row)
     verifies: dict[DsKey, list[Mapping[str, Any]]] = {}
     verify_ends: dict[tuple[str, str], datetime] = {}
     for row in history.of("verify"):
@@ -671,6 +673,11 @@ def _snapshots(stored: _Stored, ctx: _SnapContext) -> _Snapshots:
             if not row["finished"] and (key in running_groups or key[0] not in ctx.readable):
                 out.append(Snap(at, None, None, bool(encrypted)))  # in progress (or cannot be told)
                 continue
+            if not row["finished"] and _task_near(failed_backups.get(key, ()), at):
+                # A snapshot a failed backup left behind (no running task, the PBS never completed it) is no
+                # backup; only without any task that says so does it count as one that finished since the sync.
+                if not _task_near(backups.get(key, ()), at):
+                    continue
             upid = row.get("verify_upid")
             state = row.get("verify_state")
             verified = None
@@ -684,6 +691,11 @@ def _snapshots(stored: _Stored, ctx: _SnapContext) -> _Snapshots:
             out.append(Snap(at, end_of(key, at, event), verified, bool(encrypted)))
         snaps[key] = tuple(out)
     return _Snapshots(snaps, failed, held)
+
+
+def _task_near(tasks: Iterable[Mapping[str, Any]], at: datetime) -> bool:
+    """Whether one of the PBS tasks started at the snapshot's time (within _SNAP_TASK_SLACK)."""
+    return any(abs(r["started"] - at) <= _SNAP_TASK_SLACK for r in tasks)
 
 
 def _estimates(rows: Iterable[Mapping[str, Any]]) -> dict[int, tuple[int, int]]:

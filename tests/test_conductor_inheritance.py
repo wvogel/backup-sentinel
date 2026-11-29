@@ -286,6 +286,7 @@ class SettingsTabTestCase(unittest.TestCase):
     def test_validation(self) -> None:
         for group, data in (
             ("maintenance", {"gc_interval_days": "0"}),
+            ("maintenance", {"gc_interval_days": "31"}),
             ("maintenance", {"gc_interval_days": "91"}),
             ("maintenance", {"verify_recheck_days": "366"}),
             ("maintenance", {"gc_interval_days": "x"}),

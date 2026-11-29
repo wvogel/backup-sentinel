@@ -234,3 +234,34 @@ class ReadPaths(unittest.TestCase):
                 any("restore_server" in n or "restore_orchestrator" in n for n in names),
                 f"{relative} reaches the restore host code",
             )
+
+
+# Files that may name a write function of the API client: the client itself and the restore code
+# (files named restore_*: the restore test is the one place that sends to PVE/PBS, on the user's start).
+# Nothing else under app/services or app/web (the sync, the routes, the pages) may.
+WRITE_ALLOWED = {"api_client.py"}
+
+
+def _may_write(path):
+    return path.name in WRITE_ALLOWED or path.name.startswith("restore_")
+
+
+class WholeAppScan(unittest.TestCase):
+    def test_only_the_api_client_and_the_restore_code_name_a_write_function(self):
+        app = SERVICES.parent
+        files = sorted([*SERVICES.rglob("*.py"), *(app / "web").rglob("*.py")])
+        self.assertIn(PACKAGE / "observer.py", files)
+        offenders = {}
+        for path in files:
+            if _may_write(path):
+                continue
+            names = _all_names(ast.parse(path.read_text(encoding="utf-8"), filename=str(path)))
+            if names & READ_PATH_WRITERS:
+                offenders[str(path.relative_to(app))] = sorted(names & READ_PATH_WRITERS)
+        self.assertEqual(offenders, {})
+
+    def test_the_scan_sees_a_stray_writer(self):
+        stray = ast.parse("from app.services import api_client\napi_client.api_send(1)")
+        self.assertTrue(_all_names(stray) & READ_PATH_WRITERS)
+        self.assertFalse(_may_write(Path("app/web/sync.py")))
+        self.assertTrue(_may_write(Path("app/services/restore_server.py")))

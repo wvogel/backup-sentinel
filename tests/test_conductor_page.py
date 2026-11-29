@@ -759,7 +759,7 @@ class ConductorPageTestCase(unittest.TestCase):
             html,
             re.S,
         ).group(0)
-        self.assertRegex(dialog, r'name="gc_interval_days" min="1" max="90" value="5"')
+        self.assertRegex(dialog, r'name="gc_interval_days" min="1" max="30" value="5"')
         self.assertRegex(dialog, r'name="pbs.weekly.keep-weekly" value="8"')
         self.assertRegex(dialog, r'name="pbs.daily.keep-daily" placeholder="21" title="app default \(Settings → Run\)"')
 

@@ -92,6 +92,14 @@ def test_gc_waits_for_sync_restore_and_other_gc():
         assert plan(maint(datastores=due_gc, tasks=[running])) == [], running
 
 
+def test_gc_waits_for_a_running_prune():
+    due_gc = [ds(last_gc_end=None)]
+    assert plan(maint(datastores=due_gc, tasks=[task("prune", 100)])) == []
+    assert plan(maint(datastores=due_gc, tasks=[task("prune", 100, ours=False)])) == []
+    other = [task("prune", 100, ds_key=DS_B)]  # another datastore's prune does not block this one
+    assert plan(maint(datastores=due_gc, tasks=other)) == [Action(kind="start_gc", ds=DS_A)]
+
+
 def test_gc_not_started_when_prune_emitted_in_this_plan():
     snaps = {key(100): (vsnap(NOW - timedelta(hours=1)),)}
     due_gc = [ds(last_gc_end=None)]

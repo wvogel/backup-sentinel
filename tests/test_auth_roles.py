@@ -58,7 +58,6 @@ def test_admin_wins_over_operator():
         ("GET", "/clusters/main/conductor/readiness-fragment", "admin"),  # asks PVE and PBS: admins only
         ("GET", "/clusters/main/conductor/run-fragment", "viewer"),
         ("POST", "/clusters/main/delete", "admin"),
-        ("POST", "/clusters/main/backup-policy", "admin"),
         ("POST", "/clusters/main/enrollment/renew", "admin"),
         ("POST", "/clusters/main/conductor/cluster", "admin"),
         ("POST", "/clusters/main/conductor/guests", "admin"),
@@ -161,3 +160,11 @@ def test_monitoring_and_bootstrap_need_no_user(monkeypatch):
 def test_local_development_can_run_without_a_proxy(monkeypatch):
     client = _bare_client(monkeypatch, allow_anonymous=True)
     assert client.get("/settings").status_code == 200
+
+
+def test_the_old_backup_policy_route_is_gone():
+    """It wrote `backup_policy_override` without `c_cadence` and without an audit entry; the guest box
+    (POST /clusters/{slug}/conductor/guests) is the one write path of a guest's backup frequency."""
+    from app.web.routes_clusters import router
+
+    assert not [r for r in router.routes if getattr(r, "path", "").endswith("/backup-policy")]

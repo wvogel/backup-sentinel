@@ -7,6 +7,7 @@ Nothing here starts anything: the operator says what they want, the dry run
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Collection
 from typing import Any
 from urllib.parse import urlencode
@@ -26,6 +27,7 @@ from app.services.conductor.validate import Invalid
 from app.web.common import settings_actor
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 _FLEECING_DEFAULT, _FLEECING_OFF = "default", "off"
 _INFERRED = "inferred"  # cadence choice: as the backup jobs say
@@ -47,7 +49,7 @@ def _audit(request: Request, event: str, target: str, details: str) -> None:
     try:
         db.append_audit_event(settings_actor(request), event, target, details)
     except Exception:
-        pass
+        logger.exception("Audit entry %s for %s could not be written", event, target)
 
 
 def _text(form: FormData, key: str) -> str:
@@ -385,15 +387,23 @@ async def update_datastore(request: Request) -> RedirectResponse:
         validate.storage_name(store, "store")
         if host not in proposal_store.pbs_hosts().values():
             raise HTTPException(status_code=404, detail="PBS not found")
-        fields: dict[str, Any] = {"slow": bool(_text(form, "slow"))}
+        fields: dict[str, Any] = {}
+        # An unticked checkbox posts nothing: the hidden marker says the form carried the field at all,
+        # so a partial POST leaves `slow` as it is.
+        if "slow_field" in form or "slow" in form:
+            fields["slow"] = bool(_text(form, "slow"))
         if "mode" in form:
             fields["mode"] = validate.choice(_text(form, "mode"), validate.MODES, "mode")
         # Empty = inherit (PBS, app defaults, built-in constant): stored as NULL.
         if "gc_interval_days" in form:
-            fields["gc_interval_days"] = _optional_number(form, "gc_interval_days", 1, 90)
+            fields["gc_interval_days"] = _optional_number(form, "gc_interval_days", 1, chain.GC_INTERVAL_MAX_DAYS)
         if "verify_recheck_days" in form:
             fields["verify_recheck_days"] = _optional_number(form, "verify_recheck_days", 1, 365)
         grids = _grids(form, only=(host, store))
+        pulled = proposal_store.pull_targets()
+        for g_host, g_store, g_ns, keep in grids:
+            if "offsite" in keep and (g_host, g_store, g_ns) not in pulled:
+                raise Invalid("ns: an offsite row needs a namespace a sync writes into")
         db.set_conductor_datastore(host, store, **fields)
         written = _save_grids(grids)
         _audit(
@@ -456,7 +466,7 @@ async def update_pbs(request: Request) -> RedirectResponse:
         fields: dict[str, Any] = {}
         for name, low, high in (
             ("pulls_per_direction", 1, 8),
-            ("gc_interval_days", 1, 90),
+            ("gc_interval_days", 1, chain.GC_INTERVAL_MAX_DAYS),
             ("verify_recheck_days", 1, 365),
         ):
             if name in form:
@@ -492,7 +502,12 @@ async def update_route(request: Request, route_id: int) -> RedirectResponse:
         }
         db.update_conductor_route(route_id, **fields)
         shown = "inherit" if fields["windows"] is None else len(fields["windows"])
-        _audit(request, "conductor.route", str(route_id), f"windows={shown}, rate_in={fields['rate_in']}")
+        _audit(
+            request,
+            "conductor.route",
+            str(route_id),
+            f"windows={shown}, cycle_start={fields['cycle_start'] or 'inherit'}, rate_in={fields['rate_in']}",
+        )
         return _redirect(validate.relative_path(_text(form, "next")))
 
     return await _run(handle)

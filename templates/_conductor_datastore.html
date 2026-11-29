@@ -22,8 +22,9 @@
             <option value="dry_run" {% if row.mode == 'dry_run' %}selected{% endif %}>{{ t('conductor.mode_dry_run') }}</option>
           </select>
         </label>
-        <label><span>{{ t('conductor.gc_days') }}</span><input type="number" name="gc_interval_days" min="1" max="90"{% if row.gc_interval_days is not none %} value="{{ row.gc_interval_days }}"{% endif %} placeholder="{{ d.gc.value }}"{% if row.gc_interval_days is none %} title="{{ d.gc.title }}"{% endif %}></label>
+        <label><span>{{ t('conductor.gc_days') }}</span><input type="number" name="gc_interval_days" min="1" max="30"{% if row.gc_interval_days is not none %} value="{{ row.gc_interval_days }}"{% endif %} placeholder="{{ d.gc.value }}"{% if row.gc_interval_days is none %} title="{{ d.gc.title }}"{% endif %}></label>
         <label><span>{{ t('conductor.verify_days') }}</span><input type="number" name="verify_recheck_days" min="1" max="365"{% if row.verify_recheck_days is not none %} value="{{ row.verify_recheck_days }}"{% endif %} placeholder="{{ d.verify.value }}"{% if row.verify_recheck_days is none %} title="{{ d.verify.title }}"{% endif %}></label>
+        <input type="hidden" name="slow_field" value="1">
         <label class="conductor-checkline"><input type="checkbox" name="slow" value="1" {% if row.slow %}checked{% endif %}><span>{{ t('conductor.slow') }}</span></label>
       </div>
       {% if d.namespaces %}

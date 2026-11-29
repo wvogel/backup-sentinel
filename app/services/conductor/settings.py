@@ -38,6 +38,10 @@ DEFAULT_WINDOWS: list[dict] = [{"from": [4, "18:00"], "to": [0, "07:00"]}] + [
 
 DEFAULT_CYCLE: list = [4, "18:00"]  # the weekly sync cycle starts Friday evening
 GC_INTERVAL_DAYS = 7
+# A GC is "due" from the last one the task history shows; the history holds HISTORY_DAYS, so a longer
+# interval could never be satisfied from it (GC would be always due). One constant for the observer and the sync.
+HISTORY_DAYS = 35
+GC_INTERVAL_MAX_DAYS = 30
 VERIFY_RECHECK_DAYS = 30
 START_TIME = "18:30"  # the backup day starts
 NIGHT_END = "07:00"  # the night ends, the working day starts
@@ -154,7 +158,7 @@ _APP_PARSERS: dict[str, Callable[[str], Any]] = {
     "retention_daily": _parse_retention,
     "retention_weekly": _parse_retention,
     "retention_offsite": _parse_retention,
-    "gc_interval_days": lambda text: validate.number(text, 1, 90, "gc_interval_days"),
+    "gc_interval_days": lambda text: validate.number(text, 1, 3650, "gc_interval_days"),  # clamped on resolve
     "verify_recheck_days": lambda text: validate.number(text, 1, 365, "verify_recheck_days"),
     "start_time": validate.hhmm,
     "night_end": validate.hhmm,
@@ -207,6 +211,8 @@ def resolve_value(
     chain = [(source, (row or {}).get(field)) for source, row in levels]
     chain.append((APP, (app or {}).get(field)))
     result = _pick(chain, field)
+    if field == "gc_interval_days":
+        return Resolved(min(int(result.value), GC_INTERVAL_MAX_DAYS), result.source)
     if field in ("start_time", "night_end"):
         return Resolved(_hhmm(result.value), result.source)
     return result

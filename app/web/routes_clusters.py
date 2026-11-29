@@ -470,25 +470,6 @@ def update_restore_class(
     return RedirectResponse(url=f"/clusters/{cluster_slug}", status_code=status.HTTP_303_SEE_OTHER)
 
 
-@router.post("/clusters/{cluster_slug}/backup-policy")
-def update_backup_policy(
-    cluster_slug: str,
-    vm_id: int = Form(...),
-    backup_policy_override: str = Form(""),
-) -> RedirectResponse:
-    cluster = db.get_cluster_by_slug(cluster_slug)
-    if not cluster:
-        raise HTTPException(status_code=404, detail="Cluster not found")
-    vm = db.get_vm_for_cluster(cluster["id"], vm_id)
-    if not vm:
-        raise HTTPException(status_code=404, detail="VM not found")
-    normalized = backup_policy_override.strip().lower()
-    if normalized not in {"", "daily", "weekly", "none"}:
-        raise HTTPException(status_code=400, detail="Unsupported backup policy")
-    db.update_vm_backup_policy(vm_id, normalized or None)
-    return RedirectResponse(url=f"/clusters/{cluster_slug}", status_code=status.HTTP_303_SEE_OTHER)
-
-
 @router.post("/clusters/{cluster_slug}/pbs/{pbs_id}/settings")
 def update_pbs_settings(
     request: Request, cluster_slug: str, pbs_id: int, namespace: str = Form(""), aliases: str = Form("")
