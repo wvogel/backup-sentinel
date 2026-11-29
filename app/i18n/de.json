@@ -1694,7 +1694,6 @@
   "pve_retention.original_none_job": "vorher: keine eigene (die Regel des Storages galt)",
   "pve_retention.this_object": "das Objekt",
   "pve_retention.button_off": "In PVE abstellen",
-  "pve_retention.button_restore": "wiederherstellen",
   "pve_retention.restore_hand_back": "PVE-Aufbewahrung wiederherstellen",
   "pve_retention.operator_only": "Nur Admins können das in PVE abstellen.",
   "pve_retention.off_title": "PVE-Aufbewahrung (von Sentinel abgestellt)",

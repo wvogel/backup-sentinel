@@ -20,6 +20,9 @@
   <p class="pve-prune-intro">{{ t('pve_retention.off_intro') }}</p>
   {%- endif %}
   <p class="muted pve-prune-asof">{% if pve_box.as_of %}{{ t('pve_prune.as_of', time=pve_box.as_of|datetime_local) }}{% else %}{{ t('pve_prune.as_of_never') }}{% endif %}</p>
+  {%- if pve_box['items'] and not pve_box.admin %}
+  <p class="muted pve-prune-asof">{{ t('pve_retention.operator_only') }}</p>
+  {%- endif %}
   <div class="pve-prune-list">
   {% for item in pve_box["items"] %}
     <div class="pve-prune-item">

@@ -1694,7 +1694,6 @@
   "pve_retention.original_none_job": "before: none of its own (the storage's rule applied)",
   "pve_retention.this_object": "the object",
   "pve_retention.button_off": "Switch off in PVE",
-  "pve_retention.button_restore": "restore",
   "pve_retention.restore_hand_back": "Restore PVE's retention",
   "pve_retention.operator_only": "Only admins can switch this off in PVE.",
   "pve_retention.off_title": "PVE's retention (switched off by Sentinel)",

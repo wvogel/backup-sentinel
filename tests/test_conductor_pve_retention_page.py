@@ -114,6 +114,12 @@ class PveRetentionPage(ClusterPageCase):
         self.assertNotIn('id="pve-off-storage-pbs_2da"', html)
         self.assertEqual(len(self.fake.calls), asked)  # an operator's page asks PVE nothing
 
+        def box_of(page: str) -> str:
+            return re.search(r'<fieldset class="dash-section pve-prune-box.*?</fieldset>', page, re.S).group(0)
+
+        self.assertIn("Only admins can switch this off in PVE.", box_of(html))  # why there is no button
+        self.assertNotIn("Only admins can switch this off in PVE.", box_of(self.page(ADMIN)))
+
     def test_a_missing_right_disables_the_button_with_the_reason(self) -> None:
         self.fake.permissions["/storage"] = {"Datastore.Audit": 1}
         self.page(ADMIN)  # the first page fills the rights cache in the background
