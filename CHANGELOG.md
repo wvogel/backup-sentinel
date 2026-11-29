@@ -7,7 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
-**Sentinel can now run the backups of a cluster you switch to active.**
+**Sentinel can now run the backups of a cluster you switch to active.** Opt-in per cluster, experimental: one vzdump per guest to its one target (`remove=0`, the guest's job options carried over, `notification-mode=none`), collision-free per node and datastore, restart-safe, with one retry; the cluster's backup jobs are switched off and remembered, Sentinel's own emergency backup jobs take over should it stop. Syncs and restore tests are not conducted yet.
+
+### Added
+
+- *Switch to active …* for a cluster (Run tab, box *Active operation*): a fresh checklist of what Sentinel's backups need (other rows shown, never blocking), ALL enabled backup jobs that will be switched off, one target per guest, a confirm list of every dropped second target, owner warnings, the emergency jobs to be created; *Hand back …* restores exactly what was remembered and reports what a human changed.
+- Emergency backup jobs per target storage and cadence, moved forward while Sentinel runs (day ranges to the month end, checked with PVE's schedule analysis before every write).
+- Pause / stop / continue per cluster; stop aborts only Sentinel's own running backups.
+- Notifications: a failed own backup (with the cause, e.g. a target storage's keep limit), one without result, a guest that failed twice, an emergency job not pushed for two days. Sentinel's backups appear on their node's lane in the timeline.
+- `docs/conductor-pve-api.md`: the PVE calls of stage 3 (schema, source, seen live).
 
 ### Changed
 
