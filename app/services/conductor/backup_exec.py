@@ -40,6 +40,7 @@ from app.services.conductor import dryrun, job_options, observer, pve_write, rea
 from app.services.conductor.model import Action, DsKey, Guest
 from app.services.conductor.observer import LOST_PREFIX, Observation
 from app.services.conductor.planner import backup_slots
+from app.services.conductor.planner import is_due as planner_is_due
 from app.services.pbs import fetch_running_tasks, may_list_all_tasks
 
 logger = logging.getLogger(__name__)
@@ -80,13 +81,15 @@ START_REFUSED = "start_refused"
 NOT_STARTED_REASON = "not_started"
 GLOBAL_STOP = "global_stop"
 CLUSTER_STOP = "cluster_stop"
-REASONS = (
+OUTSIDE_NIGHT = "outside_night"  # stage 3 A4: no new backup outside the cluster's night window
+REASONS = (OUTSIDE_NIGHT,
     OWN_OPEN, NO_CONNECTION, NO_TARGET, GUEST_GONE, GUEST_MOVED, GUEST_LOCKED, TEMPLATE, NODE_BUSY, SLOT_FULL,
     RECHECK_FAILED, GUARD_ONE_START, SWITCHED_OFF, HELD_BY_SWITCH, PERMISSION_HELD, OUTCOME_UNKNOWN, START_REFUSED,
     NOT_STARTED_REASON, GLOBAL_STOP, CLUSTER_STOP,
 )  # fmt: skip
 # Reasons whose row is written once per hold (the planner plans the held start again every minute).
 _HOLD_REASONS = {
+    OUTSIDE_NIGHT,
     OWN_OPEN, NO_CONNECTION, NO_TARGET, GUEST_GONE, GUEST_MOVED, GUEST_LOCKED, TEMPLATE, NODE_BUSY, SLOT_FULL,
     RECHECK_FAILED, GUARD_ONE_START, SWITCHED_OFF, HELD_BY_SWITCH, PERMISSION_HELD,
 }  # fmt: skip
@@ -218,6 +221,13 @@ def notify_state(obs: Observation, now: datetime) -> None:
     for cid, vmid in observer.attention(obs.state):
         if cid in days and next((c.mode for c in obs.state.clusters if c.id == cid), "") == MODE:
             _notify("backup_failed_twice", f"{names.get(cid, cid)}/{vmid}", f"{days[cid]:%Y-%m-%d}")
+    for c in obs.state.clusters:  # A4: a guest still due when the night ends was not done (carried to tonight)
+        if c.mode != MODE or c.night_end is None or now < c.night_end:
+            continue
+        for g in obs.state.guests:
+            if g.cluster_id == c.id and g.plan.backup and g.target is not None and not g.needs_attention and \
+                    planner_is_due(g, obs.state.snaps.get(g.target), c):  # fmt: skip
+                _notify("backup_missed", f"{names.get(c.id, c.id)}/{g.vmid}", f"{c.day_start:%Y-%m-%d}")
     for c in obs.state.clusters:
         if c.mode == MODE:
             for jid in emergency_backup.stale(c.id, now):
@@ -358,6 +368,24 @@ def _fresh_switches(now: datetime) -> tuple[datetime | None, bool, dict[str, dat
     return pause, stopped, maintenance, clusters, nodes
 
 
+def night_now(cluster_id: int, now: datetime) -> bool:
+    """Read fresh from the settings: whether `now` lies in the cluster's night window (start_time until night_end,
+    app time zone) - the executor's own check before a start, the same rule as the planner's."""
+    from zoneinfo import ZoneInfo
+
+    from app.config import DEFAULT_TIMEZONE
+    from app.services.conductor import app_defaults
+    from app.services.conductor import settings as chain
+
+    stored = db.get_conductor_cluster(cluster_id)
+    app = app_defaults.load()
+    start = observer._hhmm(chain._hhmm(chain.resolve_cluster_value("start_time", stored, app).value))
+    end = observer._hhmm(chain._hhmm(chain.resolve_cluster_value("night_end", stored, app).value))
+    tz = ZoneInfo(DEFAULT_TIMEZONE)
+    begun = observer.day_start(now, tz, start)
+    return now < observer.night_end_after(begun, tz, end)
+
+
 # --- 2. abort on stop ---
 
 
@@ -488,6 +516,8 @@ class _Run:
             return RECHECK_FAILED
         if mode != MODE:
             return SWITCHED_OFF
+        if not night_now(cid, self.now):
+            return OUTSIDE_NIGHT
         c_pause, c_stopped = clusters.get(cid, (None, False))
         held = [u for u in (pause, c_pause, nodes.get((cid, node)), maintenance.get(host)) if u and u > self.now]
         return HELD_BY_SWITCH if stopped or c_stopped or held else None

@@ -448,12 +448,21 @@ CONDUCTOR_KINDS = {
     "backup_unknown": 7,
     "backup_failed_twice": 8,
     "emergency_backup_stale": 7,
+    "backup_missed": 7,
     # --- end stage 3 ---
 }
 # A corrupt snapshot is announced once per snapshot (its time is the detail, part of the key), an emergency
 # prune run once per run (its period is the detail): kept 30 days.
-_CONDUCTOR_PER_DETAIL = {"verify_corrupt", "emergency_ran", "backup_failed", "backup_unknown", "backup_failed_twice"}
-_CONDUCTOR_BACKUP = {"backup_failed", "backup_unknown", "backup_failed_twice", "emergency_backup_stale"}  # stage 3
+_CONDUCTOR_PER_DETAIL = {
+    "verify_corrupt", "emergency_ran", "backup_failed", "backup_unknown", "backup_failed_twice", "backup_missed",
+}  # fmt: skip
+_CONDUCTOR_BACKUP = {
+    "backup_failed",
+    "backup_unknown",
+    "backup_failed_twice",
+    "emergency_backup_stale",
+    "backup_missed",
+}  # stage 3
 _CONDUCTOR_ONCE_S = 30 * 86400
 # Snapshots protected at the source without an offsite copy are announced once per offsite group and newest
 # such snapshot (the detail), for good.

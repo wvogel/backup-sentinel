@@ -134,6 +134,16 @@ def day_start(now: datetime, tz: ZoneInfo, start_time: time) -> datetime:
     return _last_at(now, tz, start_time)
 
 
+def night_end_after(start: datetime, tz: ZoneInfo, night_end: time) -> datetime:
+    """The first local `night_end` after `start` (the end of that backup day's night window), in UTC."""
+    local = start.astimezone(tz)
+    for ahead in range(3):
+        candidate = datetime.combine(local.date() + timedelta(days=ahead), night_end, tzinfo=tz).astimezone(UTC)
+        if candidate > start:
+            return candidate
+    raise AssertionError("unreachable")
+
+
 def week_start(now: datetime, tz: ZoneInfo, start_time: time, weekly_day: int) -> datetime:
     return _last_at(now, tz, start_time, weekly_day)
 
@@ -807,13 +817,17 @@ class _ClusterPart:
 
 def _cluster_settings(row: Mapping[str, Any], settings: Mapping[str, Any], tz: ZoneInfo, now: datetime) -> Cluster:
     start = settings["start_time"] if isinstance(settings["start_time"], time) else _hhmm(settings["start_time"])
+    begun = day_start(now, tz, start)
+    end = settings.get("night_end")
+    end = end if isinstance(end, time) or end is None else _hhmm(end)
     return Cluster(
         id=row["id"],
         mode=settings["mode"],
-        day_start=day_start(now, tz, start),
+        day_start=begun,
         week_start=week_start(now, tz, start, int(settings["weekly_day"])),
         pause_until=None,
         stopped=False,
+        night_end=night_end_after(begun, tz, end) if end is not None else None,  # stage 3: backups at night only
     )
 
 

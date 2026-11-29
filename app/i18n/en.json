@@ -1872,5 +1872,9 @@
   "conductor_backup.readiness_keep_ok": "{storage} keeps everything.",
   "conductor_backup.notify_keep_limit_hint": "Cause: the keep limit of the target storage. Fix: \"Switch off in PVE\" on the storage (keep-all=1).",
   "conductor_backup.refused_title": "Switch to active refused ({time}, {user}) - why:",
+  "conductor_backup.notify_backup_missed_title": "Backup not done in the night: {subject}",
+  "conductor_backup.notify_backup_missed_message": "The backup of {subject} was still due when the night ended; Sentinel starts nothing in the day and catches up from the next backup day's start.",
+  "conductor_backup.type_conductor_backup_missed": "Backup not done",
+  "conductor_backup.reason.outside_night": "Outside the night window: Sentinel starts no backups in the day.",
   "readiness.foreign_duties_clean": "No foreign prune/verify jobs or GC schedules."
 }

@@ -1872,5 +1872,9 @@
   "conductor_backup.readiness_keep_ok": "{storage} behält alles.",
   "conductor_backup.notify_keep_limit_hint": "Ursache: die Aufbewahrungsgrenze des Ziel-Storages. Abhilfe: beim Storage „In PVE abstellen“ (keep-all=1).",
   "conductor_backup.refused_title": "Aktiv schalten abgelehnt ({time}, {user}) – warum:",
+  "conductor_backup.notify_backup_missed_title": "Backup in der Nacht nicht geschafft: {subject}",
+  "conductor_backup.notify_backup_missed_message": "Das Backup von {subject} war bei Nachtende noch fällig; Sentinel startet tagsüber nichts und holt es ab Beginn des nächsten Backup-Tags nach.",
+  "conductor_backup.type_conductor_backup_missed": "Backup nicht geschafft",
+  "conductor_backup.reason.outside_night": "Außerhalb des Nachtfensters: tagsüber startet Sentinel keine Backups.",
   "readiness.foreign_duties_clean": "Keine fremden Prune-/Verify-Jobs oder GC-Zeitpläne."
 }

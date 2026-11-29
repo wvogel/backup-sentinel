@@ -131,6 +131,12 @@ def _last_backup(snaps: Iterable[Snap] | None) -> datetime:
     return max((s.ended for s in finished(snaps)), default=_NEVER)
 
 
+def in_night(cluster: Cluster, now: datetime) -> bool:
+    """Whether new backups may start now: within the backup day's night window (start_time until night_end;
+    a cluster without a window: always)."""
+    return cluster.night_end is None or now < cluster.night_end
+
+
 def _active(until: datetime | None, now: datetime) -> bool:
     """A pause/maintenance switch holds while its limit lies in the future."""
     return until is not None and until > now
@@ -306,6 +312,8 @@ def _backup_candidates(ctx: _Ctx) -> list[Guest]:
         if not g.plan.backup or g.target is None or g.needs_attention:
             continue
         if not _cluster_may_start(cluster, ctx.state):
+            continue
+        if not in_night(cluster, ctx.state.now):  # stage 3: no new backup outside the night window
             continue
         if ctx.occ.has_group("backup", g.target):  # its backup is running right now
             continue

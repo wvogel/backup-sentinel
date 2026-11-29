@@ -120,6 +120,9 @@ class Cluster:
     week_start: datetime  # start of the current backup week (UTC)
     pause_until: datetime | None
     stopped: bool
+    # Stage 3: the end of the current backup day's night window (start_time .. night_end, UTC). From then until
+    # the next start_time no new backup starts. None: no window (always open).
+    night_end: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)

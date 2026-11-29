@@ -362,7 +362,10 @@ class NoWriteTests(unittest.TestCase):
                 }
             ],
         )
-        db.set_conductor_cluster(self.cid, mode="dry_run", default_storage="pbs-a")
+        # stage 3: backups start only in the night window; this test's clock may be any hour of the day
+        db.set_conductor_cluster(
+            self.cid, mode="dry_run", default_storage="pbs-a", start_time="00:00", night_end="23:59"
+        )
         db.set_conductor_datastore(*DS, mode="dry_run")
 
     def test_no_api_send_called(self) -> None:

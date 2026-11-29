@@ -509,3 +509,53 @@ class FailureReason(ExecCase):
         assert self.own()["detail"].startswith("job errors: There is a max backup limit of 7")
         ((kind, detail),) = sent
         assert kind == "backup_failed" and "max backup limit" in detail and "keep-all=1" in detail
+
+
+class NightWindow(EndToEnd):
+    """A4: no new backup starts outside the cluster's night window (start_time 18:30 until night_end 07:00)."""
+
+    def at(self, local_hhmm: str, day: int = 29) -> datetime:
+        from zoneinfo import ZoneInfo
+
+        h, m = (int(x) for x in local_hhmm.split(":"))
+        return datetime(2026, 11, day, h, m, tzinfo=ZoneInfo("Europe/Berlin")).astimezone(UTC)
+
+    def tick_at(self, when: datetime) -> list[str]:
+        before = len(self.posts())
+        self.fake.now = when
+        engine.tick(when, act=executor.act)
+        return [p[2]["vmid"] for p in self.posts()[before:]]
+
+    def test_activated_at_17_45_nothing_starts_before_18_30(self) -> None:
+        assert self.tick_at(self.at("17:45")) == []
+        assert self.tick_at(self.at("18:29")) == []
+        assert self.tick_at(self.at("18:31")) == ["101"]
+
+    def test_nothing_starts_in_the_day_and_a_guest_still_due_is_reported(self) -> None:
+        sent = []
+        self.mp.setattr(backup_exec.notifications, "notify_conductor", lambda k, s, d="", **p: sent.append((k, s)))
+        assert self.tick_at(self.at("07:05", day=30)) == []
+        assert ("backup_missed", "pve-berlin/101") in sent
+
+    def test_the_executor_checks_the_window_itself(self) -> None:
+        backup_exec.act([self.action(101)], self.obs(), self.at("12:00"))
+        assert self.posts() == [] and self.decisions()[-1][1] == "outside_night"
+
+    def test_the_planner_holds_outside_the_window(self) -> None:
+        from dataclasses import replace
+
+        from app.services.conductor.planner import plan
+
+        state = self.obs().state
+        cluster = replace(state.clusters[0], night_end=NOW - timedelta(minutes=1))
+        assert [a for a in plan(replace(state, clusters=(cluster,))) if a.kind == "start_backup"] == []
+        cluster = replace(cluster, night_end=NOW + timedelta(hours=8))
+        assert [a for a in plan(replace(state, clusters=(cluster,))) if a.kind == "start_backup"]
+
+    def test_a_backup_running_at_night_end_is_never_aborted_and_not_started_again(self) -> None:
+        assert self.tick_at(self.at("18:31")) == ["101"]
+        for when in (self.at("07:05", day=30), self.at("12:00", day=30), self.at("18:31", day=30)):
+            assert "101" not in self.tick_at(when)
+        assert [c for c in self.fake.writes() if c[0] == "DELETE"] == []  # never aborted for the window
+        assert self.own(101)["ended_at"] is None  # still running, still Sentinel's
+        assert "101" not in [p[2]["vmid"] for p in self.posts()[1:]]  # not started again while it runs

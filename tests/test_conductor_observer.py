@@ -451,6 +451,7 @@ class ObserverTestCase(unittest.TestCase):
         self.assertFalse({d.key: d for d in state.datastores}[("pbs-a.example.de", "store-a")].known)
 
     def test_one_unreadable_node_goes_offline_alone(self) -> None:
+        db.set_conductor_cluster(self.cid, night_end="13:30")  # stage 3: NOW (13:00 local) inside the night window
         with db.connect() as conn, conn.cursor() as cur:
             cur.execute(
                 "INSERT INTO nodes (cluster_id, name, status) VALUES (%s, 'pve3', 'online'), (%s, 'pve4', 'offline')",
@@ -1379,6 +1380,7 @@ class ObserverTestCase(unittest.TestCase):
         )
 
     def test_retention_per_group_through_the_settings_chain(self) -> None:
+        db.set_conductor_cluster(self.cid, night_end="13:30")  # stage 3: NOW (13:00 local) inside the night window
         offsite, primary = self.offsite_setup()
         at = NOW - timedelta(days=1)
         self.snapshot(self.pbs_a, "store-a", "vm/100", at)
