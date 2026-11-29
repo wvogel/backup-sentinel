@@ -499,6 +499,12 @@ def _hand_back(cluster_id: int, by: str, now: datetime) -> HandBackResult:
 # --- what the Run tab shows (database only) --------------------------------------------------------
 
 
+def _backups_held(cluster_id: int, now: datetime) -> str | None:
+    from app.services.conductor import backup_exec
+
+    return backup_exec.held(cluster_id, now)
+
+
 def page_view(cluster_id: int, now: datetime) -> dict[str, Any]:
     """The box *Aktiver Betrieb*: the cluster's mode, what a hand-back switches on again, the cluster's switch."""
     from app.services.conductor import switch_view
@@ -518,4 +524,5 @@ def page_view(cluster_id: int, now: datetime) -> dict[str, Any]:
         "skipped": skipped,
         "switch": switch_view.cluster_switch(db.list_switches(), cluster_id, now) if mode == "active" else None,
         "refused": last_outcome(cluster_id) if mode != "active" else None,
+        "held": _backups_held(cluster_id, now) if mode == "active" else None,
     }

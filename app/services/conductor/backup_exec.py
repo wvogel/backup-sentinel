@@ -107,6 +107,7 @@ _logged: dict[tuple, datetime] = {}  # (what, key) -> logged at (once a day)
 
 def reset() -> None:
     """Forget what is kept between ticks (tests)."""
+    _held_why.clear()
     for memo in (_unreadable_since, _unknown_ticks, _permission_held, _held_rows, _versions, _logged):
         memo.clear()
 
@@ -126,6 +127,35 @@ def _has_token(cluster: Mapping[str, Any] | None) -> bool:
 def _vmid(group: str) -> int | None:
     _kind, _, ident = group.partition("/")
     return int(ident) if ident.isdigit() else None
+
+
+_held_why: dict[int, tuple[datetime, str]] = {}  # cluster id -> (when, PVE's refusal) while held
+
+
+def held(cluster_id: int, now: datetime) -> str | None:
+    """Why the cluster's backups are held after PVE refused a start (None: not held)."""
+    until = _permission_held.get(cluster_id)
+    why = _held_why.get(cluster_id)
+    return why[1] if until is not None and until > now and why else None
+
+
+def pve_reason(exc: BaseException) -> str:
+    """PVE's refusal in a few words: its message plus the `errors` object that names the parameter."""
+    import json
+    import re as _re
+
+    text = _re.sub(r"^\S+ API returned HTTP \d+ for (?:[A-Z]+ )?\S+: ", "", str(exc), flags=_re.S).strip()
+    try:
+        body = json.loads(text)
+    except ValueError:
+        return text[:_DETAIL_MAX] or type(exc).__name__
+    if not isinstance(body, dict):
+        return text[:_DETAIL_MAX]
+    parts = [str(body.get("message") or "").strip()]
+    errors = body.get("errors")
+    if isinstance(errors, dict):
+        parts += [f"{k}: {v}" for k, v in sorted(errors.items())]
+    return "; ".join(p for p in parts if p)[:_DETAIL_MAX] or text[:_DETAIL_MAX]
 
 
 def _short(exc: BaseException) -> str:
@@ -608,19 +638,27 @@ class _Run:
             self.rows.add(action, task_id=task_id, reason=START_REFUSED)
             return
         except APIError as exc:
-            if exc.status is None:  # PVE may have started it: settled by what its task list shows next
+            if exc.status is None or exc.status >= 500:  # A5: no answer, or a server/proxy error (595/596):
+                # PVE may have started it - settled by what its task list shows next
                 db.note_own_task(task_id, UNKNOWN)
                 logger.warning("Conductor: backup of guest %s on %s: no answer (%s); outcome unknown", vmid,
                                action.node, exc)  # fmt: skip
                 self.rows.add(action, task_id=task_id, reason=OUTCOME_UNKNOWN)
                 return
-            detail = _short(exc)
+            # A1: any 4xx is systematic (a parameter, a right): the CLUSTER is held for an hour, one loud
+            # notification, the guest's attempt is not counted (detail "not_started: ..."), the reason is kept.
+            detail = f"HTTP {exc.status}: {pve_reason(exc)}"
             if exc.status == 403:
-                detail = "permission"
                 readiness.reset()
-                _permission_held[cid] = self.now + PERMISSION_HOLD
-            db.finish_own_task(task_id, ended_at=self.now, ok=False, detail=detail[:_DETAIL_MAX])
-            logger.warning("Conductor: backup of guest %s refused by PVE: %s", vmid, detail)
+            _permission_held[cid] = self.now + PERMISSION_HOLD
+            _held_why[cid] = (self.now, detail[:_DETAIL_MAX])
+            db.finish_own_task(
+                task_id, ended_at=self.now, ok=False, detail=f"{NOT_STARTED}: refused by PVE, {detail}"[:_DETAIL_MAX]
+            )
+            logger.error(
+                "Conductor: backup of guest %s refused by PVE (%s); cluster %s held for an hour", vmid, detail, cid
+            )
+            _notify("backup_refused", str(cluster.get("name") or cid), f"{self.now:%Y-%m-%d}", reason=detail[:300])
             self.rows.add(action, task_id=task_id, reason=START_REFUSED)
             return
         try:

@@ -1876,5 +1876,9 @@
   "conductor_backup.notify_backup_missed_message": "Das Backup von {subject} war bei Nachtende noch fällig; Sentinel startet tagsüber nichts und holt es ab Beginn des nächsten Backup-Tags nach.",
   "conductor_backup.type_conductor_backup_missed": "Backup nicht geschafft",
   "conductor_backup.reason.outside_night": "Außerhalb des Nachtfensters: tagsüber startet Sentinel keine Backups.",
+  "conductor_backup.notify_backup_refused_title": "PVE lehnt Sentinels Backups ab: {subject}",
+  "conductor_backup.notify_backup_refused_message": "PVE hat den Start eines Backups abgelehnt ({reason}). Sentinel hält die Backups des Clusters eine Stunde an und versucht es dann wieder.",
+  "conductor_backup.type_conductor_backup_refused": "Backup von PVE abgelehnt",
+  "conductor_backup.held_by_pve": "Angehalten für eine Stunde: PVE hat einen Start abgelehnt – {reason}",
   "readiness.foreign_duties_clean": "Keine fremden Prune-/Verify-Jobs oder GC-Zeitpläne."
 }

@@ -1876,5 +1876,9 @@
   "conductor_backup.notify_backup_missed_message": "The backup of {subject} was still due when the night ended; Sentinel starts nothing in the day and catches up from the next backup day's start.",
   "conductor_backup.type_conductor_backup_missed": "Backup not done",
   "conductor_backup.reason.outside_night": "Outside the night window: Sentinel starts no backups in the day.",
+  "conductor_backup.notify_backup_refused_title": "PVE refuses Sentinel's backups: {subject}",
+  "conductor_backup.notify_backup_refused_message": "PVE refused the start of a backup ({reason}). Sentinel holds the cluster's backups for an hour, then tries again.",
+  "conductor_backup.type_conductor_backup_refused": "Backup refused by PVE",
+  "conductor_backup.held_by_pve": "Held for an hour: PVE refused a start - {reason}",
   "readiness.foreign_duties_clean": "No foreign prune/verify jobs or GC schedules."
 }

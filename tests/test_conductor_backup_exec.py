@@ -329,7 +329,8 @@ class StartAndSettle(ExecCase):
         with mock.patch.object(backup_exec.readiness, "reset") as reset:
             self.act(self.action(100), self.action(100, cid=other), obs=self.obs(guests))
         reset.assert_called_once()
-        assert (self.own()["ok"], self.own()["detail"]) == (False, "permission")
+        assert self.own()["ok"] is False
+        assert self.own()["detail"] == "not_started: refused by PVE, HTTP 403: Permission check failed"
         assert len(self.posts(fake2)) == 1  # the other cluster goes on
         self.fake.calls.clear()
         self.act(self.action(102), obs=self.obs([*guests, self.guest(102)]), now=NOW + timedelta(minutes=30))
@@ -559,3 +560,37 @@ class NightWindow(EndToEnd):
         assert [c for c in self.fake.writes() if c[0] == "DELETE"] == []  # never aborted for the window
         assert self.own(101)["ended_at"] is None  # still running, still Sentinel's
         assert "101" not in [p[2]["vmid"] for p in self.posts()[1:]]  # not started again while it runs
+
+
+class Refusals(ExecCase):
+    def error(self, status: int, body: str) -> observer.APIError:
+        exc = observer.APIError(f"PVE API returned HTTP {status} for POST /api2/json/nodes/pve-node-1/vzdump: {body}")
+        exc.status = status
+        return exc
+
+    def test_a_4xx_holds_the_cluster_is_no_attempt_and_names_the_parameter(self) -> None:
+        sent = []
+        self.mp.setattr(backup_exec.notifications, "notify_conductor", lambda k, s, d="", **p: sent.append((k, p)))
+        body = '{"errors": {"fleecing": "invalid format"}, "message": "Parameter verification failed."}'
+        self.fake.fail_next["POST"] = self.error(400, body)
+        self.act(self.action(100))
+        row = self.own()
+        assert (
+            row["detail"]
+            == "not_started: refused by PVE, HTTP 400: Parameter verification failed.; fleecing: invalid format"
+        )
+        assert observer._own_failures([row], [], {self.cid: DAY_START}) == {}  # not the guest's attempt
+        assert [k for k, _p in sent] == ["backup_refused"] and "fleecing" in sent[0][1]["reason"]
+        assert "fleecing: invalid format" in backup_exec.held(self.cid, NOW)
+        self.fake.calls.clear()
+        self.act(self.action(102), now=NOW + timedelta(minutes=5))
+        assert self.posts() == [] and ("vm/102", "permission_hold", "") in self.decisions()
+
+    def test_a_5xx_or_proxy_error_is_an_unknown_outcome(self) -> None:
+        for status in (500, 596):
+            backup_exec.reset()
+            self.fake.fail_next["POST"] = self.error(status, "proxy error")
+            vmid = 100 if status == 500 else 102
+            self.act(self.action(vmid))
+            row = self.own(vmid)
+            assert (row["ended_at"], row["detail"]) == (None, "outcome unknown")
