@@ -5,6 +5,11 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v3.43.3] - 2026-11-29
+
+### Changed
+- The shield of a cluster switched to active wears the logo's colours (orange outline, steel check).
+
 ## [v3.43.2] - 2026-11-29
 
 ### Added

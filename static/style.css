@@ -1185,8 +1185,12 @@ pre {
 }
 
 /* A cluster whose backups Sentinel conducts: a shield before its name (text in aria-label and tooltip). */
-.conducted-shield { display: inline-flex; vertical-align: -0.15em; margin-right: 0.35rem; color: var(--ok); }
-.conducted-shield svg { width: 1.05em; height: 1.05em; }
+.conducted-shield { display: inline-flex; vertical-align: -0.18em; margin-right: 0.35rem; }
+.conducted-shield svg { width: 1.15em; height: 1.15em; }
+/* the logo's two colours: the orange stroke and the steel one (static/logo.svg) */
+.conducted-shield-body { stroke: #ef7b2d; fill: rgba(239, 123, 45, .14); }
+.conducted-shield-check { stroke: #667788; stroke-width: 2.6; }
+html[data-theme="dark"] .conducted-shield-check { stroke: #c7ced8; }
 
 /* The name never breaks; badges move to the next line instead. */
 .cluster-row-title h3 {
