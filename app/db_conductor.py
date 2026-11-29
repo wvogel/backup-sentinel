@@ -692,6 +692,20 @@ def note_own_task(task_id: int, detail: str) -> None:
         conn.commit()
 
 
+def trim_own_tasks(older_than: datetime) -> int:
+    """Delete own tasks that started before `older_than` and have ended - except protect/unprotect (they are
+    the provenance of Sentinel's protections and are kept for good). Returns how many rows went."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "DELETE FROM conductor_tasks WHERE started_at < %s AND ended_at IS NOT NULL"
+            " AND kind NOT IN ('protect', 'unprotect')",
+            (older_than,),
+        )
+        gone = cur.rowcount
+        conn.commit()
+    return int(gone or 0)
+
+
 def list_own_protections() -> list[dict[str, Any]]:
     """Every own protect / unprotect that succeeded or whose outcome is unknown (not the refused ones),
     however old (a protection Sentinel set years ago is still its own to take back), oldest first."""

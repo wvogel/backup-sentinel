@@ -36,6 +36,9 @@ logger = logging.getLogger(__name__)
 
 # pg advisory lock key of the conductor's tick ("BSCO").
 CONDUCTOR_LOCK_ID = 0x4253434F
+# Own tasks (conductor_tasks) are kept this long, then trimmed by the tick; protect/unprotect never (they are
+# the provenance of Sentinel's protections). Longer than anything reads back (observer/executor: 35 days).
+OWN_TASK_KEEP_DAYS = 90
 # Kinds the executor may get in stage 2, gated by the datastore's switch (protect / unprotect: the
 # OFFSITE datastore's, the one the action names). Backups and syncs (dryrun._CLUSTER_KINDS) never reach
 # it, whatever the cluster's mode.
@@ -141,6 +144,7 @@ def tick(now: datetime, act: Act | None = None) -> None:
                         logger.exception("Conductor dry run failed as well")
             try:  # mark ended virtual tasks, delete rows older than KEEP_DAYS: dry run and active alike
                 db.finish_conductor_decisions(now, now - timedelta(days=dryrun.KEEP_DAYS))
+                db.trim_own_tasks(now - timedelta(days=OWN_TASK_KEEP_DAYS))  # protect/unprotect are kept
             except Exception as exc:
                 if failure is None:
                     failure = exc

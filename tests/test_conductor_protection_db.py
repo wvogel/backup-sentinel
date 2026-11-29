@@ -248,7 +248,8 @@ class ExecutorTests(Base):
         executor.act([protect(kind="unprotect")], self.obs(), NOW)
         self.assertEqual((self.puts(), self.own()), ([], []))
         self.src.deny(f"/admin/datastore/{SRC_STORE}/protected", "GET")  # unreadable: nothing either
-        executor.act([protect(kind="unprotect")], self.obs(), NOW + timedelta(minutes=1))
+        # (after the 15 minutes a "still protected" hold is remembered: the source is asked again)
+        executor.act([protect(kind="unprotect")], self.obs(), NOW + timedelta(minutes=16))
         self.assertEqual((self.puts(), self.own()), ([], []))
         self.assertEqual([r["reason"] for r in self.decisions()], ["source_still_protected", "recheck_failed"])
         self.assertTrue(self.copy_flag())
@@ -290,6 +291,52 @@ class ExecutorTests(Base):
 
     def test_only_the_executor_calls_the_writer(self) -> None:
         self.assertTrue(callable(pbs_write.set_protected))  # the read-only scan allow-lists pbs_write only
+
+    # --- pre-final wave ---
+
+    def live_gets(self, fake: FakePbs) -> int:
+        return sum(1 for m, p, _d in fake.calls if m == "GET" and p.endswith("/protected"))
+
+    def test_an_already_protected_hold_asks_the_live_flag_again_only_after_15_minutes(self) -> None:
+        self.copy(protected=True)
+        for minutes in (0, 1, 10, 14):
+            executor.act([protect()], self.obs(), NOW + timedelta(minutes=minutes))
+        self.assertEqual(self.live_gets(self.off), 1)
+        executor.act([protect()], self.obs(), NOW + timedelta(minutes=16))
+        self.assertEqual(self.live_gets(self.off), 2)
+        self.assertEqual(self.puts(), [])
+        self.assertEqual([r["reason"] for r in self.decisions()], ["already_protected"])  # one row per hold
+
+    def test_a_source_still_protected_hold_asks_the_source_again_only_after_15_minutes(self) -> None:
+        self.copy(protected=True)
+        self.src.add_snapshot(SRC_STORE, "vm", "100", T1, protected=True)
+        for minutes in (0, 5, 14):
+            executor.act([protect(kind="unprotect")], self.obs(), NOW + timedelta(minutes=minutes))
+        self.assertEqual(self.live_gets(self.src), 1)
+        self.src.datastores[SRC_STORE]["snapshots"][0]["protected"] = False  # taken back at the source
+        executor.act([protect(kind="unprotect")], self.obs(), NOW + timedelta(minutes=10))
+        self.assertTrue(self.copy_flag())  # still inside the 15 minutes: not asked, nothing done
+        executor.act([protect(kind="unprotect")], self.obs(), NOW + timedelta(minutes=16))
+        self.assertEqual(self.live_gets(self.src), 2)
+        self.assertFalse(self.copy_flag())
+
+    def test_the_remembered_hold_is_per_snapshot(self) -> None:
+        self.copy(protected=True)
+        self.copy(T2)
+        executor.act([protect()], self.obs(), NOW)
+        executor.act([protect(T2)], self.obs(), NOW + timedelta(minutes=1))  # another snapshot: asked
+        self.assertEqual(self.live_gets(self.off), 2)
+        self.assertTrue(self.copy_flag(T2))
+
+    def test_an_unprotect_whose_source_pbs_has_no_connection_sends_nothing(self) -> None:
+        self.copy(protected=True)
+        action = Action(kind="unprotect", ds=OFF_DS, group="vm/100", snapshots=(T1,), reason="source_unprotected",
+                        src=("pbs-unknown.example.com", SRC_STORE))  # fmt: skip
+        executor.act([action], self.obs(), NOW)
+        self.assertEqual([m for m, _p, _d in self.off.calls if m != "GET"], [])
+        self.assertEqual((self.src.calls, self.own()), ([], []))
+        self.assertEqual([r["reason"] for r in self.decisions()], ["no_connection"])
+        self.assertTrue(self.copy_flag())
 
 
 class NotificationTests(Base):

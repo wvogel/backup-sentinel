@@ -405,6 +405,16 @@ MIGRATIONS: list[tuple[int, str, list[str]]] = [
             " WHERE kind = 'pve_retention' AND restored_at IS NULL",
         ],
     ),
+    (
+        31,
+        "Conductor: own tasks by datastore and start",
+        # The timeline and the trimming of own tasks (older than 90 days, protections kept) read conductor_tasks
+        # per datastore and start time. Additive; running it again changes nothing.
+        [
+            "CREATE INDEX IF NOT EXISTS idx_conductor_tasks_store_started"
+            " ON conductor_tasks (pbs_host, store, started_at)",
+        ],
+    ),
 ]
 
 

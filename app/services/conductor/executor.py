@@ -126,6 +126,10 @@ _HOLD_REASONS = {
     ALREADY_PROTECTED, SOURCE_STILL_PROTECTED,
 }  # fmt: skip
 _HELD_UNSEEN = timedelta(hours=1)  # an action not seen this long is forgotten
+# A protection held because the live flag said so (already protected / source still protected) is not asked
+# again for this long: (the held-rows key) -> (reason, when the live flag was read).
+_LIVE_HOLD = timedelta(minutes=15)
+_live_held: dict[tuple, tuple[str, datetime]] = {}
 _HELD_RENEW = timedelta(hours=24)  # a hold lasting this long gets its row again
 
 
@@ -136,11 +140,14 @@ def reset() -> None:
     _permission_held.clear()
     _abort_logged.clear()
     _held_rows.clear()
+    _live_held.clear()
 
 
 def _forget_held(now: datetime) -> None:
     for key in [k for k, (_r, _first, seen) in _held_rows.items() if now - seen >= _HELD_UNSEEN]:
         del _held_rows[key]
+    for key in [k for k, (_r, at) in _live_held.items() if now - at >= _LIVE_HOLD]:
+        del _live_held[key]
 
 
 def _unknown(exc: BaseException) -> bool:
@@ -388,11 +395,15 @@ class _Run:
 
     # rows
 
-    def row(self, action: Action, *, seconds: int = 0, upid: str = "", task_id: int | None = None,
-            reason: str | None = None) -> None:  # fmt: skip
+    @staticmethod
+    def _key(action: Action) -> tuple:
         # (a protect/unprotect has no UPID: its snapshot tells two of one group apart)
         which = action.snapshots if action.kind in _PROTECTION_KINDS else action.upid
-        key = (action.kind, action.ds, action.ns, action.group, which)
+        return (action.kind, action.ds, action.ns, action.group, which)
+
+    def row(self, action: Action, *, seconds: int = 0, upid: str = "", task_id: int | None = None,
+            reason: str | None = None) -> None:  # fmt: skip
+        key = self._key(action)
         if reason in _HOLD_REASONS:
             held = _held_rows.get(key)
             if held is not None and held[0] == reason and self.now - held[1] < _HELD_RENEW:
@@ -655,7 +666,14 @@ class _Run:
         """The live flag decides, not the listing: a protect only of a copy PBS shows unprotected now (one
         already protected is left alone and NOT recorded - a human's protection never becomes Sentinel's);
         an unprotect only while the SOURCE (read through its own PBS's connection) shows a live `false`.
-        Unreadable: nothing."""
+        Unreadable: nothing. A live `true` holds the action for `_LIVE_HOLD` without asking again (the planner
+        plans it every minute; the hold only delays, never adds, a write)."""
+        key = self._key(action)
+        remembered = _live_held.get(key)
+        if remembered is not None and self.now - remembered[1] < _LIVE_HOLD:
+            self.row(action, reason=remembered[0])
+            return False
+        _live_held.pop(key, None)
         if action.kind == "protect":
             where, read_conn = (action.ds[1], action.ns, action.group), conn
         else:
@@ -671,11 +689,10 @@ class _Run:
                            _label(*where), f"{snapshot:%Y-%m-%d %H:%M}", exc, action.kind)  # fmt: skip
             self.row(action, reason=RECHECK_FAILED)
             return False
-        if action.kind == "protect" and live:
-            self.row(action, reason=ALREADY_PROTECTED)
-            return False
-        if action.kind == "unprotect" and live:
-            self.row(action, reason=SOURCE_STILL_PROTECTED)
+        if live:
+            reason = ALREADY_PROTECTED if action.kind == "protect" else SOURCE_STILL_PROTECTED
+            _live_held[key] = (reason, self.now)
+            self.row(action, reason=reason)
             return False
         return True
 

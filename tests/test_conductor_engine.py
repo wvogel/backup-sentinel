@@ -367,3 +367,30 @@ class TrimTests(EngineTestCase):
         self.assertFalse(db.conductor_dry_run_active())
         self.tick()
         self.assertEqual(self.decisions(), [])
+
+    def test_own_tasks_older_than_90_days_are_trimmed_except_protections_and_open_ones(self) -> None:
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute("TRUNCATE conductor_tasks RESTART IDENTITY")
+            conn.commit()
+        old = NOW - timedelta(days=engine.OWN_TASK_KEEP_DAYS + 1)
+        recent = NOW - timedelta(days=engine.OWN_TASK_KEEP_DAYS - 1)
+        made = {}
+        for name, kind, started, ended in (
+            ("old_verify", "verify", old, True),
+            ("old_gc", "gc", old, True),
+            ("old_prune", "prune", old, True),
+            ("old_protect", "protect", old, True),
+            ("old_unprotect", "unprotect", old, True),
+            ("old_open", "verify", old, False),
+            ("recent_gc", "gc", recent, True),
+        ):
+            made[name] = db.record_own_task(pbs_host=DS[0], store=DS[1], kind=kind, started_at=started,
+                                            upid=f"UPID:{name}")  # fmt: skip
+            if ended:
+                db.finish_own_task(made[name], ended_at=started + timedelta(minutes=5), ok=True)
+        self.state = self.active_ds_dry_run_cluster()
+        self.tick()
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT upid FROM conductor_tasks")
+            left = {row["upid"] for row in cur.fetchall()}
+        self.assertEqual(left, {"UPID:old_protect", "UPID:old_unprotect", "UPID:old_open", "UPID:recent_gc"})

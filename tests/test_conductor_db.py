@@ -559,11 +559,11 @@ class ConductorOwnStateTestCase(unittest.TestCase):
             cur.execute("DROP TABLE conductor_tasks, conductor_switches, conductor_takeover")
             cur.execute("ALTER TABLE conductor_datastore DROP COLUMN active_since")
             cur.execute("ALTER TABLE conductor_decisions DROP COLUMN task_id")
-            cur.execute("DELETE FROM schema_migrations WHERE version IN (25, 26, 28, 30)")
+            cur.execute("DELETE FROM schema_migrations WHERE version IN (25, 26, 28, 30, 31)")
             conn.commit()
         before = (db.list_conductor_datastores(), db.list_conductor_decisions(self.T0))
-        # 26, 28 and 30 add to tables 25 creates
-        self.assertEqual(db_migrations.run_migrations(), [25, 26, 28, 30])
+        # 26, 28, 30 and 31 add to tables 25 creates
+        self.assertEqual(db_migrations.run_migrations(), [25, 26, 28, 30, 31])
         (statements,) = [s for v, _d, s in db_migrations.MIGRATIONS if v == 25]
         with db.connect() as conn, conn.cursor() as cur:
             for statement in statements:
@@ -575,3 +575,29 @@ class ConductorOwnStateTestCase(unittest.TestCase):
         self.assertEqual((strip(after[0]), strip(after[1])), (strip(before[0]), strip(before[1])))
         db.record_own_task(pbs_host="h", store="s", kind="gc", started_at=self.T0)  # the tables work again
         db.remember_pve_retention(1, "storage", "pbs-a", "keep-last=3", "a", self.T0)  # migration 30 again too
+
+    def test_rows_in_the_new_tables_survive_a_rerun_of_the_migrations(self) -> None:
+        from app import db_migrations
+
+        self.addCleanup(db_migrations.run_migrations)
+        task_id = db.record_own_task(pbs_host="h", store="s", kind="protect", upid="UPID:h:keep", started_at=self.T0)
+        db.set_switch("global", "", "pause", self.T0 + timedelta(hours=1), "alice@example.com")
+        db.remember_takeover("h", "s", "prune_job", "daily-prune", {"schedule": "0:30"}, self.T0)
+        db.remember_pve_retention(1, "storage", "pbs-a", "keep-last=3", "a", self.T0)
+        before = (db.open_own_tasks(), db.list_switches(), db.list_open_takeovers())
+        with db.connect() as conn, conn.cursor() as cur:
+            for version in (25, 26, 28, 30, 31):
+                (statements,) = [s for v, _d, s in db_migrations.MIGRATIONS if v == version]
+                for statement in statements:
+                    cur.execute(statement)
+            cur.execute("DELETE FROM schema_migrations WHERE version IN (25, 26, 28, 30, 31)")
+            conn.commit()
+        self.assertEqual(db_migrations.run_migrations(), [25, 26, 28, 30, 31])
+        self.assertEqual((db.open_own_tasks(), db.list_switches(), db.list_open_takeovers()), before)
+        self.assertEqual([t["id"] for t in db.open_own_tasks()], [task_id])
+
+    def test_migration_31_indexes_the_own_tasks_by_datastore_and_start(self) -> None:
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT indexdef FROM pg_indexes WHERE tablename = 'conductor_tasks'")
+            defs = [row["indexdef"] for row in cur.fetchall()]
+        self.assertTrue(any("(pbs_host, store, started_at)" in d for d in defs), defs)
