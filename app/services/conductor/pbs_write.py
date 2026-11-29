@@ -692,9 +692,10 @@ def create_emergency_sync_job(
     rate_in: str,
     schedule: str,
     comment: str,
+    encrypted_only: bool = True,
 ) -> None:
     """Create a route's emergency sync job (`bs-esync-…`): it fires once at `schedule` (a date) if Sentinel has
-    gone silent. `transfer-last=1`, `encrypted-only=1`, `verified-only=0` (a fallback copies the newest encrypted
+    gone silent. `transfer-last=1`, `encrypted-only` as today's job had it (default 1), `verified-only=0` (a fallback copies the newest encrypted
     snapshot even when its verify is due), `remove-vanished=0`; every filter as its own repeated `group-filter`
     key; `max-depth` as the taken-over job had it (None: not sent = full depth)."""
     _prefixed(job_id, EMERGENCY_SYNC_PREFIX)
@@ -709,7 +710,7 @@ def create_emergency_sync_job(
         ("owner", _owner(owner)),
         ("schedule", _schedule(schedule)),
         ("transfer-last", "1"),
-        ("encrypted-only", "1"),
+        ("encrypted-only", _flag("encrypted_only", encrypted_only)),
         ("verified-only", "0"),
         ("remove-vanished", "0"),
     ]
@@ -728,10 +729,11 @@ def create_emergency_sync_job(
 
 
 def set_own_sync_filters(conn: Mapping[str, Any], job_id: str, filters: Sequence[str]) -> None:
-    """Make the group filters of an own sync job (pull slot or emergency) exactly `filters`; empty removes
-    them (`delete=group-filter`). The digest of the read goes with the write."""
-    if not (job_id.startswith(PULL_JOB_PREFIX) or job_id.startswith(EMERGENCY_SYNC_PREFIX)):
-        raise ValueError(f"sync job {job_id!r} is not one of Sentinel's own pull or emergency jobs")
+    """Make the group filters of an own EMERGENCY sync job exactly `filters`; empty removes them
+    (`delete=group-filter`). A pull slot job gets its one filter only through `prepare_pull`. The digest of the
+    read goes with the write."""
+    if not job_id.startswith(EMERGENCY_SYNC_PREFIX):
+        raise ValueError(f"sync job {job_id!r} is not one of Sentinel's own emergency sync jobs")
     wanted = _filters(filters, own=False)
     _, digest = _own_job(conn, "sync", job_id)
     path = _job_path("sync", job_id)

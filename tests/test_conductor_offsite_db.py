@@ -147,3 +147,23 @@ class OffsiteDb(unittest.TestCase):
                 conn.commit()
         self.assertEqual((db.get_conductor_route(self.route_id), db.list_route_jobs()), before)
         self.assertEqual({v for v, _d, _s in MIGRATIONS if v >= 35}, {35, 36})
+
+
+class SyncJobRuns(unittest.TestCase):
+    def test_runs_of_named_jobs_only_finished(self) -> None:
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute("TRUNCATE clusters RESTART IDENTITY CASCADE")
+            conn.commit()
+        db.create_cluster("A", "a", "https://pve-a.example.de:8006", "secret")
+        cid = db.get_cluster_by_slug("a")["id"]
+        db.upsert_pbs_connection(cid, {"name": "pbs-f", "api_url": "https://pbs-frankfurt.example.de:8007",
+                                       "api_token_id": "t", "api_token_secret": "s"})  # fmt: skip
+        pbs_id = db.list_pbs_connections(cid)[0]["id"]
+        base = {"kind": "sync", "store": "nas-off", "ns": "", "group": "", "started": T0, "ok": True, "user": "u"}
+        db.upsert_pbs_tasks(pbs_id, [
+            {**base, "upid": "UPID:e", "ended": T0 + timedelta(hours=1), "job_id": "bs-esync-0123456789abcdef"},
+            {**base, "upid": "UPID:r", "ended": None, "job_id": "bs-esync-0123456789abcdef"},
+            {**base, "upid": "UPID:o", "ended": T0 + timedelta(hours=1), "job_id": "s-1234abcd-0001"},
+        ])  # fmt: skip
+        rows = db.list_sync_job_runs([pbs_id], T0 - timedelta(days=1), {"bs-esync-0123456789abcdef"})
+        self.assertEqual([r["upid"] for r in rows], ["UPID:e"])

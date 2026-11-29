@@ -1243,6 +1243,26 @@ def mark_route_job_restored(row_id: int, at: datetime) -> None:
         conn.commit()
 
 
+def list_sync_job_runs(pbs_ids: list[int], since: datetime, job_ids: Collection[str]) -> list[dict[str, Any]]:
+    """Finished runs (kind sync) of exactly these sync jobs started at or after `since` (stage 4: the emergency
+    sync jobs' runs), filtered in SQL."""
+    if not pbs_ids or not job_ids:
+        return []
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT pbs_id, upid, kind, store, ns, grp AS "group", started_at AS started, ended_at AS ended,
+                   ok, task_user AS "user", job_id
+            FROM pbs_task_history
+            WHERE pbs_id = ANY(%s) AND started_at >= %s AND kind = 'sync' AND job_id = ANY(%s)
+                  AND ended_at IS NOT NULL
+            ORDER BY started_at, upid
+            """,
+            (pbs_ids, since, list(job_ids)),
+        )
+        return list(cur.fetchall())
+
+
 def upsert_pull_slot(*, job_id: str, route_id: int, pbs_host: str, store: str, slot: int, at: datetime) -> None:
     """A route's pull slot job exists (or is about to be created): one row per job id."""
     with connect() as conn, conn.cursor() as cur:

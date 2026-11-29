@@ -204,6 +204,9 @@ def test_own_sync_filters_are_replaced_and_removed(dst) -> None:
     dst.add_job("sync", "s-1234abcd-0001", store="nas-off", comment=MARK)
     with pytest.raises(ValueError):
         pbs_write.set_own_sync_filters(CONN, "s-1234abcd-0001", [])
+    dst.add_job("sync", JOB, store="nas-off", comment=MARK)
+    with pytest.raises(ValueError):  # a pull slot job gets its one filter only through prepare_pull
+        pbs_write.set_own_sync_filters(CONN, JOB, ["type:vm"])
 
 
 def test_a_sync_job_is_disabled_by_removing_its_schedule_and_restored_exactly(dst) -> None:
@@ -283,3 +286,10 @@ def test_run_refuses_a_job_edited_between_prepare_and_run(dst) -> None:
     assert not [c for c in writes(dst) if c[1].endswith("/run")]
     with pytest.raises(ValueError):
         pbs_write.run_pull(CONN, JOB, expect={"group": "vm/100"})
+
+
+def test_the_emergency_job_keeps_encrypted_only_as_todays_job(dst) -> None:
+    pbs_write.create_emergency_sync_job(CONN, ESYNC, store="nas-off", ns="", remote="berlin", remote_store="nas-a",
+        remote_ns="", max_depth=None, owner="root@pam", filters=[], rate_in="", schedule="2026-12-04 20:00",
+        comment="x", encrypted_only=False)  # fmt: skip
+    assert dst.jobs["sync"][ESYNC]["encrypted-only"] is False

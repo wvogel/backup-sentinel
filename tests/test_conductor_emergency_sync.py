@@ -185,3 +185,17 @@ def test_remove_deletes_only_the_marked_job(w) -> None:
     w.dst.jobs["sync"][row["job_id"]]["comment"] = "a human took it"
     emergency_sync.remove(w.route_id)
     assert row["job_id"] in w.dst.jobs["sync"]
+
+
+@gated
+def test_the_emergency_job_takes_encrypted_only_from_todays_job(w) -> None:
+    from offsite_world import NOW
+
+    from app import db
+
+    db.remember_route_job(route_id=w.route_id, pbs_host="pbs-frankfurt.example.com", kind="sync_job",
+                          job_id="s-1234abcd-0001", original={"owner": "root@pam", "encrypted-only": False},
+                          at=NOW)  # fmt: skip
+    assert emergency_sync.ensure(w.route_id, NOW)
+    (row,) = db.list_route_jobs(w.route_id, kind="emergency_sync")
+    assert w.dst.jobs["sync"][row["job_id"]]["encrypted-only"] is False

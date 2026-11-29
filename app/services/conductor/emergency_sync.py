@@ -147,6 +147,8 @@ def _wanted(route: Mapping[str, Any], conn: Mapping[str, Any], now: datetime) ->
         "schedule": schedule(now, cycle, tz),
         "filters": filters(route, _known_guests(), base),
         "max_depth": int(depth) if depth not in (None, "") else None,
+        # as today's job: an unencrypted guest it copied is not dropped by the fallback (none: encrypted only)
+        "encrypted_only": bool(taken.get("encrypted-only")) if taken else True,
     }
 
 
@@ -195,7 +197,8 @@ def _ensure(route_id: int, now: datetime, *, taking: bool = False) -> bool:
         existing = jobs.get(job_id)
         if existing is not None and not str(existing.get("comment") or "").startswith(MARK):
             continue  # a job of someone else holds the id: the next generation
-        original = {**{k: v for k, v in wanted.items() if k != "max_depth"}, "pushed_at": now.isoformat()}
+        original = {**{k: v for k, v in wanted.items() if k not in ("max_depth", "encrypted_only")},
+                    "pushed_at": now.isoformat()}  # fmt: skip
         row_id = db.remember_route_job(route_id=route_id, pbs_host=route["dst_host"], kind=KIND, job_id=job_id,
                                        original=original, at=now)  # fmt: skip
         if existing is not None:  # ours already (a crash after the create): adopted, pushed next tick
@@ -205,7 +208,7 @@ def _ensure(route_id: int, now: datetime, *, taking: bool = False) -> bool:
                 conn, job_id, store=route["dst_store"], ns=route["dst_ns"] or "", remote=route["remote_name"],
                 remote_store=route["src_store"], remote_ns=route["src_ns"] or "", max_depth=wanted["max_depth"],
                 owner=wanted["owner"], filters=wanted["filters"], rate_in=str(route.get("rate_in") or ""),
-                schedule=wanted["schedule"], comment=COMMENT,
+                schedule=wanted["schedule"], comment=COMMENT, encrypted_only=wanted["encrypted_only"],
             )  # fmt: skip
         except (APIError, ValueError) as exc:
             if executor._unknown(exc):  # it may exist: the row stays, the push reads it back
@@ -344,7 +347,8 @@ def _notify_runs(routes: list[Mapping[str, Any]], now: datetime) -> None:
     hosts = {r["dst_host"] for r in routes}
     ids = [c["id"] for c in db.list_pbs_connections() if job_view.pbs_host(c["api_url"]) in hosts]
     rows = db.list_route_jobs(open_only=False, kind=KIND)
-    for run in fired_since(db.list_pbs_tasks(ids, now - timedelta(days=NOTIFY_DAYS)), rows):
+    runs = db.list_sync_job_runs(ids, now - timedelta(days=NOTIFY_DAYS), {r["job_id"] for r in rows})
+    for run in fired_since(runs, rows):
         route = next((r for r in routes if r["id"] == run["route_id"]), None)
         if route is None:
             continue
