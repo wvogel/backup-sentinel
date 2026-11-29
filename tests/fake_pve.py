@@ -152,6 +152,7 @@ class FakePve:
         self.before: list[Callable[[str, str, dict[str, Any]], None]] = []
         self._seq = 0
         self._routes: list[tuple[re.Pattern[str], str, Callable[..., Any]]] = [
+            (re.compile(r"/storage"), "GET", self._storage_list),
             (re.compile(r"/storage/(?P<storage>[^/]+)"), "GET", self._storage_get),
             (re.compile(r"/storage/(?P<storage>[^/]+)"), "PUT", self._storage_put),
             (re.compile(r"/cluster/backup"), "GET", self._job_list),
@@ -342,6 +343,16 @@ class FakePve:
         if storage not in self.storages:
             raise _Reject(500, f"storage '{storage}' does not exist")
         return self.storages[storage]
+
+    def _storage_list(self, params: dict[str, str]) -> Any:
+        """`GET /storage`: every storage with its full config and the digest (PVE: Datastore.Audit or
+        Datastore.AllocateSpace suffice, pvestorage Config.pm index)."""
+        self._check(params, {"type"})
+        return [
+            {**config, "storage": sid, "digest": self.digest()}
+            for sid, config in sorted(self.storages.items())
+            if not params.get("type") or config.get("type") == params["type"]
+        ]
 
     def _storage_get(self, params: dict[str, str], storage: str) -> Any:
         self._check(params, set())

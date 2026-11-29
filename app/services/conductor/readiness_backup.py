@@ -224,17 +224,32 @@ def _target_pbs(ctx: Context, rd: _Reader) -> list[Check]:
 def _target_keep(ctx: Context, rd: _Reader) -> list[Check]:
     """A target storage with a keep limit makes vzdump with remove=0 fail once a guest has that many backups there
     (PVE source: "There is a max backup limit of N enforced by the target storage"): blocking, per target."""
-    from app.services.conductor.readiness import _keep_limit
+    from app.services.conductor import job_retention
+    from app.services.proxmox import storage_retention
+
+    def _keep_limit(config: dict) -> str | None:
+        """The retention a storage (or a node's vzdump defaults) carries, None when it keeps everything -
+        the same reading as the sync and readiness.storage_keep."""
+        text = storage_retention(dict(config))
+        return text if job_retention.parse_pve(text) else None
 
     title = _title("target_keep")
     rows = []
+    # from the LIST (Datastore.Audit/AllocateSpace suffice; it carries the full config), as the sync reads it
+    try:
+        listing = rd.pve(ctx.cluster, "/storage")
+        by_id = (
+            {str(i.get("storage")): i for i in listing if isinstance(i, dict)} if isinstance(listing, list) else None
+        )
+        list_error = "" if by_id is not None else "unexpected answer"
+    except APIError as exc:
+        by_id, list_error = None, str(exc)[:200]
     for x in sorted(_targets(ctx), key=lambda r: r["storage_id"]):
         sid = x["storage_id"]
-        try:
-            config = rd.pve(ctx.cluster, f"/storage/{sid}")
-        except APIError as exc:
+        config = by_id.get(sid) if by_id is not None else None
+        if config is None:
             rows.append(Check(f"target_keep:{sid}", None, title, t("conductor_backup.readiness_jobs_unreadable",
-                              error=str(exc)[:200]), ""))  # fmt: skip
+                              error=list_error or f"storage {sid} is not in PVE's storage list"), ""))  # fmt: skip
             continue
         limit = _keep_limit(config) if isinstance(config, dict) else None
         for node in (
