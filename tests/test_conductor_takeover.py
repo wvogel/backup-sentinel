@@ -356,6 +356,28 @@ class TakeoverTestCase(unittest.TestCase):
         self.assertTrue(takeover.hand_back(HOST, STORE, BY, NOW).ok)
         self.assertEqual(self.writes(), [])
 
+    def test_reads_past_the_preview_deadline_are_unknown_never_ok(self) -> None:
+        import time
+
+        self.jobs()
+        real = self.fake.request
+
+        def slow(method, path, data=None):
+            if method == "GET" and path.endswith(f"/config/datastore/{STORE}"):
+                time.sleep(0.4)  # the deadline passes during this read
+            return real(method, path, data)
+
+        with mock.patch.object(readiness, "DS_DEADLINE", 0.3), mock.patch.object(self.fake, "request", slow):
+            insp = readiness.inspect_datastore(HOST, STORE, now=NOW)
+        by_key = {c.key: c for c in insp.checks}
+        self.assertIs(by_key["ds_reachable"].ok, True)  # read in time
+        self.assertIsNone(by_key["ds_jobs"].ok)  # not read in time: unknown
+        from app.i18n import t
+
+        self.assertIn(t("readiness.why_deadline"), by_key["ds_jobs"].detail)
+        self.assertEqual(insp.namespaces, ())
+        self.assertIn("ds_jobs", [c.key for c in insp.blocking()])
+
     def test_the_switch_lock_lives_outside_the_pool_and_goes_with_its_connection(self) -> None:
         with takeover.switching(HOST, STORE) as got:
             self.assertTrue(got)

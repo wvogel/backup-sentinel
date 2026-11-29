@@ -50,6 +50,7 @@ MIN_PVE = (8, 2)  # fleecing
 MIN_PBS = (3, 4)  # pulls with verified-only / encrypted-only
 POOL = 6  # reads in parallel
 DEADLINE = 20.0  # seconds for the whole run; what is not done by then is "could not be determined"
+DS_DEADLINE = DEADLINE  # seconds for all reads of one datastore's takeover checklist (`inspect_datastore`)
 
 # The checks (kinds) in the order they are shown, per group.
 DRY_RUN = ("pbs_reachable", "pbs_tasks", "pve_running", "guest_targets", "modes", "verify_ready")
@@ -177,12 +178,17 @@ def _why(exc: BaseException) -> _Why:
     return why
 
 
+class _Late(APIError):
+    """A read not made: the run's deadline had passed (its row is "could not be determined")."""
+
+
 class _Reader:
     """The reads of one run: an answer is asked once, a server that does not
     answer at all (per physical host, whatever registration) is not asked again
     (an HTTP error is an answer), and one server is asked by one thread at a time."""
 
-    def __init__(self) -> None:
+    def __init__(self, deadline: float | None = None) -> None:
+        self._deadline = deadline  # time.monotonic() after which nothing more is read (a ? row each)
         self._memo: dict[tuple, tuple[bool, Any]] = {}
         self._down: dict[Any, Exception] = {}
         self._locks: dict[Any, threading.Lock] = {}
@@ -202,6 +208,8 @@ class _Reader:
                 raise value
             if target in self._down:
                 raise self._down[target]
+            if self._deadline is not None and _time.monotonic() >= self._deadline:
+                raise _Late(t("readiness.why_deadline"))
             try:
                 value = fetch(path, query)
             except APIError as exc:
@@ -1479,7 +1487,9 @@ def inspect_datastore(pbs_host: str, store: str, now: datetime | None = None) ->
 
 
 def _inspect(host: str, store: str, now: datetime, conn: Mapping[str, Any] | None) -> Inspection:
-    rd = _Reader()
+    # One overall deadline for every read (like `run_checks`): a read due after it is not made and its row is
+    # "could not be determined" - never ✓; any such row blocks the takeover.
+    rd = _Reader(_time.monotonic() + DS_DEADLINE)
     row = db.get_conductor_datastore(host, store)
     base = {
         "mode": row.get("mode") or "off",
@@ -1495,6 +1505,10 @@ def _inspect(host: str, store: str, now: datetime, conn: Mapping[str, Any] | Non
         return Inspection(host, store, checks, **base)
     try:
         info = rd.pbs(conn, "/version")
+    except _Late as exc:
+        checks.append(_unknown("ds_reachable", title, exc))
+        checks.append(_dry_run_row(row, now))
+        return Inspection(host, store, checks, conn=conn, **base)
     except APIError as exc:
         why = _why(exc)
         checks.append(Check("ds_reachable", False, title, str(why), t("readiness.fix_pbs_reach"), why.raw))
