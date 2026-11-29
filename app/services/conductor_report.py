@@ -60,6 +60,10 @@ _EVENT_KEYS = {
     "conductor.cluster_hand_back": "cluster_hand_back",
     "conductor.cluster_hand_back_item": "pve_jobs_on",
     "conductor.cluster_switch": "cluster_switch",
+    # stage 4: a route's own pulls (target "<src host>/<store>[/ns] -> <dst host>/<store>[/ns]"; see _route_events)
+    "conductor.route_activate": "route_activate",
+    "conductor.route_hand_back": "route_hand_back",
+    "conductor.route_mode": "route_mode",
 }
 # Audit keys that are never an event: a refused take changed nothing on PVE.
 _NOT_EVENTS = frozenset({"conductor.cluster_activate_refused"})
@@ -67,7 +71,9 @@ _NOT_EVENTS = frozenset({"conductor.cluster_activate_refused"})
 EVENTS = (
     "switch", "activate", "hand_back", "datastore_mode", "cluster_mode", "pve_off", "pve_restore",
     "cluster_activate", "cluster_hand_back", "cluster_switch", "pve_jobs_off", "pve_jobs_on",
-    "emergency_backup_created", "emergency_backup_removed", "other_takeover",
+    "emergency_backup_created", "emergency_backup_removed",
+    "route_activate", "route_hand_back", "route_mode", "sync_jobs_off", "sync_jobs_on", "emergency_sync_created",
+    "emergency_sync_removed", "other_takeover",
 )  # fmt: skip
 # The job lists a cluster's take / hand-back names in its audit details ("<label>: a, b; ..."): only the job
 # ids are shown, never a reason or a failure (the "skipped" part is not read at all).
@@ -86,9 +92,15 @@ def held_reasons() -> frozenset[str]:
     """Reasons of a decision that held something back on purpose: something else was running or chosen, a
     switch held it, a guard limited it, every wait of the restore gate except its own failure, and (stage 3)
     a backup waiting for its node, a slot, its last run's result, the night window or PVE's lock. A backup
-    that cannot happen at all (guest gone, moved, no target, refused) is not a hold."""
-    from app.services.conductor import backup_exec, executor, planner, restore_gate
+    that cannot happen at all (guest gone, moved, no target, refused) is not a hold. (Stage 4) a pull waiting
+    for its route's switch, a free slot, a namespace pull, a busy end, its back-off or a stopped cluster; a
+    pull not needed (`offsite_pulled_this_cycle`) is neither held nor failed."""
+    from app.services.conductor import backup_exec, executor, planner, restore_gate, sync_exec
 
+    pull_waits = {
+        sync_exec.ROUTE_NOT_ACTIVE, sync_exec.NO_FREE_SLOT, sync_exec.NAMESPACE_PULL_RUNNING, sync_exec.END_BUSY,
+        sync_exec.BACKED_OFF, sync_exec.CLUSTER_STOP,
+    }  # fmt: skip
     backup_waits = {
         backup_exec.NODE_BUSY, backup_exec.SLOT_FULL, backup_exec.OWN_OPEN, backup_exec.OUTSIDE_NIGHT,
         backup_exec.GUEST_LOCKED,
@@ -99,16 +111,17 @@ def held_reasons() -> frozenset[str]:
         executor.HELD_BY_SWITCH, executor.SWITCHED_OFF, executor.GUARD_ONE_START, executor.GUARD_PRUNE_LIMIT,
         executor.GUARD_PROTECT_LIMIT,
     }  # fmt: skip
-    return frozenset(waits | backup_waits | set(planner.RESTORE_WAITS) | {restore_gate.WAIT_UNKNOWN})
+    return frozenset(waits | backup_waits | pull_waits | set(planner.RESTORE_WAITS) | {restore_gate.WAIT_UNKNOWN})
 
 
 def failed_reasons() -> frozenset[str]:
     """Reasons of a decision that could not be carried out (counted as failed, not as held)."""
-    from app.services.conductor import executor, restore_gate
+    from app.services.conductor import executor, restore_gate, sync_exec
 
     return frozenset(
-        {executor.NO_CONNECTION, executor.RECHECK_FAILED, executor.PERMISSION_HELD, restore_gate.WAIT_ERROR}
-    )
+        {executor.NO_CONNECTION, executor.RECHECK_FAILED, executor.PERMISSION_HELD, restore_gate.WAIT_ERROR,
+         sync_exec.OWNER_UNREADABLE, sync_exec.SLOT_SCHEDULED}
+    )  # fmt: skip
 
 
 def outcome(task: Mapping[str, Any]) -> str:
@@ -212,6 +225,56 @@ def _cluster_events(row: Mapping[str, Any], event: str, tz: ZoneInfo) -> list[di
     return out
 
 
+def _route_target(target: str, names: Mapping[str, str]) -> tuple[str, list[DsKey]]:
+    """ "a/s[/ns] -> b/t[/ns]" with display names, and the two datastores; a target of another shape as it is."""
+    shown, stores = [], []
+    for end in target.split(" -> "):
+        host, sep, rest = end.strip().partition("/")
+        if not sep:
+            return target, []
+        shown.append(f"{_pbs_name(names, host)}/{rest}")
+        stores.append((host, rest.split("/", 1)[0]))
+    return " → ".join(shown), stores
+
+
+def _route_events(
+    row: Mapping[str, Any], event: str, names: Mapping[str, str], slugs_by_store: Mapping[DsKey, list[str]],
+    tz: ZoneInfo,
+) -> list[dict[str, Any]]:  # fmt: skip
+    """Stage 4's events of one route: its switch, and for a takeover / hand-back the PBS sync jobs whose
+    schedule Sentinel took away / gave back (ids only) and the emergency sync job created / removed. A takeover
+    stopped half-way is no takeover, but the jobs it already took over are listed (they were changed)."""
+    details = str(row.get("details") or "")
+    shown, stores = _route_target(str(row.get("target") or ""), names)
+    slugs = sorted({s for key in stores for s in slugs_by_store.get(key, [])}) or None
+    when = _date(row["created_at"], tz)
+
+    def one(name: str, change: str) -> dict[str, Any]:
+        return {"date": when, "event": name, "target": shown, "change": change, "slugs": slugs}
+
+    if event == "route_mode":  # "<old> -> <new>", the route's id as its target
+        old, _sep, new = details.partition(" -> ")
+        return [one(event, f"{(old.split() or [''])[0]} → {(new.split() or [''])[0]}")] if new else []
+    found = _MODE_CHANGE.search(details)
+    if found is None:
+        return []
+    out = []
+    if event == "route_activate":
+        if found.group(2) == "active" and "(stopped" not in details:
+            out.append(one(event, f"{found.group(1)} → {found.group(2)}"))
+            if "emergency sync job left" not in details:
+                out.append(one("emergency_sync_created", ""))
+        if ids := _job_ids(details, "disabled"):
+            out.append(one("sync_jobs_off", ", ".join(ids)))
+        return out
+    out.append(one(event, f"{found.group(1)} → {found.group(2)}"))  # route_hand_back
+    if ids := _job_ids(details, "restored"):
+        out.append(one("sync_jobs_on", ", ".join(ids)))
+    if "emergency sync job left" not in details and "emergency sync job kept" not in details:
+        out.append(one("emergency_sync_removed", ""))
+    return out
+
+
 def _events(
     row: Mapping[str, Any],
     names: Mapping[str, str],
@@ -225,6 +288,8 @@ def _events(
     event = _EVENT_KEYS.get(key)
     if event in ("cluster_activate", "cluster_hand_back", "cluster_switch", "pve_jobs_on"):
         return _cluster_events(row, event, tz)
+    if event in ("route_activate", "route_hand_back", "route_mode"):
+        return _route_events(row, event, names, slugs_by_store, tz)
     found = _event(row, names, slugs_by_store, cluster_slugs, tz)
     return [found] if found is not None else []
 

@@ -381,3 +381,86 @@ class StageThree(unittest.TestCase):
             words = json.loads((root / f"{lang}.json").read_text(encoding="utf-8"))
             for event in cr.EVENTS:
                 self.assertIn(f"nis2.conductor_event_{event}", words, (lang, event))
+
+
+class StageFour(unittest.TestCase):
+    """Sentinel's own pulls (stage 4) and the route's takeover events."""
+
+    ROUTE = f"{HOST}/store-a -> {HOST}/store-b/offsite"
+
+    def events(self, *rows):
+        result = summarize(events=list(rows))
+        return result["events"] if result else []
+
+    def test_own_pulls_are_counted_and_a_failure_is_superseded_only_within_24h(self):
+        rows = rows_of(summarize([t("sync", ok=False, at=0, store="store-b"), t("sync", at=1, store="store-b")]))
+        self.assertEqual((rows[0]["kind"], rows[0]["ok"], rows[0]["failed"], rows[0]["pct"]), ("sync", 1, 0, 100))
+        rows = rows_of(summarize([t("sync", ok=False, at=0, store="store-b"), t("sync", at=30, store="store-b")]))
+        self.assertEqual((rows[0]["ok"], rows[0]["failed"]), (1, 1))
+
+    def test_pull_waits_count_as_held_failures_as_failed_and_pulled_this_cycle_not_at_all(self):
+        days = [
+            day("start_sync", "offsite_no_free_slot", store="store-b"),
+            day("start_sync", "offsite_end_busy", n=2, store="store-b"),
+            day("start_sync", "offsite_namespace_pull_running", store="store-b"),
+            day("start_sync", "offsite_route_not_active", store="store-b"),
+            day("start_sync", "offsite_backed_off", store="store-b"),
+            day("start_sync", "offsite_cluster_stop", store="store-b"),
+            day("start_sync", "offsite_owner_unreadable", store="store-b"),
+            day("start_sync", "offsite_slot_scheduled", store="store-b"),
+            day("start_sync", "offsite_pulled_this_cycle", n=9, store="store-b"),
+        ]
+        row = rows_of(summarize(days=days))[0]
+        self.assertEqual((row["kind"], row["held"], row["failed"], row["ok"]), ("sync", 7, 2, 0))
+
+    def test_route_takeover_lists_the_switch_the_sync_jobs_and_the_emergency_job(self):
+        events = self.events(
+            audit("conductor.route_activate", self.ROUTE, "mode dry_run -> active; disabled: s-1, s-2")
+        )
+        self.assertEqual(
+            [(e["event"], e["target"], e["change"]) for e in events],
+            [
+                ("route_activate", "pbs-a/store-a → pbs-a/store-b/offsite", "dry_run → active"),
+                ("emergency_sync_created", "pbs-a/store-a → pbs-a/store-b/offsite", ""),
+                ("sync_jobs_off", "pbs-a/store-a → pbs-a/store-b/offsite", "s-1, s-2"),
+            ],
+        )
+        self.assertEqual(events[0]["slugs"], ["pve-berlin", "pve-hamburg"])  # both ends' clusters
+        pending = self.events(audit("conductor.route_activate", self.ROUTE, "mode dry_run -> active; disabled: -;"
+                                    " emergency sync job left to the next push"))  # fmt: skip
+        self.assertEqual([e["event"] for e in pending], ["route_activate"])
+
+    def test_a_takeover_stopped_half_way_is_no_takeover_but_its_changed_jobs_are_listed(self):
+        events = self.events(
+            audit(
+                "conductor.route_activate",
+                self.ROUTE,
+                "mode dry_run -> dry_run (stopped: HTTP 403 boom); disabled: s-1",
+            )
+        )
+        self.assertEqual([(e["event"], e["change"]) for e in events], [("sync_jobs_off", "s-1")])
+        self.assertNotIn("boom", repr(events))
+        self.assertNotIn("403", repr(events))
+
+    def test_route_hand_back_lists_the_switch_the_jobs_and_the_emergency_job_removed(self):
+        events = self.events(
+            audit(
+                "conductor.route_hand_back",
+                self.ROUTE,
+                "mode active -> dry_run; restored: s-1, s-2; left as they are: s-3; not done: s-4: HTTP 500",
+            )
+        )
+        self.assertEqual(
+            [(e["event"], e["change"]) for e in events],
+            [("route_hand_back", "active → dry_run"), ("sync_jobs_on", "s-1, s-2"), ("emergency_sync_removed", "")],
+        )
+        self.assertNotIn("HTTP", repr(events))
+        kept = self.events(audit("conductor.route_hand_back", self.ROUTE, "mode active -> dry_run; restored: -; left"
+                                 " as they are: -; emergency sync job kept"))  # fmt: skip
+        self.assertEqual([e["event"] for e in kept], ["route_hand_back"])
+
+    def test_route_mode_is_an_event_of_every_cluster(self):
+        (event,) = self.events(audit("conductor.route_mode", "route 3", "off -> dry_run"))
+        self.assertEqual((event["event"], event["target"], event["change"], event["slugs"]),
+                         ("route_mode", "route 3", "off → dry_run", None))  # fmt: skip
+        self.assertEqual(self.events(audit("conductor.route", "3", "windows=2, cycle_start=inherit, rate_in=")), [])

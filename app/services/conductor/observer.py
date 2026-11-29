@@ -1994,16 +1994,18 @@ def _observe(now: datetime) -> Observation:
             f"datastore {key[0]}/{key[1]}: {ds_down.get(key, '')}; not observed, nothing starts there",
         )
     tasks = _merge_backups([t for p in parts for t in p.tasks], pbs_tasks, guests)
-    # --- restore tests (stage 5): a running restore test occupies its source datastore while it reads ---
+    # What Sentinel started itself: read every tick (it changes between two syncs).
+    own_rows = db.list_own_tasks(now - timedelta(days=HISTORY_DAYS))  # includes every one still open
+    # --- restore tests (stage 5): a running restore test occupies its source datastore while it reads; a PBS
+    # `reader` that is the source side of a pull is the pull, not a restore ---
     try:
+        tasks = restore_gate.without_pull_readers(tasks, own_rows)
         tasks += restore_gate.running_tasks(tasks, connections)
     except Exception as exc:
         _once.failed("restore_runs", "reading the running restore tests", exc)
     else:
         _once.ok("restore_runs", "reading the running restore tests")
     # --- end restore tests ---
-    # What Sentinel started itself: read every tick (it changes between two syncs).
-    own_rows = db.list_own_tasks(now - timedelta(days=HISTORY_DAYS))  # includes every one still open
     own = [_own_row(t) for t in own_rows]
     # A task settled as lost (its starting connection is gone) is no longer ours: it looks foreign,
     # occupies its slot and is never aborted.

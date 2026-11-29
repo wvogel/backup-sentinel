@@ -367,6 +367,31 @@ def waiting_wants(now: datetime | None = None) -> tuple[RestoreWant, ...]:
     return wants
 
 
+def without_pull_readers(observed: Iterable[Task], own_rows: Iterable[Mapping[str, Any]]) -> list[Task]:
+    """The observed tasks without the PBS `reader` tasks (kind `restore`) that are the source side of a pull
+    (live fact F3: a pull reads its source PBS through a `reader` task of the remote's user). Such a reader is
+    dropped when an own pull still open names that source datastore, namespace and group, or when a running
+    sync reads out of that datastore (of the same group, or of a group not known: a sync job run per
+    namespace). The pull itself still occupies the source (`planner._Occupancy` counts a sync on its `src`).
+    A restore test's own `restore-run:` task is never dropped."""
+    tasks = list(observed)
+    pulls = {
+        (str(r.get("src_host") or ""), str(r.get("src_store") or ""), str(r.get("src_ns") or ""), str(r["grp"] or ""))
+        for r in own_rows
+        if r["kind"] == "sync" and r["ended_at"] is None and r.get("src_host")
+    }
+    reading = [(t.src, t.group) for t in tasks if t.kind == "sync" and t.src is not None]
+
+    def pull_reader(t: Task) -> bool:
+        if t.kind != "restore" or t.upid.startswith(UPID_PREFIX):
+            return False
+        if (t.ds[0], t.ds[1], t.ns, t.group) in pulls:
+            return True
+        return any(src == t.ds and (not group or group == t.group) for src, group in reading)
+
+    return [t for t in tasks if not pull_reader(t)]
+
+
 def running_tasks(observed: Iterable[Task], conns: list[Mapping[str, Any]]) -> list[Task]:
     """A `restore` task per running run that still reads its PBS (READING_PHASES) and whose source
     resolves — unless the PBS already shows a restore of the same datastore, namespace and group."""
