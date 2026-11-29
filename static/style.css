@@ -2359,6 +2359,11 @@ button.log-dialog-btn svg { width: 18px; height: 18px; }
 .lightbox-success p {
   margin-bottom: 0;
 }
+/* A status lightbox that stays until dismissed (a failure, or a list of what was left as it is). */
+.lightbox-success .lightbox-sticky-actions {
+  justify-content: center;
+  margin-top: 18px;
+}
 /* Failure variant of the status lightbox (red ✗). */
 .lightbox-failure .lightbox-success-icon {
   background: var(--critical-soft);

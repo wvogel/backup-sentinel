@@ -213,19 +213,24 @@ def notice(request_query: Mapping[str, str]) -> dict[str, Any] | None:
     ds = str(request_query.get("ds") or "")[:200]
     msg = t(f"takeover.notice_{outcome}", ds=ds)
     host, _, store = ds.partition("/")
+    listed = False  # the notice names what was left as it is: it stays until dismissed
     if outcome == "handed_back_skipped":
         from app import db
 
         lines = [_still_off(r) for r in db.list_takeover(host, store) if (r.get("original") or {}).get("skipped")]
         msg = " ".join([msg, *lines])
+        listed = listed or bool(lines)
     if outcome in ("handed_back", "handed_back_skipped", "hand_back_partial") and host and store:
         from app.services.conductor import pve_retention
 
         left = pve_retention.for_datastore(host, store)
         if left:
             msg = " ".join([msg, t("pve_retention.hand_back_left", list=", ".join(r["label"] for r in left))])
+            listed = True
+    ok = outcome in ("ok", "ok_emergency_later", "handed_back", "pve_adopted")
     return {
-        "ok": outcome in ("ok", "ok_emergency_later", "handed_back", "pve_adopted"),
+        "ok": ok,
         "title": t(f"takeover.notice_{outcome}_title"),
         "msg": msg,
+        "sticky": not ok or listed,  # a failure or a "left as is" list is not hidden after 2.6 s
     }

@@ -76,9 +76,16 @@ class TakeoverDialog(ClusterPageCase):
 
     def test_the_result_notice(self) -> None:
         html = self.page(ADMIN, "?takeover=ok&ds=pbs-a.example.de/store-a")
-        self.assertRegex(html, r'class="js-save-status" hidden data-ok="1" data-title="Switched to active"')
+        self.assertRegex(
+            html, r'class="js-save-status" hidden data-ok="1" data-sticky="0" data-title="Switched to active"'
+        )
         html = self.page(ADMIN, "?takeover=stopped&ds=pbs-a.example.de/store-a")
-        self.assertRegex(html, r'data-ok="0" data-title="Takeover stopped" data-msg="pbs-a.example.de/store-a: a write')
+        self.assertRegex(
+            html,
+            r'data-ok="0" data-sticky="1" data-title="Takeover stopped" data-msg="pbs-a.example.de/store-a: a write',
+        )
+        self.assertIn('data-ok="1" data-sticky="0" data-title="Switched to active"',
+                      self.page(ADMIN, "?takeover=ok&ds=pbs-a.example.de/store-a"))  # a plain success hides itself  # fmt: skip
         html = self.page(ADMIN, "?takeover=bogus&ds=x")
         self.assertNotIn('data-title="Switched to active"', html)
         self.assertNotIn('data-title="Takeover stopped"', html)
@@ -90,6 +97,21 @@ class TakeoverDialog(ClusterPageCase):
         self.assertRegex(part, r'name="ret.0.no_prune" value="1" class="js-conductor-no-prune" checked')
         self.assertIn("conductor-keepgrid is-no-prune", part)
         self.assertRegex(part, r'name="ret.0.daily.keep-daily" value="9"[^>]* disabled')
+
+    def test_a_hand_back_notice_with_a_left_as_is_list_stays_until_dismissed(self) -> None:
+        from app.services.conductor import takeover_view
+
+        db.set_conductor_datastore(HOST, STORE, mode="dry_run")
+        row = db.remember_takeover(
+            HOST, STORE, "prune_job", "daily-prune", {"id": "daily-prune", "schedule": "0:30"}, NOW
+        )
+        db.update_takeover_original(row, {"id": "daily-prune", "schedule": "0:30", "skipped": "changed"})
+        found = takeover_view.notice({"takeover": "handed_back_skipped", "ds": f"{HOST}/{STORE}"})
+        self.assertTrue(found["sticky"])
+        self.assertTrue(takeover_view.notice({"takeover": "hand_back_partial", "ds": f"{HOST}/{STORE}"})["sticky"])
+        db.mark_restored(row, NOW)
+        plain = takeover_view.notice({"takeover": "handed_back", "ds": f"{HOST}/{STORE}"})
+        self.assertFalse(plain["sticky"])
 
     def test_a_job_left_off_at_hand_back_is_listed_until_it_is_back(self) -> None:
         db.set_conductor_datastore(HOST, STORE, mode="dry_run")
@@ -119,4 +141,19 @@ class TakeoverDialog(ClusterPageCase):
 
     def test_an_emergency_job_left_behind_is_said(self) -> None:
         html = self.page(ADMIN, f"?takeover=emergency_left&ds={HOST}/{STORE}")
-        self.assertIn('data-ok="0" data-title="Emergency prune job not removed"', html)
+        self.assertIn('data-ok="0" data-sticky="1" data-title="Emergency prune job not removed"', html)
+
+
+def test_the_takeover_dialog_drops_a_late_answer_and_listens_for_close_before_fetching() -> None:
+    from pathlib import Path
+
+    js = Path("static/js/conductor.js").read_text()
+    body = js[
+        js.index("async function openTakeover") : js.index(
+            "document.addEventListener", js.index("async function openTakeover")
+        )
+    ]
+    assert body.index('addEventListener("close"') < body.index("await fetch(")
+    assert body.count("if (!current()) return;") == 2  # the answer and the failure text alike
+    common = Path("static/js/common.js").read_text()
+    assert "const sticky = !(durationMs > 0);" in common  # 0: stays until dismissed

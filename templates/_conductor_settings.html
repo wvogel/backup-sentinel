@@ -6,7 +6,7 @@
 {% from "_conductor_macros.html" import fleecing_select %}
 {% from "_conductor_retention.html" import namespace_grid %}
 {% if takeover_notice %}
-<div class="js-save-status" hidden data-ok="{{ '1' if takeover_notice.ok else '0' }}" data-title="{{ takeover_notice.title }}" data-msg="{{ takeover_notice.msg }}"></div>
+<div class="js-save-status" hidden data-ok="{{ '1' if takeover_notice.ok else '0' }}" data-sticky="{{ '1' if takeover_notice.sticky else '0' }}" data-title="{{ takeover_notice.title }}" data-msg="{{ takeover_notice.msg }}"></div>
 {% endif %}
 {% if conductor_notice %}
 <div class="js-save-status" hidden data-ok="1" data-title="{{ t('conductor.proposal_done_title') }}" data-msg="{{ t('conductor.proposal_done', applied=conductor_notice.applied, conflicts=conductor_notice.conflicts, kept=conductor_notice.kept) }}"></div>

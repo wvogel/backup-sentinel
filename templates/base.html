@@ -85,6 +85,9 @@
         <div class="lightbox-success-icon" id="success-lightbox-icon">&#x2713;</div>
         <h3 id="success-lightbox-title">{{ t('settings.success') }}</h3>
         <p id="success-lightbox-msg"></p>
+        <div class="lightbox-actions lightbox-sticky-actions hidden" id="success-lightbox-actions">
+          <button type="button" class="button-secondary" id="success-lightbox-close">{{ t('common.close') }}</button>
+        </div>
       </div>
     </div>
     <script type="application/json" id="bsentinel-i18n">{{ i18n_payload()|tojson }}</script>

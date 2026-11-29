@@ -120,7 +120,8 @@ document.addEventListener("click", (event) => {
 
 // ── Result of saving the restore server (rendered by the server as data) ─────
 document.querySelectorAll(".js-save-status").forEach((el) => {
-  showStatusLightbox(el.dataset.ok === "1", el.dataset.title, el.dataset.msg);
+  // data-sticky: stays until dismissed (a failure, or a list of what was left as it is)
+  showStatusLightbox(el.dataset.ok === "1", el.dataset.title, el.dataset.msg, el.dataset.sticky === "1" ? 0 : undefined);
 });
 
 // ── Storage performance tests of the restore server ─────────────────────────

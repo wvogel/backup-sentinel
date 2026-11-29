@@ -116,7 +116,12 @@ document.addEventListener("DOMContentLoaded", syncAnimations);
 document.addEventListener("animationstart", syncAnimations);
 
 // ── Status Lightbox ─────────────────────────────────────────────────────────
-// Briefly flashes a result over the page: a green ✓ when ok, a red ✗ otherwise.
+// Briefly flashes a result over the page: a green ✓ when ok, a red ✗ otherwise. With durationMs 0 it stays
+// until dismissed (its close button, a click beside it, Escape): for a result that needs reading.
+function hideStatusLightbox() {
+  const overlay = document.getElementById("success-lightbox");
+  if (overlay) overlay.classList.add("hidden");
+}
 function showStatusLightbox(ok, title, msg, durationMs = 2600) {
   const overlay = document.getElementById("success-lightbox");
   if (!overlay) return;
@@ -126,9 +131,21 @@ function showStatusLightbox(ok, title, msg, durationMs = 2600) {
   if (box) box.classList.toggle("lightbox-failure", !ok);
   document.getElementById("success-lightbox-title").textContent = title;
   document.getElementById("success-lightbox-msg").textContent = msg || "";
+  const sticky = !(durationMs > 0);
+  const actions = document.getElementById("success-lightbox-actions");
+  if (actions) actions.classList.toggle("hidden", !sticky);
   overlay.classList.remove("hidden");
   clearTimeout(overlay._hideTimer);
-  overlay._hideTimer = setTimeout(() => overlay.classList.add("hidden"), durationMs);
+  if (!sticky) overlay._hideTimer = setTimeout(hideStatusLightbox, durationMs);
+  if (!overlay._dismissBound) {
+    overlay._dismissBound = true;
+    overlay.addEventListener("click", (event) => {
+      if (event.target === overlay || event.target.id === "success-lightbox-close") hideStatusLightbox();
+    });
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && !overlay.classList.contains("hidden")) hideStatusLightbox();
+    });
+  }
 }
 
 function showSuccessLightbox(title, msg, durationMs = 2000) {

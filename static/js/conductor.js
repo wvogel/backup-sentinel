@@ -205,17 +205,27 @@
     const dialog = document.getElementById(button.dataset.takeoverOpen);
     if (!dialog) return;
     const body = dialog.querySelector(".js-takeover-body");
-    const loading = body.innerHTML;
+    if (dialog.open) return;
+    // The loading text is kept once per dialog; each open gets a number, and an answer is shown only while
+    // the dialog is still open from that same open (closed meanwhile, or opened again: dropped).
+    if (dialog._loading === undefined) dialog._loading = body.innerHTML;
+    const opened = (dialog._opened || 0) + 1;
+    dialog._opened = opened;
+    const current = () => dialog.open && dialog._opened === opened;
+    dialog.addEventListener("close", () => { body.innerHTML = dialog._loading; }, { once: true });
+    body.innerHTML = dialog._loading;
     dialog.showModal();
     try {
       const response = await fetch(button.dataset.takeoverUrl, { credentials: "same-origin" });
       if (!response.ok) throw new Error(String(response.status));
-      body.innerHTML = await response.text();
+      const html = await response.text();
+      if (!current()) return;
+      body.innerHTML = html;
       updateTakeSubmit(body.querySelector(".js-takeover-form"));
     } catch (error) {
+      if (!current()) return;
       body.replaceChildren(dialog.querySelector(".js-takeover-failed").content.cloneNode(true));
     }
-    dialog.addEventListener("close", () => { body.innerHTML = loading; }, { once: true });
   }
   document.addEventListener("click", (event) => {
     const opener = event.target.closest("[data-takeover-open]");
