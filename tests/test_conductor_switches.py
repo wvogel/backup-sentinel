@@ -392,7 +392,7 @@ class ReachabilityTests(ClusterPageCase):
 
     def test_an_active_datastore_without_any_dry_run_has_the_stop_button_on_the_run_tab(self) -> None:
         self.conducted(True)
-        self.assertNotIn("data-run-fragment", self.page(ADMIN))  # nothing in dry run: no box
+        self.assertIn("data-run-fragment", self.page(ADMIN))  # the box shows what an active datastore really runs
         run = self.run_tab()
         self.assertIn('data-open-dialog="sw-stop"', run)
         self.assertIn('data-open-dialog="sw-pause"', run)

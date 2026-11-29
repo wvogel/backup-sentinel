@@ -50,6 +50,8 @@ INSTANT = ("prune", "protect", "unprotect")
 _CLUSTER_KINDS = ("start_backup", "start_sync")  # gated by the cluster's switch; the rest by the datastore's
 VIRTUAL_PREFIX = "virtual:"
 MODE = "dry_run"  # conductor_decisions.mode of the dry run's rows; the rest is not virtual
+ACTIVE = "active"  # the executor's rows (executor.MODE)
+OWN_DAYS = 14  # how far back own tasks are read (the timeline shows 24 h; the box is offered for 14 days)
 
 _lock = threading.Lock()  # one tick at a time, whoever calls it
 
@@ -84,7 +86,7 @@ def overlay(
     last_prune = dict(state.last_prune)
     gc_end: dict[tuple[str, str], datetime] = {}
     verified: list[tuple[GroupKey, datetime, datetime]] = []
-    flags: dict[tuple[GroupKey, datetime], bool] = {}
+    flags: dict[tuple[GroupKey, datetime], Mapping[str, Any]] = {}
     for row in sorted(rows, key=lambda r: r["id"]):
         kind = TASK_KIND.get(row["kind"])
         if kind is None or row.get("mode", MODE) != MODE:  # an abort row: its effect is on the aborted row
@@ -107,8 +109,8 @@ def overlay(
                 )
             )
             continue
-        if row["aborted_at"] is not None or row["virtual_end"] < horizon:
-            continue
+        if row["aborted_at"] is not None or (row["virtual_end"] < horizon and kind not in ("protect", "unprotect")):
+            continue  # (the latest virtual protect/unprotect of a snapshot counts however old)
         if kind == "backup":
             newest = real_newest.get(key)
             if newest is not None and newest >= row["virtual_start"]:
@@ -127,14 +129,18 @@ def overlay(
         elif kind == "prune":
             last_prune[key] = max(last_prune.get(key, row["decided_at"]), row["decided_at"])
         elif kind in ("protect", "unprotect") and row.get("snapshot_time") is not None:
-            flags[(key, row["snapshot_time"])] = kind == "protect"  # the latest decision wins
+            flags[(key, row["snapshot_time"])] = row  # the latest decision wins
     failed = verify_failed or {}
-    own_protected = set(state.own_protected)
-    for (key, at), flag in flags.items():
+    own_protected = dict(state.own_protected)
+    for (key, at), row in flags.items():
         if not any(s.time == at for s in snaps.get(key, ())):
             continue  # the copy is gone: nothing to lay over
+        flag = row["kind"] == "protect"
         snaps[key] = [replace(s, protected=flag) if s.time == at else s for s in snaps[key]]
-        (own_protected.add if flag else own_protected.discard)((key, at))
+        if flag:  # the source it was set for (provenance, as a real one stores it)
+            own_protected[(key, at)] = (row["src_host"], row["src_store"], row.get("src_ns") or "")
+        else:
+            own_protected.pop((key, at), None)
 
     def verifiable(key: GroupKey, s: Snap, started: datetime, ended: datetime) -> bool:
         """A virtual verify covers finished snapshots up to its start, unless a
@@ -163,7 +169,7 @@ def overlay(
         last_sync=last_sync,
         last_prune=last_prune,
         datastores=datastores,
-        own_protected=frozenset(own_protected),
+        own_protected=own_protected,
     )
 
 
@@ -221,6 +227,7 @@ def decision_row(action: Action, now: datetime, seconds: int, mode: str = MODE) 
         "src_store": src[1],
         # protect / unprotect: the one snapshot whose flag is set
         "snapshot_time": action.snapshots[0] if action.kind in ("protect", "unprotect") and action.snapshots else None,
+        "src_ns": action.src_ns,
     }
 
 
@@ -244,6 +251,7 @@ def record(obs: observer.Observation, now: datetime) -> None:
     tasks are Sentinel's own)."""
     with _lock:
         rows = db.list_conductor_decisions(now - timedelta(days=EFFECT_DAYS), mode=MODE)
+        rows += [r for r in db.latest_protection_decisions(MODE) if r["id"] not in {x["id"] for x in rows}]
         state = overlay(obs.state, rows, obs.verify_failed)
         running = [r for r in rows if r["aborted_at"] is None and r["virtual_end"] > now and r["kind"] in TASK_KIND]
         new: list[dict[str, Any]] = []
@@ -336,10 +344,15 @@ def timeline(
         )
     pbs_ids = [i for i, h in host_of.items() if h in {s[0] for s in stores}]
     seen: set[tuple[str, str]] = set()
+    # Sentinel's own tasks (one query): drawn as its own, so a history row with the same UPID is skipped.
+    own_since = min(since, now - timedelta(days=OWN_DAYS))
+    own_tasks = [t for t in db.list_own_tasks(own_since) if (t["pbs_host"], t["store"]) in stores]
+    own_upids = {t["upid"] for t in own_tasks if t["upid"]}
+    own_by_id = {t["id"]: t for t in own_tasks}
     for task in db.list_pbs_tasks(pbs_ids, since - timedelta(days=2)):
         host = host_of[task["pbs_id"]]
         lane = ds_lane(host, task["store"])
-        if lane is None or (host, task["upid"]) in seen or task["started"] >= until:
+        if lane is None or (host, task["upid"]) in seen or task["started"] >= until or task["upid"] in own_upids:
             continue
         if task["ended"] is not None and task["ended"] < since:
             continue
@@ -353,6 +366,25 @@ def timeline(
                 "start": task["started"],
                 "end": task["ended"],
                 "ok": task["ok"],
+            }
+        )
+
+    for own in own_tasks:
+        lane = ds_lane(own["pbs_host"], own["store"])
+        if lane is None or own["started_at"] >= until or (own["ended_at"] or now) < since:
+            continue
+        real.append(
+            {
+                "lane": lane,
+                "kind": own["kind"],
+                "group": own["grp"],
+                "guest": names.get(own["grp"]) if own["grp"] else None,
+                "start": own["started_at"],
+                "end": own["ended_at"],
+                "ok": own["ok"],
+                "ours": True,
+                "detail": own["detail"],
+                "task_id": own["id"],
             }
         )
 
@@ -405,6 +437,37 @@ def timeline(
                 "lanes": lanes_of,
             }
         )
+    active_decisions: list[dict[str, Any]] = []
+    for row in db.list_conductor_decisions(since, mode=ACTIVE):  # what the executor did or held back
+        kind = TASK_KIND.get(row["kind"], "abort" if row["kind"] == "abort" else None)
+        mine = row["cluster_id"] == cluster_id or (
+            row["cluster_id"] is None and (row["pbs_host"], row["store"]) in stores
+        )
+        if kind is None or not mine:
+            continue
+        task = own_by_id.get(row.get("task_id"))
+        active_decisions.append(
+            {
+                "id": row["id"],
+                "kind": kind,
+                "group": row["grp"],
+                "guest": names.get(row["grp"]) if row["grp"] else None,
+                "start": row["virtual_start"],
+                "end": row["virtual_end"],
+                "reason": row["reason"],
+                "aborted": False,
+                "abort_reason": "",
+                "decided_at": row["decided_at"],
+                "host": row["pbs_host"],
+                "store": row["store"],
+                "ns": row["ns"],
+                "node": row["node"],
+                "src_host": row["src_host"],
+                "src_store": row["src_store"],
+                "snapshot_time": row.get("snapshot_time"),
+                "task": {"end": task["ended_at"], "ok": task["ok"], "detail": task["detail"]} if task else None,
+            }
+        )
     return {
         "now": now,
         "since": since,
@@ -413,4 +476,7 @@ def timeline(
         "real": real,
         "virtual": virtual,
         "decisions": decisions,
+        "active_decisions": active_decisions,
+        # Sentinel started something on a datastore of the diagram in the last OWN_DAYS days
+        "own_recent": bool(own_tasks),
     }

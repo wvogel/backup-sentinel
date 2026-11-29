@@ -4,8 +4,8 @@
     bars is "Jobs heute" (filled) or "Sentinel" (hatched). The same fragment is
     served on its own for the refresh (static/js/run-box.js). -#}
 <fieldset class="dash-section rt-box" id="dryrun">
-  <legend>{{ t('conductor.rt_title') }}</legend>
-  <p class="rt-headline"><strong>{{ run.headline }}</strong>{% if run.since %} <span class="muted">{{ run.since }}</span>{% endif %}</p>
+  <legend>{{ run.title }}</legend>
+  <p class="rt-headline">{% for part in run.headline_parts %}<span class="rt-part"><strong>{{ part.text }}</strong>{% if part.since %} <span class="muted">{{ part.since }}</span>{% endif %}</span>{% endfor %}</p>
   <p class="muted rt-intro">{{ t('conductor.rt_intro') }}</p>
   {% if run.notes %}
   <ul class="rt-notes">
@@ -40,10 +40,11 @@
       </div>
       {% for lane in run.lanes %}
       <div class="rt-lane is-{{ lane.kind }}" data-lane="{{ lane.id }}">
-        <div class="rt-name">
+        <div class="rt-name{% if lane.rows|length == 1 %} is-single{% endif %}">
           <span class="rt-name-text">{% for part in lane.parts %}<span class="nb">{{ part }}</span>{% if not loop.last %} / {% endif %}{% endfor %}</span>
           {% if lane.slow %}<span class="rt-chip">{{ t('conductor.rt_slow') }}</span>{% endif %}
           {% if lane.ds_off %}<span class="rt-chip is-muted">{{ t('conductor.rt_ds_off') }}</span>{% endif %}
+          {% if lane.ds_active %}<span class="rt-chip is-active">{{ t('conductor.rt_ds_active') }}</span>{% endif %}
         </div>
         {% for row in lane.rows %}
         <div class="rt-caption{% if loop.first %} is-first{% endif %}">{{ row.caption }}</div>
@@ -57,6 +58,7 @@
             {%- else %}
             <rect class="{{ bar.cls }}" x="{{ bar.x }}%" y="{{ bar.y }}" width="{{ bar.w }}%" data-tooltip="{{ bar.tip }}"/>
             {%- endif %}
+            {%- if bar.mark %}<text class="rt-own-mark" x="{{ bar.mark_x }}%" y="{{ bar.y + bar.h - 1 }}" dx="{{ -3 if bar.mark_end else 3 }}" text-anchor="{{ 'end' if bar.mark_end else 'start' }}" aria-hidden="true">{{ bar.mark }}</text>{% endif %}
             {%- if bar.cut %}<line class="rt-cut" x1="{{ bar.cut }}%" x2="{{ bar.cut }}%" y1="{{ bar.y - 2 }}" y2="{{ bar.y + bar.h + 2 }}"/>{% endif %}
             {%- endfor %}
           </svg>
@@ -73,8 +75,16 @@
     <li><svg width="16" height="10" aria-hidden="true"><rect aria-hidden="true" class="rt-swatch is-real is-{{ item.kind }}" x="1" y="1" width="14" height="8" rx="2"/></svg>{{ item.label }}</li>
     {% endfor %}
     <li><svg width="16" height="10" aria-hidden="true"><rect aria-hidden="true" class="rt-swatch is-real is-ink" x="1" y="1" width="14" height="8" rx="2"/></svg>{{ t('conductor.rt_legend_real') }}</li>
+    {% if run.legend_own %}
+    <li><svg width="16" height="10" aria-hidden="true"><rect aria-hidden="true" class="rt-swatch is-real is-ink" x="1" y="1" width="14" height="8" rx="2"/></svg>{{ t('conductor.rt_legend_own') }}</li>
+    {% endif %}
+    {% if run.legend_muted %}
+    <li><svg width="16" height="10" aria-hidden="true"><rect aria-hidden="true" class="rt-swatch is-real is-ink is-muted" x="1" y="1" width="14" height="8" rx="2"/></svg>{{ t('conductor.rt_legend_muted') }}</li>
+    {% endif %}
+    {% if run.legend_virtual %}
     <li><svg width="16" height="10" aria-hidden="true"><rect aria-hidden="true" class="rt-swatch is-virtual is-ink" x="1" y="1" width="14" height="8" rx="2"/></svg>{{ t('conductor.rt_legend_virtual') }}</li>
     <li><svg width="16" height="12" aria-hidden="true"><rect aria-hidden="true" class="rt-swatch is-virtual is-ink" x="1" y="2" width="8" height="8" rx="2"/><line class="rt-cut" x1="9.5" x2="9.5" y1="0" y2="12"/></svg>{{ t('conductor.rt_legend_cut') }}</li>
+    {% endif %}
     <li><svg width="16" height="10" aria-hidden="true"><rect aria-hidden="true" class="rt-swatch is-real is-ink is-failed" x="1" y="1" width="14" height="8" rx="2"/></svg>{{ t('conductor.rt_legend_failed') }}</li>
   </ul>
 
@@ -83,13 +93,14 @@
   <div class="table-scroll">
     <table class="rt-table">
       <thead><tr>
-        <th>{{ t('conductor.rt_th_when') }}</th><th>{{ t('conductor.rt_th_what') }}</th><th>{{ t('conductor.rt_th_where') }}</th><th>{{ t('conductor.rt_th_reason') }}</th>
+        <th>{{ t('conductor.rt_th_when') }}</th><th>{{ t('conductor.rt_th_what') }}</th>{% if run.show_state %}<th>{{ t('conductor.rt_th_state') }}</th>{% endif %}<th>{{ t('conductor.rt_th_where') }}</th><th>{{ t('conductor.rt_th_reason') }}</th>
       </tr></thead>
       <tbody>
         {% for row in run.decisions %}
-        <tr data-decision="{{ row.id }}"{% if row.aborted %} class="is-aborted"{% endif %}>
+        <tr data-decision="{{ row.id }}" data-mode="{{ row.mode }}"{% if row.aborted %} class="is-aborted"{% endif %}>
           <td class="rt-when">{{ row.when }}</td>
           <td><span class="rt-kind is-{{ row.kind }}">{{ row.what }}</span>{% if row.guest %} <span class="nb">{{ row.guest }}</span>{% endif %}{% if row.group %} <span class="muted nb">{{ row.group }}</span>{% endif %}</td>
+          {% if run.show_state %}<td class="rt-state is-{{ row.mode }}{% if row.outcome %} is-{{ row.outcome }}{% endif %}">{{ row.state }}</td>{% endif %}
           <td>{% for place in row.where %}<span class="nb">{{ place }}</span>{% if not loop.last %} → {% endif %}{% endfor %}</td>
           <td>{{ row.reason }}{% if row.note %}<span class="rt-note">{{ row.note }}</span>{% endif %}</td>
         </tr>
@@ -111,7 +122,7 @@
           {% for job in run.jobs %}
           <tr{% if job.failed %} class="is-failed"{% endif %}>
             <td class="rt-when">{{ job.when }}</td>
-            <td><span class="rt-kind">{{ job.what }}</span>{% if job.guest %} <span class="nb">{{ job.guest }}</span>{% endif %}{% if job.group %} <span class="muted nb">{{ job.group }}</span>{% endif %}</td>
+            <td><span class="rt-kind">{{ job.what }}</span>{% if job.ours %} <span class="rt-own" aria-hidden="true">S</span><span class="sr-only">{{ t('conductor.rt_own_tip') }}</span>{% endif %}{% if job.guest %} <span class="nb">{{ job.guest }}</span>{% endif %}{% if job.group %} <span class="muted nb">{{ job.group }}</span>{% endif %}</td>
             <td>{% for place in job.where %}<span class="nb">{{ place }}</span>{% if not loop.last %} / {% endif %}{% endfor %}</td>
             <td>{{ job.result }}</td>
           </tr>

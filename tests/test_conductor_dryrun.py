@@ -531,7 +531,10 @@ class TimelineTests(unittest.TestCase):
 
     def test_timeline_shape(self) -> None:
         data = dryrun.timeline(self.cid, NOW - timedelta(hours=24), NOW + timedelta(hours=12), now=NOW)
-        self.assertEqual(set(data), {"now", "since", "until", "lanes", "real", "virtual", "decisions"})
+        self.assertEqual(
+            set(data),
+            {"now", "since", "until", "lanes", "real", "virtual", "decisions", "active_decisions", "own_recent"},
+        )
         self.assertEqual(
             [(lane["id"], lane["kind"], lane["label"]) for lane in data["lanes"]],
             [

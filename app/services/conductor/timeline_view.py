@@ -21,7 +21,7 @@ from app.config import DEFAULT_TIMEZONE
 from app.i18n import t
 from app.services import job_view, pbs_topology, topology_store
 from app.services.backup_status import format_duration
-from app.services.conductor import dryrun, observer
+from app.services.conductor import dryrun, executor, observer
 
 BACK = timedelta(hours=24)
 AHEAD = timedelta(hours=12)
@@ -47,6 +47,11 @@ DEFAULT_REASON = {
     for kind in ("sync", "verify", "gc", "prune", "backup", "protect", "unprotect")
 }
 COUNTED = ("backup", "sync", "verify", "gc")  # what "runs" right now (a prune has no duration)
+# The executor's reasons that are no start of their own: the ones whose row says "done" (the others hold the action).
+EXECUTED_REASONS = (executor.OUTCOME_UNKNOWN, executor.GLOBAL_STOP)
+HELD_REASONS = frozenset(executor.REASONS) - set(EXECUTED_REASONS)
+STARTS = ("backup", "sync", "verify", "gc")  # held "not started"; the others (prune, protect, abort) "not carried out"
+OWN_DAYS = dryrun.OWN_DAYS  # the box is offered while Sentinel has own tasks this recent
 
 
 @dataclass(frozen=True)
@@ -60,6 +65,7 @@ class Info:
     since: datetime | None = None  # when the dry run started to record
     unreadable: Mapping[Any, str] = field(default_factory=dict)  # observer.unreadable()
     not_ready: Collection[tuple[str, str]] = ()  # observer.verify_not_ready()
+    active_since: datetime | None = None  # the earliest switch to active among the shown datastores
 
 
 def _pct(moment: datetime, since: datetime, until: datetime) -> float:
@@ -127,14 +133,33 @@ def headline(counts: Mapping[str, int]) -> str:
     return t("conductor.rt_now", what=what) if what else t("conductor.rt_now_none")
 
 
-def dashboard_line(counts: Mapping[str, int]) -> str:
-    """The start page's line: the headline of the box, behind a short label."""
-    sentence = headline(counts)
-    # After the colon a sentence goes on in lower case where the language does so
-    # (not for the name Sentinel).
-    if t("conductor.rt_dash_lower") == "1" and not sentence.startswith("Sentinel"):
-        sentence = sentence[:1].lower() + sentence[1:]
-    return f"{t('conductor.rt_dash_prefix')} {sentence}"
+def own_headline(counts: Mapping[str, int]) -> str:
+    """What Sentinel really runs right now (own open tasks on active datastores)."""
+    what = running_text(counts)
+    return t("conductor.rt_own_now", what=what) if what else t("conductor.rt_own_none")
+
+
+def dry_headline(counts: Mapping[str, int]) -> str:
+    """The dry run's sentence in a box that also shows real runs: it says "in dry run"."""
+    what = running_text(counts)
+    return t("conductor.rt_now_dry", what=what) if what else t("conductor.rt_now_dry_none")
+
+
+def dashboard_line(counts: Mapping[str, int] | None, own: Mapping[str, int] | None = None) -> str:
+    """The start page's line: the headline of the box, behind a short label; `counts` None: no dry run
+    in the cluster. The real part (`own`: what Sentinel runs on an active datastore) comes first and
+    only when something runs."""
+    parts = []
+    if running_text(own or {}):
+        parts.append(own_headline(own or {}))
+    if counts is not None:
+        sentence = headline(counts)
+        # After the colon a sentence goes on in lower case where the language does so
+        # (not for the name Sentinel).
+        if t("conductor.rt_dash_lower") == "1" and not sentence.startswith("Sentinel"):
+            sentence = sentence[:1].lower() + sentence[1:]
+        parts.append(f"{t('conductor.rt_dash_prefix')} {sentence}")
+    return " ".join(parts)
 
 
 def reason_text(kind: str, reason: str) -> str:
@@ -234,6 +259,85 @@ def _decision(d: Mapping[str, Any], tz: tzinfo, words: _Names) -> dict[str, Any]
         "aborted": aborted,
         "tip": "\n".join(lines),
         "decided_at": d["decided_at"],
+        "mode": "virtual",
+        "state": t("conductor.rt_state_virtual"),
+    }
+
+
+def _outcome(task: Mapping[str, Any] | None) -> str:
+    """running | ok | failed | aborted | unknown of an own task's row (None: no task is recorded)."""
+    if task is None:
+        return "none"
+    if task["end"] is None:
+        return "running"
+    if task["ok"] is True:
+        return "ok"
+    if task["ok"] is False:
+        return "failed"
+    return "aborted" if str(task.get("detail") or "").startswith(executor.ABORT_PREFIX) else "unknown"
+
+
+def _outcome_text(outcome: str, detail: str) -> str:
+    if outcome == "failed" and detail:
+        return t("conductor.rt_exec_failed_detail", detail=detail)
+    return t(f"conductor.rt_exec_{outcome}")
+
+
+def _active_decision(d: Mapping[str, Any], tz: tzinfo, words: _Names) -> dict[str, Any]:
+    """One row of the executor's (mode 'active'): what it did and how it ended, or why it did not start."""
+    kind = d["kind"]
+    reason = d["reason"]
+    held = reason in HELD_REASONS
+    task = d.get("task")
+    what = t(f"conductor.rt_kind_{kind}")
+    guest = _guest(d["group"], d["guest"])
+    where = _where(d, words) if kind != "abort" else ["/".join(words.store(d["host"], d["store"], d["ns"]))]
+    reason_line = reason_text(kind if kind in dryrun.TASK_KIND.values() else "", reason)
+    outcome = "held" if held else _outcome(task)
+    if held:
+        state = t("conductor.rt_state_held" if kind in STARTS else "conductor.rt_state_held_other")
+    elif outcome == "none":
+        state = t("conductor.rt_state_done_plain")
+    else:
+        state = t("conductor.rt_state_done", result=_outcome_text(outcome, (task or {}).get("detail") or ""))
+    lines = [f"{what}: {guest}" if guest else what]
+    if task is not None and not held and kind not in INSTANT:
+        end = task["end"]
+        if end is None:
+            lines.append(t("conductor.rt_range_running", start=_clock(d["start"], tz, True)))
+        else:
+            lines.append(
+                t(
+                    "conductor.rt_range",
+                    start=_clock(d["start"], tz, True),
+                    end=_clock(end, tz, end.astimezone(tz).date() != d["start"].astimezone(tz).date()),
+                    duration=_duration(d["start"], end),
+                )
+            )
+    else:
+        lines.append(_clock(d["decided_at"], tz, True))
+    if where:
+        lines.append(" → ".join(where))
+    lines.append(f"{state}: {reason_line}" if held else state)
+    note = ""
+    if d.get("snapshot_time") is not None:
+        note = t("conductor.rt_snapshot", time=_clock(d["snapshot_time"], tz, True))
+    return {
+        "id": d["id"],
+        "kind": kind,
+        "when": _clock(d["decided_at"], tz, True),
+        "what": what,
+        "guest": d["guest"] or d["group"],
+        "group": d["group"] if d["guest"] else "",
+        "where": where,
+        "reason": reason_line,
+        "note": note,
+        "aborted": False,
+        "tip": "\n".join(lines),
+        "decided_at": d["decided_at"],
+        "mode": "active",
+        "state": state,
+        "outcome": outcome,
     }
 
 
@@ -258,7 +362,15 @@ def _real_tip(bar: Mapping[str, Any], tz: tzinfo) -> str:
                     duration=_duration(start, end),
                 )
             )
-    if bar["ok"] is False:
+    if bar.get("ours"):
+        lines.append(t("conductor.rt_own_tip"))
+        outcome = _outcome(bar)
+        detail = str(bar.get("detail") or "")
+        if outcome in ("failed", "aborted", "unknown"):
+            lines.append(_outcome_text(outcome, detail))
+            if detail and outcome != "failed":
+                lines.append(detail)
+    elif bar["ok"] is False:
         lines.append(t("conductor.rt_failed"))
     return "\n".join(lines)
 
@@ -274,7 +386,7 @@ def _place(items: list[dict[str, Any]]) -> int:
             level = min(len(ends), MAX_LEVELS - 1)
             if level == len(ends):
                 ends.append(0.0)
-        ends[level] = max(ends[level], left + float(item["w"]) + 0.15)
+        ends[level] = max(ends[level], left + float(item["w"]) + 0.15 + float(item.get("pad", 0)))
         item["y"] = PAD + level * PITCH
     return max(1, len(ends))
 
@@ -300,12 +412,29 @@ def _bar(
         classes.append("is-failed")
     if not virtual and src["end"] is None:
         classes.append("is-running")
+    own = not virtual and bool(src.get("ours"))
+    outcome = _outcome(src) if own else ""
+    cut = _num(min(100.0, x + w)) if aborted else None
+    if own:
+        classes.append("is-own")
+        if outcome in ("aborted", "unknown"):
+            classes.append("is-muted")
+        if outcome == "aborted":
+            cut = _num(min(100.0, x + w))
+    mark = ""
+    if own:
+        mark = "S?" if outcome in ("aborted", "unknown") else "S"
     return {
         "x": _num(x),
         "w": _num(w),
         "h": BAR_H,
-        "cut": _num(min(100.0, x + w)) if aborted else None,
+        "cut": cut,
         "cls": " ".join(classes),
+        "own": own,
+        "mark": mark,
+        "mark_x": _num(x + w) if x + w <= 94 else _num(x),
+        "mark_end": x + w > 94,
+        "pad": 1.6 if own else 0,
         "order": order,
         "tick": kind in INSTANT,
         "kind": kind,
@@ -324,12 +453,17 @@ def _ds_lane_ids(data: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     return [lane for lane in data["lanes"] if lane["kind"] == "datastore"]
 
 
-def _notes(data: Mapping[str, Any], info: Info, words: _Names, node_lanes: bool) -> list[dict[str, str]]:
+def _notes(
+    data: Mapping[str, Any], info: Info, words: _Names, node_lanes: bool, dry_ds: bool = True, active_ds: bool = False
+) -> list[dict[str, str]]:
     notes: list[dict[str, str]] = []
     hosts = {lane["host"] for lane in _ds_lane_ids(data)}
     nodes = {lane["label"] for lane in data["lanes"] if lane["kind"] == "node"}
     if info.cluster_mode != "dry_run":
-        notes.append({"cls": "info", "text": t("conductor.rt_note_ds_only")})
+        if dry_ds:
+            notes.append({"cls": "info", "text": t("conductor.rt_note_ds_only")})
+        elif active_ds:
+            notes.append({"cls": "info", "text": t("conductor.rt_note_ds_active")})
     for key, why in sorted(info.unreadable.items(), key=lambda kv: repr(kv[0])):
         if key[0] == "pbs" and key[1] in hosts:
             reason = "rights" if "Sys.Audit" in why else ("unregistered" if "no registration" in why else "unreachable")
@@ -377,18 +511,30 @@ def _real_jobs(
     for r in shown[:MAX_JOBS]:
         kind = _kind(r["kind"])
         result = "running" if r["end"] is None else ("failed" if r["ok"] is False else "ok")
+        if r.get("ours") and result == "ok" and r["ok"] is None:
+            result = "unknown"
         rows.append(
             {
+                "ours": bool(r.get("ours")),
                 "when": _clock(r["start"], tz, True),
                 "what": t(f"conductor.rt_kind_{kind}"),
                 "guest": r["guest"] or r["group"],
                 "group": r["group"] if r["guest"] else "",
                 "where": lane_names[r["lane"]],
-                "result": t(f"conductor.rt_result_{result}"),
+                "result": t(f"conductor.rt_result_{result}") if result != "unknown" else t("conductor.rt_exec_unknown"),
                 "failed": result == "failed",
             }
         )
     return rows, max(0, len(shown) - MAX_JOBS)
+
+
+def _own_counts(real: Iterable[Mapping[str, Any]], lanes: Collection[str]) -> dict[str, int]:
+    """Sentinel's own open tasks on the given lanes, per kind that counts."""
+    counts = dict.fromkeys(COUNTED, 0)
+    for r in real:
+        if r.get("ours") and r["end"] is None and r["lane"] in lanes and r["kind"] in counts:
+            counts[r["kind"]] += 1
+    return counts
 
 
 def build(
@@ -398,23 +544,40 @@ def build(
     tz: tzinfo | None = None,
 ) -> dict[str, Any] | None:
     """The box of the Run tab from `dryrun.timeline()`'s data; None when
-    neither the cluster nor one of its datastores is in dry run."""
+    neither the cluster nor one of its datastores is in dry run or active, and
+    Sentinel has no tasks of its own on them (`data["own_recent"]`)."""
     tz = tz or ZoneInfo(DEFAULT_TIMEZONE)
     words = _Names(names)
     ds_lanes = _ds_lane_ids(data)
-    if info.cluster_mode != "dry_run" and not any(
-        info.ds_modes.get((lane["host"], lane["store"])) == "dry_run" for lane in ds_lanes
-    ):
+
+    def mode_of(lane: Mapping[str, Any]) -> str:
+        return info.ds_modes.get((lane["host"], lane["store"]), "off")
+
+    active_lanes = {lane["id"] for lane in ds_lanes if mode_of(lane) == "active"}
+    dry_lanes = {lane["id"] for lane in ds_lanes if mode_of(lane) == "dry_run"}
+    dry_on = info.cluster_mode == "dry_run" or bool(dry_lanes)
+    if not dry_on and not active_lanes and not data.get("own_recent"):
         return None
     now, since, until = data["now"], data["since"], data["until"]
     node_lanes = info.cluster_mode == "dry_run"
 
     decisions = {d["id"]: _decision(d, tz, words) for d in data["decisions"]}
-    counts = running_counts(data["decisions"], now)
+    active_rows = {d["id"]: _active_decision(d, tz, words) for d in data.get("active_decisions", ())}
+    # A datastore that is active plans nothing in dry run: what it recorded before the switch is not "now".
+    virtual_now = [
+        d
+        for d in data["decisions"]
+        if not (
+            d["kind"] not in ("backup", "sync") and (f"ds:{d['host']}/{d['store']}" in active_lanes)  # its own duties
+        )
+    ]
+    counts = running_counts(virtual_now, now)
+    own_counts = _own_counts(data["real"], active_lanes)
 
     lanes = []
     lane_names: dict[str, list[str]] = {}
     used_kinds: set[str] = set()
+    used_own: set[str] = set()  # "S" drawn / "S?" drawn
     order = 0
     for lane in data["lanes"]:
         if lane["kind"] == "node" and not node_lanes:
@@ -422,7 +585,10 @@ def build(
         rows = []
         label, parts = _lane_label(lane, words)
         lane_names[lane["id"]] = parts
+        lane_active = lane["id"] in active_lanes
         for virtual, source in ((False, data["real"]), (True, data["virtual"])):
+            if virtual and lane_active:
+                continue  # an active datastore draws what Sentinel did, never what it would do
             bars = []
             for src in source:
                 if src["lane"] != lane["id"]:
@@ -439,6 +605,8 @@ def build(
                 else:
                     bar.update(row=None, tip=_real_tip(src, tz))
                 used_kinds.add(bar["kind"])
+                if bar["own"]:
+                    used_own.add(bar["mark"])
                 bars.append(bar)
             more = max(0, len(bars) - MAX_BARS)
             if more:  # keep the bars nearest to now
@@ -447,6 +615,8 @@ def build(
                 bars.sort(key=lambda b: b["order"])
             levels = _place(bars)
             caption = t("conductor.rt_row_virtual" if virtual else "conductor.rt_row_real")
+            if lane_active and not virtual:
+                caption = t("conductor.rt_row_active")
             rows.append(
                 {
                     "virtual": virtual,
@@ -458,6 +628,7 @@ def build(
                 }
             )
         key = (lane.get("host"), lane.get("store"))
+        mode = info.ds_modes.get(key, "off") if lane["kind"] == "datastore" else ""
         lanes.append(
             {
                 "id": lane["id"],
@@ -465,26 +636,48 @@ def build(
                 "label": label,
                 "parts": parts,
                 "slow": lane["kind"] == "datastore" and key in set(info.slow),
-                "ds_off": lane["kind"] == "datastore" and info.ds_modes.get(key, "off") != "dry_run",
+                "mode": mode,
+                "ds_off": lane["kind"] == "datastore" and mode not in ("dry_run", "active"),
+                "ds_active": mode == "active",
                 "rows": rows,
             }
         )
 
-    notes = _notes(data, info, words, node_lanes)
-    if not decisions:
+    notes = _notes(data, info, words, node_lanes, bool(dry_lanes), bool(active_lanes))
+    if not decisions and not active_rows:
         notes.insert(0, {"cls": "info", "text": t("conductor.rt_empty_new")})
-    table = sorted(decisions.values(), key=lambda r: (r["decided_at"], r["id"]), reverse=True)[:LATEST_DECISIONS]
+    both = [*decisions.values(), *active_rows.values()]
+    table = sorted(both, key=lambda r: (r["decided_at"], r["id"]), reverse=True)[:LATEST_DECISIONS]
     legend_kinds = [k for k in (*KNOWN, "other") if k in KINDS or k in used_kinds]
     jobs, jobs_more = _real_jobs(data["real"], lane_names, tz)
+
+    # Headline: what Sentinel really runs (active datastores), and what it would run (dry run).
+    parts_text: list[dict[str, str]] = []
+    if active_lanes or running_text(own_counts):
+        since_text = (
+            t("conductor.rt_active_since", time=_clock(info.active_since, tz, True)) if info.active_since else ""
+        )
+        parts_text.append({"text": own_headline(own_counts), "since": since_text})
+    dry_since = t("conductor.rt_since", time=_clock(info.since, tz, True)) if info.since else ""
+    if dry_on:
+        parts_text.append({"text": dry_headline(counts) if active_lanes else headline(counts), "since": dry_since})
+    show_active = bool(active_lanes) or bool(active_rows) or bool(used_own)
     return {
-        "headline": headline(counts),
-        "since": t("conductor.rt_since", time=_clock(info.since, tz, True)) if info.since else "",
+        "title": t("conductor.rt_title_run" if show_active else "conductor.rt_title"),
+        "headline": " ".join(p["text"] for p in parts_text),
+        "headline_parts": parts_text,
+        "since": dry_since if dry_on else "",
         "counts": counts,
+        "own_counts": own_counts,
         "notes": notes,
         "ticks": ticks(since, until, tz),
         "now": {"x": _num(_pct(now, since, until)), "label": t("conductor.rt_now_label")},
         "lanes": lanes,
         "legend": [{"kind": k, "label": t(f"conductor.rt_kind_{k}")} for k in legend_kinds],
+        "legend_virtual": dry_on,
+        "legend_own": show_active,
+        "legend_muted": "S?" in used_own,
+        "show_state": show_active,
         "decisions": table,
         "has_bars": bool(used_kinds),
         "jobs": jobs,
@@ -496,17 +689,28 @@ def build(
     }
 
 
+def _own_stores(topology: Mapping[str, Any], connections: list[Mapping[str, Any]]) -> set[tuple[str, str]]:
+    return set(dryrun.topology_stores(topology, {c["id"]: job_view.pbs_host(c["api_url"]) for c in connections}))
+
+
 def dry_run_on(cluster_id: int, topology: Mapping[str, Any], connections: list[Mapping[str, Any]]) -> bool:
-    """Whether the cluster or one of the datastores of its diagram is in dry run
-    (two small queries; the cluster page asks this before it offers the box)."""
+    """Whether the Run tab offers the box: the cluster or one of the datastores of its diagram is in dry
+    run or active, or Sentinel started a task there in the last OWN_DAYS days (a few small queries; the
+    cluster page asks this before it offers the box)."""
     if db.get_conductor_cluster(cluster_id)["mode"] == "dry_run":
         return True
-    stores = set(dryrun.topology_stores(topology, {c["id"]: job_view.pbs_host(c["api_url"]) for c in connections}))
-    return any(d["mode"] == "dry_run" and (d["pbs_host"], d["store"]) in stores for d in db.list_conductor_datastores())
+    stores = _own_stores(topology, connections)
+    if any(
+        d["mode"] in ("dry_run", "active") and (d["pbs_host"], d["store"]) in stores
+        for d in db.list_conductor_datastores()
+    ):
+        return True
+    since = datetime.now(UTC) - timedelta(days=OWN_DAYS)
+    return any((t_["pbs_host"], t_["store"]) in stores for t_ in db.list_own_tasks(since))
 
 
 def load(cluster: Mapping[str, Any], now: datetime | None = None) -> dict[str, Any] | None:
-    """The box for one cluster (None when no dry run is on): the timeline of
+    """The box for one cluster (None when nothing of the conductor is on there): the timeline of
     the last 24 and the next 12 hours plus the switches. Reads the database
     and what the last observations found unreadable — no call to PVE or PBS."""
     now = now or datetime.now(UTC)
@@ -518,13 +722,18 @@ def load(cluster: Mapping[str, Any], now: datetime | None = None) -> dict[str, A
     data = dryrun.timeline(cid, now - BACK, now + AHEAD, now, connections, topology)
     keys = {(lane["host"], lane["store"]) for lane in data["lanes"] if lane["kind"] == "datastore"}
     shown = {k: d for k, d in datastores.items() if k in keys}
-    if settings["mode"] != "dry_run" and not any(d["mode"] == "dry_run" for d in shown.values()):
+    if (
+        settings["mode"] != "dry_run"
+        and not any(d["mode"] in ("dry_run", "active") for d in shown.values())
+        and not data["own_recent"]
+    ):
         return None
     since_marks = [d["dry_run_since"] for d in shown.values() if d["mode"] == "dry_run" and d.get("dry_run_since")]
     if settings["mode"] == "dry_run" and settings.get("dry_run_since"):
         since_marks.append(settings["dry_run_since"])
     # Switches set before the stamp existed: the first decision on record.
     first = min((d["decided_at"] for d in data["decisions"]), default=None)
+    active_marks = [d["active_since"] for d in shown.values() if d["mode"] == "active" and d.get("active_since")]
     info = Info(
         cluster_id=cid,
         cluster_mode=settings["mode"],
@@ -533,8 +742,36 @@ def load(cluster: Mapping[str, Any], now: datetime | None = None) -> dict[str, A
         since=min(since_marks) if since_marks else first,
         unreadable=observer.unreadable(),
         not_ready=observer.verify_not_ready(),
+        active_since=min(active_marks) if active_marks else None,
     )
     return build(data, info, pbs_topology.display_names(connections))
+
+
+def own_counts_by_cluster(now: datetime) -> dict[int, dict[str, int]]:
+    """cluster id → what Sentinel really runs right now on the active datastores of its diagram (one
+    query for the open own tasks; only clusters where something runs)."""
+    open_tasks = [t_ for t_ in db.open_own_tasks() if t_["kind"] in COUNTED]
+    if not open_tasks:
+        return {}
+    modes = {(d["pbs_host"], d["store"]): d["mode"] for d in db.list_conductor_datastores()}
+    hosts = {c["id"]: job_view.pbs_host(c["api_url"]) for c in db.list_pbs_connections()}
+    result: dict[int, dict[str, int]] = {}
+    for cid, topology in sorted(db.list_cluster_topologies().items()):
+        stores = {k for k in dryrun.topology_stores(topology or {}, hosts) if modes.get(k) == "active"}
+        counts = dict.fromkeys(COUNTED, 0)
+        for task in open_tasks:
+            if (task["pbs_host"], task["store"]) in stores:
+                counts[task["kind"]] += 1
+        if any(counts.values()):
+            result[cid] = counts
+    return result
+
+
+def lines_by_cluster(now: datetime) -> dict[int, str]:
+    """The start page's line per cluster: the dry run's part and/or what Sentinel really runs."""
+    dry = counts_by_cluster(now)
+    own = own_counts_by_cluster(now)
+    return {cid: dashboard_line(dry.get(cid), own.get(cid)) for cid in sorted(set(dry) | set(own))}
 
 
 def counts_by_cluster(now: datetime) -> dict[int, dict[str, int]]:

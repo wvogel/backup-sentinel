@@ -61,9 +61,7 @@ def _dry_run_lines(now: datetime) -> dict[int, str]:
     """cluster id → the muted line for the start page, for every cluster in dry
     run (one grouped query for all clusters; none when it cannot be read)."""
     try:
-        return {
-            cid: timeline_view.dashboard_line(counts) for cid, counts in timeline_view.counts_by_cluster(now).items()
-        }
+        return timeline_view.lines_by_cluster(now)
     except Exception:
         logger.exception("The dry-run lines of the start page could not be read")
         return {}

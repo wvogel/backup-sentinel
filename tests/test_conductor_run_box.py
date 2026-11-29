@@ -51,7 +51,7 @@ class RunBoxTest(ClusterPageCase):
     def setUp(self) -> None:
         super().setUp()
         with db.connect() as conn, conn.cursor() as cur:
-            cur.execute("TRUNCATE conductor_decisions RESTART IDENTITY")
+            cur.execute("TRUNCATE conductor_decisions, conductor_tasks RESTART IDENTITY")
             conn.commit()
         observer.reset()
         self.now = datetime.now(UTC)
@@ -304,6 +304,84 @@ class RunBoxTest(ClusterPageCase):
         self.assertIn("<legend>Trockenlauf</legend>", run)
         self.assertIn("Im Moment würde Sentinel nichts starten.", run)
         self.assertIn("Jobs heute", run)
+
+    # --- a datastore in active: what Sentinel really did ---
+
+    def activate(self) -> None:
+        db.set_conductor_cluster(self.cid, mode="off")
+        db.set_conductor_datastore(HOST, "store-a", mode="active")
+
+    def own_task(self, kind: str, start: datetime, end: datetime | None, **kw) -> int:
+        return db.record_own_task(
+            pbs_host=HOST, store="store-a", kind=kind, started_at=start, ended_at=end, ok=kw.pop("ok", True), **kw
+        )
+
+    def test_the_box_is_served_for_a_cluster_whose_only_switch_is_an_active_datastore(self) -> None:
+        self.activate()
+        for headers in (ADMIN, VIEWER):  # the Run tab offers it, and everybody sees it
+            self.assertIn("data-run-fragment", self.page(headers))
+            box = self.box(headers)
+            self.assertIn("<legend>Run</legend>", box)
+            self.assertIn("Sentinel is not running anything at the moment.", box)
+            self.assertIn("rt-chip is-active", box)
+            self.assertNotIn('data-lane="node:', box)
+            lane = box[
+                box.index('data-lane="ds:pbs-a.example.de/store-a"') : box.index(
+                    'data-lane="ds:pbs-a.example.de/store-b"'
+                )
+            ]
+            self.assertNotIn("is-virtual", lane)  # no hatched row on an active lane
+            self.assertEqual(lane.count("rt-caption"), 1)
+
+    def test_an_own_gc_is_drawn_once_even_when_the_history_has_it_too(self) -> None:
+        self.activate()
+        start = self.now - timedelta(hours=3)
+        upid = "UPID:pbs:0001:0002:0003:garbage_collection:store-a:root@pam!tok:"
+        self.own_task("gc", start, start + timedelta(hours=1), upid=upid)
+        db.upsert_pbs_tasks(
+            db.list_pbs_connections()[0]["id"],
+            [{"upid": upid, "kind": "gc", "store": "store-a", "ns": "", "group": "", "started": start,
+              "ended": start + timedelta(hours=1), "ok": True}],
+        )  # fmt: skip
+        run = self.box()
+        chart = run[run.index('class="rt-chart"') : run.index('class="rt-legend"')]
+        self.assertEqual(len(re.findall(r'<rect class="rt-bar[^"]*is-gc', chart)), 1)
+        self.assertIn("is-own", chart)
+        self.assertIn(">S</text>", chart)
+        self.assertIn("Started by Sentinel", chart)
+        self.assertIn("S: started by Sentinel", run)
+
+    def test_the_decision_list_shows_results_and_held_actions(self) -> None:
+        self.activate()
+        start = self.now - timedelta(hours=2)
+        task = self.own_task("verify", start, start + timedelta(minutes=10), ok=False, detail="refused: boom")
+        row = decision(None, "start_verify", start, start, mode="active", task_id=task)
+        held = decision(None, "start_gc", self.now - timedelta(minutes=5), self.now - timedelta(minutes=5), mode="active",
+                        reason="gc_running", grp="")  # fmt: skip
+        self.decide(row, held)
+        box = self.box()
+        self.assertIn("carried out: failed: refused: boom", box)
+        self.assertIn("not started", box)
+        self.assertIn("garbage collection", box)
+        self.assertIn('data-mode="active"', box)
+
+    def test_the_dashboard_line_names_what_sentinel_really_runs(self) -> None:
+        self.activate()
+        self.own_task("verify", self.now - timedelta(minutes=5), None, ok=None)
+        from app.services.conductor import timeline_view
+
+        self.assertEqual(
+            timeline_view.lines_by_cluster(self.now), {self.cid: "Sentinel is running right now: 1 verify run."}
+        )
+
+    def test_a_dry_run_datastore_still_draws_hatched_bars(self) -> None:
+        db.set_conductor_datastore(HOST, "store-a", mode="dry_run")
+        start = self.now - timedelta(hours=1)
+        self.decide(decision(None, "start_gc", start, start + timedelta(hours=1), grp=""))
+        run = self.box()
+        self.assertIn("is-virtual", run)
+        self.assertIn("<legend>Dry run</legend>", run)
+        self.assertNotIn("rt-chip is-active", run)
 
 
 if __name__ == "__main__":

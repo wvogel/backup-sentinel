@@ -5008,6 +5008,7 @@ button.topo-gear svg { width: 13px; height: 13px; }
   overflow-wrap: normal;
   border-top: 1px solid var(--line);
 }
+.rt-name.is-single { grid-row: span 1; }
 .rt-name-text { display: inline; }
 .rt-chip {
   display: inline-block;
@@ -5021,6 +5022,8 @@ button.topo-gear svg { width: 13px; height: 13px; }
   white-space: nowrap;
 }
 .rt-chip.is-muted { border-color: var(--line); color: var(--muted); font-weight: 500; }
+.rt-chip.is-active { border-color: var(--ok); color: var(--ok); }
+.rt-part { display: block; }
 .rt-caption {
   grid-column: 2;
   display: flex;
@@ -5100,6 +5103,31 @@ button.topo-gear svg { width: 13px; height: 13px; }
 .rt-bar.is-running,
 .rt-swatch.is-running { stroke-dasharray: none; fill-opacity: 0.8; }
 .rt-cut { stroke: var(--critical); stroke-width: 2; }
+/* Sentinel's own tasks: solid like the real ones, with a small S beside the bar (also in the tooltip and the aria text) */
+.rt-own-mark {
+  fill: var(--ink);
+  font-size: 10px;
+  font-weight: 700;
+  paint-order: stroke;
+  stroke: var(--panel);
+  stroke-width: 3px;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+.rt-bar.is-real.is-muted,
+.rt-swatch.is-real.is-muted { fill-opacity: 0.3; stroke-opacity: 0.55; }
+.rt-own {
+  display: inline-block;
+  min-width: 1.1em;
+  padding: 0 3px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  text-align: center;
+}
+.rt-state { white-space: nowrap; }
+.rt-state.is-active.is-failed { color: var(--critical); }
 
 .rt-legend {
   display: flex;
