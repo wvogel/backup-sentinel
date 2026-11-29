@@ -468,8 +468,12 @@ def _hand_back(cluster_id: int, by: str, now: datetime) -> HandBackResult:
         if not enabled(original):  # never switch on a job that was off before
             db.mark_restored(row["id"], now)
             continue
-        if diff or enabled(now_job):
-            why = f"changed ({', '.join(diff)})" if diff else "switched on by someone else"
+        if not diff and enabled(now_job):  # I1: someone switched it on again, unchanged: nothing left to restore
+            db.mark_restored(row["id"], now)
+            result.restored.append(f"{jid} (already on)")
+            continue
+        if diff:
+            why = f"changed ({', '.join(diff)})"
             db.update_takeover_original(row["id"], {**original, "skipped": why})
             result.skipped.append(f"{jid}: {why}")
             logger.warning("Conductor: hand-back of cluster %s: job %s %s; left alone", cluster_id, jid, why)

@@ -238,12 +238,15 @@ class HandBack(TakeCase):
         self.assertEqual(result.skipped, ["backup-b: gone"])
         self.assertEqual(db.list_cluster_takeover(self.cid, kind="pve_backup_job"), [])
 
-    def test_hand_back_never_enables_a_job_that_a_human_enabled_or_that_was_off_before(self) -> None:
-        self.fake.jobs["backup-b"]["enabled"] = "1"  # switched on by someone else meanwhile
+    def test_a_job_a_human_switched_on_again_is_closed_not_left_open(self) -> None:
+        self.fake.jobs["backup-b"]["enabled"] = "1"  # switched on by someone else meanwhile, unchanged
         result = ct.hand_back(self.cid, BY, NOW + timedelta(hours=1))
-        self.assertEqual(result.restored, ["backup-a"])
-        self.assertIn("switched on by someone else", result.skipped[0])
-        self.assertEqual(len([c for c in self.job_writes() if c[1].endswith("backup-b")]), 0)
+        self.assertEqual(sorted(result.restored), ["backup-a", "backup-b (already on)"])
+        self.assertEqual(result.skipped, [])
+        self.assertEqual(len([c for c in self.job_writes() if c[1].endswith("backup-b")]), 0)  # nothing sent to it
+        self.assertEqual(db.list_cluster_takeover(self.cid, kind="pve_backup_job"), [])  # not stuck
+        self.assertTrue(ct.page_view(self.cid, NOW)["can_take"])
+        self.assertFalse(any(j.startswith("bs-emg-") for j in self.fake.jobs))
 
 
 class CoverageLive(TakeCase):
