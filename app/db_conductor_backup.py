@@ -33,6 +33,7 @@ __all__ = [
     "confirmed_targets",
     "list_cluster_takeover",
     "list_own_backups",
+    "ok_backup_vmids",
     "open_own_backups",
     "record_own_backup",
     "remember_cluster_takeover",
@@ -105,6 +106,19 @@ def list_own_backups(since: datetime, cluster_id: int | None = None) -> list[dic
             (BACKUP, since, since, cluster_id) if cluster_id is not None else (BACKUP, since, since),
         )
         return [dict(row) for row in cur.fetchall()]
+
+
+def ok_backup_vmids(cluster_id: int, since: datetime, until: datetime | None = None) -> set[int]:
+    """The cluster's guests (vmids) with an OK backup in `backup_events` that started in [since, until) - whoever
+    ran it (an emergency job, a PVE job, a manual run, Sentinel)."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT DISTINCT v.vmid FROM backup_events be JOIN vms v ON v.id = be.vm_id"
+            " WHERE v.cluster_id = %s AND be.status = 'ok' AND be.started_at >= %s"
+            " AND (%s::timestamptz IS NULL OR be.started_at < %s::timestamptz)",
+            (cluster_id, since, until, until),
+        )
+        return {row["vmid"] for row in cur.fetchall()}
 
 
 def remember_cluster_takeover(cluster_id: int, kind: str, job_id: str, original: dict[str, Any], at: datetime) -> int:

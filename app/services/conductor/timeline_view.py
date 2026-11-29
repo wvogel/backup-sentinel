@@ -846,8 +846,8 @@ def _failed_reason(mine: list[Mapping[str, Any]]) -> str:
 def load_night_detail(cluster_id: int, settings: Mapping[str, Any], now: datetime) -> dict[str, Any] | None:
     """An active cluster's night from the database (no call to PVE or PBS): `counts` (`night_counts` of its due
     guests - daily ones; weekly ones on the night the backup week begins - and its own backups since the night
-    began), `open` and `failed` (every such guest by name with its reason, oldest vmid first, no cap), `gone`
-    (`load_gone`: never due), `day_start` and `day` (`day_counts`: today's hourly runs). None for another mode."""
+    began), `open` and `failed` (every such guest by name with its reason, oldest vmid first, no cap), `day_start` and
+    `day` (`day_counts`: today's hourly runs). None for another mode."""
     if settings.get("mode") != "active":
         return None
     from app.services.conductor import app_defaults, page
@@ -891,6 +891,12 @@ def load_night_detail(cluster_id: int, settings: Mapping[str, Any], now: datetim
         and (cluster.night_end is None or r["started_at"] < cluster.night_end)
     ]
     states = night_states(due, rows)
+    # L8: an OK backup of a due guest since the night began counts as backed up, whoever ran it (an emergency job,
+    # a PVE job, a manual run) - from the database (`backup_events`)
+    others = db.ok_backup_vmids(cluster_id, cluster.day_start, cluster.night_end)
+    for vmid in due:
+        if vmid in others and states.get(vmid, ("open",))[0] in ("open", "failed"):
+            states[vmid] = ("done", states.get(vmid, ("", []))[1])
     counts = dict.fromkeys(NIGHT_KEYS, 0)
     for state, _mine in states.values():
         counts["due"] += 1
@@ -935,7 +941,6 @@ def load_night_detail(cluster_id: int, settings: Mapping[str, Any], now: datetim
         "counts": counts,
         "open": open_list,
         "failed": failed_list,
-        "gone": load_gone(vm_rows),
         "day_start": cluster.day_start,
         "day": day_counts(vm_rows, plans, effective, own_rows, tz, now),
     }

@@ -218,7 +218,20 @@ class GoneGuestTest(ClusterPageCase):
         self.assertEqual(after["open"], before["open"] - 1)
         detail = timeline_view.load_night_detail(self.cid, settings, self.now)
         self.assertNotIn(100, {g["vmid"] for g in detail["open"]})
-        self.assertEqual([g["vmid"] for g in detail["gone"]], [100])
+        self.assertNotIn("gone", detail)  # L8: the box of its own reads it (`gone_box`), not every poll
+        self.assertEqual([g["vmid"] for g in timeline_view.gone_box(self.cid)], [100])
+
+    def test_an_ok_backup_by_anyone_since_the_night_began_counts_as_backed_up(self) -> None:
+        """L8: an emergency job, a PVE job or a manual run - `backup_events` (database only)."""
+        settings = self.active()
+        night = timeline_view.load_night_detail(self.cid, settings, self.now)
+        self.assertIn(100, {g["vmid"] for g in night["open"]})
+        self.backup_event(100, min(night["day_start"] + timedelta(minutes=1), self.now))
+        after = timeline_view.load_night_detail(self.cid, settings, self.now)
+        self.assertNotIn(100, {g["vmid"] for g in after["open"]})
+        self.assertEqual(after["counts"]["done"], night["counts"]["done"] + 1)
+        self.backup_event(103, night["day_start"] - timedelta(hours=1))  # before the night: not tonight's
+        self.assertIn(103, {g["vmid"] for g in timeline_view.load_night_detail(self.cid, settings, self.now)["open"]})
 
     # --- the Run tab ---
 
