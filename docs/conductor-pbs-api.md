@@ -1,0 +1,173 @@
+# PBS API calls of the conductor (stage 2)
+
+What the conductor's stage 2 asks of a Proxmox Backup Server, and what the PBS
+API says about it. Example names only (`pbs-frankfurt`, store `nas-a`).
+
+**Source of every fact: schema.** It is read from the public API viewer data
+(`https://pbs.proxmox.com/docs/api-viewer/apidoc.js`, the current PBS 4.x
+docs as served on 2026-11-29; the newest changelog entry fetched with it reads
+`proxmox-backup 4.2.14-1`) and, where the schema is silent, from the
+`proxmox-backup` source (marked *source*). **Nothing is seen live yet**; the
+operator checklist at the end lists what needs a live read-only look on the
+pilot. `tests/fake_pbs.py` implements exactly this sheet.
+
+Paths below are relative to `/api2/json`. Parameters are form-encoded by
+`api_client.api_send`; booleans as `1`/`0`. A privilege is *on an ACL path*;
+`/datastore/{store}` also covers namespaces below it as
+`/datastore/{store}/{ns}` (propagating).
+
+## Calls
+
+| Call | Parameters | Privilege (ACL path) | Answer |
+|---|---|---|---|
+| **Start GC** `POST /admin/datastore/{store}/gc` | none | `Datastore.Modify` on `/datastore/{store}` | a UPID string. Task `garbage_collection`, id `{store}`. A second start while one runs fails 400 "garbage collection already running" (*source*) |
+| **GC status** `GET /admin/datastore/{store}/gc` | none | `Datastore.Audit` on `/datastore/{store}` | `{store, schedule?, next-run?, last-run-endtime?, last-run-state?, duration?, upid?}` plus the counters of the last run (`disk-bytes`, `removed-bytes`, `pending-bytes`, `still-bad`, ...). `upid` = the last run's task |
+| **Verify** `POST /admin/datastore/{store}/verify` | `backup-type` (vm/ct/host), `backup-id`, `backup-time` (epoch, >= 1), `ns`, `ignore-verified` (default 1), `outdated-after` (days), `read-threads` (1..32, default 1), `verify-threads` (1..32, default 4), `max-depth` (0..7, default 7) | `Datastore.Verify` on `/datastore/{store}[/{ns}]`, or `Datastore.Backup` plus being the group's owner | a UPID. Scope by the parameters: type+id+time = one snapshot (`verify_snapshot`), type+id = one group (`verify_group`), none = the store or `ns` (`verify`) |
+| **Prune one group** `POST /admin/datastore/{store}/prune` | `backup-type`, `backup-id` (both required), `ns`, `keep-last/hourly/daily/weekly/monthly/yearly` (integer **>= 1**), `dry-run`, `use-task` | `Datastore.Modify` on `/datastore/{store}[/{ns}]`, or `Datastore.Prune` plus group ownership | without `use-task`: a **list** `[{backup-type, backup-id, backup-time, keep, protected, ns?}]`, the call blocks until done. With `use-task=1`: a UPID. With `dry-run=1`: the same list, nothing deleted, no task |
+| **Abort a task** `DELETE /nodes/{node}/tasks/{upid}` | `node` may be `localhost` | own tasks, or `Sys.Modify` on `/system/tasks` | `null`. "Try to stop": the task ends with an error status; poll the status call |
+| **Task status** `GET /nodes/{node}/tasks/{upid}/status` | none | own tasks, or `Sys.Audit` on `/system/tasks` | `{upid, node, pid, pstart, starttime, type, id, user?, tokenid?, status: "running"\|"stopped", endtime?, exitstatus?}`; `exitstatus` is `'OK'`, `'Error: <msg>'` or `'unknown'` |
+| **Task list** `GET /nodes/{node}/tasks` | `running`, `limit` (default 50, 0 = all), `start`, `since`, `until`, `typefilter` (substring), `store`, `userfilter`, `errors`, `statusfilter` | own tasks, other users' only with `Sys.Audit` on `/system/tasks` | `[{upid, node, pid, pstart, starttime, endtime?, status?, user, worker_type, worker_id}]` (the shape `fetch_running_tasks`/`fetch_pbs_task_history` parse) |
+| **Task log** `GET /nodes/{node}/tasks/{upid}/log` | `start`, `limit`, `test-status` | as task status | log lines |
+| **Prune job config** `GET /config/prune`, `GET /config/prune/{id}` | | `Datastore.Audit` (list); `Datastore.Audit` or `Datastore.Verify` (one) on the job's store | `{id, store, schedule, disable?, ns?, max-depth?, comment?, keep-*}` |
+| **Change a prune job** `PUT /config/prune/{id}` | `schedule`, `disable`, `store`, `ns`, `max-depth`, `comment`, `keep-*`, `digest`, `delete` | `Datastore.Modify` on the job's store | `null` |
+| **Create a prune job** `POST /config/prune` | `id`, `store`, `schedule` (required), `disable`, `ns`, `max-depth`, `keep-*`, `comment` | `Datastore.Modify` on the store | `null` |
+| **Verify job config** `GET /config/verify[/{id}]` | | `Datastore.Audit` or `Datastore.Verify` on the store | `{id, store, schedule?, ignore-verified?, outdated-after?, read-threads?, verify-threads?, ns?, max-depth?, comment?}` |
+| **Change a verify job** `PUT /config/verify/{id}` | all of the above, `digest`, `delete` | `Datastore.Verify` on the store | `null` |
+| **Datastore config** `GET /config/datastore`, `GET /config/datastore/{name}` | | `Datastore.Audit` on `/datastore/{name}` (the list shows the ones allowed) | `{name, path, gc-schedule?, maintenance-mode?, prune-schedule?, keep-*?, verify-new?, tuning?, comment?, ...}` |
+| **Change a datastore** `PUT /config/datastore/{name}` | `gc-schedule`, `maintenance-mode` (`read-only` \| `offline` \| `delete` \| `unmount` \| `s3-refresh`, optional `,message=...`), `prune-schedule`, `verify-new`, `keep-*`, `comment`, `digest`, `delete`, ... | `Datastore.Modify` on `/datastore/{name}` | `null` |
+| **Groups / snapshots** `GET /admin/datastore/{store}/groups`, `.../snapshots` | `ns`; snapshots also `backup-type`, `backup-id` | `Datastore.Audit` on `/datastore/{store}[/{ns}]`, or `Datastore.Backup` for owned groups | groups: `{backup-type, backup-id, backup-count, last-backup, files, owner?, comment?}`; snapshots: `{backup-type, backup-id, backup-time, files, owner?, protected?, size?, verification?: {state: "ok"\|"failed", upid}}` |
+| **Own privileges** `GET /access/permissions?path=` | `path` | any user | `{path: {Priv: propagate-bit}}`; a privilege that is listed is granted |
+
+Task ids (*source*, `admin/datastore.rs`): backup `store:[ns/]type/id[/time]`;
+GC `store`; verify: store-wide `store` (or `store:ns`), group
+`store:{ns}/{type}/{id}`, snapshot `store:{ns}/{type}/{id}/{time as %08X hex}`
+(a root namespace leaves an empty `ns`: `store:/vm/100`); **prune
+`{store}:{ns}:{type}/{id}`**, e.g. `nas-a::vm/100` for the root namespace.
+`pbs._task_target` does not read that prune form (it finds the group after the
+first colon only in `store:[ns/]type/id`): it yields the store without a
+group. Stage 2 must parse prune ids itself before it relies on them.
+
+## Decisions the later tasks depend on
+
+**(a) Disabling a job without deleting it.**
+- *Prune job:* `PUT /config/prune/{id}` with `disable=1`. Restoring: `disable=0`,
+  or `delete=disable` when the job had no `disable` key before (exact
+  restore). The `schedule` of a prune job is mandatory and **cannot** be
+  deleted (not in the deletable list).
+- *Verify job:* **there is no `disable` flag** (not in create, update or the
+  answer). Disable by `PUT /config/verify/{id}` with `delete=schedule`
+  (`schedule` is optional on a verify job and deletable); restore with
+  `schedule=<the remembered expression>`. A verify job without a schedule is
+  never started by PBS's scheduler. Consequence for the reader:
+  `fetch_pbs_job_configs` derives `enabled` only from `disable`, so a verify
+  (or sync) job whose schedule was removed still reads `enabled=True` with an
+  empty `schedule`; the observer must treat an empty schedule as "off".
+- *Sync job:* also no `disable`; `schedule` is deletable (same method).
+- `delete` is an **array** parameter. `api_send` url-encodes with no `doseq`,
+  so a Python list becomes its repr (`['schedule']`) and PBS refuses it. Pass
+  one property as a plain string; several would need repeated keys, which
+  `api_send` cannot send: use one call per property. (The fake answers 400 to
+  a list, so a test catches this.)
+- `digest` (SHA-256 of the config as read) can guard against a concurrent edit.
+
+**(b) A datastore's GC schedule: remove and restore.** The schedule is
+`gc-schedule` on the datastore config. Remove: `PUT /config/datastore/{name}`
+with `delete=gc-schedule`. Restore: the same call with
+`gc-schedule=<remembered expression>`. An absent `gc-schedule` in `GET
+/config/datastore` means none (`fetch_pbs_job_configs` already skips those).
+Deleting it does not touch a running GC. A datastore may also carry the old
+embedded `prune-schedule` and `keep-*`; they are separate from prune jobs.
+
+**(c) The synchronous group prune and the task list (`use-task`).**
+Without `use-task` the call blocks and returns the result list, **but it still
+opens a task** (`WorkerTask::new("prune", ...)`, *source*): the task exists
+while the call runs and stays in the history afterwards, worker type `prune`,
+id `{store}:{ns}:{type}/{id}`, finished `OK`. `dry-run=1` returns before any
+task is opened, so a dry run leaves no trace. With `use-task=1` the call
+returns a UPID at once and the work runs as that task (poll status).
+Without any `keep-*` parameter nothing is removed ("keeping all"); `keep-*`
+below 1 is refused, so "keep all" is expressed by sending none.
+
+**(d) "First at a given date, then daily" as a calendar event.** One
+expression cannot say it: the format is `[WEEKDAY] [[YEARS-]MONTHS-DAYS]
+[HH:MM[:SS]]`; there is no open-ended range, no reverse days, no repetition of
+ranges, and no timezone (the server's). A date alone (`2026-12-03 02:00`) runs
+once. The nearest single expressions and their limits:
+- `*-*-03..31 02:00`: daily at 02:00 on days 3 to 31 of **every** month: it
+  skips the 1st and 2nd of every month and does not start at a given date.
+- `2026-12-03..31 02:00`: daily from 3 December to the end of that month only.
+- `2027..2099-*-* 02:00` (a year range; the docs allow ranges in every field,
+  untested): daily from 1 January 2027, i.e. a start at year granularity.
+
+Use two steps instead: set `YYYY-MM-DD HH:MM` first and, once that day is
+past, replace it with the daily expression (`*-*-* HH:MM`, or `daily` for
+00:00). The conductor is level-triggered, so "date reached → daily" is just a
+rule evaluated each cycle. PBS checks all schedules once a minute.
+Examples from the docs: `sat 03:00`, `mon..fri 02:00`, `*-*-* 02:00`, `Sat *-1..7 15:00`.
+
+**(e) Privileges, one line each** (ACL path `/datastore/{store}` unless said):
+GC start `Datastore.Modify`; GC status `Datastore.Audit`; verify
+`Datastore.Verify` (or `Datastore.Backup` + owner; the namespace path
+`/datastore/{store}/{ns}` is checked); group prune `Datastore.Modify` (or
+`Datastore.Prune` + owner); abort a task: own task, else `Sys.Modify` on
+`/system/tasks`; task status/log/list of others' tasks: `Sys.Audit` on
+`/system/tasks`; prune job read `Datastore.Audit`, write `Datastore.Modify`;
+verify job read `Datastore.Audit`/`Datastore.Verify`, write `Datastore.Verify`;
+datastore config read `Datastore.Audit`, write `Datastore.Modify`; groups and
+snapshots `Datastore.Audit`. Sentinel's token is not the owner of the groups
+(backups come from PVE), so the owner alternatives do not apply: the token
+needs `Datastore.Modify` and `Datastore.Verify` on `/datastore/{store}` (with
+propagate). Which built-in role bundles these is not read from the schema.
+Delete of a prune job asks `Datastore.Verify` in the schema (probably a doc
+slip); Sentinel never deletes a job.
+
+**(f) A finished task's exit status:** `GET /nodes/localhost/tasks/{upid}/status`
+→ `status: "stopped"` and `exitstatus: "OK"` or `"Error: <msg>"`; while
+`status` is `"running"` there is no `exitstatus`. The task list's `status`
+field carries the same end status for finished rows (`OK`, `WARNINGS: n`,
+errors as text); `fetch_pbs_task_history` already reads it.
+
+## Other facts worth knowing
+
+- A pull copies the verification state with the manifest, so `verification` on
+  a snapshot in a sync target is the source's. `ignore-verified` must not be
+  relied on there (see the stage-2 constraints).
+- `outdated-after` is in days; `0` is deprecated.
+- Maintenance modes: a datastore in `read-only`/`offline` refuses write
+  operations (*source*: GC and prune look the store up for writing); the fake
+  refuses GC and prune then.
+- UPID format (schema regex): `UPID:{node}:{pid 8 hex}:{pstart 8-9 hex}:{task_id 8-16 hex}:{starttime 8 hex}:{wtype}:{wid}:{authid}:`; the worker id carries
+  non-alphanumerics escaped as `\xNN` (the exact set is unconfirmed; the fake
+  escapes everything outside `A-Za-z0-9._-`).
+- The fake's guesses (not facts): HTTP 400 for an unknown datastore, the text
+  of an aborted/failed task status, UTC buckets in the prune arithmetic.
+
+## Operator checklist (read-only GETs on the pilot PBS)
+
+1. `GET /version` once: confirm the PBS release (the schema above is the
+   current 4.x docs, the pilot may be older: a missing `disable` on a prune
+   job or `verify-threads` would show in step 3).
+2. `GET /access/permissions?path=/datastore/<pilot store>` with the conductor's
+   token: are `Datastore.Modify` and `Datastore.Verify` granted (not only
+   `Datastore.Audit`)? `GET /access/permissions?path=/system/tasks`: `Sys.Audit`
+   (list) and `Sys.Modify` (abort)?
+3. `GET /config/prune`, `GET /config/verify`, `GET /config/sync`: do the real
+   answers contain `disable` for prune only? Does a verify job without a
+   `schedule` appear without the key (and is one listed at all)?
+4. `GET /config/datastore/<store>`: format of `gc-schedule` and
+   `maintenance-mode` as returned; are `keep-*`/`prune-schedule` set on the
+   store (legacy embedded retention)?
+5. `GET /admin/datastore/<store>/gc`: which fields appear (`upid`,
+   `last-run-state`, `next-run`) and the text of `last-run-state`.
+6. `GET /nodes/localhost/tasks?limit=20&typefilter=prune` after a prune the
+   operator ran by hand: worker id of a prune task (root namespace and a
+   nested one), the status text of finished/failed/aborted tasks, and whether a
+   UPID escapes `/` and `:` as `\x2f`/`\x3a`.
+7. `GET /nodes/localhost/tasks/<upid>/status` of one finished and one failed
+   task: `exitstatus` text.
+8. Calendar events: no read-only way to test a write expression; try
+   `2027..2099-*-* 02:00` and `2026-12-03 02:00` only when the operator edits
+   a schedule by hand in the GUI (the GUI validates the expression).
+9. `GET /admin/datastore/<store>/snapshots?backup-type=vm&backup-id=<id>`: the
+   `verification` object of a verified snapshot, including whether a pulled
+   snapshot already carries `upid` of the source.

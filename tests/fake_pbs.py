@@ -1,0 +1,810 @@
+"""A fake Proxmox Backup Server for the conductor's tests.
+
+It answers the calls docs/conductor-pbs-api.md lists, with the parameter rules
+of the PBS API schema (an unknown parameter is a 400, `keep-*` below 1 is a
+400, a verify job has no `disable`, ...). Everything is in memory and
+deterministic: tasks stay running until `finish()` is called.
+
+    fake = FakePbs("pbs-frankfurt.example.com")
+    fake.add_datastore("nas-a", **{"gc-schedule": "sat 03:00"})
+    fake.patch(monkeypatch)     # api_send / the GET helpers now answer for that host
+    upid = fake.request("POST", "/api2/json/admin/datastore/nas-a/gc")
+    fake.finish(upid)
+
+Anything not marked "schema" in the fact sheet is a guess of this fake, not a
+fact about PBS: the status text of a failed task, the UPID escaping, the
+HTTP code of an unknown datastore, the prune bucket arithmetic (UTC, simplified).
+"""
+
+from __future__ import annotations
+
+import re
+import sys
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from urllib import parse
+
+from app.services import api_client
+from app.services.api_client import APIError
+
+API_PREFIX = "/api2/json"
+KEEP_KEYS = ("keep-last", "keep-hourly", "keep-daily", "keep-weekly", "keep-monthly", "keep-yearly")
+_BACKUP_TYPES = ("vm", "ct", "host")
+
+# Parameters per call, from the schema (additionalProperties is false everywhere).
+_VERIFY_PARAMS = {
+    "backup-id",
+    "backup-time",
+    "backup-type",
+    "ignore-verified",
+    "max-depth",
+    "ns",
+    "outdated-after",
+    "read-threads",
+    "verify-threads",
+}
+_PRUNE_PARAMS = {"backup-id", "backup-type", "dry-run", "ns", "use-task", *KEEP_KEYS}
+_JOB_PARAMS = {
+    "prune": {"comment", "disable", "id", "schedule", "store", "max-depth", "ns", *KEEP_KEYS},
+    "verify": {
+        "comment",
+        "id",
+        "ignore-verified",
+        "max-depth",
+        "ns",
+        "outdated-after",
+        "read-threads",
+        "schedule",
+        "store",
+        "verify-threads",
+    },
+    "sync": {
+        "comment",
+        "group-filter",
+        "id",
+        "max-depth",
+        "ns",
+        "owner",
+        "remote",
+        "remote-ns",
+        "remote-store",
+        "remove-vanished",
+        "schedule",
+        "store",
+        "transfer-last",
+        "verified-only",
+        "encrypted-only",
+        "rate-in",
+        "rate-out",
+        "burst-in",
+        "burst-out",
+        "run-on-mount",
+        "unmount-on-done",
+        "sync-direction",
+        "worker-threads",
+        "resync-corrupt",
+    },
+}
+_JOB_DELETABLE = {
+    "prune": {"comment", "disable", "ns", "max-depth", *KEEP_KEYS},  # not the schedule
+    "verify": {
+        "ignore-verified",
+        "comment",
+        "schedule",
+        "outdated-after",
+        "ns",
+        "max-depth",
+        "read-threads",
+        "verify-threads",
+    },
+    "sync": {
+        "remote",
+        "owner",
+        "comment",
+        "schedule",
+        "remove-vanished",
+        "group-filter",
+        "ns",
+        "remote-ns",
+        "max-depth",
+        "transfer-last",
+    },
+}
+_JOB_REQUIRED = {
+    "prune": {"id", "schedule", "store"},
+    "verify": {"id", "store"},
+    "sync": {"id", "store", "remote-store"},
+}
+_DS_PARAMS = {
+    "comment",
+    "gc-schedule",
+    "maintenance-mode",
+    "prune-schedule",
+    "verify-new",
+    "notify-user",
+    "notify",
+    "notification-mode",
+    "tuning",
+    "max-snapshot-time-skew",
+    "counter-reset-schedule",
+    "gc-on-unmount",
+    *KEEP_KEYS,
+}
+_DS_DELETABLE = {
+    "comment",
+    "gc-schedule",
+    "gc-on-unmount",
+    "prune-schedule",
+    *KEEP_KEYS,
+    "verify-new",
+    "notify-user",
+    "notify",
+    "notification-mode",
+    "tuning",
+    "maintenance-mode",
+    "notification-thresholds",
+    "counter-reset-schedule",
+    "max-snapshot-time-skew",
+}
+_BOOL_KEYS = {"disable", "ignore-verified", "dry-run", "use-task", "verify-new", "gc-on-unmount", "remove-vanished"}
+_INT_KEYS = {
+    "max-depth",
+    "outdated-after",
+    "read-threads",
+    "verify-threads",
+    "transfer-last",
+    "worker-threads",
+    *KEEP_KEYS,
+}
+_MAINTENANCE_TYPES = ("read-only", "offline", "delete", "unmount", "s3-refresh")
+_INTERNAL = {"snapshots", "groups", "gc"}
+
+
+def _escape(worker_id: str) -> str:
+    """The worker id as a UPID carries it (guess: everything but [A-Za-z0-9._-] as \\xNN)."""
+    return "".join(c if re.fullmatch(r"[A-Za-z0-9._\-]", c) else f"\\x{ord(c):02x}" for c in worker_id)
+
+
+def _bool(key: str, value: str) -> bool:
+    if value.lower() in {"1", "true", "yes", "on"}:
+        return True
+    if value.lower() in {"0", "false", "no", "off"}:
+        return False
+    raise _Reject(400, f"parameter verification errors: {key}: type check ('boolean') failed - got '{value}'")
+
+
+def _int(key: str, value: str, minimum: int | None = None, maximum: int | None = None) -> int:
+    try:
+        number = int(value)
+    except ValueError:
+        raise _Reject(400, f"parameter verification errors: {key}: type check ('integer') failed") from None
+    if (minimum is not None and number < minimum) or (maximum is not None and number > maximum):
+        raise _Reject(400, f"parameter verification errors: {key}: value out of range")
+    return number
+
+
+class _Reject(Exception):
+    """A refusal inside a handler; `request` turns it into the client's APIError."""
+
+    def __init__(self, status: int, detail: str) -> None:
+        super().__init__(detail)
+        self.status = status
+        self.detail = detail
+
+
+def _error(status: int, method: str, path: str, detail: str) -> APIError:
+    error = APIError(f"PBS API returned HTTP {status} for {method} {path}: {detail}")
+    error.status = status
+    return error
+
+
+class FakePbs:
+    def __init__(self, host: str, *, node: str | None = None, authid: str = "sentinel@pbs!conductor") -> None:
+        self.host = host
+        self.node = node or host.split(".")[0]
+        self.authid = authid
+        self.now = datetime(2026, 11, 29, 12, 0, tzinfo=UTC)
+        self.tasks: list[dict[str, Any]] = []
+        self.jobs: dict[str, dict[str, dict[str, Any]]] = {"prune": {}, "verify": {}, "sync": {}}
+        self.datastores: dict[str, dict[str, Any]] = {}
+        self.permissions: dict[str, dict[str, int]] = {"/system/tasks": {"Sys.Audit": 0}}
+        self.calls: list[tuple[str, str, dict[str, Any]]] = []
+        self.version = {"version": "4.0", "release": "1", "repoid": "0000000000000000000000000000000000000000"}
+        self._denied: list[tuple[str, str | None]] = []
+        self._seq = 0
+        self._routes: list[tuple[re.Pattern[str], str, Callable[..., Any]]] = []
+        self._route("GET", r"/version", self._version)
+        self._route("GET", r"/access/permissions", self._permissions)
+        self._route("GET", r"/nodes/(?P<node>[^/]+)/tasks", self._tasks_list)
+        self._route("GET", r"/nodes/(?P<node>[^/]+)/tasks/(?P<upid>[^/]+)/status", self._task_status)
+        self._route("GET", r"/nodes/(?P<node>[^/]+)/tasks/(?P<upid>[^/]+)/log", self._task_log)
+        self._route("DELETE", r"/nodes/(?P<node>[^/]+)/tasks/(?P<upid>[^/]+)", self._task_abort)
+        self._route("GET", r"/admin/datastore/(?P<store>[^/]+)/gc", self._gc_status)
+        self._route("POST", r"/admin/datastore/(?P<store>[^/]+)/gc", self._gc_start)
+        self._route("POST", r"/admin/datastore/(?P<store>[^/]+)/verify", self._verify)
+        self._route("POST", r"/admin/datastore/(?P<store>[^/]+)/prune", self._prune)
+        self._route("GET", r"/admin/datastore/(?P<store>[^/]+)/groups", self._groups)
+        self._route("GET", r"/admin/datastore/(?P<store>[^/]+)/snapshots", self._snapshots)
+        self._route("GET", r"/config/datastore", self._ds_list)
+        self._route("GET", r"/config/datastore/(?P<store>[^/]+)", self._ds_get)
+        self._route("PUT", r"/config/datastore/(?P<store>[^/]+)", self._ds_put)
+        for kind in self.jobs:
+            self._route("GET", rf"/config/(?P<kind>{kind})", self._job_list)
+            self._route("POST", rf"/config/(?P<kind>{kind})", self._job_create)
+            self._route("GET", rf"/config/(?P<kind>{kind})/(?P<job>[^/]+)", self._job_get)
+            self._route("PUT", rf"/config/(?P<kind>{kind})/(?P<job>[^/]+)", self._job_put)
+        for kind in ("prune", "verify"):
+            self._route("DELETE", rf"/config/(?P<kind>{kind})/(?P<job>[^/]+)", self._job_delete)
+
+    # ----- set-up helpers for tests ---------------------------------------------------
+
+    def add_datastore(self, store: str, **config: Any) -> dict[str, Any]:
+        entry: dict[str, Any] = {"path": f"/mnt/{store}", "snapshots": [], "groups": {}, "gc": {}}
+        entry.update(config)
+        self.datastores[store] = entry
+        return entry
+
+    def add_snapshot(
+        self,
+        store: str,
+        backup_type: str,
+        backup_id: str,
+        when: datetime | int,
+        *,
+        ns: str = "",
+        protected: bool = False,
+        verified: str | None = None,
+        owner: str | None = None,
+    ) -> int:
+        stamp = int(when.timestamp()) if isinstance(when, datetime) else int(when)
+        entry = self.datastores[store]
+        entry["groups"].setdefault((ns, backup_type, backup_id), {"owner": owner or self.authid})
+        snapshot: dict[str, Any] = {
+            "ns": ns,
+            "backup-type": backup_type,
+            "backup-id": backup_id,
+            "backup-time": stamp,
+            "protected": protected,
+            "size": 1 << 30,
+            "files": [{"filename": "index.json.blob", "size": 400}],
+            "owner": owner or self.authid,
+        }
+        if verified:
+            snapshot["verification"] = {"state": verified, "upid": ""}
+        entry["snapshots"].append(snapshot)
+        return stamp
+
+    def add_job(self, kind: str, job_id: str, **config: Any) -> None:
+        self.jobs[kind][job_id] = {"id": job_id, **config}
+
+    def deny(self, path_prefix: str, method: str | None = None) -> None:
+        """Every call at or below `path_prefix` (any method, or only `method`) answers 403."""
+        self._denied.append((self._strip(path_prefix), method))
+
+    def advance(self, **delta: float) -> None:
+        self.now += timedelta(**delta)
+
+    def finish(self, upid: str, ok: bool = True, status: str | None = None) -> None:
+        """End a running task: it moves to the history, its effect is applied."""
+        task = self._task(upid)
+        assert task is not None, f"unknown task {upid}"
+        assert "endtime" not in task, f"task {upid} has finished already"
+        task["endtime"] = int(self.now.timestamp())
+        task["status"] = status or ("OK" if ok else "Error: task failed")
+        effect = task.pop("_effect", None)
+        if effect:
+            effect(task, task["status"] == "OK" or task["status"].startswith("WARNINGS"))
+
+    # ----- the client side ------------------------------------------------------------
+
+    def request(self, method: str, path: str, data: dict[str, Any] | None = None) -> Any:
+        norm, _, raw_query = self._strip(path).partition("?")
+        if method == "GET":
+            params = {k: str(v) for k, v in {**dict(parse.parse_qsl(raw_query)), **(data or {})}.items()}
+        else:
+            # api_send form-encodes without doseq: a list becomes its repr, which PBS refuses.
+            params = dict(parse.parse_qsl(parse.urlencode(data or {})))
+        self.calls.append((method, norm, dict(params)))
+        for prefix, only in self._denied:
+            if (norm == prefix or norm.startswith(prefix.rstrip("/") + "/")) and only in (None, method):
+                raise _error(403, method, API_PREFIX + norm, "permission check failed.")
+        known = False
+        for pattern, route_method, handler in self._routes:
+            found = pattern.fullmatch(norm)
+            if not found:
+                continue
+            known = True
+            if route_method == method:
+                try:
+                    return handler(params=params, **found.groupdict())
+                except _Reject as refusal:
+                    raise _error(refusal.status, method, API_PREFIX + norm, refusal.detail) from None
+        raise _error(404 if not known else 501, method, API_PREFIX + norm, f"Path '{norm}' not found.")
+
+    def pbs(self, conn_row: Any, path: str, query: dict[str, Any] | None = None) -> Any:
+        """The signature of the readiness checklist's `_pbs_get`."""
+        return self.request("GET", path, query)
+
+    def patch(self, monkeypatch: Any) -> None:
+        """Route api_send and the GET helpers of this host here (every app module that imported them);
+        other hosts still reach whatever was installed before."""
+        fake = self
+
+        def mine(base_url: str) -> bool:
+            return (parse.urlsplit(base_url).hostname or "") == fake.host
+
+        def payload_of(path: str, query: dict[str, str] | None) -> dict[str, Any]:
+            data = fake.request("GET", path, dict(query or {}))
+            body: dict[str, Any] = {"data": data}
+            if isinstance(data, list) and "/tasks" in path:
+                body["total"] = len(data)
+            return body
+
+        def make(name: str, original: Callable[..., Any]) -> Callable[..., Any]:
+            if name == "api_send":
+
+                def send(method, base_url, path, auth_header, *, data=None, timeout=0.0, label="API"):
+                    if mine(base_url):
+                        return fake.request(method, path, data)
+                    return original(method, base_url, path, auth_header, data=data, timeout=timeout, label=label)
+
+                wrapper: Callable[..., Any] = send
+            elif name == "api_get_payload":
+
+                def get_payload(base_url, path, auth_header, *, query=None, **kw):
+                    if mine(base_url):
+                        return payload_of(path, query)
+                    return original(base_url, path, auth_header, query=query, **kw)
+
+                wrapper = get_payload
+            elif name == "api_get":
+
+                def get(base_url, path, auth_header, *, query=None, **kw):
+                    if mine(base_url):
+                        return payload_of(path, query)["data"]
+                    return original(base_url, path, auth_header, query=query, **kw)
+
+                wrapper = get
+            else:
+
+                def get_json(base_url, path, auth_header, *, query=None, label="API", **kw):
+                    if mine(base_url):
+                        data = payload_of(path, query)["data"]
+                        if not isinstance(data, list):
+                            raise APIError(f"Unexpected {label} response for {path}")
+                        return data
+                    return original(base_url, path, auth_header, query=query, label=label, **kw)
+
+                wrapper = get_json
+            wrapper.__name__ = name
+            wrapper._fake_pbs = True  # type: ignore[attr-defined]
+            return wrapper
+
+        for name in ("api_send", "api_get_payload", "api_get", "api_get_json"):
+            for module_name, module in list(sys.modules.items()):
+                if not (module_name == "app" or module_name.startswith("app.")):
+                    continue
+                current = getattr(module, name, None)
+                if not callable(current):
+                    continue
+                if getattr(current, "_fake_pbs", False) or getattr(current, "__module__", "") == api_client.__name__:
+                    monkeypatch.setattr(module, name, make(name, current))
+
+    # ----- internals ------------------------------------------------------------------
+
+    @staticmethod
+    def _strip(path: str) -> str:
+        return path[len(API_PREFIX) :] if path.startswith(API_PREFIX) else path
+
+    def _route(self, method: str, pattern: str, handler: Callable[..., Any]) -> None:
+        self._routes.append((re.compile(pattern), method, handler))
+
+    def _fail(self, status: int, detail: str) -> _Reject:
+        return _Reject(status, detail)
+
+    def _store(self, store: str) -> dict[str, Any]:
+        if store not in self.datastores:
+            raise self._fail(400, f"datastore '{store}' does not exist.")
+        return self.datastores[store]
+
+    def _task(self, upid: str) -> dict[str, Any] | None:
+        return next((t for t in self.tasks if t["upid"] == upid), None)
+
+    def _check(self, params: dict[str, str], allowed: set[str], required: set[str] = frozenset()) -> None:  # type: ignore[assignment]
+        for key in sorted(set(params) - allowed):
+            raise self._fail(400, f"parameter verification errors: {key}: schema does not allow additional properties")
+        for key in sorted(required - set(params)):
+            raise self._fail(400, f"parameter verification errors: {key}: property is missing and it is not optional")
+
+    def _maintenance_blocks_write(self, store: str, entry: dict[str, Any]) -> None:
+        mode = str(entry.get("maintenance-mode") or "")
+        if mode.split(",")[0].removeprefix("type=") in ("read-only", "offline"):
+            raise self._fail(400, f"datastore '{store}' is in maintenance mode: {mode}")
+
+    def _new_task(self, worker_type: str, worker_id: str, effect: Callable[..., None] | None = None) -> dict[str, Any]:
+        self._seq += 1
+        start = int(self.now.timestamp())
+        upid = (
+            f"UPID:{self.node}:{0x1000 + self._seq:08X}:{0x2000 + self._seq:08X}:{self._seq:08X}:{start:08X}:"
+            f"{worker_type}:{_escape(worker_id)}:{self.authid}:"
+        )
+        task: dict[str, Any] = {
+            "upid": upid,
+            "node": self.node,
+            "pid": 0x1000 + self._seq,
+            "pstart": 0x2000 + self._seq,
+            "starttime": start,
+            "user": self.authid,
+            "worker_type": worker_type,
+            "worker_id": worker_id,
+            "_seq": self._seq,
+        }
+        if effect:
+            task["_effect"] = effect
+        self.tasks.append(task)
+        return task
+
+    @staticmethod
+    def _public(task: dict[str, Any]) -> dict[str, Any]:
+        return {k: v for k, v in task.items() if not k.startswith("_")}
+
+    # ----- handlers -------------------------------------------------------------------
+
+    def _version(self, params: dict[str, str]) -> Any:
+        return dict(self.version)
+
+    def _permissions(self, params: dict[str, str]) -> Any:
+        path = params.get("path")
+        return {path: self.permissions[path]} if path in self.permissions else {}
+
+    def _tasks_list(self, params: dict[str, str], node: str) -> Any:
+        rows = list(self.tasks)
+        if _bool("running", params.get("running", "0")):
+            rows = [t for t in rows if "endtime" not in t]
+        if _bool("errors", params.get("errors", "0")):
+            rows = [t for t in rows if "endtime" in t and t["status"] != "OK"]
+        if "since" in params:
+            rows = [t for t in rows if t["starttime"] >= _int("since", params["since"])]
+        if "until" in params:
+            rows = [t for t in rows if t["starttime"] <= _int("until", params["until"])]
+        if "typefilter" in params:
+            rows = [t for t in rows if params["typefilter"] in t["worker_type"]]
+        if "userfilter" in params:
+            rows = [t for t in rows if params["userfilter"] in t["user"]]
+        if "store" in params:
+            rows = [
+                t for t in rows if t["worker_id"] == params["store"] or t["worker_id"].startswith(params["store"] + ":")
+            ]
+        rows.sort(key=lambda t: (t["starttime"], t["_seq"]), reverse=True)
+        start = _int("start", params.get("start", "0"), 0)
+        limit = _int("limit", params.get("limit", "50"), 0)
+        rows = rows[start:]
+        return [self._public(t) for t in (rows[:limit] if limit else rows)]
+
+    def _task_status(self, params: dict[str, str], node: str, upid: str) -> Any:
+        task = self._task(upid)
+        if task is None:
+            raise self._fail(400, f"no such task '{upid}'")
+        out = {
+            "upid": upid,
+            "node": task["node"],
+            "pid": task["pid"],
+            "pstart": task["pstart"],
+            "starttime": task["starttime"],
+            "type": task["worker_type"],
+            "id": task["worker_id"],
+            "user": task["user"],
+            "status": "stopped" if "endtime" in task else "running",
+        }
+        if "endtime" in task:
+            out["endtime"] = task["endtime"]
+            out["exitstatus"] = task["status"]
+        return out
+
+    def _task_log(self, params: dict[str, str], node: str, upid: str) -> Any:
+        task = self._task(upid)
+        if task is None:
+            raise self._fail(400, f"no such task '{upid}'")
+        lines = [{"n": 1, "t": f"starting {task['worker_type']}"}]
+        if "endtime" in task:
+            lines.append({"n": 2, "t": "TASK OK" if task["status"] == "OK" else f"TASK ERROR: {task['status']}"})
+        return lines
+
+    def _task_abort(self, params: dict[str, str], node: str, upid: str) -> Any:
+        task = self._task(upid)
+        if task is None:
+            raise self._fail(400, f"no such task '{upid}'")
+        if "endtime" not in task:
+            task["endtime"] = int(self.now.timestamp())
+            task["status"] = "Error: aborted"
+            task.pop("_effect", None)  # an aborted task applies nothing
+        return None
+
+    # -- GC
+
+    def _gc_status(self, params: dict[str, str], store: str) -> Any:
+        entry = self._store(store)
+        out: dict[str, Any] = {"store": store}
+        if entry.get("gc-schedule"):
+            out["schedule"] = entry["gc-schedule"]
+        out.update(entry["gc"])
+        return out
+
+    def _gc_start(self, params: dict[str, str], store: str) -> Any:
+        entry = self._store(store)
+        self._check(params, set())
+        self._maintenance_blocks_write(store, entry)
+        if any(
+            t["worker_type"] == "garbage_collection" and t["worker_id"] == store and "endtime" not in t
+            for t in self.tasks
+        ):
+            raise self._fail(
+                400, f"unable to start garbage collection job on datastore {store} - garbage collection already running"
+            )
+
+        def done(task: dict[str, Any], ok: bool) -> None:
+            entry["gc"] = {
+                "last-run-endtime": task["endtime"],
+                "last-run-state": task["status"],
+                "duration": task["endtime"] - task["starttime"],
+                "upid": task["upid"],
+            }
+
+        return self._new_task("garbage_collection", store, done)["upid"]
+
+    # -- verify
+
+    def _verify(self, params: dict[str, str], store: str) -> Any:
+        entry = self._store(store)
+        self._check(params, _VERIFY_PARAMS)
+        ns = params.get("ns", "")
+        btype, bid, btime = params.get("backup-type"), params.get("backup-id"), params.get("backup-time")
+        if btype is not None and btype not in _BACKUP_TYPES:
+            raise self._fail(400, "parameter verification errors: backup-type: value is not a valid backup type")
+        for key, low, high in (
+            ("read-threads", 1, 32),
+            ("verify-threads", 1, 32),
+            ("max-depth", 0, 7),
+            ("outdated-after", 0, None),
+        ):
+            if key in params:
+                _int(key, params[key], low, high)
+        stamp = _int("backup-time", btime, 1) if btime is not None else None
+        ignore = _bool("ignore-verified", params.get("ignore-verified", "1"))
+        max_depth = _int("max-depth", params.get("max-depth", "7"), 0, 7)
+        if (btype, bid, stamp) == (None, None, None):
+            worker_type, worker_id = "verify", (store if not ns else f"{store}:{ns}")
+        elif btype and bid and stamp is None:
+            worker_type, worker_id = "verify_group", f"{store}:{ns}/{btype}/{bid}"
+        elif btype and bid and stamp is not None:
+            worker_type, worker_id = "verify_snapshot", f"{store}:{ns}/{btype}/{bid}/{stamp:08X}"
+            if not any(
+                s["ns"] == ns and (s["backup-type"], s["backup-id"], s["backup-time"]) == (btype, bid, stamp)
+                for s in entry["snapshots"]
+            ):
+                raise self._fail(400, "snapshot does not exist")
+        else:
+            raise self._fail(400, "parameters do not specify a backup group or snapshot")
+
+        def in_scope(snap: dict[str, Any]) -> bool:
+            if snap["ns"] != ns and not (max_depth and snap["ns"].startswith(ns + "/" if ns else "")):
+                return False
+            if btype and (snap["backup-type"], snap["backup-id"]) != (btype, bid):
+                return False
+            if stamp is not None and snap["backup-time"] != stamp:
+                return False
+            return not (ignore and snap.get("verification", {}).get("state") == "ok" and stamp is None)
+
+        def done(task: dict[str, Any], ok: bool) -> None:
+            for snap in entry["snapshots"]:
+                if in_scope(snap):
+                    snap["verification"] = {"state": "ok" if ok else "failed", "upid": task["upid"]}
+
+        return self._new_task(worker_type, worker_id, done)["upid"]
+
+    # -- prune
+
+    def _prune(self, params: dict[str, str], store: str) -> Any:
+        entry = self._store(store)
+        self._check(params, _PRUNE_PARAMS, {"backup-type", "backup-id"})
+        self._maintenance_blocks_write(store, entry)
+        btype, bid, ns = params["backup-type"], params["backup-id"], params.get("ns", "")
+        if btype not in _BACKUP_TYPES:
+            raise self._fail(400, "parameter verification errors: backup-type: value is not a valid backup type")
+        keep = {k: _int(k, params[k], 1) for k in KEEP_KEYS if k in params}
+        dry_run = _bool("dry-run", params.get("dry-run", "0"))
+        use_task = _bool("use-task", params.get("use-task", "0"))
+        group = sorted(
+            (s for s in entry["snapshots"] if (s["ns"], s["backup-type"], s["backup-id"]) == (ns, btype, bid)),
+            key=lambda s: s["backup-time"],
+            reverse=True,
+        )
+        marks = self._marks(group, keep)
+        results = []
+        for snap in sorted(group, key=lambda s: s["backup-time"]):
+            row: dict[str, Any] = {
+                "backup-type": btype,
+                "backup-id": bid,
+                "backup-time": snap["backup-time"],
+                "keep": marks[snap["backup-time"]],
+                "protected": snap["protected"],
+            }
+            if ns:
+                row["ns"] = ns
+            results.append(row)
+        if dry_run:
+            return results  # PBS returns before it opens a task
+        doomed = {r["backup-time"] for r in results if not r["keep"]}
+
+        def remove() -> None:
+            entry["snapshots"] = [
+                s
+                for s in entry["snapshots"]
+                if not ((s["ns"], s["backup-type"], s["backup-id"]) == (ns, btype, bid) and s["backup-time"] in doomed)
+            ]
+
+        worker_id = f"{store}:{ns}:{btype}/{bid}"
+        if use_task:
+            return self._new_task("prune", worker_id, lambda task, ok: remove())["upid"]
+        remove()
+        task = self._new_task("prune", worker_id)  # the synchronous prune is a task too, finished at once
+        task["endtime"] = task["starttime"]
+        task["status"] = "OK"
+        return results
+
+    @staticmethod
+    def _marks(group: list[dict[str, Any]], keep: dict[str, int]) -> dict[int, bool]:
+        """Which snapshots (newest first in `group`) the retention keeps. No keep-* keeps all.
+        Simplified (UTC buckets); protected snapshots are always kept and take no slot."""
+        marks = {s["backup-time"]: (not keep) or s["protected"] for s in group}
+        if not keep:
+            return marks
+        rest = [s for s in group if not s["protected"]]
+        if "keep-last" in keep:
+            for snap in rest[: keep["keep-last"]]:
+                marks[snap["backup-time"]] = True
+        buckets = {
+            "keep-hourly": "%Y/%m/%d/%H",
+            "keep-daily": "%Y/%m/%d",
+            "keep-weekly": "%G/%V",
+            "keep-monthly": "%Y/%m",
+            "keep-yearly": "%Y",
+        }
+        for option, fmt in buckets.items():
+            if option not in keep:
+                continue
+            left, last = keep[option], None
+            for snap in rest:
+                bucket = datetime.fromtimestamp(snap["backup-time"], UTC).strftime(fmt)
+                if marks[snap["backup-time"]]:
+                    last = bucket
+                    continue
+                if bucket != last:
+                    if left <= 0:
+                        break
+                    marks[snap["backup-time"]] = True
+                    left -= 1
+                    last = bucket
+        return marks
+
+    # -- listings
+
+    def _groups(self, params: dict[str, str], store: str) -> Any:
+        entry = self._store(store)
+        self._check(params, {"ns"})
+        ns = params.get("ns", "")
+        out = []
+        for (g_ns, btype, bid), info in sorted(entry["groups"].items()):
+            snaps = [s for s in entry["snapshots"] if (s["ns"], s["backup-type"], s["backup-id"]) == (g_ns, btype, bid)]
+            if g_ns != ns or not snaps:
+                continue
+            out.append(
+                {
+                    "backup-type": btype,
+                    "backup-id": bid,
+                    "backup-count": len(snaps),
+                    "last-backup": max(s["backup-time"] for s in snaps),
+                    "files": ["index.json.blob"],
+                    "owner": info["owner"],
+                }
+            )
+        return out
+
+    def _snapshots(self, params: dict[str, str], store: str) -> Any:
+        entry = self._store(store)
+        self._check(params, {"ns", "backup-type", "backup-id"})
+        ns = params.get("ns", "")
+        out = []
+        for snap in entry["snapshots"]:
+            if snap["ns"] != ns:
+                continue
+            if "backup-type" in params and snap["backup-type"] != params["backup-type"]:
+                continue
+            if "backup-id" in params and snap["backup-id"] != params["backup-id"]:
+                continue
+            out.append({k: v for k, v in snap.items() if k != "ns"})
+        return out
+
+    # -- configuration
+
+    def _ds_public(self, store: str) -> dict[str, Any]:
+        entry = self.datastores[store]
+        return {"name": store, **{k: v for k, v in entry.items() if k not in _INTERNAL}}
+
+    def _ds_list(self, params: dict[str, str]) -> Any:
+        return [self._ds_public(s) for s in self.datastores]
+
+    def _ds_get(self, params: dict[str, str], store: str) -> Any:
+        self._store(store)
+        return self._ds_public(store)
+
+    def _ds_put(self, params: dict[str, str], store: str) -> Any:
+        entry = self._store(store)
+        self._check(params, _DS_PARAMS | {"delete", "digest"})
+        deletions = self._deletions(params, _DS_DELETABLE)
+        if "maintenance-mode" in params:
+            kind = params["maintenance-mode"].split(",")[0].removeprefix("type=")
+            if kind not in _MAINTENANCE_TYPES:
+                raise self._fail(400, "parameter verification errors: maintenance-mode: invalid maintenance type")
+        for key, value in params.items():
+            if key in ("delete", "digest"):
+                continue
+            entry[key] = (
+                _int(key, value, 1) if key in KEEP_KEYS else (_bool(key, value) if key in _BOOL_KEYS else value)
+            )
+        for key in deletions:
+            entry.pop(key, None)
+        return None
+
+    def _deletions(self, params: dict[str, str], allowed: set[str]) -> list[str]:
+        if "delete" not in params:
+            return []
+        value = params["delete"]
+        if value not in allowed:
+            raise self._fail(400, f"parameter verification errors: delete: '{value}' is not a deletable property")
+        return [value]
+
+    def _typed(self, key: str, value: str) -> Any:
+        if key in _BOOL_KEYS:
+            return _bool(key, value)
+        if key in _INT_KEYS:
+            return _int(key, value, 1 if key in KEEP_KEYS else 0)
+        return value
+
+    def _job_list(self, params: dict[str, str], kind: str) -> Any:
+        self._check(params, set())
+        return [dict(job) for job in self.jobs[kind].values()]
+
+    def _job_create(self, params: dict[str, str], kind: str) -> Any:
+        self._check(params, _JOB_PARAMS[kind], _JOB_REQUIRED[kind])
+        if params["id"] in self.jobs[kind]:
+            raise self._fail(400, f"{kind} job '{params['id']}' already exists")
+        self._store(params["store"])
+        self.jobs[kind][params["id"]] = {k: self._typed(k, v) for k, v in params.items()}
+        return None
+
+    def _job(self, kind: str, job: str) -> dict[str, Any]:
+        if job not in self.jobs[kind]:
+            raise self._fail(404, f"job '{job}' does not exist.")
+        return self.jobs[kind][job]
+
+    def _job_get(self, params: dict[str, str], kind: str, job: str) -> Any:
+        return dict(self._job(kind, job))
+
+    def _job_put(self, params: dict[str, str], kind: str, job: str) -> Any:
+        config = self._job(kind, job)
+        self._check(params, (_JOB_PARAMS[kind] - {"id"}) | {"delete", "digest"})
+        deletions = self._deletions(params, _JOB_DELETABLE[kind])
+        for key, value in params.items():
+            if key not in ("delete", "digest"):
+                config[key] = self._typed(key, value)
+        for key in deletions:
+            config.pop(key, None)
+        return None
+
+    def _job_delete(self, params: dict[str, str], kind: str, job: str) -> Any:
+        self._job(kind, job)
+        self._check(params, {"digest"})
+        del self.jobs[kind][job]
+        return None
