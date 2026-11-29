@@ -273,6 +273,9 @@ def notify_state(obs: Observation, now: datetime) -> None:
     for c in obs.state.clusters:  # A4: a guest still due when the night ends was not done (carried to tonight)
         if c.mode != MODE or c.night_end is None or now < c.night_end:
             continue
+        since = db.get_conductor_cluster(c.id).get("active_since")
+        if since is not None and since > c.day_start:  # R2: active only since this night began - not its miss
+            continue
         for g in obs.state.guests:
             if g.cluster_id == c.id and g.plan.backup and g.target is not None and not g.needs_attention and \
                     planner_is_due(g, obs.state.snaps.get(g.target), c):  # fmt: skip

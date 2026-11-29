@@ -537,7 +537,15 @@ class NightWindow(EndToEnd):
         assert self.tick_at(self.at("18:29")) == []
         assert self.tick_at(self.at("18:31")) == ["101"]
 
+    def test_activated_in_the_day_reports_no_miss_of_the_night_before(self) -> None:
+        sent = []
+        self.mp.setattr(backup_exec.notifications, "notify_conductor", lambda k, s, d="", **p: sent.append((k, s)))
+        db.set_conductor_cluster(self.cid, active_since=self.at("17:45"))
+        assert self.tick_at(self.at("17:45")) == []
+        assert [k for k, _s in sent if k == "backup_missed"] == []
+
     def test_nothing_starts_in_the_day_and_a_guest_still_due_is_reported(self) -> None:
+        db.set_conductor_cluster(self.cid, active_since=self.at("12:00", day=28))
         sent = []
         self.mp.setattr(backup_exec.notifications, "notify_conductor", lambda k, s, d="", **p: sent.append((k, s)))
         assert self.tick_at(self.at("07:05", day=30)) == []
