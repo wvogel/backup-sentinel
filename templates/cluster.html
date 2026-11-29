@@ -5,6 +5,7 @@
 {% import "_nodes_tile.html" as tiles with context %}
 {% import "_volume_bar.html" as vol with context %}
 {% import "_offsite_macros.html" as off with context %}
+{% import "_conducted_marks.html" as conducted_marks with context %}
 {% set critical_count = vm_rows | selectattr("backup_severity", "equalto", "critical") | list | length %}
 {% set warning_count = vm_rows | selectattr("backup_severity", "equalto", "warning") | list | length %}
 {% set severity_labels = {"ok": t('common.ok'), "info": t('cluster.status_info'), "warning": t('common.warning'), "critical": t('common.critical'), "unknown": t('common.unknown'), "open": t('cluster.restore_open')} %}
@@ -22,7 +23,7 @@
           <svg class="header-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0114.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0020.49 15"/></svg>
         </button>
       </form>
-      {{ cluster.name }}
+      {{ conducted_marks.marks(conducted, maintenance) }}{{ cluster.name }}
     </h2>
     {%- set placed = [] %}
     {%- for column in topology.columns %}{% for group in column %}{% if group.conn_id %}{% set _ = placed.append(group.conn_id) %}{% endif %}{% endfor %}{% endfor %}

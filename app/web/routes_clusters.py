@@ -403,6 +403,14 @@ def cluster_detail(request: Request, cluster_slug: str) -> HTMLResponse:
     except Exception:
         logger.exception("The active operation of cluster %s could not be read", cluster_slug)
         cluster_active = None
+    try:  # the shield and the datastore symbol beside the sync button (for every role; database only)
+        from app.web.routes_dashboard import _maintenance
+
+        conducted = db.get_conductor_cluster(cluster["id"])["mode"] == "active"
+        maintenance = _maintenance(cluster["id"]) if conducted else None
+    except Exception:
+        logger.exception("The conductor marks of cluster %s could not be read", cluster_slug)
+        conducted, maintenance = False, None
     try:  # PVE prunes by itself (task 9c): from stored data; the box for admins and operators, a marker for all
         pve_box = pve_prune.box(cluster, admin=getattr(request.state, "role", "admin") == "admin")
     except Exception:
@@ -417,6 +425,8 @@ def cluster_detail(request: Request, cluster_slug: str) -> HTMLResponse:
         "lights": lights,
         "switch": switch,
         "cluster_active": cluster_active,  # stage 3
+        "conducted": conducted,
+        "maintenance": maintenance,
         "run": _dry_run_on(cluster, topology),
         "nodes": nodes,
         "vm_rows": vm_rows,
