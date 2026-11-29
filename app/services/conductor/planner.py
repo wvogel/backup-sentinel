@@ -316,6 +316,8 @@ def _backup_candidates(ctx: _Ctx) -> list[Guest]:
             continue
         if not in_night(cluster, ctx.state.now):  # stage 3: no new backup outside the night window
             continue
+        if g.attempts and _held_back(ctx, "backup", g.target):  # stage 3 A8: a gap before the retry
+            continue
         if ctx.occ.has_group("backup", g.target):  # its backup is running right now
             continue
         if is_due(g, ctx.state.snaps.get(g.target), cluster):

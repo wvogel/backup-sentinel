@@ -359,3 +359,12 @@ def test_retry_runs_when_fresh_guest_pbs_in_maintenance():
 def test_retry_still_waits_for_startable_fresh_guest_on_other_datastore():
     actions = _retry_with_blocked_fresh(DS_B, datastores=[ds(), ds(DS_B)])
     assert [(a.group, a.reason) for a in actions] == [("vm/101", "due_daily")]
+
+
+def test_a_retry_waits_for_its_gap():
+    failed = guest(100, attempts=1)
+    key = ("backup", failed.target)
+    assert started(plan(state([failed], not_before={key: NOW + timedelta(minutes=10)}))) == []
+    assert started(plan(state([failed], not_before={key: NOW - timedelta(minutes=1)}))) == [("pve-node-1", "vm/100")]
+    fresh = guest(100)  # no attempt yet: the entry does not hold a first backup
+    assert started(plan(state([fresh], not_before={key: NOW + timedelta(minutes=10)}))) == [("pve-node-1", "vm/100")]

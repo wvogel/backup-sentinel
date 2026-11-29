@@ -1356,6 +1356,8 @@ OWN_BACKUP_SLACK = timedelta(minutes=2)
 OWN_BACKUP_VERIFY_HOLD = timedelta(hours=1)
 # Ends of an own backup that are not a failed attempt: the node was busy, PVE started nothing, a manual run.
 NOT_AN_ATTEMPT = ("node_busy", "not_started", "manual")
+# A failed own backup is not tried again before this long after its end.
+RETRY_GAP = timedelta(minutes=30)
 # A stored failed backup without a UPID is the same as an own one that started this close to it.
 _SAME_FAILURE = timedelta(minutes=5)
 _recent: dict[tuple[int, str], tuple[float, list[dict[str, Any]]]] = {}
@@ -1947,6 +1949,14 @@ def _observe(now: datetime) -> Observation:
         )
     for key in found.held:
         not_before[("verify", key)] = max(not_before.get(("verify", key), now), now + NOT_READY_HOLD)
+    for row in own_backups:  # stage 3 A8: the retry of a failed own backup waits RETRY_GAP after its end
+        if (
+            row["ok"] is False
+            and row["ended_at"] is not None
+            and not str(row["detail"] or "").startswith(NOT_AN_ATTEMPT)
+        ):
+            key = ("backup", _own_backup_key(row))
+            not_before[key] = max(not_before.get(key, row["ended_at"]), row["ended_at"] + RETRY_GAP)
     for key in laid_over:  # stage 3: an own backup the listing does not show yet
         not_before[("verify", key)] = max(not_before.get(("verify", key), now), now + OWN_BACKUP_VERIFY_HOLD)
 

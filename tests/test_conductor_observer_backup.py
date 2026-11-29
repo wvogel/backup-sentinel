@@ -234,3 +234,8 @@ class AttemptTests(ObserverBackupCase):
         self.assertEqual(self.guest(observer.observe(NOW), 100).attempts, 1)
         self.event(100, NOW - timedelta(minutes=5), upid="UPID:other")  # a second, foreign failure
         self.assertEqual(self.guest(observer.observe(NOW), 100).attempts, 2)
+
+    def test_a_failed_own_backup_sets_the_retry_gap(self) -> None:
+        self.own(ok=False, detail="job errors", ended=NOW - timedelta(minutes=10), upid="UPID:g")
+        state = observer.observe(NOW)
+        self.assertEqual(state.not_before[("backup", TARGET)], NOW + timedelta(minutes=20))

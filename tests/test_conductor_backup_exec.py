@@ -486,13 +486,13 @@ class EndToEnd(ExecCase):
         assert self.tick(3) == ["102"]  # the retry goes to the end of its node's queue: 102 is fresh there
         self.fake.finish(self.own(102)["upid"])
         assert self.tick(4) == []  # settled in this tick
-        assert self.tick(5) == ["101"]  # 102 counts as backed up (laid over the listing); 101's node has no fresh one
-        self.fake.finish(self.own(101)["upid"], "job errors")  # a second failure
-        assert self.tick(6) == []
-        assert self.tick(7) == ["100"]  # 101 is left alone for the day
+        assert self.tick(5) == ["100"]  # 102 counts as backed up; 101's retry waits 30 min after its failure (A8)
         self.fake.finish(self.own(100)["upid"])
-        assert self.tick(8) == [] and self.tick(9) == []
-        assert [p[2]["vmid"] for p in self.posts()] == ["101", "102", "101", "100"]  # nothing twice beyond the retry
+        assert self.tick(6) == [] and self.tick(20) == []
+        assert self.tick(32) == ["101"]  # the gap is over: the retry
+        self.fake.finish(self.own(101)["upid"], "job errors")  # a second failure
+        assert self.tick(33) == [] and self.tick(70) == []  # 101 is left alone for the day
+        assert [p[2]["vmid"] for p in self.posts()] == ["101", "102", "100", "101"]  # nothing twice beyond the retry
         state = engine.last()[0].state
         assert {g.vmid: (g.attempts, g.needs_attention) for g in state.guests} == {
             100: (0, False),
