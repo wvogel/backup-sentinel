@@ -42,7 +42,6 @@
         <div class="topo-store" data-node="{{ ds.id }}"
              {%- if group.conn_id %} data-store-activity="{{ group.conn_id }}:{{ ds.store }}"{% endif %} data-tooltip-base="{{ store_tip }}"
              data-tooltip="{{ store_tip }}{% if act %}&#10;{{ act.tooltip }}{% endif %}">
-{%- if conductor and ds.id in conductor.datastores and conductor.datastores[ds.id].row.mode == 'active' %}<span class="conducted-shield topo-store-shield" role="img" aria-label="{{ t('topology.ds_conducted') }}" data-tooltip="{{ t('topology.ds_conducted') }}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path class="conducted-shield-body" d="M12 3l7 3v5c0 4.6-2.9 8.3-7 10-4.1-1.700-7-5.400-7-10V6l7-3z"/><path class="conducted-shield-check" d="M8.800 12.200l2.300 2.300 4.200-4.600"/></svg></span>{% endif %}
           {#- Verify and garbage collection running on it: a thin ring each
               around the usage ring (verify solid, GC dashed). #}
           <div class="topo-ring ring-{{ ds.status }}{% if act %}{% for kind, pct in act.kinds.items() %} has-{{ kind }}{% if pct is none %} {{ kind }}-indeterminate{% endif %}{% endfor %}{% endif %}" data-css-p="{{ ds.pct or 0 }}"
@@ -53,9 +52,7 @@
             <span>{{ ds.pct ~ '%' if ds.pct is not none else '?' }}</span>
           </div>
           <div class="topo-store-text">
-          <div class="topo-store-name"><span class="topo-name-gear">
-
-            <span class="topo-name-text">{{ ds.store }}</span>
+          <div class="topo-store-name"><span class="topo-name-gear">{% if conductor and ds.id in conductor.datastores and conductor.datastores[ds.id].row.mode == 'active' %}<span class="conducted-shield" role="img" aria-label="{{ t('topology.ds_conducted') }}" data-tooltip="{{ t('topology.ds_conducted') }}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path class="conducted-shield-body" d="M12 3l7 3v5c0 4.6-2.9 8.3-7 10-4.1-1.700-7-5.400-7-10V6l7-3z"/><path class="conducted-shield-check" d="M8.800 12.200l2.300 2.300 4.200-4.600"/></svg></span>{% endif %}<span class="topo-name-text">{{ ds.store }}</span>
             {%- if conductor and conductor.admin and ds.id in conductor.datastores %}
             <button type="button" class="topo-gear" data-open-dialog="conductor-ds-{{ ds.id }}" title="{{ t('conductor.ds_open') }}" aria-label="{{ t('conductor.ds_open') }}">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h0a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h0a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v0a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>

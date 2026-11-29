@@ -3275,11 +3275,10 @@ html[data-theme="dark"] .node-filter-button.is-active {
   max-width: 100%;
 }
 
-/* A datastore Sentinel maintains itself: the shield sits on the ring's upper left corner (takes no width). */
-.topo-store { position: relative; }
-.topo-store-shield { position: absolute; left: -7px; top: -7px; margin: 0; z-index: 1; }
-.topo-store-shield svg { width: 18px; height: 18px; }
-.topo-store-shield .conducted-shield-body { fill: var(--panel); }
+/* A datastore Sentinel maintains itself: the shield before its name. */
+.topo-name-gear .conducted-shield { margin: 0; flex: none; }
+/* with the shield the name keeps its line (the box grows with it instead of breaking the name letter by letter) */
+.topo-store-name .topo-name-gear:has(.conducted-shield) .topo-name-text { white-space: nowrap; overflow-wrap: normal; }
 
 /* Name and PVE tag never shrink; only sync lines may wrap. */
 .topo-store-text {

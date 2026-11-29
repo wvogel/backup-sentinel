@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [v3.43.6] - 2026-11-29
 
 ### Added
-- In the diagram, a datastore Sentinel maintains itself (switched to active) carries the shield at its usage ring.
+- In the diagram, a datastore Sentinel maintains itself (switched to active) carries the shield before its name.
 
 ## [v3.43.5] - 2026-11-29
 
