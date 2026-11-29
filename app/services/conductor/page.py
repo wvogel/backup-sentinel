@@ -14,7 +14,7 @@ from app import db
 from app.i18n import t
 from app.services import pbs_topology, topology_store
 from app.services.backup_status import format_duration
-from app.services.conductor import app_defaults, light, proposal_store, switch_view, validate
+from app.services.conductor import app_defaults, light, planner, proposal_store, restore_timeline, switch_view, validate
 from app.services.conductor import settings as chain
 from app.services.conductor.prefill import KEEP_KEYS
 from app.services.conductor.settings import GuestPlan, resolve_guest
@@ -784,6 +784,10 @@ def _clock(value: datetime) -> str:
 
 def _light_line(line: light.LightLine, now: datetime) -> dict[str, str]:
     kind = line.kind
+    if kind.startswith("wait_"):  # stage 5: a queued restore test that waits (cost_key: the reason)
+        store = line.what.split("/", 1)[0]
+        reason = restore_timeline.reason_words(line.cost_key, store, "")
+        return {"text": t("conductor.restore_gate.light_wait", what=line.what, reason=reason), "since": "", "cost": ""}
     text = t(f"light.line_{kind}", what=line.what)
     if kind.startswith("due_"):
         when = (
@@ -806,6 +810,18 @@ def _maintenance_free(found: light.Light, running: list[dict[str, str]], now: da
     return t("light.maint_free_from", time=_clock(found.free_from))
 
 
+def _restore_verdicts(state: Any) -> tuple[Any, ...]:
+    """Stage 5: the planner's word on the queued restore tests of the last tick (none on an error)."""
+    if not state.restore_queue:
+        return ()
+    from app.services.conductor import engine
+
+    try:
+        return planner.restore_verdicts(engine.real_state(state))
+    except Exception:
+        return ()
+
+
 def lights(
     topology: Mapping[str, Any], hosts: Mapping[int, str], now: datetime | None = None
 ) -> dict[int, dict[str, Any]]:
@@ -823,6 +839,7 @@ def lights(
     if now - state.now > LIGHT_MAX_AGE:
         return {}
     result: dict[int, dict[str, Any]] = {}
+    verdicts = _restore_verdicts(state)  # stage 5: once per request, not per PBS
     try:
         switches = db.list_switches()
     except Exception:
@@ -835,13 +852,23 @@ def lights(
             if not host or not mine:
                 continue  # the tick does not look at this PBS: no data
             name = group.get("server") or host
-            found = light.pbs_light(state, plan, host, state.now, gc_est_s=obs.gc_est_s, verify_est_s=obs.verify_est_s)
+            found = light.pbs_light(
+                state,
+                plan,
+                host,
+                state.now,
+                gc_est_s=obs.gc_est_s,
+                verify_est_s=obs.verify_est_s,
+                restore=verdicts,
+            )
             unread = [d.key[1] for d in mine if not d.known]
             color = found.color
             if unread and color == "green":
                 color = "unknown"
-            running = [_light_line(line, state.now) for line in found.lines if not line.kind.startswith("due_")]
-            due = [_light_line(line, state.now) for line in found.lines if line.kind.startswith("due_")]
+            running = [
+                _light_line(line, state.now) for line in found.lines if not line.kind.startswith(("due_", "wait_"))
+            ]
+            due = [_light_line(line, state.now) for line in found.lines if line.kind.startswith(("due_", "wait_"))]
             notes = []
             if unread:
                 notes.append(t("light.unread", stores=", ".join(sorted(unread))))

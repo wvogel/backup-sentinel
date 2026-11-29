@@ -12,17 +12,19 @@ web request never asks a server.
 
 "Due" covers what the real plan would start now (its actions on this PBS's
 datastores, or pulling from them) and a GC of a datastore under conduction
-whose interval ends within the hour. It cannot cover what only the PBS's own
+whose interval ends within the hour, and (stage 5) a queued restore test reading from a datastore in dry run
+or active that the planner lets start now ("due_restore"; one that waits is listed as "wait_restore" and
+changes no colour). It cannot cover what only the PBS's own
 schedules or PVE's jobs will start later: those are not in the state.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from app.services.conductor.model import Action, DsKey, GroupKey, State, Task
+from app.services.conductor.model import Action, DsKey, GroupKey, RestoreVerdict, State, Task
 
 HORIZON = timedelta(hours=1)
 # kind of a running task -> (colour, i18n key of what an interruption costs)
@@ -116,6 +118,7 @@ def pbs_light(
     *,
     gc_est_s: Mapping[DsKey, int] | None = None,
     verify_est_s: Mapping[GroupKey, int] | None = None,
+    restore: Sequence[RestoreVerdict] = (),
 ) -> Light:
     """The light of the PBS `host` (canonical lower-case host) on the last tick's state and real plan."""
     mine = [t for t in state.tasks if t.ds[0] == host or (t.kind == "sync" and t.src is not None and t.src[0] == host)]
@@ -127,10 +130,21 @@ def pbs_light(
             colors.append(found[0])
             lines.append(found[1])
     due = _due_lines(state, plan, host, now)
+    # --- restore tests (stage 5) ---
+    waits: list[LightLine] = []
+    for v in restore:
+        if v.group[0] != host or v.mode not in ("dry_run", "active"):
+            continue
+        where = _where((v.group[0], v.group[1]), v.group[2], v.group[3])
+        if v.start:
+            due.append(LightLine("due_restore", where, now, "due"))
+        else:
+            waits.append(LightLine("wait_restore", where, now, v.reason))
+    # --- end restore tests ---
     if due and not colors:
         colors.append("yellow")
     color = min(colors, key=_ORDER.__getitem__) if colors else "green"
     order = {"sync": 0, "gc": 1, "restore": 2, "verify": 3, "prune": 4, "backup": 5}
     lines.sort(key=lambda ln: (order.get(ln.kind, 9), ln.since or now))
     running_tasks = [t for t in mine if t.kind in _RUNNING]
-    return Light(color, tuple(lines + due), _free_from(running_tasks, gc_est_s, verify_est_s))
+    return Light(color, tuple(lines + due + waits), _free_from(running_tasks, gc_est_s, verify_est_s))

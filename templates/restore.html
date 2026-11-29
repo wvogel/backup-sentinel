@@ -217,7 +217,7 @@
     {% for run in runs %}
       <tr data-run-id="{{ run.id }}"{% if run.status == 'queued' %} draggable="true" class="is-queued"{% endif %}>
         <td class="grip-cell">{% if run.status == 'queued' %}<span class="drag-grip" title="{{ t('restore.reorder_hint') }}" aria-label="{{ t('restore.reorder_hint') }}">⠿</span>{% endif %}</td>
-        <td>{% if run.cluster_slug %}<a href="/clusters/{{ run.cluster_slug }}?vm={{ run.vm_id }}">{{ run.vm_name or ('VM ' ~ run.vm_id) }}</a>{% else %}{{ run.vm_name or ('VM ' ~ run.vm_id) }}{% endif %}{% if run.vmid_src %} <span class="muted">({{ run.vmid_src }})</span>{% endif %}</td>
+        <td>{% if run.cluster_slug %}<a href="/clusters/{{ run.cluster_slug }}?vm={{ run.vm_id }}">{{ run.vm_name or ('VM ' ~ run.vm_id) }}</a>{% else %}{{ run.vm_name or ('VM ' ~ run.vm_id) }}{% endif %}{% if run.vmid_src %} <span class="muted">({{ run.vmid_src }})</span>{% endif %}{% if queue_notes and queue_notes.get(run.id) %}<div class="muted run-queue-note">{{ queue_notes[run.id] }}</div>{% endif %}</td>
         <td class="col-cluster">{% if run.cluster_slug %}<a href="/clusters/{{ run.cluster_slug }}">{{ run.cluster_name }}</a>{% else %}{{ run.cluster_name or '–' }}{% endif %}</td>
         <td>
           {%- if run.status == 'running' -%}

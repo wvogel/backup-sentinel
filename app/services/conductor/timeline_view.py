@@ -21,7 +21,7 @@ from app.config import DEFAULT_TIMEZONE
 from app.i18n import t
 from app.services import job_view, pbs_topology, topology_store
 from app.services.backup_status import format_duration
-from app.services.conductor import dryrun, executor, observer
+from app.services.conductor import dryrun, executor, observer, restore_timeline
 
 BACK = timedelta(hours=24)
 AHEAD = timedelta(hours=12)
@@ -790,10 +790,18 @@ def build(
             }
         )
 
+    # --- restore tests (stage 5): their own lane after the datastores; the gate's rows join the table ---
+    restore = data.get("restore") or {}
+    restore_lane = _restore_lane(restore, since, until, now)
+    if restore_lane is not None:
+        lanes.append(restore_lane)
+        used_kinds.add("restore")
+    restore_rows = list(restore.get("rows") or ())
+    # --- end restore tests ---
     notes = _notes(data, info, words, node_lanes, bool(dry_lanes), bool(active_lanes))
     if not decisions and not active_rows and (dry_on or active_lanes):
         notes.insert(0, {"cls": "info", "text": t("conductor.rt_empty_new")})
-    table = _table([*decisions.values(), *active_rows.values()], tz)
+    table = _table([*decisions.values(), *active_rows.values(), *restore_rows], tz)
     legend_kinds = [k for k in (*KNOWN, "other") if k in KINDS or k in used_kinds]
     jobs, jobs_more = _real_jobs(data["real"], lane_names, tz)
 
@@ -838,6 +846,58 @@ def build(
             "conductor.rt_span", back=int(BACK.total_seconds() // 3600), ahead=int(AHEAD.total_seconds() // 3600)
         ),
     }
+
+
+# --- restore tests (stage 5) ---
+
+
+def _restore_lane(restore: Mapping[str, Any], since: datetime, until: datetime, now: datetime) -> dict[str, Any] | None:
+    """The "Restore-Tests" lane (restore_timeline.shape's bar sources): planned / waiting (virtual styling)
+    and what ran (real); None when it has no bar in the window."""
+    rows = []
+    any_bar = False
+    order = 0
+    for virtual, key, caption in ((True, "planned", "row_planned"), (False, "ran", "row_ran")):
+        bars = []
+        for src in restore.get(key) or ():
+            order += 1
+            bar = _bar(src, virtual, since, until, now, order)
+            if bar is None:
+                continue
+            if src.get("tick"):  # a "may start" decision: an instant
+                bar.update(w="0", tick=True, cls=bar["cls"] + " is-tick")
+            bar.update(row=None, tip=src.get("tip", ""))
+            bars.append(bar)
+        any_bar = any_bar or bool(bars)
+        levels = _place(bars)
+        text = t(f"conductor.restore_gate.{caption}")
+        rows.append(
+            {
+                "virtual": virtual,
+                "caption": text,
+                "label": f"{t('conductor.restore_gate.lane')}: {text}",
+                "bars": bars,
+                "more": "",
+                "height": PAD * 2 + (levels - 1) * PITCH + BAR_H,
+            }
+        )
+    if not any_bar:
+        return None
+    label = t("conductor.restore_gate.lane")
+    return {
+        "id": "restore",
+        "kind": "restore",
+        "label": label,
+        "parts": [label],
+        "slow": False,
+        "mode": "",
+        "ds_off": False,
+        "ds_active": False,
+        "rows": rows,
+    }
+
+
+# --- end restore tests ---
 
 
 def _own_stores(topology: Mapping[str, Any], connections: list[Mapping[str, Any]]) -> set[tuple[str, str]]:
@@ -894,7 +954,9 @@ def load(cluster: Mapping[str, Any], now: datetime | None = None) -> dict[str, A
         not_ready=observer.verify_not_ready(),
         active_since=min(active_marks) if active_marks else None,
     )
-    return build(data, info, pbs_topology.display_names(connections))
+    display = pbs_topology.display_names(connections)
+    data["restore"] = restore_timeline.load(cid, now - BACK, now + AHEAD, now, display)  # stage 5
+    return build(data, info, display)
 
 
 def own_counts_by_cluster(now: datetime) -> dict[int, dict[str, int]]:

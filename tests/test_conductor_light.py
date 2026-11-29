@@ -4,7 +4,7 @@ import unittest
 from datetime import UTC, datetime, timedelta
 
 from app.services.conductor.light import pbs_light
-from app.services.conductor.model import Action, Datastore, State, Task
+from app.services.conductor.model import Action, Datastore, RestoreVerdict, State, Task
 
 NOW = datetime(2026, 11, 29, 2, 0, tzinfo=UTC)
 HOST = "pbs-a.example.de"
@@ -98,6 +98,26 @@ class LightTests(unittest.TestCase):
         self.assertEqual(light.free_from, gc.started + timedelta(hours=1))
         light = pbs_light(state(gc, task("backup")), [], HOST, NOW, gc_est_s={DS: 3600})
         self.assertIsNone(light.free_from)
+
+    # --- restore tests (stage 5) ---
+
+    def test_a_startable_restore_test_is_due_and_yellow(self) -> None:
+        v = RestoreVerdict(1, (*DS, "", "vm/100"), True, "restore_start", "dry_run", False)
+        light = pbs_light(state(), [], HOST, NOW, restore=[v])
+        self.assertEqual(light.color, "yellow")
+        self.assertEqual(
+            [(ln.kind, ln.what, ln.cost_key) for ln in light.lines], [("due_restore", "store-a/vm/100", "due")]
+        )
+        off = RestoreVerdict(2, (*DS, "", "vm/101"), True, "restore_not_conducted", "off", False)
+        self.assertEqual(pbs_light(state(), [], HOST, NOW, restore=[off]).color, "green")  # not conducted: not shown
+        other = RestoreVerdict(3, (*DS_OTHER, "", "vm/102"), True, "restore_start", "active", False)
+        self.assertEqual(pbs_light(state(), [], HOST, NOW, restore=[other]).color, "green")  # another PBS
+
+    def test_a_waiting_restore_test_is_listed_without_colour(self) -> None:
+        v = RestoreVerdict(1, (*DS, "", "vm/100"), False, "restore_wait_gc_due", "active", True)
+        light = pbs_light(state(), [], HOST, NOW, restore=[v])
+        self.assertEqual(light.color, "green")
+        self.assertEqual([(ln.kind, ln.cost_key) for ln in light.lines], [("wait_restore", "restore_wait_gc_due")])
 
 
 if __name__ == "__main__":

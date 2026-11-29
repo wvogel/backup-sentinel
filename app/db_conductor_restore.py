@@ -58,17 +58,17 @@ def gate_rows_between(cluster_id: int, since: Any, until: Any) -> list[dict[str,
         return [dict(row) for row in cur.fetchall()]
 
 
-def cluster_runs_between(cluster_id: int, since: Any, until: Any) -> list[dict[str, Any]]:
-    """Runs of the cluster's guests that started before `until` and were not finished before `since`,
-    plus queued ones (timeline, Task 3)."""
+def cluster_runs_between(cluster_id: int, since: Any, until: Any, ids: list[int] | None = None) -> list[dict[str, Any]]:
+    """Runs of the cluster's guests that started before `until` and were not finished before `since`, the
+    queued ones, and the runs `ids` names (the gate's rows point at them) (timeline, Task 3)."""
     with connect() as conn, conn.cursor() as cur:
         cur.execute(
             "SELECT r.id, r.vm_id, v.vmid, v.guest_type, v.name AS vm_name, r.status, r.result, r.trigger,"
             " r.queued_at, r.started_at, r.finished_at, r.source_pbs, r.source_datastore, r.source_namespace"
             " FROM restore_runs r JOIN vms v ON v.id = r.vm_id WHERE v.cluster_id = %s"
-            " AND (r.status = 'queued' OR (r.started_at IS NOT NULL AND r.started_at < %s"
+            " AND (r.status = 'queued' OR r.id = ANY(%s) OR (r.started_at IS NOT NULL AND r.started_at < %s"
             " AND (r.finished_at IS NULL OR r.finished_at >= %s)))"
             " ORDER BY r.id",
-            (cluster_id, until, since),
+            (cluster_id, list(ids or []), until, since),
         )
         return [dict(row) for row in cur.fetchall()]

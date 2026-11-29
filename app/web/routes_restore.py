@@ -14,6 +14,7 @@ from starlette import status
 
 from app import db, db_restore
 from app.services import restore_config, restore_orchestrator
+from app.services.conductor import restore_gate, restore_timeline
 from app.web.common import common_context, templates
 from app.web.routes_clusters import save_manual_restore_tests
 
@@ -406,8 +407,15 @@ def restore_runs(request: Request) -> HTMLResponse:
         # No snapshot yet (fresh app start) and no failure: the first refresh is
         # still running — show "loading", not "unreachable".
         host_loading = snap["data"] is None and snap["error"] is None
+    # --- conductor (stage 5): why a queued restore test waits (the gate's last answer, in memory) ---
+    queue_notes = {
+        r["id"]: text
+        for r in runs
+        if r["status"] == "queued" and (text := restore_timeline.queue_text(restore_gate.queue_note(r["id"])))
+    }
     context = {
         "runs": runs,
+        "queue_notes": queue_notes,
         "running": running,
         "held": held,
         "host": host,

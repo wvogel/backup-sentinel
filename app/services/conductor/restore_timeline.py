@@ -1,0 +1,227 @@
+"""Restore tests in the Run tab (stage 5): the "Restore-Tests" lane and the gate's rows of the decisions table.
+
+`shape(...)` is pure (rows and runs as read, texts via i18n); `load(...)` reads one cluster's gate rows
+(`restore_gate.record`) and restore runs. No call to PVE, PBS or the restore host; no write.
+
+- "planned": one bar per wait — from a gate row saying "wait" to the run's next gate row, its start, its
+  end (dequeued) or now; a row saying "may start" is an instant tick.
+- "ran": one bar per restore run of the cluster's guests in the window (running ones until now).
+- "rows": the gate's rows in the shape `timeline_view._table` takes; a held row of an active datastore is
+  `outcome "held"` (never cut from the table).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
+from datetime import datetime, timedelta, tzinfo
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from app import db_conductor_restore
+from app.config import DEFAULT_TIMEZONE
+from app.i18n import t
+from app.services.conductor import planner
+
+KIND = "restore_test"
+KIND_MANUAL = "restore_test_manual"
+UPID_PREFIX = "restore-run:"
+STARTS = (planner.RESTORE_START, planner.RESTORE_NOT_CONDUCTED)
+LOOKBACK = timedelta(hours=24)  # a wait row is renewed after this long: older rows cannot reach the window
+_OK = {"passed": True, "limited": True, "failed": False, "error": False}
+
+
+def _clock(moment: datetime, tz: tzinfo, with_date: bool = False) -> str:
+    return moment.astimezone(tz).strftime("%d.%m. %H:%M" if with_date else "%H:%M")
+
+
+def is_wait(reason: str) -> bool:
+    return bool(reason) and reason not in STARTS
+
+
+def reason_words(reason: str, store: str, pbs: str) -> str:
+    """What holds a restore test, as words ("GC läuft auf store-a")."""
+    if not is_wait(reason):
+        return t("conductor.restore_gate.free", store=store)
+    return t(f"conductor.restore_gate.wait.{reason.removeprefix('restore_wait_')}", store=store, pbs=pbs)
+
+
+def decision_reason(reason: str, store: str, pbs: str) -> str:
+    if is_wait(reason):
+        return t("conductor.restore_gate.waits", reason=reason_words(reason, store, pbs))
+    return t("conductor.restore_gate.starts", store=store)
+
+
+def state_text(row: Mapping[str, Any], words: str) -> str:
+    wait = is_wait(row["reason"])
+    if row["kind"] == KIND_MANUAL and wait:
+        return t("conductor.restore_gate.state_manual", reason=words)
+    if row["mode"] == "dry_run":
+        return t("conductor.restore_gate.state_dry_wait" if wait else "conductor.restore_gate.state_dry_start")
+    return t("conductor.restore_gate.state_held" if wait else "conductor.restore_gate.state_released")
+
+
+def _run_id(row: Mapping[str, Any]) -> int | None:
+    text = str(row.get("upid") or "").removeprefix(UPID_PREFIX)
+    return int(text) if text.isdigit() else None
+
+
+def _guest_label(run: Mapping[str, Any] | None, group: str) -> tuple[str, str]:
+    name = (run or {}).get("vm_name") or ""
+    return (name, group) if name else (group, "")
+
+
+def shape(
+    rows: Iterable[Mapping[str, Any]],
+    runs: Iterable[Mapping[str, Any]],
+    since: datetime,
+    until: datetime,
+    now: datetime,
+    names: Mapping[str, str],
+    tz: tzinfo,
+) -> dict[str, list[dict[str, Any]]]:
+    """The lane's bar sources and the table rows (see the module docstring)."""
+    runs_by_id = {int(r["id"]): r for r in runs}
+    by_run: dict[int, list[Mapping[str, Any]]] = {}
+    for row in sorted(rows, key=lambda r: (r["decided_at"], r["id"])):
+        run_id = _run_id(row)
+        if run_id is not None and row["kind"] in (KIND, KIND_MANUAL):
+            by_run.setdefault(run_id, []).append(row)
+
+    planned: list[dict[str, Any]] = []
+    table: list[dict[str, Any]] = []
+    for run_id, items in sorted(by_run.items()):
+        run = runs_by_id.get(run_id)
+        for i, row in enumerate(items):
+            pbs = names.get(row["pbs_host"]) or row["pbs_host"]
+            store = row["store"]
+            words = reason_words(row["reason"], store, pbs)
+            wait = is_wait(row["reason"]) and row["kind"] == KIND
+            start = row["decided_at"]
+            end = start
+            stops: list[datetime] = []
+            if wait:
+                stops = [items[i + 1]["decided_at"]] if i + 1 < len(items) else []
+                for moment in ((run or {}).get("started_at"), (run or {}).get("finished_at")):
+                    if moment is not None and moment >= start:
+                        stops.append(moment)
+                end = min(stops) if stops else max(now, start)
+            guest, group = _guest_label(run, row["grp"])
+            where = "/".join([pbs, store + (f"/{row['ns']}" if row["ns"] else "")])
+            what = t("conductor.restore_gate.what")
+            state = state_text(row, words)
+            reason = decision_reason(row["reason"], store, pbs)
+            if not wait:
+                times = _clock(start, tz, True)
+            elif not stops:  # still waiting
+                times = t("conductor.restore_gate.waiting_since", start=_clock(start, tz, True))
+            else:
+                other_day = end.astimezone(tz).date() != start.astimezone(tz).date()
+                times = f"{_clock(start, tz, True)} – {_clock(end, tz, other_day)}"
+            tip = "\n".join([f"{what}: {guest}" + (f" ({group})" if group else ""), times, where, state, reason])
+            if since <= row["decided_at"] < until:
+                held = wait and row["mode"] == "active"
+                table.append(
+                    {
+                        "id": row["id"],
+                        "kind": "restore",
+                        "mode": "virtual" if row["mode"] == "dry_run" else "active",
+                        "outcome": "held"
+                        if held
+                        else ("ok" if row["mode"] == "active" and not is_wait(row["reason"]) else ""),
+                        "host": row["pbs_host"],
+                        "store": store,
+                        "decided_at": row["decided_at"],
+                        "when": _clock(row["decided_at"], tz, True),
+                        "what": what,
+                        "guest": guest,
+                        "group": group,
+                        "where": [where],
+                        "reason": reason,
+                        "note": "",
+                        "state": state,
+                        "tip": tip,
+                        "aborted": False,
+                    }
+                )
+            if end < since or start > until:
+                continue
+            planned.append(
+                {
+                    "kind": "restore",
+                    "group": row["grp"],
+                    "guest": guest if group else None,
+                    "start": start,
+                    "end": end,
+                    "tick": not wait,
+                    "reason": row["reason"],
+                    "mode": row["mode"],
+                    "aborted": False,
+                    "tip": tip,
+                }
+            )
+
+    ran: list[dict[str, Any]] = []
+    for run in sorted(runs_by_id.values(), key=lambda r: r["id"]):
+        started = run.get("started_at")
+        if started is None or started > until:
+            continue
+        finished = run.get("finished_at")
+        if finished is not None and finished < since:
+            continue
+        kind = "ct" if run.get("guest_type") == "lxc" else "vm"
+        grp = f"{kind}/{run['vmid']}"
+        guest, group = _guest_label(run, grp)
+        ok = None if finished is None else _OK.get(str(run.get("result") or ""))
+        if finished is None:
+            times = t("conductor.rt_range_running", start=_clock(started, tz, True))
+            result = ""
+        else:
+            same = finished.astimezone(tz).date() == started.astimezone(tz).date()
+            times = f"{_clock(started, tz, True)} – {_clock(finished, tz, not same)}"
+            result = t("conductor.rt_failed") if ok is False else ""
+        lines = [f"{t('conductor.restore_gate.what')}: {guest}" + (f" ({group})" if group else ""), times]
+        if run.get("source_datastore"):
+            lines.append(f"{run.get('source_pbs') or ''}/{run['source_datastore']}".lstrip("/"))
+        if result:
+            lines.append(result)
+        ran.append(
+            {
+                "kind": "restore",
+                "group": grp,
+                "guest": guest if group else None,
+                "start": started,
+                "end": finished,
+                "ok": ok,
+                "ours": False,
+                "tip": "\n".join(lines),
+            }
+        )
+    return {"planned": planned, "ran": ran, "rows": table}
+
+
+def load(
+    cluster_id: int,
+    since: datetime,
+    until: datetime,
+    now: datetime,
+    names: Mapping[str, str],
+    tz: tzinfo | None = None,
+) -> dict[str, list[dict[str, Any]]]:
+    """The restore lane of one cluster (two queries). `names`: PBS host -> display name."""
+    rows = db_conductor_restore.gate_rows_between(cluster_id, since - LOOKBACK, until)
+    ids = sorted({i for r in rows if (i := _run_id(r)) is not None})
+    runs = db_conductor_restore.cluster_runs_between(cluster_id, since, until, ids)
+    return shape(rows, runs, since, until, now, names, tz or ZoneInfo(DEFAULT_TIMEZONE))
+
+
+def queue_text(note: Mapping[str, Any] | None) -> str:
+    """The restore page's muted line under a queued run that the gate holds (or would hold, dry run)."""
+    if not note:
+        return ""
+    words = reason_words(note["reason"], note["store"], note.get("pbs_name") or note.get("pbs") or "")
+    key = (
+        "conductor.restore_gate.queue_note_held"
+        if note["mode"] == "active"
+        else "conductor.restore_gate.queue_note_dry"
+    )
+    return t(key, reason=words)
