@@ -5,7 +5,7 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## [v3.39.1] - 2026-11-29
 
 ### Fixed
 - **A GC interval over 30 days no longer makes GC "always due".** The conductor reads 35 days of PBS task history, so a longer interval could never be satisfied from it. The interval is now limited to 1 to 30 days in the datastore dialog, the PBS dialog and Settings → Run, and a larger stored value counts as 30.
