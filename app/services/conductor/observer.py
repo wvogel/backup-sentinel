@@ -1100,12 +1100,15 @@ def _read_own_verifies(
     return [(r, answers[r["id"]]) for r in sorted(pending, key=lambda r: r["ended"]) if r["id"] in answers]
 
 
+_GATEWAY_ERRORS = (502, 503, 504)
+
+
 def _transport_error(exc: BaseException) -> bool:
     """A timeout or a failed connection (anywhere in the cause chain), not an HTTP answer or a parse error."""
     seen: BaseException | None = exc
     while seen is not None:
-        if isinstance(seen, urllib.error.HTTPError):
-            return False
+        if isinstance(seen, urllib.error.HTTPError):  # an answer; a gateway's "no PBS behind me" is transport
+            return seen.code in _GATEWAY_ERRORS
         if isinstance(seen, OSError):  # URLError, TimeoutError, ConnectionError, socket errors
             return True
         seen = seen.__cause__ or seen.__context__
@@ -1294,6 +1297,9 @@ class _RetentionGuest:
 class _RetentionGuests:
     guests: list[_RetentionGuest]
     blocked: set[DsKey]  # datastores of a cluster whose guests could not be read: no retention there
+    # (datastore, group) of a known guest that cannot be placed (no usable target,
+    # backup "none"): its old groups there keep what nobody can resolve: no retention.
+    unplaced: set[tuple[DsKey, str]]
     blind: bool  # not even those datastores are known: no retention at all
 
 
@@ -1314,15 +1320,20 @@ def _retention_guests(
     whose guests cannot be read blocks the retention of the datastores it uses;
     when even those cannot be told, nothing gets a retention (fail closed)."""
     routes = {r["id"]: r for r in route_rows}
-    found = _RetentionGuests([], set(), False)
+    found = _RetentionGuests([], set(), set(), blind=False)
     for cid in sorted(clusters):
         try:
             vm_rows = db.list_cluster_guests(cid)
             plans, targets = page.load_plans(cid, vm_rows, settings.get(cid) or db.get_conductor_cluster(cid))
             by_storage = {t["storage_id"]: t for t in targets}
+            stores: set[DsKey] | None = None
             for vm in sorted(vm_rows, key=lambda v: v["vmid"]):
                 plan = plans[vm["vmid"]]
                 target, offsite = _places(vm, plan, by_storage, hosts, routes)
+                if target is None:  # its existing groups cannot be told apart from unknown ones: fail closed
+                    stores = _cluster_stores(cid, hosts, route_rows) if stores is None else stores
+                    found.unplaced |= {(ds, _group(vm)) for ds in stores}
+                    continue
                 found.guests.append(_RetentionGuest(target, offsite, plan.retention_override, plan.cadence))
         except Exception as exc:
             _once.failed(("retention", cid), f"reading the guests of cluster {clusters[cid]['name']} for prune", exc)
@@ -1330,7 +1341,7 @@ def _retention_guests(
                 found.blocked |= _cluster_stores(cid, hosts, route_rows)
             except Exception as again:
                 _once.failed(("retention_stores", cid), "reading the datastores of a cluster for prune", again)
-                return _RetentionGuests([], set(), True)
+                return _RetentionGuests([], set(), set(), blind=True)
             continue
         _once.ok(("retention", cid), f"reading the guests of cluster {clusters[cid]['name']} for prune")
     return found
@@ -1352,6 +1363,7 @@ def _retention(
     ns_rows: Mapping[Place, Mapping[str, Any]],
     pbs_rows: Mapping[str, Mapping[str, Any]],
     app: Mapping[str, Any],
+    unplaced: set[tuple[DsKey, str]] = frozenset(),
 ) -> dict[GroupKey, dict[str, int]]:
     """Group -> its resolved retention (spec "Retention"), always through the
     settings chain; fail closed: a group whose retention is not certain gets none.
@@ -1363,7 +1375,8 @@ def _retention(
     - any other group: the offsite retention in a pull root, else its namespace's daily default.
     `roots` are exactly `proposal_store.pull_targets` (the UI's definition, not
     the widened provenance one). Several guests claiming one group with different
-    retentions, or a retention that is no valid keep set, give none."""
+    retentions, a retention that is no valid keep set, a group in `unplaced`, or
+    the offsite copy of a guest with an override (open question, see below) give none."""
     claims: dict[GroupKey, list[dict[str, int] | None]] = {}
 
     def claim(key: GroupKey, keep: Any) -> None:
@@ -1378,6 +1391,12 @@ def _retention(
         if g.target is not None:
             claim(g.target, chain_for(g.target[:3], g.override, g.cadence, g.target[:3] in roots))
         if g.offsite is not None:
+            # OPEN QUESTION (operator to decide; the spec does not say): does a guest's
+            # retention override apply to its offsite copy? Until then: fail closed, a
+            # copy of a guest with an override is not pruned.
+            if g.override:
+                claims.setdefault(g.offsite, []).append(None)
+                continue
             above = [r for r in roots if r[:2] == g.offsite[:2] and _under(g.offsite[2], r[2])]
             if not above:
                 claims.setdefault(g.offsite, []).append(None)
@@ -1386,6 +1405,8 @@ def _retention(
             claim(g.offsite, chain_for(root, None, None, True))
     result: dict[GroupKey, dict[str, int]] = {}
     for key in keys:
+        if (key[:2], key[3]) in unplaced:
+            continue
         if key in claims:
             values = claims[key]
             if values[0] is not None and all(v == values[0] for v in values):
@@ -1626,7 +1647,7 @@ def _state_retention(
     keys = {*snaps, *(g.target for g in found.guests if g.target), *(g.offsite for g in found.guests if g.offsite)}
     keys = {k for k in keys if k[:2] not in found.blocked}
     ns_rows = {(n["pbs_host"], n["store"], n["ns"]): n for n in db.list_conductor_namespaces()}
-    return _retention(keys, found.guests, roots, ns_rows, pbs_rows, app)
+    return _retention(keys, found.guests, roots, ns_rows, pbs_rows, app, found.unplaced)
 
 
 def _route(r: Mapping[str, Any], now: datetime, tz: ZoneInfo, app: Mapping[str, Any]) -> Route:

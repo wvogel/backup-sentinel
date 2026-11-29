@@ -1499,6 +1499,68 @@ class ObserverTestCase(unittest.TestCase):
         )
         self.assertEqual(observer._retention(keys, [mine, other], set(), {}, {}, {}), {})
 
+    def policy(self, vmid: int = 100, **fields) -> None:
+        vm_id = next(g["id"] for g in db.list_cluster_guests(self.cid) if g["vmid"] == vmid)
+        db.upsert_guest_conductor(vm_id, **fields)
+
+    def test_a_known_guest_without_a_target_leaves_its_group_unpruned(self) -> None:
+        db.set_conductor_datastore(*self.A, mode="dry_run")
+        at = NOW - timedelta(days=1)
+        for group in ("vm/100", "ct/101", "vm/555"):
+            self.snapshot(self.pbs_a, "store-a", group, at)
+        self.policy(c_backup="storage", c_storage="gone", c_retention={"keep-last": 50})  # unknown_storage
+        state = observer.observe(NOW)
+        self.assertNotIn((*self.A, "", "vm/100"), state.retention)  # not the daily default: its override is unknown
+        self.assertEqual(state.retention[(*self.A, "", "ct/101")], chain.DAILY_DEFAULT)
+        self.assertEqual(state.retention[(*self.A, "", "vm/555")], chain.DAILY_DEFAULT)
+
+    def test_a_guest_set_to_no_backup_keeps_its_old_group_unpruned(self) -> None:
+        db.set_conductor_datastore(*self.A, mode="dry_run")
+        self.snapshot(self.pbs_a, "store-a", "vm/100", NOW - timedelta(days=40))
+        self.policy(c_backup="none")
+        self.assertNotIn((*self.A, "", "vm/100"), observer.observe(NOW).retention)
+
+    def test_an_unplaceable_guest_does_not_touch_another_clusters_guest_of_the_same_vmid(self) -> None:
+        db.sync_cluster_inventory(
+            self.other, [{"name": "pve9", "status": "online"}],
+            [{"node_name": "pve9", "vmid": 100, "name": "other100", "backup_kind": "daily", "last_backup_at": None}],
+        )  # fmt: skip
+        db.replace_pve_pbs_targets(
+            self.other,
+            [{"storage_id": "pbs-c", "server": "pbs-b.example.de", "fingerprint": "", "datastore": "store-c",
+              "namespace": "", "pbs_id": self.pbs_b}],
+        )  # fmt: skip
+        db.set_conductor_cluster(self.other, default_storage="pbs-c")
+        db.set_conductor_datastore(*self.A, mode="dry_run")
+        db.set_conductor_datastore("pbs-b.example.de", "store-c", mode="dry_run")
+        at = NOW - timedelta(days=1)
+        self.snapshot(self.pbs_a, "store-a", "vm/100", at)
+        self.snapshot(self.pbs_b, "store-c", "vm/100", at)
+        self.policy(c_backup="none")
+        state = observer.observe(NOW)
+        self.assertNotIn((*self.A, "", "vm/100"), state.retention)
+        self.assertEqual(state.retention[("pbs-b.example.de", "store-c", "", "vm/100")], chain.DAILY_DEFAULT)
+
+    def test_the_offsite_copy_of_a_guest_with_an_override_is_not_pruned_for_now(self) -> None:
+        offsite, primary = self.offsite_setup()
+        rid = db.list_conductor_routes()[0]["id"]
+        db.set_conductor_cluster(self.cid, default_offsite_route=rid)
+        db.set_conductor_namespace(*self.B, "", {"keep-last": 8}, None)
+        state = observer.observe(NOW)
+        self.assertEqual(state.retention[offsite], {"keep-last": 8})  # no override: the route target's row
+        self.lenient()
+        state = observer.observe(NOW)
+        self.assertEqual(state.retention[primary], {"keep-last": 50})
+        self.assertNotIn(offsite, state.retention)  # open question: does the override reach the copy?
+
+    def test_a_gateway_error_counts_as_transport(self) -> None:
+        import urllib.error
+
+        for code, transport in ((502, True), (503, True), (504, True), (500, False), (404, False)):
+            exc = observer.APIError(f"PBS API returned HTTP {code}")
+            exc.__cause__ = urllib.error.HTTPError("https://pbs", code, "x", {}, None)
+            self.assertEqual(observer._transport_error(exc), transport, code)
+
     def test_a_permanently_failing_task_does_not_keep_the_hosts_other_tasks_unread(self) -> None:
         key = self.verify_setup()
         at = NOW - timedelta(days=2)
