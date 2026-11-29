@@ -428,8 +428,8 @@
         <p class="muted conductor-hint">{{ t('settings.run_ret_hint') }}</p>
         {{ keep_grid(cd.grid, 'ret', cd.keep_keys) }}
         <div class="form-actions">
-          <button type="submit" class="settings-action-btn button-primary">{{ t('settings.save_settings') }}</button>
-          <button type="submit" name="reset" value="1" class="button-secondary">{{ t('settings.run_reset') }}</button>
+          <button type="submit" class="settings-action-btn button-primary">{{ t('common.save') }}</button>
+          <button type="submit" name="reset" value="1" formnovalidate class="button-secondary" title="{{ t('settings.run_reset') }}">{{ t('settings.run_reset_short') }}</button>
         </div>
       </form>
     </fieldset>
@@ -441,8 +441,8 @@
           <label><span>{{ t('conductor.verify_days') }}</span><input type="number" name="verify_recheck_days" min="1" max="365" value="{{ cv.verify_recheck_days }}" required></label>
         </div>
         <div class="form-actions">
-          <button type="submit" class="settings-action-btn button-primary">{{ t('settings.save_settings') }}</button>
-          <button type="submit" name="reset" value="1" formnovalidate class="button-secondary">{{ t('settings.run_reset') }}</button>
+          <button type="submit" class="settings-action-btn button-primary">{{ t('common.save') }}</button>
+          <button type="submit" name="reset" value="1" formnovalidate class="button-secondary" title="{{ t('settings.run_reset') }}">{{ t('settings.run_reset_short') }}</button>
         </div>
       </form>
     </fieldset>
@@ -457,8 +457,8 @@
           </label>
         </div>
         <div class="form-actions">
-          <button type="submit" class="settings-action-btn button-primary">{{ t('settings.save_settings') }}</button>
-          <button type="submit" name="reset" value="1" formnovalidate class="button-secondary">{{ t('settings.run_reset') }}</button>
+          <button type="submit" class="settings-action-btn button-primary">{{ t('common.save') }}</button>
+          <button type="submit" name="reset" value="1" formnovalidate class="button-secondary" title="{{ t('settings.run_reset') }}">{{ t('settings.run_reset_short') }}</button>
         </div>
       </form>
     </fieldset>
@@ -481,8 +481,8 @@
           <label><span>{{ t('conductor.pulls') }}</span><input type="number" name="pulls_per_direction" min="1" max="8" value="{{ cv.pulls_per_direction }}" required></label>
         </div>
         <div class="form-actions">
-          <button type="submit" class="settings-action-btn button-primary">{{ t('settings.save_settings') }}</button>
-          <button type="submit" name="reset" value="1" formnovalidate class="button-secondary">{{ t('settings.run_reset') }}</button>
+          <button type="submit" class="settings-action-btn button-primary">{{ t('common.save') }}</button>
+          <button type="submit" name="reset" value="1" formnovalidate class="button-secondary" title="{{ t('settings.run_reset') }}">{{ t('settings.run_reset_short') }}</button>
         </div>
       </form>
     </fieldset>

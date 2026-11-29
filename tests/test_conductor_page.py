@@ -572,17 +572,25 @@ class ConductorPageTestCase(unittest.TestCase):
 
     # --- retention in the Run tab, the PBS dialog, inherited values with their source -------------------------
 
+    def register_pbs_c(self) -> None:
+        """The offsite destination of the fixture's route as a registered PBS (only those can be written to)."""
+        db.upsert_pbs_connection(
+            self.cid,
+            {"name": "pbs-c", "api_url": "https://pbs-c.example.de:8007", "api_token_id": "t", "api_token_secret": "s"},
+        )
+
     def block(self, html: str) -> str:
         return re.search(r'<form action="/conductor/retention".*?</form>', html, re.S).group(0)
 
     def test_the_run_tab_has_a_retention_grid_per_target_and_per_offsite_destination(self) -> None:
+        self.register_pbs_c()
         html = self.page(ADMIN)
         block = self.block(html)
         self.assertIn("<legend>Retention</legend>", block)
         self.assertIn('name="next" value="/clusters/a#run"', block)
         names = re.findall(r'<strong class="conductor-ns-name">(.*?)</strong>', block, re.S)
         plain = [re.sub(r"<[^>]+>", "", n).strip() for n in names]
-        self.assertEqual(plain, ["pbs-a / store-a", "pbs-a / store-b", "Offsite: pbs-c.example.de / store-c"])
+        self.assertEqual(plain, ["pbs-a / store-a", "pbs-a / store-b", "Offsite: pbs-c / store-c"])
         # Each grid names its namespace and has its rows; the header (the keep-* names) once per grid.
         self.assertEqual(block.count('name="ns_store"'), 3)
         self.assertEqual(block.count("conductor-keepgrid-head"), 3 * 6)
@@ -613,6 +621,8 @@ class ConductorPageTestCase(unittest.TestCase):
         self.assertIn(grid, dialog)
 
     def test_greyed_values_say_where_they_come_from(self) -> None:
+        self.register_pbs_c()
+
         def title_of(html: str, name: str) -> tuple[str, str]:
             tag = re.search(rf'<input[^>]*name="{re.escape(name)}"[^>]*>', html).group(0)
             return re.search(r'placeholder="([^"]*)"', tag).group(1), re.search(r'title="([^"]*)"', tag).group(1)
@@ -631,7 +641,7 @@ class ConductorPageTestCase(unittest.TestCase):
         # Offsite: the PBS has none, the app has none: built-in; then the PBS's own.
         self.assertEqual(title_of(block(), "ret.2.offsite.keep-last"), ("4", "built-in default"))
         db.set_conductor_pbs("pbs-c.example.de", retention_offsite={"keep-last": 9})
-        self.assertEqual(title_of(block(), "ret.2.offsite.keep-last"), ("9", "from PBS pbs-c.example.de"))
+        self.assertEqual(title_of(block(), "ret.2.offsite.keep-last"), ("9", "from PBS pbs-c"))
 
     def test_the_cluster_times_show_what_they_inherit(self) -> None:
         html = self.page(ADMIN)
@@ -677,6 +687,39 @@ class ConductorPageTestCase(unittest.TestCase):
         self.assertEqual(box.group(1), "app default (Settings → Run)")
         self.assertNotIn("checked", box.group(0))
         self.assertIn('name="win_from_time" value="20:00"', dialog)
+
+    def test_a_source_tooltip_only_where_the_field_inherits(self) -> None:
+        def tag(html: str, name: str, nth: int = 0) -> str:
+            return re.findall(rf'<(?:input|select)[^>]*name="{name}"[^>]*>', html)[nth]
+
+        html = self.page(ADMIN)
+        # nth 0 = the PBS dialog, 1 = the datastore dialog of store-a; the cluster form has the times.
+        for name in ("gc_interval_days", "verify_recheck_days"):
+            self.assertIn("title=", tag(html, name, 0))
+            self.assertIn("title=", tag(html, name, 1))
+        for name in ("start_time", "night_end"):
+            self.assertIn("title=", tag(html, name))
+        db.set_conductor_pbs("pbs-a.example.de", pulls_per_direction=2, gc_interval_days=5, verify_recheck_days=9)
+        db.set_conductor_datastore("pbs-a.example.de", "store-a", gc_interval_days=3, verify_recheck_days=8)
+        db.set_conductor_cluster(self.cid, start_time="19:00", night_end="06:00", weekly_day=2)
+        html = self.page(ADMIN)
+        for name in ("pulls_per_direction", "gc_interval_days", "verify_recheck_days"):
+            self.assertNotIn("title=", tag(html, name, 0), name)  # the PBS dialog
+        for name in ("gc_interval_days", "verify_recheck_days"):
+            self.assertNotIn("title=", tag(html, name, 1), name)  # the datastore dialog
+        for name in ("start_time", "night_end", "weekly_day"):
+            self.assertNotIn("title=", tag(html, name), name)
+
+    def test_a_pull_target_with_different_legacy_values_says_so(self) -> None:
+        db.set_conductor_namespace("pbs-c.example.de", "store-c", "", {"keep-daily": 14}, {"keep-weekly": 3})
+        self.register_pbs_c()
+        block = self.block(self.page(ADMIN))
+        self.assertIn("before: daily (keep-daily 14), weekly (keep-weekly 3) – saving sets both", block)
+        db.set_conductor_namespace("pbs-c.example.de", "store-c", "", {"keep-last": 4}, {"keep-last": 4})
+        self.assertNotIn("saving sets both", self.block(self.page(ADMIN)))
+
+    def test_the_selection_dialog_says_its_empty_fields_use_the_guests_default(self) -> None:
+        self.assertIn("Empty fields use the respective default of the guest.", self.page(ADMIN))
 
     def test_the_pbs_gear_and_dialog_are_for_admins_only(self) -> None:
         html = self.page(ADMIN)

@@ -19,9 +19,9 @@
       <input type="hidden" name="next" value="/clusters/{{ cluster.slug }}#overview">
       <p class="muted conductor-hint">{{ t('conductor.pbs_hint') }}</p>
       <div class="conductor-fields">
-        <label><span>{{ t('conductor.pulls') }}</span><input type="number" name="pulls_per_direction" min="1" max="8"{% if row.pulls_per_direction is not none %} value="{{ row.pulls_per_direction }}"{% endif %} placeholder="{{ p.pulls.value }}" title="{{ p.pulls.title }}"></label>
-        <label><span>{{ t('conductor.gc_days') }}</span><input type="number" name="gc_interval_days" min="1" max="90"{% if row.gc_interval_days is not none %} value="{{ row.gc_interval_days }}"{% endif %} placeholder="{{ p.gc.value }}" title="{{ p.gc.title }}"></label>
-        <label><span>{{ t('conductor.verify_days') }}</span><input type="number" name="verify_recheck_days" min="1" max="365"{% if row.verify_recheck_days is not none %} value="{{ row.verify_recheck_days }}"{% endif %} placeholder="{{ p.verify.value }}" title="{{ p.verify.title }}"></label>
+        <label><span>{{ t('conductor.pulls') }}</span><input type="number" name="pulls_per_direction" min="1" max="8"{% if row.pulls_per_direction is not none %} value="{{ row.pulls_per_direction }}"{% endif %} placeholder="{{ p.pulls.value }}"{% if row.pulls_per_direction is none %} title="{{ p.pulls.title }}"{% endif %}></label>
+        <label><span>{{ t('conductor.gc_days') }}</span><input type="number" name="gc_interval_days" min="1" max="90"{% if row.gc_interval_days is not none %} value="{{ row.gc_interval_days }}"{% endif %} placeholder="{{ p.gc.value }}"{% if row.gc_interval_days is none %} title="{{ p.gc.title }}"{% endif %}></label>
+        <label><span>{{ t('conductor.verify_days') }}</span><input type="number" name="verify_recheck_days" min="1" max="365"{% if row.verify_recheck_days is not none %} value="{{ row.verify_recheck_days }}"{% endif %} placeholder="{{ p.verify.value }}"{% if row.verify_recheck_days is none %} title="{{ p.verify.title }}"{% endif %}></label>
       </div>
       <h4 class="conductor-sub">{{ t('conductor.retention') }}</h4>
       <p class="muted conductor-hint">{{ t('conductor.pbs_ret_hint') }}</p>

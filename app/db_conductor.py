@@ -431,11 +431,16 @@ _PBS_FIELDS = {"pulls_per_direction", "gc_interval_days", "verify_recheck_days",
 _PBS_DEFAULTS: dict[str, Any] = dict.fromkeys(sorted(_PBS_FIELDS))  # every value empty = inherit
 
 
+def pbs_defaults(pbs_host: str) -> dict[str, Any]:
+    """A PBS without a stored row: every value empty (inherit)."""
+    return {"pbs_host": pbs_host, **_PBS_DEFAULTS}
+
+
 def get_conductor_pbs(pbs_host: str) -> dict[str, Any]:
     with connect() as conn, conn.cursor() as cur:
         cur.execute("SELECT * FROM conductor_pbs WHERE pbs_host = %s", (pbs_host,))
         row = cur.fetchone()
-    return dict(row) if row else {"pbs_host": pbs_host, **_PBS_DEFAULTS}
+    return dict(row) if row else pbs_defaults(pbs_host)
 
 
 def set_conductor_pbs(pbs_host: str, **fields: Any) -> None:

@@ -22,8 +22,8 @@
             <option value="dry_run" {% if row.mode == 'dry_run' %}selected{% endif %}>{{ t('conductor.mode_dry_run') }}</option>
           </select>
         </label>
-        <label><span>{{ t('conductor.gc_days') }}</span><input type="number" name="gc_interval_days" min="1" max="90"{% if row.gc_interval_days is not none %} value="{{ row.gc_interval_days }}"{% endif %} placeholder="{{ d.gc.value }}" title="{{ d.gc.title }}"></label>
-        <label><span>{{ t('conductor.verify_days') }}</span><input type="number" name="verify_recheck_days" min="1" max="365"{% if row.verify_recheck_days is not none %} value="{{ row.verify_recheck_days }}"{% endif %} placeholder="{{ d.verify.value }}" title="{{ d.verify.title }}"></label>
+        <label><span>{{ t('conductor.gc_days') }}</span><input type="number" name="gc_interval_days" min="1" max="90"{% if row.gc_interval_days is not none %} value="{{ row.gc_interval_days }}"{% endif %} placeholder="{{ d.gc.value }}"{% if row.gc_interval_days is none %} title="{{ d.gc.title }}"{% endif %}></label>
+        <label><span>{{ t('conductor.verify_days') }}</span><input type="number" name="verify_recheck_days" min="1" max="365"{% if row.verify_recheck_days is not none %} value="{{ row.verify_recheck_days }}"{% endif %} placeholder="{{ d.verify.value }}"{% if row.verify_recheck_days is none %} title="{{ d.verify.title }}"{% endif %}></label>
         <label class="conductor-checkline"><input type="checkbox" name="slow" value="1" {% if row.slow %}checked{% endif %}><span>{{ t('conductor.slow') }}</span></label>
       </div>
       {% if d.namespaces %}
@@ -60,11 +60,11 @@
       <div class="conductor-fields">
         <label><span>{{ t('conductor.cycle') }}</span>
           <span class="conductor-pair">
-            <select name="cycle_day" title="{{ route.cycle_title }}">
+            <select name="cycle_day"{% if route.cycle_inherited %} title="{{ route.cycle_title }}"{% endif %}>
               <option value=""{% if route.cycle_inherited %} selected{% endif %}>{{ t('conductor.default_is', name=t('conductor.day_' ~ route.cycle[0]) ~ ' ' ~ route.cycle[1]) }}</option>
               {% for day in range(7) %}<option value="{{ day }}" {% if not route.cycle_inherited and route.cycle[0] == day %}selected{% endif %}>{{ t('conductor.day_' ~ day) }}</option>{% endfor %}
             </select>
-            <input type="time" name="cycle_time"{% if not route.cycle_inherited %} value="{{ route.cycle[1] }}"{% endif %} title="{{ route.cycle_title }}">
+            <input type="text" name="cycle_time"{% if not route.cycle_inherited %} value="{{ route.cycle[1] }}"{% else %} title="{{ route.cycle_title }}"{% endif %} placeholder="{{ route.cycle[1] }}" pattern="([01]?[0-9]|2[0-3]):[0-5][0-9]" maxlength="5" inputmode="numeric" autocomplete="off">
           </span>
         </label>
         <label><span>{{ t('conductor.rate_in') }}</span><input name="rate_in" value="{{ route.rate_in }}" placeholder="50MiB"></label>

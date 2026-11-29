@@ -150,7 +150,10 @@ class ConductorRoutesTestCase(unittest.TestCase):
             f"/conductor/route/{rid}",
             {"win_from_day": ["4"], "win_from_time": ["18:00"], "win_to_day": ["0"], "win_to_time": ["07:00"]},
         )
-        self.post("/conductor/retention", {"ns_host": "pbs-a.example.de", "ns_store": "store-a", "ns": ""} | RET_DAILY)
+        self.post(
+            "/conductor/retention",
+            {"cluster": "a", "ns_host": "pbs-a.example.de", "ns_store": "store-a", "ns": ""} | RET_DAILY,
+        )
         self.post("/conductor/pbs", {"pbs_host": "pbs-a.example.de", "gc_interval_days": "5"})
         for event in ("cluster", "guests", "apply_proposal", "datastore", "route", "retention", "pbs"):
             self.assertEqual(self.audited(f"conductor.{event}"), 1, event)
@@ -866,7 +869,8 @@ class ConductorRoutesTestCase(unittest.TestCase):
             ({**good, "win_from_day": ["7"]}, 400),
             ({**good, "win_to_time": ["7am"]}, 400),
             ({**good, "rate_in": "fast"}, 400),
-            ({**good, "cycle_day": "4"}, 400),
+            ({**good, "cycle_day": "9"}, 400),
+            ({**good, "cycle_time": "25:00"}, 400),
             ({"win_from_day": [""], "win_from_time": [""], "win_to_day": [""], "win_to_time": [""]}, 400),
             ({}, 400),
         ):
@@ -876,6 +880,13 @@ class ConductorRoutesTestCase(unittest.TestCase):
 
     # --- inherited defaults: empty fields, the Run tab's retention, the PBS dialog -----------------------
     HOST = "pbs-a.example.de"
+
+    def pull_into(self, store: str, ns: str) -> None:
+        """A route from the cluster's store-a into (store, ns) of the registered PBS: a pull target."""
+        db.upsert_conductor_route(
+            src_host=self.HOST, src_store="store-a", src_ns="", dst_host=self.HOST, dst_store=store, dst_ns=ns,
+            remote_name="r",
+        )  # fmt: skip
 
     def test_empty_cluster_times_inherit(self) -> None:
         self.post("/clusters/a/conductor/cluster", {"start_time": "19:00", "night_end": "06:30", "weekly_day": "2"})
@@ -906,7 +917,13 @@ class ConductorRoutesTestCase(unittest.TestCase):
         self.assertEqual((row["gc_interval_days"], row["verify_recheck_days"]), (None, None))
 
     def test_the_run_tab_and_the_datastore_dialog_write_the_same_rows(self) -> None:
-        grid = {"ns_host": [self.HOST, self.HOST], "ns_store": ["store-a", "store-b"], "ns": ["", "copy"]}
+        self.pull_into("store-b", "copy")
+        grid = {
+            "cluster": "a",
+            "ns_host": [self.HOST, self.HOST],
+            "ns_store": ["store-a", "store-b"],
+            "ns": ["", "copy"],
+        }
         data = grid | {"ret.0.daily.keep-daily": "14", "ret.0.weekly.keep-weekly": "4", "ret.1.offsite.keep-last": "2"}
         response = self.post("/conductor/retention", data | {"next": "/clusters/a#run"})
         self.assertEqual((response.status_code, response.headers["location"]), (303, "/clusters/a#run"))
@@ -934,21 +951,82 @@ class ConductorRoutesTestCase(unittest.TestCase):
         self.assertEqual(db.get_conductor_namespace(self.HOST, "store-a", "")["retention_daily"], {"keep-daily": 22})
 
     def test_retention_route_validation(self) -> None:
-        ok = {"ns_host": self.HOST, "ns_store": "store-a", "ns": "", "ret.0.daily.keep-daily": "1"}
+        ok = {"cluster": "a", "ns_host": self.HOST, "ns_store": "store-a", "ns": "", "ret.0.daily.keep-daily": "1"}
         for data, expected in (
             (ok | {"ret.0.daily.keep-daily": "1000"}, 400),
             (ok | {"ret.0.daily.keep-daily": "x"}, 400),
             (ok | {"ns": "../x"}, 400),
             (ok | {"ns_store": "bad store"}, 400),
             (ok | {"ns_host": "unknown.example.de"}, 404),
-            ({"ns_host": [self.HOST, self.HOST], "ns_store": "store-a", "ns": ""}, 400),  # lists of different length
-            ({}, 400),  # nothing to change
+            (
+                {"cluster": "a", "ns_host": [self.HOST, self.HOST], "ns_store": "store-a", "ns": ""},
+                400,
+            ),  # lists of different length
+            ({"cluster": "a"}, 400),  # nothing to change
+            ({k: v for k, v in ok.items() if k != "cluster"}, 404),  # no cluster named
+            (ok | {"cluster": "nope"}, 404),
             (ok, 303),
         ):
             self.assertEqual(self.post("/conductor/retention", data).status_code, expected, data)
         self.assertEqual(
             self.post("/conductor/retention", ok | {"next": "https://evil.example/"}).headers["location"], "/#run"
         )
+
+    def test_retention_route_only_writes_what_the_run_tab_shows(self) -> None:
+        base = {"cluster": "a", "ns_host": self.HOST, "ns_store": "store-a", "ns": ""}
+        # A namespace that is neither a target nor an offsite destination of the cluster.
+        self.assertEqual(
+            self.post("/conductor/retention", base | {"ns": "elsewhere", "ret.0.daily.keep-daily": "1"}).status_code,
+            400,
+        )
+        self.assertEqual(
+            self.post(
+                "/conductor/retention", base | {"ns_store": "store-z", "ret.0.daily.keep-daily": "1"}
+            ).status_code,
+            400,
+        )
+        self.assertIsNone(db.get_conductor_namespace(self.HOST, "store-z", ""))
+        # An offsite row only for a namespace a sync writes into.
+        self.assertEqual(self.post("/conductor/retention", base | {"ret.0.offsite.keep-last": "2"}).status_code, 400)
+        self.pull_into("store-b", "copy")
+        copy = base | {"ns_store": "store-b", "ns": "copy"}
+        self.assertEqual(self.post("/conductor/retention", copy | {"ret.0.offsite.keep-last": "2"}).status_code, 303)
+
+    def test_a_kind_not_posted_keeps_its_stored_value_and_the_audit_names_what_was_written(self) -> None:
+        db.set_conductor_namespace(self.HOST, "store-a", "", {"keep-daily": 10}, {"keep-weekly": 3})
+        base = {"cluster": "a", "ns_host": self.HOST, "ns_store": "store-a", "ns": ""}
+        self.post("/conductor/retention", base | {"ret.0.daily.keep-daily": "20"})  # weekly not posted
+        row = db.get_conductor_namespace(self.HOST, "store-a", "")
+        self.assertEqual((row["retention_daily"], row["retention_weekly"]), ({"keep-daily": 20}, {"keep-weekly": 3}))
+        self.post("/conductor/retention", base | {"ret.0.daily.keep-daily": "20", "ret.0.weekly.keep-weekly": ""})
+        self.assertIsNone(
+            db.get_conductor_namespace(self.HOST, "store-a", "")["retention_weekly"]
+        )  # posted empty clears
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT new_value FROM settings_audit_log WHERE key = 'conductor.retention' ORDER BY id DESC LIMIT 1"
+            )
+            detail = cur.fetchone()["new_value"]
+        self.assertIn(f"{self.HOST}/store-a: daily={{'keep-daily': 20}}, weekly=-", detail)
+        self.post(
+            "/conductor/datastore",
+            {"pbs_host": self.HOST, "store": "store-a", "ns": [""], "ret.0.daily.keep-daily": "21"},
+        )
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT new_value FROM settings_audit_log WHERE key = 'conductor.datastore' ORDER BY id DESC LIMIT 1"
+            )
+            self.assertIn("daily={'keep-daily': 21}", cur.fetchone()["new_value"])
+
+    def test_a_cycle_day_without_a_time_inherits_the_time(self) -> None:
+        rid = self.route_id()
+        rows = {"win_from_day": ["1"], "win_from_time": ["20:00"], "win_to_day": ["2"], "win_to_time": ["06:00"]}
+        self.assertEqual(self.post(f"/conductor/route/{rid}", rows | {"cycle_day": "3"}).status_code, 303)
+        route = next(r for r in db.list_conductor_routes() if r["id"] == rid)
+        self.assertEqual(route["cycle_start"], [3, "18:00"])  # the built-in time
+        self.post(f"/conductor/route/{rid}", rows | {"cycle_time": "09:30"})
+        route = next(r for r in db.list_conductor_routes() if r["id"] == rid)
+        self.assertEqual(route["cycle_start"], [4, "09:30"])  # the built-in day
 
     def test_pbs_dialog_saves_and_empty_inherits(self) -> None:
         data = {
@@ -1025,4 +1103,3 @@ class ConductorRoutesTestCase(unittest.TestCase):
         self.post(f"/conductor/route/{rid}", rows | {"inherit_windows": "1", "cycle_day": "", "cycle_time": ""})
         route = next(r for r in db.list_conductor_routes() if r["id"] == rid)
         self.assertEqual((route["windows"], route["cycle_start"]), (None, None))
-        self.assertEqual(self.post(f"/conductor/route/{rid}", {"cycle_day": "3"}).status_code, 400)  # half a cycle

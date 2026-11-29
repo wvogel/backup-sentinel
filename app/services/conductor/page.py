@@ -77,7 +77,15 @@ def retention_grid(inh: Inherit, host: str, store: str, ns: str, *, pull: bool) 
                 "title": "" if own else inh.label(inherited.source, host),
             }
         )
-    return {"host": host, "store": store, "ns": ns, "pull": pull, "rows": rows}
+    legacy = None
+    daily, weekly = ns_row.get("retention_daily") or {}, ns_row.get("retention_weekly") or {}
+    if pull and daily and weekly and daily != weekly:  # set apart in an older version: saving sets both
+        legacy = t("conductor.ret_legacy", daily=_keep_text(daily), weekly=_keep_text(weekly))
+    return {"host": host, "store": store, "ns": ns, "pull": pull, "rows": rows, "legacy": legacy}
+
+
+def _keep_text(keep: Mapping[str, int]) -> str:
+    return ", ".join(f"{k} {v}" for k, v in keep.items())
 
 
 def _side(names: Mapping[str, str], host: str, store: str, ns: str) -> str:
@@ -261,7 +269,7 @@ def _pbs_dialogs(topology: Mapping[str, Any], hosts: Mapping[int, str], inh: Inh
             if not host:
                 continue
             name = group.get("server") or host
-            row = db.get_conductor_pbs(host)
+            row = inh.pbs.get(host) or db.pbs_defaults(host)  # the rows are loaded: no query per box
             rows = []
             for kind in ("daily", "weekly", "offsite"):
                 inherited = chain.resolve_retention_sourced(
@@ -395,6 +403,43 @@ def _retention_defaults(
     return result
 
 
+def _places(
+    cluster_id: int,
+    targets: list[dict[str, Any]],
+    hosts: Mapping[int, str],
+    used_routes: set[int | None],
+    connections: list[dict[str, Any]],
+    route_rows: list[dict[str, Any]],
+) -> dict[tuple[str, str, str], bool]:
+    """(host, store, ns) of the namespaces the cluster's guests back up into or an offsite route of it
+    copies into -> whether it is an offsite destination only."""
+    registered = set(hosts.values())  # only a registered PBS can be written to
+    places: dict[tuple[str, str, str], bool] = {}
+    for target in targets:
+        key = (proposal_store.target_host(target, hosts), target["datastore"], target.get("namespace") or "")
+        if key[0] in registered:
+            places.setdefault(key, False)
+    for route in proposal_store.cluster_routes(cluster_id, used_routes, connections, targets, route_rows):
+        if route["dst_host"] in registered:
+            places.setdefault((route["dst_host"], route["dst_store"], route["dst_ns"] or ""), True)
+    return places
+
+
+def retention_places(cluster_id: int) -> dict[tuple[str, str, str], bool]:
+    """`_places` with everything loaded from the database (what the retention route may write)."""
+    connections = db.list_pbs_connections()
+    used = {db.get_conductor_cluster(cluster_id).get("default_offsite_route")}
+    used |= {p.get("c_route_id") for p in db.list_guest_conductor(cluster_id).values()}
+    return _places(
+        cluster_id,
+        db.list_pve_pbs_targets(cluster_id),
+        proposal_store.pbs_hosts(connections),
+        used,
+        connections,
+        db.list_conductor_routes(),
+    )
+
+
 def _retention_block(
     cluster_id: int,
     targets: list[dict[str, Any]],
@@ -408,13 +453,7 @@ def _retention_block(
 ) -> list[dict[str, Any]]:
     """The Run tab's retention block: a grid for each namespace the cluster's guests back up into and one
     for each namespace its offsite routes copy into (the same grids and rows as the datastore dialog)."""
-    places: dict[tuple[str, str, str], bool] = {}  # (host, store, ns) -> offsite destination only
-    for target in targets:
-        places.setdefault(
-            (proposal_store.target_host(target, hosts), target["datastore"], target.get("namespace") or ""), False
-        )
-    for route in proposal_store.cluster_routes(cluster_id, used_routes, connections, targets, route_rows):
-        places.setdefault((route["dst_host"], route["dst_store"], route["dst_ns"] or ""), True)
+    places = _places(cluster_id, targets, hosts, used_routes, connections, route_rows)
     grids = []
     for (host, store, ns), offsite_only in places.items():
         grid = retention_grid(inh, host, store, ns, pull=(host, store, ns) in pulled_into)

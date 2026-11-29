@@ -19,10 +19,10 @@
       </select>
     </label>
     {#- Empty = inherited (app defaults, then the built-in): the grey value says which, the tooltip where from. A text field: a time field cannot show a grey value. -#}
-    <label><span>{{ t('conductor.start_time') }}</span><input type="text" name="start_time" value="{{ cs.start_time }}" placeholder="{{ conductor.inherit.start_time.value }}" title="{{ conductor.inherit.start_time.title }}" pattern="([01]?[0-9]|2[0-3]):[0-5][0-9]" maxlength="5" inputmode="numeric" autocomplete="off"></label>
-    <label><span>{{ t('conductor.night_end') }}</span><input type="text" name="night_end" value="{{ cs.night_end }}" placeholder="{{ conductor.inherit.night_end.value }}" title="{{ conductor.inherit.night_end.title }}" pattern="([01]?[0-9]|2[0-3]):[0-5][0-9]" maxlength="5" inputmode="numeric" autocomplete="off"></label>
+    <label><span>{{ t('conductor.start_time') }}</span><input type="text" name="start_time" value="{{ cs.start_time }}" placeholder="{{ conductor.inherit.start_time.value }}"{% if not cs.start_time %} title="{{ conductor.inherit.start_time.title }}"{% endif %} pattern="([01]?[0-9]|2[0-3]):[0-5][0-9]" maxlength="5" inputmode="numeric" autocomplete="off"></label>
+    <label><span>{{ t('conductor.night_end') }}</span><input type="text" name="night_end" value="{{ cs.night_end }}" placeholder="{{ conductor.inherit.night_end.value }}"{% if not cs.night_end %} title="{{ conductor.inherit.night_end.title }}"{% endif %} pattern="([01]?[0-9]|2[0-3]):[0-5][0-9]" maxlength="5" inputmode="numeric" autocomplete="off"></label>
     <label><span>{{ t('conductor.weekly_day') }}</span>
-      <select name="weekly_day" title="{{ conductor.inherit.weekly_day.title }}">
+      <select name="weekly_day"{% if cs.weekly_day is none %} title="{{ conductor.inherit.weekly_day.title }}"{% endif %}>
         <option value=""{% if cs.weekly_day is none %} selected{% endif %}>{{ t('conductor.default_is', name=t('conductor.day_' ~ conductor.inherit.weekly_day.value)) }}</option>
         {% for day in range(7) %}<option value="{{ day }}" {% if cs.weekly_day == day %}selected{% endif %}>{{ t('conductor.day_' ~ day) }}</option>{% endfor %}
       </select>
@@ -64,6 +64,7 @@
   {#- The retention of the namespaces this cluster backs up into and copies to: the same rows as the datastore dialog. -#}
   {% if conductor.retention %}
   <form action="/conductor/retention" method="post" class="conductor-retention-form">
+    <input type="hidden" name="cluster" value="{{ cluster.slug }}">
     <input type="hidden" name="next" value="/clusters/{{ cluster.slug }}#run">
     <fieldset class="dash-section conductor-ret-box">
       <legend>{{ t('conductor.retention') }}</legend>

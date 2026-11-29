@@ -427,6 +427,19 @@ class ObserverTestCase(unittest.TestCase):
         self.assertEqual(shown["gc"]["title"], t("conductor.src_pbs", name="pbs-a"))
         self.assertEqual(shown["verify"]["title"], t("conductor.src_app"))
 
+    def test_the_page_shows_the_start_time_and_night_end_the_observer_uses(self) -> None:
+        from app.services.conductor import app_defaults, page
+
+        app_defaults.save("day", {"start_time": "17:00", "night_end": "06:00"}, "tester")
+        self.addCleanup(app_defaults.reset, "day", "tester")
+        cluster = db.get_cluster_by_slug("pve-berlin")
+        shown = page.build(
+            cluster, [{**g, "vm_name": g["name"]} for g in db.list_cluster_guests(self.cid)], None, True
+        )["inherit"]
+        self.assertEqual((shown["start_time"]["value"], shown["night_end"]["value"]), ("17:00", "06:00"))
+        (observed,) = observer.observe(NOW).clusters
+        self.assertEqual(observed.day_start, datetime(2026, 11, 27, 16, 0, tzinfo=UTC))  # 17:00 local
+
     def test_an_app_level_start_time_and_weekly_day_move_the_backup_day(self) -> None:
         from app.services.conductor import app_defaults
 

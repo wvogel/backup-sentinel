@@ -18,7 +18,8 @@ from starlette import status
 from starlette.datastructures import FormData
 
 from app import db
-from app.services.conductor import proposal_store, validate
+from app.services.conductor import app_defaults, page, proposal_store, validate
+from app.services.conductor import settings as chain
 from app.services.conductor.prefill import KEEP_KEYS
 from app.services.conductor.storages import fleecing_candidates
 from app.services.conductor.validate import Invalid
@@ -78,6 +79,15 @@ def _optional(value: str, parse: Callable[..., Any], name: str) -> Any:
 
 def _optional_number(form: FormData, name: str, low: int, high: int) -> int | None:
     return validate.number(_text(form, name), low, high, name) if _text(form, name) else None
+
+
+def _cycle(day: str, time: str) -> list | None:
+    """The route's own cycle start; a day without a time (or a time without a day) takes the missing half
+    from what the route would inherit, both empty inherit altogether."""
+    if not day and not time:
+        return None
+    inherited = chain.resolve_route_value("cycle_start", None, app_defaults.load()).value
+    return validate.cycle_start(day or str(inherited[0]), time or str(inherited[1]))
 
 
 async def _run(handler: Callable[[], Any]) -> Any:
@@ -313,12 +323,15 @@ def _known_fields(form: FormData, prefix: str, kinds: Collection[str], rows: int
             raise Invalid(f"{field}: unknown field")
 
 
-def _grids(form: FormData, only: tuple[str, str] | None = None) -> list[tuple[str, str, str, dict | None, dict | None]]:
-    """(pbs host, store, namespace, daily, weekly) of every retention grid of the form: the parallel
+_Grid = tuple[str, str, str, dict[str, dict | None]]  # host, store, ns, {kind posted: keep}
+
+
+def _grids(form: FormData, only: tuple[str, str] | None = None) -> list[_Grid]:
+    """(pbs host, store, namespace, {kind: keep}) of every retention grid of the form: the parallel
     lists `ns_host`, `ns_store`, `ns` and the `ret.<index>.<daily|weekly|offsite>.<keep-*>` fields
-    (templates/_conductor_retention.html, one macro for the Run tab and the datastore dialog). An
-    offsite row (a namespace a sync writes into) is the retention of every copy there: it is
-    stored as both. `only` = the one (host, store) the form may name."""
+    (templates/_conductor_retention.html, one macro for the Run tab and the datastore dialog). Only the
+    kinds posted are in the dict. An offsite row (a namespace a sync writes into) is the retention of
+    every copy there: it is stored as both. `only` = the one (host, store) the form may name."""
     columns = [form.getlist(k) for k in ("ns_host", "ns_store", "ns")]
     if only is not None and not columns[0] and not columns[1]:  # a datastore form may leave out the obvious
         columns[0], columns[1] = [only[0]] * len(columns[2]), [only[1]] * len(columns[2])
@@ -326,7 +339,7 @@ def _grids(form: FormData, only: tuple[str, str] | None = None) -> list[tuple[st
         raise Invalid("ns: incomplete rows")
     _known_fields(form, "ret.", _NAMESPACE_KINDS, rows=len(columns[2]))
     registered = set(proposal_store.pbs_hosts().values())
-    rows = []
+    rows: list[_Grid] = []
     for index, (raw_host, raw_store, raw_ns) in enumerate(zip(*columns, strict=True)):
         host, store = str(raw_host).strip().lower(), validate.storage_name(str(raw_store), "store")
         if host not in registered:
@@ -334,27 +347,33 @@ def _grids(form: FormData, only: tuple[str, str] | None = None) -> list[tuple[st
         if only is not None and (host, store) != only:
             raise Invalid("ns: not a namespace of this datastore")
         ns = validate.namespace(str(raw_ns))
-        present = {k: any(f.startswith(f"ret.{index}.{k}.") for f in form) for k in _NAMESPACE_KINDS}
-        if not any(present.values()):
-            continue
         keep = {
             kind: validate.retention({k: _text(form, f"ret.{index}.{kind}.{k}") for k in KEEP_KEYS})
             for kind in _NAMESPACE_KINDS
-            if present[kind]
+            if any(f.startswith(f"ret.{index}.{kind}.") for f in form)
         }
-        if present["offsite"]:
+        if not keep:
+            continue
+        if "offsite" in keep:
             keep["daily"] = keep["weekly"] = keep["offsite"]
-        rows.append((host, store, ns, keep.get("daily"), keep.get("weekly")))
+        rows.append((host, store, ns, keep))
     return rows
 
 
-def _save_grids(rows: list[tuple[str, str, str, dict | None, dict | None]]) -> int:
-    """The one place retention of a namespace is written (Run tab and datastore dialog)."""
-    for host, store, ns, daily, weekly in rows:
+def _save_grids(rows: list[_Grid]) -> list[str]:
+    """The one place retention of a namespace is written (Run tab and datastore dialog). A kind that was
+    not posted keeps its stored value. Returns what was written, one text per namespace, for the audit."""
+    written = []
+    for host, store, ns, keep in rows:
+        stored = db.get_conductor_namespace(host, store, ns)
+        daily = keep["daily"] if "daily" in keep else (stored or {}).get("retention_daily")
+        weekly = keep["weekly"] if "weekly" in keep else (stored or {}).get("retention_weekly")
         # No row of nothing: it would keep apply-proposal from filling the namespace in.
-        if daily or weekly or db.get_conductor_namespace(host, store, ns) is not None:
+        if daily or weekly or stored is not None:
             db.set_conductor_namespace(host, store, ns, daily, weekly)
-    return len(rows)
+        place = f"{host}/{store}" + (f"/{ns}" if ns else "")
+        written.append(f"{place}: daily={daily or '-'}, weekly={weekly or '-'}")
+    return written
 
 
 @router.post("/conductor/datastore")
@@ -376,12 +395,14 @@ async def update_datastore(request: Request) -> RedirectResponse:
             fields["verify_recheck_days"] = _optional_number(form, "verify_recheck_days", 1, 365)
         grids = _grids(form, only=(host, store))
         db.set_conductor_datastore(host, store, **fields)
-        _save_grids(grids)
+        written = _save_grids(grids)
         _audit(
             request,
             "conductor.datastore",
             f"{host}/{store}",
-            ", ".join(f"{k}={v}" for k, v in fields.items()) + f", namespaces={len(grids)}",
+            ", ".join(f"{k}={v}" for k, v in fields.items())
+            + f", namespaces={len(grids)}"
+            + "".join(f"; {w}" for w in written),
         )
         return _redirect(validate.relative_path(_text(form, "next")))
 
@@ -390,19 +411,29 @@ async def update_datastore(request: Request) -> RedirectResponse:
 
 @router.post("/conductor/retention")
 async def update_retention(request: Request) -> RedirectResponse:
-    """The retention grids of the Run tab: the same rows the datastore dialog edits, saved the same way."""
+    """The retention grids of the Run tab (`cluster` = its slug): the same rows the datastore dialog edits,
+    saved the same way. Only namespaces the cluster shows there may be written, an offsite row only for
+    a namespace a sync writes into."""
     form = await request.form()
 
     def handle() -> RedirectResponse:
+        cluster = _cluster(_text(form, "cluster"))
         grids = _grids(form)
         if not grids:
             raise Invalid("nothing to change")
-        _save_grids(grids)
+        places = page.retention_places(cluster["id"])
+        pulled = proposal_store.pull_targets()
+        for host, store, ns, keep in grids:
+            if (host, store, ns) not in places:
+                raise Invalid(f"ns: {host}/{store}/{ns} is not a namespace of this cluster")
+            if "offsite" in keep and (host, store, ns) not in pulled:
+                raise Invalid("ns: an offsite row needs a namespace a sync writes into")
+        written = _save_grids(grids)
         _audit(
             request,
             "conductor.retention",
-            ", ".join(sorted({f"{h}/{s}" for h, s, *_ in grids})),
-            f"namespaces={len(grids)}",
+            cluster["slug"],
+            f"namespaces={len(grids)}" + "".join(f"; {w}" for w in written),
         )
         return _redirect(validate.relative_path(_text(form, "next"), "/#run"))
 
@@ -456,7 +487,7 @@ async def update_route(request: Request, route_id: int) -> RedirectResponse:
         # Inherit = no windows of its own (the app defaults, then the built-in ones); an empty cycle likewise.
         fields = {
             "windows": None if _text(form, "inherit_windows") else validate.windows(rows),
-            "cycle_start": validate.cycle_start(_text(form, "cycle_day"), _text(form, "cycle_time")),
+            "cycle_start": _cycle(_text(form, "cycle_day"), _text(form, "cycle_time")),
             "rate_in": validate.rate_in(_text(form, "rate_in")),
         }
         db.update_conductor_route(route_id, **fields)

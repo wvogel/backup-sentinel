@@ -11,6 +11,7 @@
   <span class="conductor-keepgrid-kind">{{ row.label }}</span>
   {% for key in keep_keys %}<label class="conductor-keepgrid-cell"><span class="conductor-keepgrid-cellhead">{{ t('conductor.' ~ key) }}</span><input type="number" min="0" max="999" name="{{ prefix }}.{{ row.kind }}.{{ key }}"{% if row.own.get(key) is not none %} value="{{ row.own[key] }}"{% endif %}{% if row.placeholders.get(key) is not none %} placeholder="{{ row.placeholders[key] }}" title="{{ row.title }}"{% endif %} aria-label="{{ row.label }}: {{ t('conductor.' ~ key) }}"></label>{% endfor %}
   {% endfor %}
+  {%- if g.legacy %}<span class="conductor-keepgrid-hint muted">{{ g.legacy }}</span>{% endif %}
 </div>
 {%- endmacro %}
 

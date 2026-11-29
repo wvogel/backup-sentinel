@@ -46,7 +46,14 @@ from app.services.conductor.model import (
     State,
     Task,
 )
-from app.services.conductor.settings import DEFAULT_WINDOWS, GuestPlan, in_window
+from app.services.conductor.settings import (
+    DEFAULT_WINDOWS,
+    GC_INTERVAL_DAYS,
+    START_TIME,
+    VERIFY_RECHECK_DAYS,
+    GuestPlan,
+    in_window,
+)
 
 BERLIN = ZoneInfo("Europe/Berlin")
 _WEEK_MINUTES = 7 * 24 * 60
@@ -56,7 +63,7 @@ BACKOFF = timedelta(hours=1)  # a failed sync/verify waits this long (observer's
 @dataclass
 class SimCluster:
     id: int
-    start_time: str = "18:30"  # local start of the backup day
+    start_time: str = START_TIME  # local start of the backup day
     weekly_day: int = 4  # Friday: start of the backup week
     mode: str = "active"
     pause_until: datetime | None = None
@@ -102,8 +109,8 @@ class SimDatastore:
     key: DsKey
     slow: bool = False
     mode: str = "active"
-    gc_interval_days: int = 7
-    verify_recheck_days: int = 30
+    gc_interval_days: int = GC_INTERVAL_DAYS
+    verify_recheck_days: int = VERIFY_RECHECK_DAYS
     last_gc_end: datetime | None = None
     known: bool = True
     gc_s: int = 2 * 3600

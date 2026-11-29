@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Settings → tab *Run*:** the app defaults in four boxes (retention for daily guests, weekly guests and offsite copies; GC interval and verify re-check age; daily start, night end and weekly day; sync windows, weekly cycle and pulls per direction), each saved on its own, audited, with *reset to built-in default*.
 - **A gear at each registered PBS box of the diagram** opens *Run – <PBS>*: pulls per direction, GC interval, verify re-check age and the retention of daily guests, weekly guests and offsite copies for all its datastores.
 - **Retention in the cluster's *Run* tab** (box *Retention*, below the defaults): a grid per namespace the cluster backs up into and per offsite destination namespace, the same rows and the same grid as the datastore window (one shared macro and save function; saving returns to the tab).
+- The Run tab's retention route writes only namespaces the cluster shows (an offsite row only for a namespace a sync writes into) and keeps a kind that was not posted; the audit entry names what was written. A route's cycle day without a time inherits the time. Source tooltips appear only on fields that really inherit.
 - A route can inherit its windows and weekly cycle; the datastore window's GC interval and verify age can be left empty to inherit.
 
 ### Changed

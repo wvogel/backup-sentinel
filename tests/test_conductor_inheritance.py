@@ -315,3 +315,19 @@ class SettingsTabTestCase(unittest.TestCase):
         self.assertEqual(
             json.loads(db.get_settings_dict("conductor.")["conductor.retention_daily"]), {"keep-daily": 14}
         )
+
+
+class SettingsTabMarkupTestCase(unittest.TestCase):
+    """The four boxes of the tab: short button labels (the long wording stays as the tooltip), and a reset that
+    is not held back by the fields it throws away."""
+
+    def test_every_reset_button_is_short_and_skips_validation(self) -> None:
+        from pathlib import Path
+
+        source = (Path(__file__).parent.parent / "templates" / "settings.html").read_text()
+        resets = [line for line in source.splitlines() if 'name="reset" value="1"' in line and "run_reset" in line]
+        self.assertEqual(len(resets), 4)
+        for line in resets:
+            self.assertIn("formnovalidate", line)
+            self.assertIn("settings.run_reset_short", line)
+            self.assertIn("title=\"{{ t('settings.run_reset') }}\"", line)
