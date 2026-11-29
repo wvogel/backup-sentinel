@@ -52,6 +52,15 @@ group fed from different source groups is left alone (`ambiguous_offsite`).
 An unprotect needs the provenance: the protection was set for exactly the
 guest's current source namespace (`State.own_protected`).
 
+Restore tests (stage 5): every queued restore test (`State.restore_queue`) is
+judged between syncs and verifies (`restore_verdicts`): backup > sync >
+restore test > verify > GC, with one exception against starvation — a GC that
+is due on an otherwise idle datastore goes first ("a due GC outranks a new
+verify"). The first startable one occupies its source datastore as a heavy
+`restore` task for the rest of the plan (single-slot queue). The section emits
+no action: the restore queue starts the run itself and only asks the planner
+(`restore_gate`). The planner never aborts a restore test, nor anything for one.
+
 Aborts are emitted only for tasks Sentinel started (`ours`): a sync whose route
 window closed (or whose guest's route no longer exists), and a verify on a slow datastore where a backup starts in the
 same plan. Never for a backup, GC, prune or restore, and never because of a
@@ -61,7 +70,7 @@ pause or stop (that is the executor's business).
 from __future__ import annotations
 
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 
 from app.services.conductor.model import (
@@ -73,6 +82,8 @@ from app.services.conductor.model import (
     GroupKey,
     Guest,
     Node,
+    RestoreVerdict,
+    RestoreWant,
     Route,
     Snap,
     State,
@@ -228,6 +239,7 @@ class _Ctx:
     nodes: dict[tuple[int, str], Node]
     datastores: dict[DsKey, Datastore]
     actions: list[Action] = field(default_factory=list)
+    restore: list[RestoreVerdict] = field(default_factory=list)
     _emitted: set[Action] = field(default_factory=set)
 
     @classmethod
@@ -253,11 +265,16 @@ class _Ctx:
 
 
 def plan(state: State) -> list[Action]:
+    return list(_run(state).actions)
+
+
+def _run(state: State) -> _Ctx:
     ctx = _Ctx.build(state)
     _plan_backups(ctx)
     _abort_slow_verifies_for_backups(ctx)
     _abort_syncs_at_window_end(ctx)
     _plan_syncs(ctx)
+    _plan_restore_tests(ctx)  # stage 5: judged only, no action
     _plan_verifies(ctx)  # a due GC outranks starting a new verify
     # Per datastore the order is backup -> sync -> (verify) -> prune -> GC: a
     # prune takes seconds, a due GC must not hold pending prunes for days. GC
@@ -265,7 +282,7 @@ def plan(state: State) -> list[Action]:
     _plan_prunes(ctx)
     _plan_gcs(ctx)
     _plan_protection(ctx)  # not a task: occupies nothing, so its place in the order changes nothing
-    return list(ctx.actions)
+    return ctx
 
 
 def _held_back(ctx: _Ctx, kind: str, key: GroupKey) -> bool:
@@ -833,3 +850,83 @@ def unknown_protections(state: State) -> list[tuple[Copy, int]]:
         if count:
             out.append((c, count))
     return out
+
+
+# --- restore tests (stage 5) ---
+
+RESTORE_START = "restore_start"
+RESTORE_NOT_CONDUCTED = "restore_not_conducted"
+# Checked in exactly this order; the first match wins.
+RESTORE_WAITS = (
+    "restore_wait_unknown_datastore",
+    "restore_wait_global_stop",
+    "restore_wait_global_pause",
+    "restore_wait_pbs_maintenance",
+    "restore_wait_gc",
+    "restore_wait_prune",
+    "restore_wait_gc_due",
+    "restore_wait_busy_slow",
+)
+
+
+def _restore_reason(ctx: _Ctx, want: RestoreWant, d: Datastore) -> str:
+    """Why a restore test on a conducted datastore waits ("" = it may start)."""
+    occ = ctx.occ
+    if not d.known:
+        return "restore_wait_unknown_datastore"
+    if ctx.state.global_stopped:
+        return "restore_wait_global_stop"
+    if _active(ctx.state.global_pause_until, ctx.state.now):
+        return "restore_wait_global_pause"
+    if _pbs_held(ctx, d.key[0]):
+        return "restore_wait_pbs_maintenance"
+    if occ.count(d.key, "gc"):  # running or chosen
+        return "restore_wait_gc"
+    if occ.has_group("prune", want.group):
+        return "restore_wait_prune"
+    if _gc_due(ctx, d) and not occ.heavy(d.key) and not occ.count(d.key, "prune"):
+        return "restore_wait_gc_due"
+    if d.slow and occ.heavy(d.key):
+        return "restore_wait_busy_slow"
+    return ""
+
+
+def _judge_restore(ctx: _Ctx, want: RestoreWant) -> RestoreVerdict:
+    key = (want.group[0], want.group[1])
+    d = ctx.datastores.get(key)
+    mode = d.mode if d is not None else "off"
+    if d is None or d.mode not in _ACTIVE_MODES:
+        return RestoreVerdict(want.run_id, want.group, True, RESTORE_NOT_CONDUCTED, mode, False)
+    reason = _restore_reason(ctx, want, d)
+    if reason:
+        return RestoreVerdict(want.run_id, want.group, False, reason, mode, mode == "active" and want.scheduled)
+    return RestoreVerdict(want.run_id, want.group, True, RESTORE_START, mode, False)
+
+
+def _plan_restore_tests(ctx: _Ctx) -> None:
+    """Judge every queued restore test in queue order; the first startable one on a conducted datastore
+    occupies it as a heavy `restore` task (single slot: later startable ones occupy nothing). No action."""
+    occupied = False
+    for want in ctx.state.restore_queue:
+        verdict = _judge_restore(ctx, want)
+        ctx.restore.append(verdict)
+        if verdict.start and verdict.reason == RESTORE_START and not occupied:
+            occupied = True
+            key = (want.group[0], want.group[1])
+            ctx.occ.chosen_on_ds.setdefault(key, set()).add("restore")
+            ctx.occ._add("restore", key, want.group[2], want.group[3])
+
+
+def restore_verdicts(state: State) -> tuple[RestoreVerdict, ...]:
+    """One verdict per `state.restore_queue` entry, in queue order."""
+    return tuple(_run(state).restore)
+
+
+def restore_verdict(state: State, want: RestoreWant) -> RestoreVerdict:
+    """The verdict of `want`: its entry when it is queued in `state`, else as if appended at the end."""
+    if not any(w.run_id == want.run_id for w in state.restore_queue):
+        state = replace(state, restore_queue=(*state.restore_queue, want))
+    for v in restore_verdicts(state):
+        if v.run_id == want.run_id:
+            return v
+    raise AssertionError("unreachable")  # pragma: no cover

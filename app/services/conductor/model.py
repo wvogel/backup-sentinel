@@ -181,6 +181,9 @@ class State:
     own_unknown: frozenset[tuple[GroupKey, datetime]] = frozenset()
     # Every guest's group with an offsite copy (see `Copy`); the protection duty works on these.
     copies: tuple[Copy, ...] = ()
+    # Stage 5: the queued restore tests the observer knows (queue order); the
+    # planner judges each one (`planner.restore_verdicts`) and emits no action.
+    restore_queue: tuple[RestoreWant, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -208,3 +211,30 @@ class Action:
     # prune: the retention to prune with (keep-* -> count). Left out of the
     # hash (a mapping is not hashable); equality still compares it.
     keep: Mapping[str, int] | None = field(default=None, hash=False)
+
+
+# --- restore tests (stage 5) ---
+
+
+@dataclass(frozen=True, slots=True)
+class RestoreWant:
+    """A queued restore test. `group` is its SOURCE group (where it reads from)."""
+
+    run_id: int
+    group: GroupKey
+    cluster_id: int | None
+    queued_at: datetime
+    scheduled: bool  # trigger "scheduled"; a manual run is never held
+
+
+@dataclass(frozen=True, slots=True)
+class RestoreVerdict:
+    """The planner's word on one queued restore test. `mode` is its source datastore's switch (`off` when
+    the datastore is not in the state); `hold` = it waits, the datastore is active and the run scheduled."""
+
+    run_id: int
+    group: GroupKey
+    start: bool
+    reason: str
+    mode: str
+    hold: bool
