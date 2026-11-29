@@ -262,6 +262,31 @@ class PveRetentionCase(unittest.TestCase):
         self.assertNotEqual(outcome.code, "ok")  # the writer's refusal stays
         self.assertEqual([m for m, _p, _d in self.fake.calls if m != "GET"], [])
 
+    def test_a_storage_with_both_prune_backups_and_maxfiles_is_refused_with_the_true_reason(self) -> None:
+        # the stored data shows only prune-backups (offered); PVE's own read shows maxfiles as well
+        self.fake.storages["pbs-a"]["maxfiles"] = 4
+        outcome = pve_retention.switch_off(self.cluster, "storage", "pbs-a", ADMIN, NOW)
+        self.assertEqual(outcome.code, "maxfiles")
+        self.assertEqual([m for m, _p, _d in self.fake.calls if m != "GET"], [])
+        self.assertEqual(db.list_pve_retention(self.cid), [])
+        text = pve_retention.notice({"pve": "maxfiles", "pve_what": "storage:pbs-a"})["text"]
+        self.assertIn("alte maxfiles-Einstellung – in PVE von Hand umstellen", text)
+        self.assertNotIn("neu laden", text)
+
+    def test_a_backup_job_with_maxfiles_is_refused_and_its_card_disabled(self) -> None:
+        db.replace_scheduled_jobs(
+            ("cluster", self.cid),
+            [{"kind": "backup", "job_id": "backup-2", "storage": "pbs-a", "schedule": "22:00", "enabled": True,
+              "comment": "", "node": "", "vmids": [102],
+              "raw": {"id": "backup-2", "type": "vzdump", "storage": "pbs-a", "maxfiles": "3"}}],
+        )  # fmt: skip
+        card = pve_retention.cards(self.cluster, pve_prune.entries(self.cid))[("job", "backup-2")]
+        self.assertEqual(card["reason"], "alte maxfiles-Einstellung – in PVE von Hand umstellen")
+        self.fake.jobs["backup-2"]["maxfiles"] = "3"
+        outcome = pve_retention.switch_off(self.cluster, "job", "backup-2", ADMIN, NOW)
+        self.assertEqual(outcome.code, "maxfiles")
+        self.assertEqual([m for m, _p, _d in self.fake.calls if m != "GET"], [])
+
     def test_a_page_render_never_waits_on_pve_for_the_rights(self) -> None:
         self.fake.calls.clear()
         rights = pve_retention.rights(self.cluster, [("storage", "pbs-a")], cached_only=True)

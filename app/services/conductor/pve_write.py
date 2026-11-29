@@ -58,6 +58,10 @@ class LegacyJob(ValueError):
     `update_job`); refused, nothing sent - it is changed in PVE by hand."""
 
 
+class LegacyMaxfiles(ValueError):
+    """A storage or backup job carrying the legacy `maxfiles`: refused, nothing sent - changed in PVE by hand."""
+
+
 class NotAsLeft(ValueError):
     """Restore refused: the object no longer carries what Sentinel set (a human changed it); nothing sent."""
 
@@ -168,7 +172,7 @@ def _storage(cluster: Mapping[str, Any], storage_id: str) -> tuple[str, dict[str
     if str(config.get("storage") or storage_id) != storage_id:
         raise ValueError(f"PVE answered {path} with storage {config.get('storage')!r}; not changed")
     if str(config.get("maxfiles") or "").strip() not in ("", "0"):
-        raise ValueError(f"storage {storage_id} carries the legacy maxfiles; change it in PVE by hand")
+        raise LegacyMaxfiles(f"storage {storage_id} carries the legacy maxfiles; change it in PVE by hand")
     digest = config.get("digest")
     if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{40,64}", digest):
         raise ValueError(f"PVE answered {path} without a valid configuration digest; not changing it unguarded")
@@ -182,6 +186,8 @@ def _job(cluster: Mapping[str, Any], job_id: str) -> tuple[str, dict[str, Any]]:
         raise ValueError(f"PVE answered {path} with job {config.get('id')!r}; not changed")
     if config.get("type") != "vzdump":
         raise LegacyJob(f"backup job {job_id} is an older vzdump.cron job; change it in PVE by hand")
+    if str(config.get("maxfiles") or "").strip() not in ("", "0"):
+        raise LegacyMaxfiles(f"backup job {job_id} carries the legacy maxfiles; change it in PVE by hand")
     if config.get("dumpdir"):
         raise ValueError(f"backup job {job_id} has a dumpdir; PVE refuses to update such a job")
     return path, config

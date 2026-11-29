@@ -46,7 +46,7 @@ RIGHTS_TIMEOUT = 5.0
 SCRIPT = "proxmox-bootstrap.sh --conductor"
 NOTICES = (
     "off", "off_unconfirmed", "unknown", "denied", "conflict", "failed", "not_sent", "refused",
-    "restored", "restored_already", "changed", "legacy",
+    "restored", "restored_already", "changed", "legacy", "maxfiles",
 )  # fmt: skip
 _OK = {"off", "off_unconfirmed", "restored", "restored_already"}
 _IDENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:\-]{0,63}")
@@ -363,12 +363,19 @@ def cards(
     it still prunes). `reason`: why the button is disabled ('' = it is not; an older vzdump.cron job and a
     storage with the legacy `maxfiles` are changed in PVE by hand)."""
     rows = _rows(cluster["id"])
+    backup_jobs = [
+        j for j in db.list_scheduled_jobs(cluster["id"]) if j["owner_kind"] == "cluster" and j["kind"] == "backup"
+    ]
     legacy = {
         str(j["job_id"])
-        for j in db.list_scheduled_jobs(cluster["id"])
-        if j["owner_kind"] == "cluster" and j["kind"] == "backup"
-        and "type" in (j.get("raw") or {}) and (j.get("raw") or {}).get("type") != "vzdump"
-    }  # fmt: skip
+        for j in backup_jobs
+        if "type" in (j.get("raw") or {}) and (j.get("raw") or {}).get("type") != "vzdump"
+    }
+    maxfiles_jobs = {
+        str(j["job_id"])
+        for j in backup_jobs
+        if str((j.get("raw") or {}).get("maxfiles") or "").strip() not in ("", "0")
+    }
     found = {}
     for entry in entries:
         key = (entry.kind, entry.ident)
@@ -387,7 +394,9 @@ def cards(
         card["note"] = granted.note(*key) if granted else ""
         if entry.kind == "job" and entry.ident in legacy:
             card["reason"] = t("pve_retention.legacy_reason")
-        if entry.kind == "storage" and entry.text.startswith("maxfiles="):
+        if (entry.kind == "storage" and entry.text.startswith("maxfiles=")) or (
+            entry.kind == "job" and entry.ident in maxfiles_jobs
+        ):
             # The legacy `maxfiles` (the stored text has it only when no `prune-backups` is set): the writer
             # refuses such a storage, so the button says why instead of failing on the click.
             card["reason"] = t("pve_retention.maxfiles_reason")
@@ -561,6 +570,10 @@ def switch_off(cluster: Mapping[str, Any], kind: str, ident: str, by: str, now: 
         if made.get("created"):
             db.mark_restored(made["row_id"], now)
         return Outcome("legacy", str(exc), what)
+    except pve_write.LegacyMaxfiles as exc:
+        if made.get("created"):
+            db.mark_restored(made["row_id"], now)
+        return Outcome("maxfiles", str(exc), what)
     except ValueError as exc:
         if made.get("created"):
             db.mark_restored(made["row_id"], now)
