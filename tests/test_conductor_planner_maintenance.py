@@ -15,6 +15,7 @@ from conductor_factories import (
     ds,
     guest,
     kinds,
+    node,
     route,
     snap,
     started,
@@ -730,3 +731,47 @@ def test_on_a_pull_namespace_a_recent_failure_is_not_open():
 def test_an_empty_retention_is_not_pruned():
     snaps = {key(100): (vsnap(NOW - timedelta(hours=1)),)}
     assert plan(maint(snaps, retention={key(100): {}})) == []
+
+
+def test_no_new_verify_on_a_slow_store_while_the_night_still_has_guests_due_there():
+    """Seen live (v3.43.8): a verify started on a slow datastore and was aborted a minute later for a backup,
+    again and again. While a cluster backing up into it is inside its night window with guests still due
+    there, no NEW own verify starts on a slow datastore."""
+    snaps = {key(200): (unverified(NOW - timedelta(days=1)),)}
+    slow = [ds(slow=True, last_gc_end=RECENT_GC)]
+    night = replace(cluster(), night_end=NOW + timedelta(hours=8))
+    offline = [node(online=False)]  # the due guest cannot start this minute: nothing else is heavy there
+    due = guest(100)
+
+    def verifies(actions):
+        return [a.group for a in actions if a.kind == "start_verify"]
+
+    held = plan(maint(snaps, guests=[due], datastores=slow, clusters=[night], nodes=offline,
+                      last_prune=pruned_now(snaps)))  # fmt: skip
+    assert verifies(held) == []
+    # the night's backups there are through: the verify runs
+    snaps_done = {**snaps, key(100): (snap(DONE_TODAY),)}
+    through = plan(maint(snaps_done, guests=[due], datastores=slow, clusters=[night], nodes=offline,
+                         last_prune=pruned_now(snaps_done)))  # fmt: skip
+    assert verifies(through) == ["vm/200"]
+    # outside the window: the verify runs (a due guest no longer starts tonight)
+    morning = replace(cluster(), night_end=NOW - timedelta(minutes=1))
+    after = plan(maint(snaps, guests=[due], datastores=slow, clusters=[morning], last_prune=pruned_now(snaps)))
+    assert verifies(after) == ["vm/200"]
+    # a fast datastore verifies alongside, and a guest due for ANOTHER datastore does not hold this one
+    fast = plan(maint(snaps, guests=[due], datastores=[ds(last_gc_end=RECENT_GC)], clusters=[night],
+                      nodes=offline, last_prune=pruned_now(snaps)))  # fmt: skip
+    assert verifies(fast) == ["vm/200"]
+    elsewhere = [ds(slow=True, last_gc_end=RECENT_GC), ds(DS_B, last_gc_end=RECENT_GC)]
+    other = plan(maint(snaps, guests=[guest(101, ds=DS_B)], datastores=elsewhere, clusters=[night],
+                       nodes=offline, last_prune=pruned_now(snaps)))  # fmt: skip
+    assert verifies(other) == ["vm/200"]
+    # a paused cluster backs nothing up now: it holds no verify
+    paused = replace(night, pause_until=NOW + timedelta(hours=1))
+    assert verifies(plan(maint(snaps, guests=[due], datastores=slow, clusters=[paused],
+                               last_prune=pruned_now(snaps)))) == ["vm/200"]  # fmt: skip
+    # a running own verify is still aborted for a backup, as before
+    ours = task("verify", 200, upid="UPID:ours")
+    aborts = plan(maint(snaps, guests=[due], datastores=slow, clusters=[night], tasks=[ours],
+                        last_prune=pruned_now(snaps)))  # fmt: skip
+    assert [a.kind for a in aborts] == ["start_backup", "abort"]

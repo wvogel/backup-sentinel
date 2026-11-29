@@ -605,7 +605,25 @@ def _verify_may_start(ctx: _Ctx, d: Datastore) -> bool:
         return False
     if _gc_due(ctx, d) and not ctx.occ.heavy(d.key):
         return False
+    if d.slow and _night_still_due(ctx, d):
+        return False
     return not d.slow or not ctx.occ.heavy(d.key)
+
+
+def _night_still_due(ctx: _Ctx, d: Datastore) -> bool:
+    """Whether a cluster backing up into `d` is inside its night window and may start backups with a guest still
+    due there: a new verify on a slow datastore waits for the night's backups (it would be aborted for the next
+    one a minute later - seen live v3.43.8). A running verify is still aborted for a backup."""
+    now = ctx.state.now
+    for g in ctx.state.guests:
+        if not g.plan.backup or g.target is None or g.needs_attention or (g.target[0], g.target[1]) != d.key:
+            continue
+        cluster = ctx.clusters.get(g.cluster_id)
+        if cluster is None or not _cluster_may_start(cluster, ctx.state) or not in_night(cluster, now):
+            continue
+        if is_due(g, ctx.state.snaps.get(g.target), cluster):
+            return True
+    return False
 
 
 def _verify_action(ctx: _Ctx, d: Datastore, key: GroupKey) -> Action:
