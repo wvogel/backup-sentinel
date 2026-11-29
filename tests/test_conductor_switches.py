@@ -16,7 +16,7 @@ import pytest
 from conductor_page_fixture import ADMIN, VIEWER, ClusterPageCase
 from fake_pbs import FakePbs
 from jinja2 import ChoiceLoader, DictLoader
-from test_conductor_executor import AUTHID, DS, GC, HOST, NOW, STORE, ExecutorTestCase, verify
+from test_conductor_executor import AUTHID, DS, GC, HOST, NOW, STORE, ExecutorTestCase
 
 from app import db
 from app.i18n import get_language, set_language
@@ -145,7 +145,7 @@ class PauseTests(SwitchTestCase):
 
 class StopTests(SwitchTestCase):
     def test_stop_aborts_own_verify_once_not_gc(self) -> None:
-        self.act([GC, verify()])  # an own GC and an own verify run on the first PBS
+        self.act_gc_and_verify()  # an own GC and an own verify run on the first PBS
         gc_upid = self.open_own("gc")[0]["upid"]
         verify_upid = self.open_own("verify")[0]["upid"]
         self.fake.calls.clear()

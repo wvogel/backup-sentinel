@@ -283,6 +283,20 @@ class PushTestCase(unittest.TestCase):
         self.assertEqual(self.writes(), [])
         self.assertEqual([p for _m, p, _d in self.fake.calls], ["/nodes/localhost/time"])  # the PBS's zone, once
 
+    def test_a_stop_set_during_the_push_stops_the_next_schedule_write(self) -> None:
+        self.push()
+        self.fake.calls.clear()
+        real = emergency.pbs_write.set_job_schedule
+
+        def write_then_stop(*args, **kw):
+            result = real(*args, **kw)
+            self.db.set_switch("global", "", "stop", None, "alice@example.com")
+            return result
+
+        with mock.patch.object(emergency.pbs_write, "set_job_schedule", side_effect=write_then_stop):
+            self.push(NOW + timedelta(days=1))
+        self.assertEqual(len(self.writes()), 1)  # the first of three; the stop holds the other two
+
     def test_push_survives_an_unreachable_pbs(self) -> None:
         self.fake.deny("/config/prune")
         with self.assertLogs("app.services.conductor.emergency", level=logging.WARNING) as logs:

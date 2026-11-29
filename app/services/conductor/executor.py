@@ -400,6 +400,7 @@ class _Run:
         self.rows: list[dict[str, Any]] = []
         self._running: dict[str, list[dict[str, Any]] | None] = {}
         self._started: set[tuple[DsKey, str]] = set()
+        self._launched: set[tuple[DsKey, str]] = set()  # starts PBS took (or may have: no answer) this tick
         self._prunes: dict[DsKey, int] = {}
         self._protects: dict[DsKey, int] = {}
         self._guard_logged: set[tuple[str, Any]] = set()
@@ -605,6 +606,17 @@ class _Run:
 
     # starts
 
+    def _beside(self, kind: str, action: Action, running: list[dict[str, Any]]) -> str | None:
+        """The reason a start must wait for another task of the datastore (as the planner): one of verify/GC per
+        datastore - on the fresh read and among the starts of this very tick - and no GC while a prune runs."""
+        store = action.ds[1]
+        beside = {"gc": (("verify", VERIFY_RUNNING), ("prune", PRUNE_RUNNING)), "verify": (("gc", GC_RUNNING),)}
+        for other, reason in beside[kind]:
+            if (action.ds, other) in self._launched or any(t["kind"] == other and t["store"] == store for t in running):
+                logger.info("Conductor: a %s runs on %s; no %s started", other, _label(*action.ds), kind)
+                return reason
+        return None
+
     def start(self, action: Action) -> None:
         kind = _START_KINDS[action.kind]
         host, store = action.ds
@@ -625,16 +637,13 @@ class _Run:
             logger.info("Conductor: a %s already runs on %s; not started again", kind, _label(host, store))
             self.row(action, reason=ALREADY_RUNNING)
             return
-        # One of verify/GC per datastore, and no GC while a prune runs (as the planner): on the fresh read too.
-        beside = {"gc": (("verify", VERIFY_RUNNING), ("prune", PRUNE_RUNNING)), "verify": (("gc", GC_RUNNING),)}
-        for other, reason in beside[kind]:
-            if any(t["kind"] == other and t["store"] == store for t in running):
-                logger.info("Conductor: a %s runs on %s; no %s started", other, _label(host, store), kind)
-                self.row(action, reason=reason)
-                return
+        blocked = self._beside(kind, action, running)
+        if blocked:
+            self.row(action, reason=blocked)
+            return
         if self._switch_holds(action):
             return
-        self._started.add((action.ds, kind))
+        self._started.add((action.ds, kind))  # also a refused one: one attempt of each kind per tick
         snapshot = action.snapshots[0] if len(action.snapshots) == 1 else None
         if len(action.snapshots) > 1:
             self._guard(("snapshots", action), f"verify of {action.group} named several snapshots: the whole group")
@@ -655,16 +664,19 @@ class _Run:
         except (APIError, ValueError) as exc:
             if kind == "gc" and isinstance(exc, APIError) and exc.status == 400 and "already running" in str(exc):
                 logger.info("Conductor: GC on %s already running (started by someone else)", _label(host, store))
+                self._launched.add((action.ds, kind))
                 self.row(action, reason=ALREADY_RUNNING)
                 return
             if _unknown(exc):  # PBS may have started it: open, without UPID, settled by what is observed next
                 logger.warning("Conductor: start of %s on %s: no answer (%s); outcome unknown", kind,
                                _label(host, store, action.ns, action.group), exc)  # fmt: skip
+                self._launched.add((action.ds, kind))
                 task_id = self.record(kind, action, conn, detail=UNKNOWN, snapshot=snapshot)
                 self.row(action, task_id=task_id, reason=OUTCOME_UNKNOWN)
                 return
             self.failed(action, kind, conn, exc, snapshot=snapshot)
             return
+        self._launched.add((action.ds, kind))
         task_id = self.record(kind, action, conn, upid, snapshot=snapshot)
         seconds = dryrun.expected_seconds(action, self.obs.state, self.obs)
         self.row(action, seconds=seconds, upid=upid, task_id=task_id)

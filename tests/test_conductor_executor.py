@@ -107,6 +107,12 @@ class ExecutorTestCase(unittest.TestCase):
     def act(self, actions: list[Action], obs: observer.Observation | None = None, now: datetime = NOW) -> None:
         executor.act(actions, obs or self.obs(), now)
 
+    def act_gc_and_verify(self) -> None:
+        """Set-up: an own GC and an own verify running on one datastore at once (a state the executor no longer
+        makes itself - one of verify/GC per datastore - but settle and abort must handle it)."""
+        with mock.patch.object(executor._Run, "_beside", return_value=None):
+            self.act([GC, verify()])
+
     def own(self) -> list[dict]:
         with db.connect() as conn, conn.cursor() as cur:
             cur.execute("SELECT * FROM conductor_tasks ORDER BY id")
@@ -227,14 +233,20 @@ class StartTests(ExecutorTestCase):
         self.snapshot("101")
         other = Action(kind="start_gc", ds=(HOST, "nas-b"))
         with self.assertLogs(executor.logger, logging.WARNING):
-            self.act([GC, other, GC, verify(), verify("vm/101")])
+            self.act([other, other, verify(), verify("vm/101"), GC])
         kinds = sorted((t["worker_type"], t["worker_id"]) for t in self.fake.tasks)
+        self.assertEqual(kinds, [("garbage_collection", "nas-b"), ("verify_group", "nas-a:vm/100")])
+        # one start of each kind per datastore, and no GC beside the verify this tick started (and the reverse)
         self.assertEqual(
-            kinds, [("garbage_collection", "nas-a"), ("garbage_collection", "nas-b"), ("verify_group", "nas-a:vm/100")]
+            [r["reason"] for r in self.decisions()],
+            ["", "guard_one_start", "verify_due", "guard_one_start", "verify_running"],
         )
-        self.assertEqual(
-            [r["reason"] for r in self.decisions()], ["gc_due", "", "guard_one_start", "verify_due", "guard_one_start"]
-        )
+
+    def test_a_verify_is_not_started_beside_a_gc_this_tick_started(self) -> None:
+        self.snapshot()
+        self.act([GC, verify()])
+        self.assertEqual([t["worker_type"] for t in self.fake.tasks], ["garbage_collection"])
+        self.assertEqual([r["reason"] for r in self.decisions()], ["gc_due", "gc_running"])
 
     def test_every_action_leaves_a_row(self) -> None:
         self.act([Action(kind="start_backup", ds=DS), Action(kind="abort", ds=DS, upid="UPID:x")])
@@ -514,7 +526,7 @@ class CrashAndAbortTests(ExecutorTestCase):
     def test_abort_only_own_non_gc_tasks(self) -> None:
         self.snapshot()
         self.snapshot("101")
-        self.act([GC, verify()])
+        self.act_gc_and_verify()
         gc_upid = next(t["upid"] for t in self.fake.tasks if t["worker_type"] == "garbage_collection")
         mine = next(t["upid"] for t in self.fake.tasks if t["worker_type"] == "verify_group")
         foreign = self.fake.request("POST", f"/api2/json/admin/datastore/{STORE}/verify",
@@ -562,7 +574,7 @@ class CrashAndAbortTests(ExecutorTestCase):
 
     def test_global_stop_aborts_own_verify_but_not_gc(self) -> None:
         self.snapshot()
-        self.act([GC, verify()])
+        self.act_gc_and_verify()
         stopped = self.obs(stopped=True)
         self.act([], stopped)
         self.act([], self.obs(stopped=True))  # once per stop: no second abort
@@ -581,7 +593,7 @@ class SettleTests(ExecutorTestCase):
     def test_settle_closes_finished_tasks_with_their_result(self) -> None:
         self.snapshot()
         self.snapshot("101")
-        self.act([GC, verify()])
+        self.act_gc_and_verify()
         self.fake.add_datastore("nas-b")
         self.fake.advance(minutes=20)
         gc_upid = next(t["upid"] for t in self.fake.tasks if t["worker_type"] == "garbage_collection")
@@ -608,7 +620,7 @@ class SettleTests(ExecutorTestCase):
 
     def test_warnings_are_ok_and_an_unknown_end_has_no_result(self) -> None:
         self.snapshot()
-        self.act([GC, verify()])
+        self.act_gc_and_verify()
         gc_upid, ver_upid = (t["upid"] for t in self.fake.tasks)
         self.fake.finish(gc_upid, status="WARNINGS: 2")
         self.fake.finish(ver_upid)

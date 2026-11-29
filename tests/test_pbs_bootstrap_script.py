@@ -24,7 +24,8 @@ case "$1 $2" in
     cat "$STUB_ACL"
     ;;
   "user list-tokens")
-    [[ -f "$STUB_NO_TOKEN" ]] && exit 0
+    [[ -f "$STUB_NO_TOKEN" ]] && { echo "[]"; exit 0; }
+    [[ -f "$STUB_GARBAGE" ]] && { printf '%s\n' "| tokenid | enable |" "| pve-berlin-collector | 1 |"; exit 0; }
     if [[ -f "$STUB_FULL_ID" ]]; then
       echo "[{\"tokenid\":\"backup-sentinel@pbs!pve-berlin-collector\"}]"
     else
@@ -60,7 +61,7 @@ class ConductorBootstrapTests(unittest.TestCase):
         # Pretty-printed on purpose: the real command prints a multi-line document.
         self.acl_file.write_text(json.dumps(entries, indent=2))
 
-    def run_script(self, *args, no_token=False, acl_fails=False, full_id=False):
+    def run_script(self, *args, no_token=False, acl_fails=False, full_id=False, garbage=False):
         env = dict(os.environ)
         env.update(
             PATH=f"{self.bindir}:{env['PATH']}",
@@ -69,7 +70,10 @@ class ConductorBootstrapTests(unittest.TestCase):
             STUB_ACL_FAIL=str(self.tmp / "acl-fail") if acl_fails else str(self.tmp / "none"),
             STUB_NO_TOKEN=str(self.tmp / "no-token") if no_token else str(self.tmp / "none"),
             STUB_FULL_ID=str(self.tmp / "full-id") if full_id else str(self.tmp / "none"),
+            STUB_GARBAGE=str(self.tmp / "garbage") if garbage else str(self.tmp / "none"),
         )
+        if garbage:
+            (self.tmp / "garbage").write_text("")
         if full_id:
             (self.tmp / "full-id").write_text("")
         if acl_fails:
@@ -246,6 +250,14 @@ class ConductorBootstrapTests(unittest.TestCase):
         for flag in ("--revoke", "--dry-run"):
             r = self.run_script(flag, "--cluster-slug", "pve-berlin")
             self.assertNotEqual(r.returncode, 0, flag)
+
+    def test_a_token_list_of_another_shape_says_so_and_changes_nothing(self):
+        r = self.conductor("nas-a", garbage=True)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('expected a JSON list of objects with "tokenid"', r.stderr)
+        self.assertIn("| tokenid | enable |", r.stderr)  # what was received, in one line
+        self.assertNotIn("Onboard", r.stderr)
+        self.assertEqual(self.updates(), [])
 
     def test_a_missing_token_is_an_error_and_nothing_is_granted(self):
         r = self.conductor("nas-a", no_token=True)

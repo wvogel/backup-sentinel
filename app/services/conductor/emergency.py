@@ -34,7 +34,8 @@ something is to be written. At most one schedule write per job per day; a keep c
 differs. Pushed are the active datastores and every datastore with OPEN emergency rows (a hand-back that did
 not complete, a failed removal, a takeover that stopped after creating jobs): there the existing jobs are kept
 current by the same rules, nothing new is created. Under the GLOBAL STOP switch nothing is pushed (the
-emergency jobs take over; a removal left over from a hand-back is still retried); under pause and PBS maintenance pushing goes on. Errors are logged once per job per
+emergency jobs take over; a removal left over from a hand-back is still retried; the stop is read again before
+each job's write, so one set during a push holds the rest); under pause and PBS maintenance pushing goes on. Errors are logged once per job per
 day (WARNING); a datastore whose PBS failed is retried after `RETRY_AFTER`; a refusal because the PBS's
 configuration digest changed is not retried in the same tick. A job whose last push lies more than 2 days back
 (`stale`) raises one notification per job and day and a ✗ row in readiness.
@@ -601,6 +602,10 @@ def _datastore(
         return False
     done = True
     for place, want, seen in todo:
+        if _stopped(now):  # re-read before each write: a stop set during this push holds the rest
+            _warn(("stopped_midway", host, store), f"emergency prune on {host}/{store}: global stop set during "
+                  "the push; the remaining jobs are not written", now)  # fmt: skip
+            return False
         try:
             done = _apply(conn, place, want, live, sched, seen, now, create) and done
         except (APIError, ValueError) as exc:

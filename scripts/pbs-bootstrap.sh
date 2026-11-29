@@ -94,8 +94,15 @@ if [[ "$CONDUCTOR" == 1 ]]; then
   done
 
   # The token, matched WHOLE (its name or its full id as "tokenid"), never as a part of another token's name.
-  TOKENS_FLAT="$(proxmox-backup-manager user list-tokens "$API_USER" --output-format json 2>/dev/null \
-    | tr -d ' \n\r\t' || true)"
+  TOKENS_RAW="$(proxmox-backup-manager user list-tokens "$API_USER" --output-format json 2>/dev/null || true)"
+  TOKENS_FLAT="$(printf '%s' "$TOKENS_RAW" | tr -d ' \n\r\t')"
+  # Expected: a JSON list, empty or of objects that carry "tokenid". Anything else is not "no token".
+  if [[ "$TOKENS_FLAT" != "["*"]" || ( "$TOKENS_FLAT" != "[]" && "$TOKENS_FLAT" != *'"tokenid":'* ) ]]; then
+    echo "Could not read the token list of ${API_USER}: expected a JSON list of objects with \"tokenid\"" \
+      "(proxmox-backup-manager user list-tokens --output-format json), received: $(printf '%s' "$TOKENS_RAW" \
+      | tr '\n\r\t' '   ' | cut -c1-200)" >&2
+    exit 1
+  fi
   if [[ "$TOKENS_FLAT" != *"\"tokenid\":\"${TOKEN_NAME}\""* \
      && "$TOKENS_FLAT" != *"\"tokenid\":\"${CONDUCTOR_TOKEN_ID}\""* ]]; then
     echo "Token ${CONDUCTOR_TOKEN_ID} not found. Onboard the cluster with the normal command first." >&2

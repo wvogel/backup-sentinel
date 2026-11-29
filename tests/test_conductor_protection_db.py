@@ -144,6 +144,16 @@ class MigrationTests(Base):
         from app.db_notifications import try_claim_dedup
 
         self.assertTrue(try_claim_dedup("old", 86400))
+        # a claim made since with a longer life is left as it is by a rerun of the migration
+        self.assertTrue(try_claim_dedup("month", 30 * 86400))
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT expires_at FROM notification_dedup WHERE dedup_key = 'month'")
+            before = cur.fetchone()["expires_at"]
+            for statement in statements:
+                cur.execute(statement)
+            conn.commit()
+            cur.execute("SELECT expires_at FROM notification_dedup WHERE dedup_key = 'month'")
+            self.assertEqual(cur.fetchone()["expires_at"], before)
         db.replace_pbs_snapshots(self.src_id, {(SRC_STORE, ""): [{"backup_type": "vm", "backup_id": "100",
                                                                    "backup_time": 1000, "protected": False}]})  # fmt: skip
         (row,) = db.list_pbs_snapshots([self.src_id])
