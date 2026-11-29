@@ -285,3 +285,41 @@ def test_the_push_runs_the_drift_guard_hourly_and_notifies(w, monkeypatch) -> No
     assert not [k for k, _d in sent if k == "offsite_foreign_job"]
     emergency_sync.push(NOW + timedelta(hours=1, minutes=2))
     assert [k for k, _d in sent if k == "offsite_foreign_job"]
+
+
+# --- re-review N1: a half-taken route keeps a weekly fallback copy and a daily reminder ---
+
+
+def test_a_half_taken_route_lets_the_emergency_job_fire_weekly_and_reminds(w, monkeypatch) -> None:
+    from datetime import UTC, datetime
+
+    from app.services import notifications
+    from app.services.conductor import emergency_sync
+
+    sent = []
+    monkeypatch.setattr(notifications, "notify_conductor", lambda kind, subject, detail="", **kw: sent.append(kind))
+    _second_job(w)
+    undo = _fail_put(w, 2)
+    assert not route_takeover.take(w.route_id, "admin", NOW, confirmed=True).ok
+    undo()
+    assert w.db_route()["mode"] == "dry_run"
+    emergency_sync.push(NOW + timedelta(minutes=1))  # P1b: the push makes the job for the half-taken route
+    (job_id,) = [j for j in w.dst.jobs["sync"] if j.startswith("bs-esync-")]
+    first = w.dst.jobs["sync"][job_id]["schedule"]
+    assert first == "2026-12-11 20:00" and "offsite_hand_back_incomplete" in sent
+    # 30 minutes before it fires: an active route would move it a week on; this one must not
+    emergency_sync.push(datetime(2026, 12, 11, 18, 30, tzinfo=UTC))
+    assert w.dst.jobs["sync"][job_id]["schedule"] == first
+    # after its date: the next cycle
+    emergency_sync.push(datetime(2026, 12, 11, 21, 0, tzinfo=UTC))
+    assert w.dst.jobs["sync"][job_id]["schedule"] == "2026-12-18 20:00"
+
+
+def test_an_active_route_still_moves_the_emergency_job_ahead(w) -> None:
+    from datetime import UTC, datetime
+
+    from app.services.conductor import emergency_sync
+
+    assert route_takeover.take(w.route_id, "admin", NOW, confirmed=True).ok
+    emergency_sync.push(datetime(2026, 12, 11, 18, 30, tzinfo=UTC))
+    assert w.dst.jobs["sync"][esync(w)]["schedule"] == "2026-12-18 20:00"

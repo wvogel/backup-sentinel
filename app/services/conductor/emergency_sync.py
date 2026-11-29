@@ -280,6 +280,10 @@ def _push_all(now: datetime) -> None:
     for route in routes:
         if route.get("mode") == "active":
             _guard(route, now)
+        else:  # a half-taken or incompletely handed back route: a reminder (24 h dedup) until it is complete
+            left = [r["job_id"] for r in db.list_route_jobs(route["id"], kind="sync_job")]
+            _notify("offsite_hand_back_incomplete", _subject(route),
+                    "still without a schedule (remembered): " + ", ".join(left))  # fmt: skip
     try:
         _notify_runs(routes, now)
     except Exception:
@@ -331,6 +335,15 @@ def _push(route: Mapping[str, Any], now: datetime) -> None:
         _ensure(route["id"], now)
         return
     wanted = _wanted(route, conn, now)
+    if route.get("mode") != "active":
+        # Not active, but a taken-over job is still without its schedule: nothing pulls the route. The job is
+        # never moved LATER while its date lies ahead - it fires, and the next push sets the next cycle, so a
+        # weekly fallback copy keeps running until the hand back is complete.
+        tz = emergency._zone(route["dst_host"], conn, now)
+        current = emergency.fires_at(str(job.get("schedule") or ""), tz)
+        target = emergency.fires_at(wanted["schedule"], tz)
+        if current is not None and target is not None and now < current < target:
+            wanted = {**wanted, "schedule": str(job.get("schedule"))}
     if str(job.get("schedule") or "") != wanted["schedule"]:
         pbs_write.set_job_schedule(conn, "sync", row["job_id"], wanted["schedule"])
     current = [str(f) for f in (job.get("group-filter") or [])]
