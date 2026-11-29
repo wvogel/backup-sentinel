@@ -281,14 +281,15 @@ class StartAndSettle(ExecCase):
         assert ("vm/100", "node_busy", "") in self.decisions()
 
     def test_slot_full_on_the_live_pbs_read(self) -> None:
-        self.pbs_tasks = [{"kind": "backup", "store": STORE, "ns": "", "group": "vm/900", "upid": "UPID:x"}]
+        writer = {"kind": "backup", "store": STORE, "ns": "", "group": "vm/900", "upid": "UPID:x"}
+        self.pbs_tasks = [writer, {**writer, "group": "vm/901", "upid": "UPID:y"}]  # both slots taken
         self.act(self.action(100), self.action(101, "pve-node-2"), obs=self.obs(slow=True))
         assert self.posts() == [] and {r for _g, r, _u in self.decisions()} == {"slot_full"}
-        self.pbs_tasks = []
+        self.pbs_tasks = [writer]  # one slot free (a slow datastore takes two as well)
         self.act(
             self.action(100), self.action(101, "pve-node-2"), obs=self.obs(slow=True), now=NOW + timedelta(minutes=1)
         )
-        assert len(self.posts()) == 1  # a slow datastore: one at a time, also within one tick
+        assert len(self.posts()) == 1  # the last free slot: one start, also within one tick
 
     def test_an_unreadable_pbs_is_recheck_failed(self) -> None:
         self.mp.setattr(backup_exec, "fetch_running_tasks", mock.Mock(side_effect=observer.APIError("down")))
@@ -442,6 +443,9 @@ class EndToEnd(ExecCase):
                                                "datastore": STORE, "namespace": "", "pbs_id": pbs_id}])  # fmt: skip
         db.set_conductor_cluster(self.cid, mode="active", default_storage="pbs-a")
         db.set_conductor_datastore(PBS, STORE, slow=True)
+        # A foreign backup writer holds one of the datastore's two slots throughout: one backup at a time is left.
+        self.pbs_tasks = [{"upid": "UPID:pbs:foreign", "kind": "backup", "store": STORE, "ns": "", "group": "vm/900",
+                           "started": NOW - timedelta(hours=1), "remote": "", "remote_store": ""}]  # fmt: skip
         for vmid, seconds in ((100, 900), (101, 300), (102, 600)):  # 101 is the shortest, then 102, then 100
             with db.connect() as conn, conn.cursor() as cur:
                 cur.execute("INSERT INTO backup_events (vm_id, started_at, finished_at, duration_seconds, status,"

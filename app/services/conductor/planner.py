@@ -104,8 +104,9 @@ _NEVER = datetime.min.replace(tzinfo=UTC)
 
 
 def backup_slots(ds: Datastore) -> int:
-    """Concurrent backup writers a datastore takes: 2, a slow one 1."""
-    return 1 if ds.slow else 2
+    """Concurrent backup writers a datastore takes: 2, a slow one too (operator decision 2026-11-29: incremental
+    backups write little; the "one heavy thing" rule for verify/GC/sync against backups stays)."""
+    return 2
 
 
 def expected_backup_s(g: Guest) -> int:

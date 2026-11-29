@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A datastore flagged slow takes two concurrent backup writers like any other (operator decision 2026-11-29: incremental backups write little); the rule that a verify there yields to a backup stays.
 - No minimum time in dry run before *Switch to active*, for a datastore and for a cluster: the operator removed the 24 h minimum on 2026-11-29. The datastore (or cluster) must be in dry run; looking at the dry run first is advice, not a gate.
 
 ## [v3.42.0] - 2026-11-29
