@@ -123,15 +123,55 @@ def apply_filters(filters: Iterable[str] | None, group: str) -> bool:
     return not includes or any(hit(r) for r in includes)
 
 
-def _group_name(item: str | Mapping[str, Any]) -> tuple[str, bool | None]:
+def _group_name(item: str | Mapping[str, Any], default_ns: str) -> tuple[str, str, bool | None]:
+    """(namespace, group, newest snapshot encrypted) of a source group (a string: in the route's namespace)."""
     if isinstance(item, Mapping):
-        return str(item["group"]), item.get("encrypted")
-    return str(item), None
+        return str(item.get("ns", default_ns) or ""), str(item["group"]), item.get("encrypted")
+    return default_ns, str(item), None
 
 
-def _pulls(route: Mapping[str, Any], group: str, guests: Iterable[Guest]) -> list[Guest]:
-    src = (route["src_host"], route["src_store"], route["src_ns"] or "")
-    return [g for g in guests if g.target is not None and g.target[:3] == src and g.target[3] == group]
+def _under(ns: str, parent: str) -> bool:
+    return parent == "" or ns == parent or ns.startswith(parent + "/")
+
+
+def _depth_below(ns: str, parent: str) -> int:
+    rest = ns[len(parent) :].strip("/") if parent else ns
+    return len(rest.split("/")) if rest else 0
+
+
+def job_depth(job: Mapping[str, Any]) -> int:
+    """A sync job's `max-depth`: absent = recursive (PBS's maximum namespace depth, 7)."""
+    raw = job.get("max-depth")
+    try:
+        return 7 if raw in (None, "") else int(raw)
+    except (TypeError, ValueError):
+        return 7
+
+
+def _copies_today(job: Mapping[str, Any], ns: str, group: str) -> bool:
+    """Whether today's job copies the source group `ns/group`: in or below its remote-ns down to its depth, and
+    through its group filters."""
+    remote_ns = str(job.get("remote-ns") or "")
+    return (
+        _under(ns, remote_ns)
+        and _depth_below(ns, remote_ns) <= job_depth(job)
+        and apply_filters(job.get("group-filter"), group)
+    )
+
+
+def _pulls(route: Mapping[str, Any], ns: str, group: str, guests: Iterable[Guest]) -> list[Guest]:
+    src = (route["src_host"], route["src_store"])
+    return [g for g in guests if g.target is not None and g.target[:2] == src and g.target[2:] == (ns, group)]
+
+
+def copies_more(job: Mapping[str, Any]) -> bool:
+    """Today's job copies snapshots Sentinel will not: not exactly `transfer-last=1`, or without `encrypted-only`
+    or `verified-only`."""
+    try:
+        last = int(job.get("transfer-last") or 0)
+    except (TypeError, ValueError):
+        last = 0
+    return last != 1 or not job.get("encrypted-only") or not job.get("verified-only")
 
 
 def uncovered(
@@ -141,30 +181,32 @@ def uncovered(
     guests: Iterable[Guest],
     copies: Iterable[Copy],
 ) -> list[tuple[str, str]]:
-    """(group, why) of every group today's exact jobs copy (their filters applied as PBS does) that Sentinel
-    would not pull: `no_guest`, `cluster_off` (a guest whose cluster is not observed), `offsite_elsewhere` (its
-    guest's offsite route is another one, or none), `unencrypted` (today's job copies it without
-    encrypted-only; Sentinel pulls encrypted snapshots only). Plus ("*", "copies_more") when an exact job has
-    no `transfer-last` or no `encrypted-only` (today's job copies more snapshots than Sentinel will)."""
+    """(group, why) of every source group today's exact jobs copy (namespaces below theirs down to their
+    `max-depth`, their filters applied as PBS does) that Sentinel would not pull: `no_guest`, `cluster_off` (a
+    guest whose cluster is not observed), `offsite_elsewhere` (its guest's offsite route is another one, or none),
+    `unencrypted` (today's job copies it without encrypted-only; Sentinel pulls encrypted snapshots only). Plus
+    ("*", "copies_more") when an exact job copies more snapshots than Sentinel will (`copies_more`). A group in a
+    sub-namespace is named `ns/group` relative to the route's source namespace."""
     guests, copies = list(guests), list(copies)
     out: list[tuple[str, str]] = []
-    if any(not job.get("transfer-last") or not job.get("encrypted-only") for job in jobs):
+    if any(copies_more(job) for job in jobs):
         out.append(("*", "copies_more"))
-    groups = [_group_name(item) for item in source_groups]
-    src = (route["src_host"], route["src_store"], route["src_ns"] or "")
-    for group, encrypted in groups:
-        if not any(apply_filters(job.get("group-filter"), group) for job in jobs):
+    base = route["src_ns"] or ""
+    src = (route["src_host"], route["src_store"])
+    for ns, group, encrypted in (_group_name(item, base) for item in source_groups):
+        if not any(_copies_today(job, ns, group) for job in jobs):
             continue  # today's job does not copy it either
-        mine = _pulls(route, group, guests)
+        label = group if ns == base else f"{ns[len(base) :].strip('/')}/{group}"
+        mine = _pulls(route, ns, group, guests)
         if not mine:
-            known = any(c.target[:3] == src and c.target[3] == group for c in copies)
-            out.append((group, "cluster_off" if known else "no_guest"))
+            known = any(c.target[:2] == src and c.target[2:] == (ns, group) for c in copies)
+            out.append((label, "cluster_off" if known else "no_guest"))
             continue
         if not any(g.route_id == route["id"] and g.offsite is not None for g in mine):
-            out.append((group, "offsite_elsewhere"))
+            out.append((label, "offsite_elsewhere"))
             continue
         if encrypted is False and any(not job.get("encrypted-only") for job in jobs):
-            out.append((group, "unencrypted"))
+            out.append((label, "unencrypted"))
     return out
 
 
@@ -173,12 +215,14 @@ def newly_pulled(route: Mapping[str, Any], jobs: list[dict], guests: Iterable[Gu
     preview shows the difference (live: jobs carry `exclude:group:vm/N`)."""
     if not jobs:
         return []
-    src = (route["src_host"], route["src_store"], route["src_ns"] or "")
+    src = (route["src_host"], route["src_store"])
     out = set()
     for g in guests:
-        if g.target is None or g.target[:3] != src or g.route_id != route["id"] or g.offsite is None:
+        if g.target is None or g.target[:2] != src or g.route_id != route["id"] or g.offsite is None:
             continue
-        if not any(apply_filters(job.get("group-filter"), g.target[3]) for job in jobs):
+        if not _under(g.target[2], route["src_ns"] or ""):
+            continue
+        if not any(_copies_today(job, g.target[2], g.target[3]) for job in jobs):
             out.add(g.target[3])
     return sorted(out)
 
@@ -205,17 +249,31 @@ def _groups(conn: Mapping[str, Any], store: str, ns: str) -> list[dict[str, Any]
     return [r for r in data if isinstance(r, dict)]
 
 
-def _source_groups(conn: Mapping[str, Any], route: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """The source namespace's groups with whether their newest finished snapshot is encrypted (from the last
+def _namespaces(conn: Mapping[str, Any], store: str, ns: str, depth: int) -> list[str]:
+    """`ns` and the namespaces below it down to `depth` levels (GET /admin/datastore/{store}/namespace)."""
+    query = {"parent": ns} if ns else {}
+    data = readiness._pbs_get(conn, f"/admin/datastore/{store}/namespace", query or None)
+    found = {ns} | {str(r.get("ns") or "") for r in data or [] if isinstance(r, dict)}
+    return sorted(n for n in found if _under(n, ns) and _depth_below(n, ns) <= depth)
+
+
+def _groups_below(conn: Mapping[str, Any], store: str, ns: str, depth: int) -> list[tuple[str, dict[str, Any]]]:
+    return [(n, g) for n in _namespaces(conn, store, ns, depth) for g in _groups(conn, store, n)]
+
+
+def _source_groups(conn: Mapping[str, Any], route: Mapping[str, Any], depth: int) -> list[dict[str, Any]]:
+    """The source namespace's groups, and those of the namespaces below it down to `depth` (today's jobs copy
+    recursively without max-depth), with whether their newest finished snapshot is encrypted (from the last
     observation; None: unknown)."""
     last = engine.last()
     snaps = last[0].state.snaps if last else {}
     rows = []
-    for g in _groups(conn, route["src_store"], route["src_ns"] or ""):
+    for ns, g in _groups_below(conn, route["src_store"], route["src_ns"] or "", depth):
         group = f"{g.get('backup-type')}/{g.get('backup-id')}"
-        key = (route["src_host"], route["src_store"], route["src_ns"] or "", group)
+        key = (route["src_host"], route["src_store"], ns, group)
         done = [s for s in snaps.get(key, ()) if s.ended is not None]
-        rows.append({"group": group, "encrypted": max(done, key=lambda s: s.time).encrypted if done else None})
+        rows.append({"ns": ns, "group": group,
+                     "encrypted": max(done, key=lambda s: s.time).encrypted if done else None})  # fmt: skip
     return rows
 
 
@@ -298,7 +356,8 @@ def check_route(route_id: int, *, now: datetime | None = None) -> list[Check]:
     )
     # route_owner
     try:
-        groups = _groups(conn, route["dst_store"], route["dst_ns"] or "")
+        depth = max((job_depth(j) for j in exact), default=0)
+        groups = [g for _ns, g in _groups_below(conn, route["dst_store"], route["dst_ns"] or "", depth)]
         owners: dict[str, int] = {}
         failing, differing = [], []
         for g in groups:
@@ -334,7 +393,8 @@ def check_route(route_id: int, *, now: datetime | None = None) -> list[Check]:
         checks.append(_row("route_source", False, t("conductor_offsite.detail.no_connection", host=route["src_host"])))
     else:
         try:
-            source_groups = _source_groups(src_conn, route)
+            depth = max((job_depth(j) for j in exact), default=0)
+            source_groups = _source_groups(src_conn, route, depth)
             checks.append(_row("route_source", True, t("conductor_offsite.detail.groups", n=len(source_groups))))
         except Exception as exc:
             checks.append(_row("route_source", None, t("conductor_offsite.detail.unreadable"), raw=str(exc)[:200]))

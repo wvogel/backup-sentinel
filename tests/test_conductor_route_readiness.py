@@ -181,3 +181,37 @@ def test_a_push_job_of_the_source_pbs_towards_the_offsite_store_blocks(w) -> Non
     assert w.src.request("GET", "/api2/json/config/sync") == []  # PBS's default lists pull jobs only
     jobs = by_key(rr.check_route(w.route_id, now=NOW))["route_jobs"]
     assert jobs.ok is False and "s-push" in jobs.detail
+
+
+# --- review I4: sub-namespaces and the flags of today's job ---
+
+
+def test_uncovered_sees_groups_below_the_source_namespace_down_to_the_jobs_depth() -> None:
+    route = {**ROUTE, "src_ns": "site-a"}
+    job = {**EXACT, "remote-ns": "site-a"}  # no max-depth: recursive, as real jobs are
+    inner = guest(105, ds=SRC, ns="site-a/inner", offsite=DST, offsite_ns="site-a/inner", route_id=1)
+    groups = [{"ns": "site-a/inner", "group": "vm/105"}, {"ns": "site-a/inner", "group": "vm/106"},
+              {"ns": "site-b", "group": "vm/107"}]  # fmt: skip
+    assert rr.uncovered(route, [job], groups, [inner], []) == [("inner/vm/106", "no_guest")]
+    flat = {**job, "max-depth": 0}  # a job that copies only its own namespace does not copy inner ones
+    assert rr.uncovered(route, [flat], groups, [], []) == []
+    assert rr.newly_pulled(route, [flat], [inner]) == ["vm/105"]
+
+
+def test_copies_more_flags_transfer_last_and_verified_only() -> None:
+    assert not rr.copies_more(EXACT)
+    assert rr.copies_more({**EXACT, "transfer-last": 2})
+    assert rr.copies_more({k: v for k, v in EXACT.items() if k != "verified-only"})
+    assert rr.copies_more({k: v for k, v in EXACT.items() if k != "transfer-last"})
+
+
+@gated
+def test_the_coverage_row_reads_the_source_sub_namespaces(w) -> None:
+    from offsite_world import NOW, OLD_JOB
+
+    ready(w)
+    w.dst.add_job("sync", OLD_JOB, store="nas-off", remote="berlin", owner="root@pam", schedule="sat 18:15",
+                  **{"remote-store": "nas-a", "transfer-last": 1, "encrypted-only": True, "verified-only": True})  # fmt: skip
+    w.src.add_snapshot("nas-a", "vm", "300", NOW - timedelta(days=1), ns="deep", verified="ok", encrypted=True)
+    coverage = by_key(rr.check_route(w.route_id, now=NOW))["route_coverage"]
+    assert coverage.ok is False and "deep/vm/300" in coverage.detail
