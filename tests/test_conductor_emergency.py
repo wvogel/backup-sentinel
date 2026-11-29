@@ -181,6 +181,10 @@ class PushTestCase(unittest.TestCase):
         self.fake.patch(patcher)
         db.set_conductor_datastore(HOST, STORE, mode="active", active_since=NOW - timedelta(days=1))
         self.groups({"": ["vm/100"], "a": ["vm/101"], "a/b": ["vm/102"]})
+        # The takeover writes a retention row for every namespace (an active datastore prunes no namespace
+        # without one): here the daily default.
+        for ns in ("", "a", "a/b"):
+            db.set_conductor_namespace(HOST, STORE, ns, {"keep-daily": 30, "keep-monthly": 6}, None)
 
     # --- helpers ---
 
@@ -368,6 +372,12 @@ class PushTestCase(unittest.TestCase):
         self.assertIn(emergency.job_id(STORE, "a/b"), self.fake.jobs["prune"])  # the child is its own
         open_ns = {r["original"]["ns"] for r in self.db.list_takeover(HOST, STORE)}
         self.assertEqual(open_ns, {"", "a/b"})
+
+    def test_a_namespace_without_any_retention_row_gets_no_job(self) -> None:
+        self.groups({"new": ["vm/103"]})  # created after the takeover: no row of its own
+        self.push()
+        self.assertNotIn(emergency.job_id(STORE, "new"), self.fake.jobs["prune"])
+        self.assertIn(emergency.job_id(STORE, "a"), self.fake.jobs["prune"])
 
     def test_stop_skips_the_push_and_pause_and_maintenance_do_not(self) -> None:
         self.db.set_switch("global", "", "stop", None, "alice@example.com")

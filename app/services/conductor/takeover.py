@@ -35,6 +35,7 @@ The only writes are `pbs_write.set_job_disabled`, `pbs_write.set_gc_schedule` an
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Collection, Iterator, Mapping
 from contextlib import contextmanager
@@ -436,3 +437,27 @@ def _hand_back(pbs_host: str, store: str, by: str, now: datetime) -> HandBackRes
     _audit(by, "conductor.hand_back", f"{pbs_host}/{store}", details)
     readiness.reset()
     return result
+
+
+def dismiss(pbs_host: str, store: str, takeover_id: int, by: str, now: datetime) -> bool:
+    """Close ONE open takeover row of the datastore without touching the PBS: the admin has checked the job on
+    the PBS and takes it from here (a job a hand-back left off because it was changed there). Sentinel does NOT
+    switch it on. Audited with the item's kind, job id and the remembered original. False: no such open row
+    of this datastore (or another switch of it is running)."""
+    with switching(pbs_host, store) as mine:
+        if not mine:
+            return False
+        row = next((r for r in db.list_takeover(pbs_host, store) if r["id"] == takeover_id), None)
+        if row is None or row["kind"] not in ("prune_job", "verify_job", "gc_schedule"):
+            return False
+        db.mark_restored(row["id"], now)
+        original = json.dumps(row.get("original") or {}, sort_keys=True, default=str)
+        _audit(
+            by,
+            "conductor.takeover_dismiss",
+            f"{pbs_host}/{store}",
+            f"{row['kind']} {row.get('job_id') or ''}: marked done by hand, NOT switched on by Sentinel; "
+            f"remembered original: {original}",
+        )
+        readiness.reset()
+        return True

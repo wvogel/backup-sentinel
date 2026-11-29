@@ -79,3 +79,54 @@ class DoNotPrune(unittest.TestCase):
         rows = {(HOST, STORE, "keep"): {"no_prune": True}}
         found = observer._retention({*keys, guest.target}, [guest], set(), rows, {}, {})
         self.assertEqual(found, {(HOST, STORE, "other", "vm/100"): chain.DAILY_DEFAULT})
+
+
+ROOT = (HOST, STORE, "offsite")
+SUB = (HOST, STORE, "offsite/site-a")
+OFFSITE_ROW = {"retention_daily": {"keep-last": 3}, "retention_weekly": {"keep-last": 3}}
+
+
+def resolve(keys, guests=(), rows=None, active=frozenset()):
+    return observer._retention(set(keys), list(guests), {ROOT}, rows or {}, {}, {}, active=active)
+
+
+class PullRootSubNamespaces(unittest.TestCase):
+    def test_an_offsite_copy_in_a_do_not_prune_sub_namespace_gets_no_retention(self) -> None:
+        copy = (*SUB, "vm/100")
+        guest = observer._RetentionGuest((HOST, "nas-src", "", "vm/100"), copy, None, "daily")
+        rows = {ROOT: OFFSITE_ROW}
+        self.assertEqual(resolve({copy}, [guest], rows)[copy], {"keep-last": 3})
+        rows[SUB] = {"no_prune": True}
+        self.assertNotIn(copy, resolve({copy}, [guest], rows))
+
+    def test_an_unknown_group_in_a_sub_namespace_follows_the_roots_offsite_retention(self) -> None:
+        unknown = (*SUB, "vm/900")
+        self.assertEqual(resolve({unknown}, rows={ROOT: OFFSITE_ROW})[unknown], {"keep-last": 3})
+        self.assertNotIn(unknown, resolve({unknown}, rows={ROOT: OFFSITE_ROW, SUB: {"no_prune": True}}))
+
+    def test_a_sub_namespace_a_guest_backs_up_into_is_its_own(self) -> None:
+        unknown = (*SUB, "vm/900")
+        guest = observer._RetentionGuest((*SUB, "vm/101"), None, None, "daily")
+        found = resolve({unknown, guest.target}, [guest], rows={ROOT: OFFSITE_ROW})
+        self.assertEqual(found[unknown], chain.DAILY_DEFAULT)
+
+
+class ActiveWithoutRetention(unittest.TestCase):
+    """I3: on an ACTIVE datastore a namespace with no retention row of its own is not pruned (fail closed)."""
+
+    def test_no_row_on_an_active_datastore_means_no_retention(self) -> None:
+        unknown = (HOST, STORE, "new", "vm/900")
+        guest = observer._RetentionGuest((HOST, STORE, "new", "vm/101"), None, None, "weekly")
+        keys = {unknown, guest.target}
+        self.assertEqual(resolve(keys, [guest])[unknown], chain.DAILY_DEFAULT)  # dry run: as before
+        self.assertEqual(resolve(keys, [guest], active={(HOST, STORE)}), {})
+        rows = {(HOST, STORE, "new"): {"retention_daily": {"keep-last": 5}}}
+        found = resolve(keys, [guest], rows, active={(HOST, STORE)})
+        self.assertEqual(found[unknown], {"keep-last": 5})
+        self.assertEqual(found[guest.target], chain.WEEKLY_DEFAULT)  # the row exists: the chain as before
+
+    def test_a_follower_of_a_root_with_a_row_is_pruned_by_the_root(self) -> None:
+        unknown = (*SUB, "vm/900")
+        found = resolve({unknown}, rows={ROOT: OFFSITE_ROW}, active={(HOST, STORE)})
+        self.assertEqual(found[unknown], {"keep-last": 3})
+        self.assertEqual(resolve({unknown}, active={(HOST, STORE)}), {})  # root without a row: nothing

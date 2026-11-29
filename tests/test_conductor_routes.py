@@ -1263,6 +1263,24 @@ class TakeoverRoutesTestCase(unittest.TestCase):
         response = self.post("/conductor/datastore/hand-back", self.form())
         self.assertEqual(parse_qs(urlsplit(response.headers["location"]).query)["takeover"], ["handed_back_skipped"])
 
+    def test_an_item_left_off_is_dismissed_by_an_admin(self) -> None:
+        self.post("/conductor/datastore/activate", self.form())
+        self.fake.jobs["prune"]["daily-prune"]["keep-daily"] = 99
+        self.post("/conductor/datastore/hand-back", self.form())
+        (row,) = db.list_takeover(self.HOST, self.STORE)
+        data = self.form(takeover_id=str(row["id"]))
+        for headers in (VIEWER, OPERATOR):
+            self.assertEqual(self.post("/conductor/datastore/takeover-dismiss", data, headers).status_code, 403)
+        self.assertEqual(
+            self.post("/conductor/datastore/takeover-dismiss", self.form(takeover_id="x")).status_code, 400
+        )
+        self.assertEqual(
+            self.post("/conductor/datastore/takeover-dismiss", self.form(takeover_id="999")).status_code, 404
+        )
+        self.assertEqual(self.post("/conductor/datastore/takeover-dismiss", data).status_code, 303)
+        self.assertEqual(db.list_takeover(self.HOST, self.STORE), [])
+        self.assertIs(self.fake.jobs["prune"]["daily-prune"]["disable"], True)
+
     def test_bad_requests(self) -> None:
         self.assertEqual(
             self.post("/conductor/datastore/activate", self.form(pbs="unknown.example.de")).status_code, 404

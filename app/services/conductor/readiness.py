@@ -51,7 +51,16 @@ DEADLINE = 20.0  # seconds for the whole run; what is not done by then is "could
 
 # The checks (kinds) in the order they are shown, per group.
 DRY_RUN = ("pbs_reachable", "pbs_tasks", "pve_running", "guest_targets", "modes", "verify_ready")
-ACTIVE = ("versions", "pve_rights", "pbs_rights", "storage_keep", "offsite", "foreign_jobs", "foreign_duties")
+ACTIVE = (
+    "versions",
+    "pve_rights",
+    "pbs_rights",
+    "storage_keep",
+    "offsite",
+    "foreign_jobs",
+    "foreign_duties",
+    "unset_retention",
+)
 # Notes that belong to the dry-run group but are no check (not counted): PBS not registered in Sentinel.
 INFO = ("pbs_unregistered",)
 
@@ -102,6 +111,10 @@ class Context:
     jobs: tuple[dict[str, Any], ...]  # the stored job inventory
     not_ready: frozenset[tuple[str, str]]  # datastores whose verify state was not listed yet
     observed: bool = True  # whether the observer has finished a round for this cluster since the start
+    # For "unset_retention": the stored namespace rows, the pull roots, the namespaces guests back up into.
+    ns_rows: Mapping[tuple[str, str, str], Mapping[str, Any]] = field(default_factory=dict)
+    roots: frozenset[tuple[str, str, str]] = frozenset()
+    direct: frozenset[tuple[str, str, str]] = frozenset()
 
 
 # --- reading -------------------------------------------------------------------------------
@@ -666,6 +679,48 @@ def _foreign_duties(ctx: Context, rd: _Reader) -> list[Check]:
     return [Check("foreign_duties", True, title, t("readiness.foreign_duties_none"), "")]
 
 
+def _unset_retention(ctx: Context, rd: _Reader) -> list[Check]:
+    """On an ACTIVE datastore a namespace without a retention of its own is not pruned at all (the observer
+    fails closed there; a namespace created after the takeover has none): one missing row per such namespace,
+    with where to set it. A namespace following a pull root is the root's business."""
+    title = t("readiness.unset_retention_title")
+    by_host = {p.host: p for p in _registered(ctx)}
+    active = sorted(k for k, m in ctx.ds_modes.items() if m == "active" and k[0] in by_host)
+    if not active:
+        return [Check("unset_retention", None, title, t("readiness.unset_retention_none_active"), "", info=True)]
+    rows: list[Check] = []
+    for host, store in active:
+        conn, _info, reasons = rd.pbs_answering(by_host[host])
+        key = f"unset_retention:{host}/{store}"
+        if conn is None:
+            rows.append(_unk(key, title, reasons))
+            continue
+        try:
+            listed = rd.pbs(conn, f"/admin/datastore/{parse.quote(store, safe='')}/namespace")
+        except APIError as exc:
+            rows.append(_unk(key, title, _why(exc)))
+            continue
+        names = sorted(
+            {str(r.get("ns") or "") for r in (listed if isinstance(listed, list) else []) if isinstance(r, dict)}
+        )
+        roots = [r[2] for r in ctx.roots if r[:2] == (host, store)]
+        direct = [d[2] for d in ctx.direct if d[:2] == (host, store)]
+        for ns in names:
+            if job_retention.follows(ns, roots, direct) is not None:
+                continue
+            if not job_retention.has_own(ctx.ns_rows.get((host, store, ns))):
+                rows.append(
+                    Check(
+                        f"{key}/{ns}",
+                        False,
+                        t("readiness.unset_retention_row", ns=_ns_label(ns), store=_label(ctx, host, store)),
+                        t("readiness.unset_retention_detail", ns=_ns_label(ns), store=store),
+                        t("readiness.fix_unset_retention"),
+                    )
+                )
+    return rows or [Check("unset_retention", True, title, t("readiness.unset_retention_ok"), "")]
+
+
 _CHECKS: dict[str, Callable[[Context, _Reader], list[Check]]] = {
     "pbs_reachable": _pbs_reachable,
     "pbs_tasks": _pbs_tasks,
@@ -680,6 +735,7 @@ _CHECKS: dict[str, Callable[[Context, _Reader], list[Check]]] = {
     "offsite": _offsite,
     "foreign_jobs": _foreign_jobs,
     "foreign_duties": _foreign_duties,
+    "unset_retention": _unset_retention,
 }
 
 
@@ -787,6 +843,14 @@ def _load(cluster_id: int) -> Context:
         jobs=tuple(db.list_scheduled_jobs(cluster_id)),
         not_ready=frozenset(observer.verify_not_ready()),
         observed=cluster_id in observer.observed_clusters(),
+        ns_rows={(n["pbs_host"], n["store"], n["ns"]): n for n in db.list_conductor_namespaces()},
+        roots=frozenset(proposal_store.pull_targets()),
+        direct=frozenset(
+            (host, store, ns)
+            for (host, store), mode in ds_modes.items()
+            if mode == "active"
+            for ns in _guest_places(host, store).direct
+        ),
     )
 
 
@@ -1079,15 +1143,20 @@ def _plan_all(
         if plan.own:
             after[root] = dict(plan.sentinel[0][1])
             continue
-        merged = job_retention.merge([plan.today] + [plans[f].today for f, r in follows.items() if r == root])
+        pruned = [f for f, r in follows.items() if r == root and not (rows.get(f) or {}).get("no_prune")]
+        merged = job_retention.merge([plan.today] + [plans[f].today for f in pruned])
         keep = dict(merged.keep) if merged.kind == job_retention.KEEP else {}
         plans[root] = replace(plan, adopt="keep" if keep else "no_prune", adopt_keep=keep)
         after[root] = keep
     for ns, root in follows.items():
-        mine = after[root]
+        # Every group of a follower is pruned by the root's offsite retention (observer `_retention`), unless the
+        # follower itself is set to "do not prune". It gets no rows of its own at takeover: its root's count.
+        mine = {} if (rows.get(ns) or {}).get("no_prune") else after[root]
         plans[ns] = replace(
             plans[ns],
             follows=root,
+            adopt="",
+            adopt_keep={},
             sentinel=(("offsite", mine),),
             stricter=job_retention.stricter(plans[ns].today, mine),
         )

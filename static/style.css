@@ -5204,3 +5204,6 @@ button.topo-light:hover { transform: none; box-shadow: none; background: var(--p
 /* The confirm box's button while the checklist blocks it: visibly not clickable. */
 .conductor-take-form .js-takeover-submit:disabled,
 .conductor-take-form .js-takeover-submit:disabled:hover { opacity: 0.45; cursor: not-allowed; transform: none; box-shadow: none; }
+/* "Als erledigt markieren" under an item a hand-back left off: the confirmation box, then the button. */
+.conductor-dismiss { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 4px 0 8px; color: var(--ink); font-weight: 400; }
+.conductor-dismiss button { padding: 3px 12px; font-size: 0.8rem; }

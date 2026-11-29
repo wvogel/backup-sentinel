@@ -135,7 +135,11 @@ def dialog_state(row: Mapping[str, Any], open_rows: list[Mapping[str, Any]]) -> 
     switches on again (the open takeover rows; also after a takeover stopped half-way)."""
     mode = row.get("mode") or "off"
     undo = [_undo_line(r) for r in open_rows if r["kind"] in ("prune_job", "verify_job", "gc_schedule")]
-    still_off = [_still_off(r) for r in open_rows if (r.get("original") or {}).get("skipped") == "changed"]
+    still_off = [
+        {"id": r["id"], "text": _still_off(r)}
+        for r in open_rows
+        if (r.get("original") or {}).get("skipped") == "changed"
+    ]
     return {
         "still_off": still_off,
         "mode": mode,

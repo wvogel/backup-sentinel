@@ -446,6 +446,39 @@ class TakeoverTestCase(unittest.TestCase):
         self.assertEqual([c.confirm for c in result.refused], [f"{STORE}/offsite/site-a"])
         self.assertTrue(self.take(confirmed=[f"{STORE}/offsite/site-a"]).ok)
 
+    def test_a_sub_namespace_following_a_root_gets_no_rows_of_its_own(self) -> None:
+        self.pull_root()
+        self.fake.add_job("prune", "all", store=STORE, schedule="daily", **{"keep-daily": 30})
+        self.assertTrue(self.take().ok)
+        self.assertEqual(db.get_conductor_namespace(HOST, STORE, "offsite")["retention_weekly"], {"keep-daily": 30})
+        self.assertIsNone(db.get_conductor_namespace(HOST, STORE, "offsite/site-a"))  # it follows the root
+
+    def test_a_follower_set_to_do_not_prune_is_never_stricter(self) -> None:
+        self.pull_root()
+        db.set_conductor_namespace(HOST, STORE, "offsite", {"keep-last": 1}, {"keep-last": 1})
+        db.set_conductor_namespace(HOST, STORE, "offsite/site-a", None, None, no_prune=True)
+        self.fake.add_job("prune", "all", store=STORE, schedule="daily", **{"keep-last": 1})
+        insp = readiness.datastore_inspection(HOST, STORE, now=NOW)
+        (sub,) = [p for p in insp.namespaces if p.ns == "offsite/site-a"]
+        self.assertEqual((sub.follows, dict(sub.sentinel[0][1]), sub.stricter), ("offsite", {}, False))
+
+    def test_an_item_left_off_can_be_marked_done_without_touching_the_pbs(self) -> None:
+        self.jobs()
+        self.assertTrue(self.take().ok)
+        self.fake.jobs["prune"]["daily-prune"]["keep-daily"] = 99
+        takeover.hand_back(HOST, STORE, BY, NOW)
+        (row,) = db.list_takeover(HOST, STORE)
+        self.fake.calls.clear()
+        self.assertFalse(takeover.dismiss(HOST, "nas-b", row["id"], BY, NOW))  # not this datastore's row
+        self.assertTrue(takeover.dismiss(HOST, STORE, row["id"], BY, NOW))
+        self.assertEqual(self.fake.calls, [])
+        self.assertEqual(db.list_takeover(HOST, STORE), [])
+        self.assertIs(self.fake.jobs["prune"]["daily-prune"]["disable"], True)  # not switched on
+        (audit,) = self.audits("conductor.takeover_dismiss")
+        for text in ("prune_job", "daily-prune", "keep-daily"):
+            self.assertIn(text, audit["new_value"])
+        self.assertFalse(takeover.dismiss(HOST, STORE, row["id"], BY, NOW))  # closed already
+
     def test_the_preview_says_a_sub_namespace_follows_its_root(self) -> None:
         from app.i18n import set_language
         from app.services.conductor import takeover_view

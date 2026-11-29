@@ -1474,5 +1474,14 @@
   "conductor.tip_backup": "Backup: {target}",
   "conductor.tip_offsite": "Offsite: {target}",
   "offsite.tag": "Offsite sync",
-  "offsite.tag_volume": " · volume {k}/{n}"
+  "offsite.tag_volume": " · volume {k}/{n}",
+  "readiness.kind_unset_retention": "Retention per namespace (active datastores)",
+  "readiness.unset_retention_title": "Retention per namespace (active datastores)",
+  "readiness.unset_retention_none_active": "No datastore is active.",
+  "readiness.unset_retention_ok": "Every namespace of the active datastores has a retention.",
+  "readiness.unset_retention_row": "Namespace {ns} on {store}",
+  "readiness.unset_retention_detail": "Namespace {ns} on {store} has no retention – it is not pruned.",
+  "readiness.fix_unset_retention": "Set a retention in the datastore dialog (the gear at the datastore in the diagram) or in the Run tab under “Retention” – or tick “do not prune”.",
+  "takeover.dismiss_button": "Mark as done",
+  "takeover.dismiss_confirm": "I have checked the job on the PBS. Sentinel will NOT switch it on."
 }

@@ -62,7 +62,20 @@
       {%- endif %}
       {%- if tk.still_off %}
       <p class="conductor-takeover-warn">{{ t('takeover.still_off_title') }}</p>
-      <ul class="conductor-take-list conductor-takeover-warn">{% for line in tk.still_off %}<li>{{ line }}</li>{% endfor %}</ul>
+      <ul class="conductor-take-list conductor-takeover-warn">
+        {%- for item in tk.still_off %}
+        <li>{{ item.text }}
+          <form action="/conductor/datastore/takeover-dismiss" method="post" class="conductor-dismiss">
+            <input type="hidden" name="pbs" value="{{ d.host }}">
+            <input type="hidden" name="store" value="{{ d.store }}">
+            <input type="hidden" name="takeover_id" value="{{ item.id }}">
+            <input type="hidden" name="next" value="/clusters/{{ cluster.slug }}#overview">
+            <label class="conductor-checkline"><input type="checkbox" required><span>{{ t('takeover.dismiss_confirm') }}</span></label>
+            <button type="submit" class="button-secondary">{{ t('takeover.dismiss_button') }}</button>
+          </form>
+        </li>
+        {%- endfor %}
+      </ul>
       {%- endif %}
       {%- if tk.undo and tk.mode != 'active' %}
       <p class="conductor-takeover-warn">{{ t('takeover.half_way', count=tk.undo|length) }}</p>

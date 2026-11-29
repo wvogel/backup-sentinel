@@ -104,3 +104,15 @@ class TakeoverDialog(ClusterPageCase):
         html = self.page(ADMIN, f"?takeover=handed_back_skipped&ds={HOST}/{STORE}")
         self.assertIn('data-title="Handed back – not everything switched on"', html)
         self.assertIn("Prune job daily-prune was changed on the PBS", html)
+
+    def test_an_item_left_off_offers_mark_as_done_and_then_switch_to_active_again(self) -> None:
+        db.set_conductor_datastore(HOST, STORE, mode="dry_run")
+        original = {"id": "daily-prune", "schedule": "0:30", "skipped": "changed"}
+        row_id = db.remember_takeover(HOST, STORE, "prune_job", "daily-prune", original, NOW)
+        part = self.dialog(self.page(ADMIN))
+        self.assertIn('action="/conductor/datastore/takeover-dismiss"', part)
+        self.assertIn(f'name="takeover_id" value="{row_id}"', part)
+        self.assertIn("Sentinel will NOT switch it on", part)
+        self.assertNotIn("Switch to active …", part)
+        db.mark_restored(row_id, NOW)
+        self.assertIn("Switch to active …", self.dialog(self.page(ADMIN)))

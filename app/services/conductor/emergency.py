@@ -51,7 +51,7 @@ from app import db
 from app.config import DEFAULT_TIMEZONE
 from app.services import job_view, notifications
 from app.services.api_client import APIError
-from app.services.conductor import app_defaults, executor, observer, pbs_write, proposal_store
+from app.services.conductor import app_defaults, executor, job_retention, observer, pbs_write, proposal_store
 from app.services.conductor import settings as chain
 from app.services.conductor.prefill import KEEP_KEYS
 from app.services.conductor.settings import MARK
@@ -231,8 +231,20 @@ def _wanted(place: Place, inp: _Inputs | None) -> dict[str, int] | None:
             override, cadence, inp.ns_rows.get(at), inp.pbs_rows.get(at[0]), inp.app, pull_target=pull
         )
 
+    # As the observer (task 9): a namespace below a pull root that no guest backs up into follows the root's
+    # offsite retention for every group; on an active datastore (all the emergency jobs are on one) a
+    # namespace - or for a follower its root - without a retention row of its own is not pruned: no job.
+    roots_here = [r[2] for r in inp.roots if r[:2] == place[:2]]
+    direct = [g.target[2] for g in found.guests if g.target is not None and g.target[:2] == place[:2]]
+    follow = job_retention.follows(ns, roots_here, direct)
+    source = (host, store, follow) if follow is not None else place
+    if not job_retention.has_own(inp.ns_rows.get(source)):
+        return {}
     pull = place in inp.roots
-    rows = [resolve(place, None, "daily", pull)]  # any group of no known guest: the namespace's default
+    if follow is not None:
+        rows = [resolve(source, None, None, True)]  # every group here follows the root's offsite retention
+    else:
+        rows = [resolve(place, None, "daily", pull)]  # any group of no known guest: the namespace's default
     guests = []
     for g in found.guests:
         if g.target is not None and g.target[:3] == place:
@@ -241,7 +253,10 @@ def _wanted(place: Place, inp: _Inputs | None) -> dict[str, int] | None:
             above = [r for r in inp.roots if r[:2] == place[:2] and observer._under(ns, r[2])]
             if not above:
                 return None  # the observer gives such a copy no retention: Sentinel would not prune it
-            rows.append(resolve(max(above, key=lambda r: len(r[2])), None, None, True))
+            root = max(above, key=lambda r: len(r[2]))
+            if not job_retention.has_own(inp.ns_rows.get(root)):
+                return {}
+            rows.append(resolve(root, None, None, True))
     sources = [*rows, *guests]
     if any(isinstance(s, Mapping) and not s for s in sources):
         return {}

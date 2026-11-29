@@ -636,6 +636,9 @@ class EndToEndTests(ExecutorTestCase):
     def setUp(self) -> None:
         super().setUp()
         db.set_conductor_datastore(*DS, mode="active")  # directly in the DB (the switch comes later)
+        # The takeover writes a retention row for every namespace; an active datastore prunes no namespace
+        # without one (task 9, fix round 1 I3): here the built-in daily default, explicitly.
+        db.set_conductor_namespace(*DS, "", {"keep-daily": 30, "keep-monthly": 6}, None)
         self.fake.datastores[STORE]["gc"] = {
             "last-run-endtime": int((NOW - timedelta(days=6, hours=23, minutes=58)).timestamp()),
             "last-run-state": "OK",

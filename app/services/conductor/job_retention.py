@@ -116,3 +116,19 @@ def merge(found: Iterable[Today]) -> Today:
         for key, value in now.keep.items():
             merged[key] = max(merged.get(key, 0), value)
     return Today(KEEP, {k: merged[k] for k in KEEP_KEYS if k in merged}, ids)
+
+
+def has_own(row: Mapping[str, Any] | None) -> bool:
+    """Whether a namespace row carries a retention of its own: a daily or weekly row (an offsite row is
+    stored as both) or "do not prune"."""
+    return bool(row and (row.get("retention_daily") or row.get("retention_weekly") or row.get("no_prune")))
+
+
+def follows(ns: str, roots: Iterable[str], direct: Iterable[str]) -> str | None:
+    """The pull root whose offsite retention a namespace follows: the nearest root above it, when the
+    namespace is no root itself and no guest backs up into it directly; else None."""
+    roots, direct = set(roots), set(direct)
+    if ns in roots or ns in direct:
+        return None
+    above = [r for r in roots if (r == "" and ns != "") or ns.startswith(r + "/")]
+    return max(above, key=len) if above else None

@@ -597,3 +597,19 @@ async def hand_back_datastore(request: Request) -> RedirectResponse:
         return _redirect(_with_query(back, takeover=outcome, ds=f"{host}/{store}"))
 
     return await _run(handle)
+
+
+@router.post("/conductor/datastore/takeover-dismiss")
+async def dismiss_takeover_item(request: Request) -> RedirectResponse:
+    """Mark ONE item a hand-back left off as done by hand (takeover.dismiss): nothing is sent to the PBS."""
+    form = await request.form()
+
+    def handle() -> RedirectResponse:
+        host, store = _datastore_of(_text(form, "pbs"), _text(form, "store"))
+        back = validate.relative_path(_text(form, "next"))
+        row_id = validate.number(_text(form, "takeover_id"), 1, 2**62, "takeover_id")
+        if not takeover.dismiss(host, store, row_id, settings_actor(request), datetime.now(UTC)):
+            raise HTTPException(status_code=404, detail="No such open item")
+        return _redirect(back)
+
+    return await _run(handle)

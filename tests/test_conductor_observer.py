@@ -1472,7 +1472,9 @@ class ObserverTestCase(unittest.TestCase):
         self.assertEqual(state.guests, ())
         self.assertEqual(state.retention[primary], {"keep-last": 50})
 
-    def test_below_a_pull_root_provenance_says_pull_and_retention_says_daily(self) -> None:
+    def test_below_a_pull_root_provenance_says_pull_and_retention_follows_the_root(self) -> None:
+        # Task 9 fix round 1 (C1b): every group of a sub-namespace that follows a pull root is pruned by the
+        # root's offsite retention, as the takeover preview says ("Offsite-Kopien: folgt <root>").
         self.offsite_setup()
         db.upsert_conductor_route(src_host="pbs-a.example.de", src_store="store-a", src_ns="",
                                   dst_host="pbs-b.example.de", dst_store="store-c", dst_ns="off")  # fmt: skip
@@ -1481,7 +1483,7 @@ class ObserverTestCase(unittest.TestCase):
         state = observer.observe(NOW)
         store_c = next(d for d in state.datastores if d.key == ("pbs-b.example.de", "store-c"))
         self.assertIn("off/old", store_c.pull_namespaces)
-        self.assertEqual(state.retention[("pbs-b.example.de", "store-c", "off/old", "vm/900")], chain.DAILY_DEFAULT)
+        self.assertEqual(state.retention[("pbs-b.example.de", "store-c", "off/old", "vm/900")], chain.OFFSITE_DEFAULT)
 
     def test_an_offsite_copy_below_the_route_target_uses_the_route_targets_row(self) -> None:
         db.replace_pve_pbs_targets(
