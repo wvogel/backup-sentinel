@@ -1184,6 +1184,10 @@ pre {
   gap: 8px;
 }
 
+/* A cluster whose backups Sentinel conducts: a shield before its name (text in aria-label and tooltip). */
+.conducted-shield { display: inline-flex; vertical-align: -0.15em; margin-right: 0.35rem; color: var(--ok); }
+.conducted-shield svg { width: 1.05em; height: 1.05em; }
+
 /* The name never breaks; badges move to the next line instead. */
 .cluster-row-title h3 {
   grid-area: 1 / 1;
