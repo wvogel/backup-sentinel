@@ -78,6 +78,46 @@ class Counting(unittest.TestCase):
         )
         self.assertEqual((rows[0]["ok"], rows[0]["failed"]), (1, 1))
 
+    def test_a_failed_gc_is_superseded_only_by_a_success_within_a_day(self):
+        late = rows_of(summarize([t("gc", ok=False, at=0), t("gc", ok=True, at=30)]))[0]
+        self.assertEqual((late["ok"], late["failed"]), (1, 1))
+        soon = rows_of(summarize([t("gc", ok=False, at=0), t("gc", ok=True, at=5)]))[0]
+        self.assertEqual((soon["ok"], soon["failed"]), (1, 0))
+        backup = rows_of(summarize([t("backup", ok=False, at=0), t("backup", ok=True, at=25)]))[0]
+        self.assertEqual((backup["ok"], backup["failed"]), (1, 1))
+
+    def test_a_snapshot_kind_is_superseded_by_a_later_success_of_the_same_snapshot_only(self):
+        snap = T0 - timedelta(days=1)
+        rows = rows_of(summarize([t("protect", ok=False, at=0, snap=snap), t("protect", ok=True, at=40, snap=snap)]))
+        self.assertEqual((rows[0]["ok"], rows[0]["failed"]), (1, 0))
+
+    def test_failures_to_start_are_failures_not_holds(self):
+        days = [day("start_gc", "recheck_failed"), day("start_verify", "no_connection"), day("prune", "permission_hold"),
+                day("start_gc", "gc_running", 2), day("restore_test", "restore_wait_gate_error"),
+                day("restore_test", "restore_wait_gc")]  # fmt: skip
+        rows = {r["kind"]: r for r in rows_of(summarize([], days))}
+        self.assertEqual((rows["gc"]["failed"], rows["gc"]["held"]), (1, 2))
+        self.assertEqual((rows["verify"]["failed"], rows["verify"]["held"]), (1, 0))
+        self.assertEqual((rows["prune"]["failed"], rows["prune"]["held"]), (1, 0))
+        self.assertEqual((rows["restore_test"]["failed"], rows["restore_test"]["held"]), (1, 1))
+        for reason in ("recheck_failed", "no_connection", "permission_hold", "restore_wait_gate_error"):
+            self.assertNotIn(reason, cr.held_reasons())
+
+    def test_rollup_and_section_use_the_same_time_zone(self):
+        from unittest import mock
+
+        from app import db_conductor_report
+
+        now = T0 + timedelta(days=3)
+        with (
+            mock.patch.object(db_conductor_report, "rollup_decision_days") as rollup,
+            mock.patch.object(db_conductor_report, "own_tasks_between", return_value=[]),
+            mock.patch.object(db_conductor_report, "decision_days_between", return_value=[]),
+            mock.patch.object(db_conductor_report, "conductor_audit_between", return_value=[]),
+        ):
+            cr.section(T0, now, now=now, tz="America/New_York")
+        self.assertEqual(rollup.call_args.args[1], "America/New_York")
+
     def test_aborted_and_unknown_are_told_apart(self):
         rows = rows_of(
             summarize([t("verify", ok=None, detail="aborted on stop"), t("gc", ok=None, detail="outcome unknown")])
@@ -108,7 +148,7 @@ class Counting(unittest.TestCase):
         (row,) = rows_of(summarize([], days))
         self.assertEqual(
             row,
-            {"kind": "restore_test", "ok": 2, "failed": None, "aborted": None, "unknown": None, "held": 1, "pct": None},
+            {"kind": "restore_test", "ok": 2, "failed": 0, "aborted": None, "unknown": None, "held": 1, "pct": None},
         )
 
     def test_unknown_kinds_appear_after_the_known_ones(self):

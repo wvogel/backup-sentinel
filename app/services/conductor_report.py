@@ -62,12 +62,25 @@ _PVE_NOT_DONE = ("NOT changed", "NOT restored", "UNKNOWN")
 
 
 def held_reasons() -> frozenset[str]:
-    """Reasons of a decision that held something back on purpose: the executor's (minus what it carried
-    out anyway) and every wait of the restore gate."""
+    """Reasons of a decision that held something back on purpose: something else was running or chosen, a
+    switch held it, a guard limited it, and every wait of the restore gate except its own failure."""
     from app.services.conductor import executor, planner, restore_gate
 
-    executed = {executor.OUTCOME_UNKNOWN, executor.GLOBAL_STOP}
-    return frozenset((set(executor.REASONS) - executed) | set(planner.RESTORE_WAITS) | set(restore_gate.GATE_WAITS))
+    waits = {
+        executor.ALREADY_RUNNING, executor.GC_RUNNING, executor.VERIFY_RUNNING, executor.PRUNE_RUNNING,
+        executor.HELD_BY_SWITCH, executor.SWITCHED_OFF, executor.GUARD_ONE_START, executor.GUARD_PRUNE_LIMIT,
+        executor.GUARD_PROTECT_LIMIT,
+    }  # fmt: skip
+    return frozenset(waits | set(planner.RESTORE_WAITS) | {restore_gate.WAIT_UNKNOWN})
+
+
+def failed_reasons() -> frozenset[str]:
+    """Reasons of a decision that could not be carried out (counted as failed, not as held)."""
+    from app.services.conductor import executor, restore_gate
+
+    return frozenset(
+        {executor.NO_CONNECTION, executor.RECHECK_FAILED, executor.PERMISSION_HELD, restore_gate.WAIT_ERROR}
+    )
 
 
 def outcome(task: Mapping[str, Any]) -> str:
@@ -98,20 +111,29 @@ def _attempt_key(task: Mapping[str, Any]) -> tuple:
     )
 
 
+# Kinds whose task names its snapshot: an attempt is the same attempt only for the same snapshot.
+_SNAPSHOT_KINDS = ("verify", "protect", "unprotect")
+# Other kinds (backup, GC, prune, sync): a failure counts as retried only by a success this soon after it.
+RETRY_WINDOW = timedelta(hours=24)
+
+
 def _counted(tasks: Iterable[Mapping[str, Any]]) -> list[tuple[Mapping[str, Any], str]]:
-    """(task, outcome) of the ended tasks that count: a failed/aborted/unknown attempt with a later
-    successful one of the same group, kind and snapshot is superseded."""
+    """(task, outcome) of the ended tasks that count. A failed/aborted/unknown attempt is superseded (not
+    counted) by a later success of the same group and kind — for a kind that names its snapshot, of the same
+    snapshot; for the others only within RETRY_WINDOW after the failure."""
     ended = [(t, outcome(t)) for t in sorted(tasks, key=lambda t: t["started_at"]) if outcome(t) != "running"]
-    last_ok: dict[tuple, datetime] = {}
+    oks: dict[tuple, list[datetime]] = {}
     for t, result in ended:
         if result == "ok":
-            key = _attempt_key(t)
-            last_ok[key] = max(last_ok.get(key, t["started_at"]), t["started_at"])
-    return [
-        (t, result)
-        for t, result in ended
-        if result == "ok" or not (_attempt_key(t) in last_ok and last_ok[_attempt_key(t)] > t["started_at"])
-    ]
+            oks.setdefault(_attempt_key(t), []).append(t["started_at"])
+
+    def superseded(t: Mapping[str, Any]) -> bool:
+        later = [at for at in oks.get(_attempt_key(t), ()) if at > t["started_at"]]
+        if t["kind"] in _SNAPSHOT_KINDS:
+            return bool(later)
+        return any(at - t["started_at"] <= RETRY_WINDOW for at in later)
+
+    return [(t, result) for t, result in ended if result == "ok" or not superseded(t)]
 
 
 def _date(moment: datetime, tz: ZoneInfo) -> date:
@@ -191,20 +213,19 @@ def summarize(
 
     for t, result in _counted(tasks):
         cell((t["pbs_host"], t["store"]), t["kind"])[result] += 1
-    holds = held_reasons()
+    holds, failures = held_reasons(), failed_reasons()
     for row in decision_days:
         kind = _DECISION_KIND.get(str(row["kind"]))
         if kind is None:
             continue
         key = (row["pbs_host"], row["store"])
         n = int(row["n"])
-        if kind == RESTORE_KIND:
-            if row["reason"] == RESTORE_START:
-                cell(key, kind)["ok"] += n
-            elif row["reason"] in holds:
-                cell(key, kind)["held"] += n
+        if kind == RESTORE_KIND and row["reason"] == RESTORE_START:
+            cell(key, kind)["ok"] += n
         elif row["reason"] in holds:
             cell(key, kind)["held"] += n
+        elif row["reason"] in failures:
+            cell(key, kind)["failed"] += n
 
     datastores = []
     for key, kinds in counts.items():
@@ -215,7 +236,7 @@ def summarize(
                 continue
             if kind == RESTORE_KIND:
                 rows.append(
-                    {"kind": kind, "ok": c["ok"], "failed": None, "aborted": None, "unknown": None,
+                    {"kind": kind, "ok": c["ok"], "failed": c["failed"], "aborted": None, "unknown": None,
                      "held": c["held"], "pct": None}
                 )  # fmt: skip
                 continue
@@ -257,11 +278,11 @@ def for_cluster(section: Mapping[str, Any] | None, slug: str) -> dict[str, Any] 
 # --- I/O ---
 
 
-def rollup(now: datetime) -> None:
-    """Rebuild the decisions per day of the last ROLLUP_DAYS local days (idempotent)."""
+def rollup(now: datetime, tz: str = DEFAULT_TIMEZONE) -> None:
+    """Rebuild the decisions per day of the last ROLLUP_DAYS local days of `tz` (idempotent). The reports
+    count days in the same zone (`section` passes its own)."""
     from app import db_conductor_report
 
-    tz = DEFAULT_TIMEZONE
     since_day = now.astimezone(ZoneInfo(tz)).date() - timedelta(days=ROLLUP_DAYS)
     db_conductor_report.rollup_decision_days(since_day, tz)
 
@@ -293,7 +314,7 @@ def section(start: datetime, end: datetime, *, now: datetime, tz: str) -> dict[s
 
     if start < now - timedelta(days=REPORT_HORIZON_DAYS):
         return None
-    rollup(now)
+    rollup(now, tz)
     zone = ZoneInfo(tz)
     tasks = db_conductor_report.own_tasks_between(start, end)
     last_day = (end - timedelta(microseconds=1)).astimezone(zone).date()
