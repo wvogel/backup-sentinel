@@ -94,7 +94,7 @@ Stell *Modus* im Kasten *Ablauf* (für den Cluster) oder im Fenster eines Datast
 
 Der Dry-Run vergleicht sich laufend mit der Wirklichkeit: Was er gestartet hätte, gilt für seine eigene nächste Entscheidung als erledigt (er entscheidet also nicht jede Minute dasselbe Backup), bis die echten Daten dasselbe oder etwas anderes zeigen. Er zeigt damit gut, *wann* Sentinel handeln würde, ist aber kein Versprechen für das genaue Ergebnis später.
 
-### Bereitschaft (was für den Dry-Run und später fehlt)
+### Bereitschaft (was für den Dry-Run und den aktiven Betrieb fehlt)
 
 Admins sehen im Reiter *Ablauf* unter dem Kasten *Dry-Run* den Kasten *Bereitschaft*. Er schaut (nur lesend) bei PVE und PBS nach, was bereit ist und was fehlt, und zeigt es als Liste. Jede Zeile hat eine Marke mit einem Wort (*Bereit*, *Fehlt*, *Unbekannt*), einen Titel, was gefunden wurde und bei *Fehlt*, was zu tun ist. Oben steht eine Zeile wie *Dry-Run: 5 von 6 bereit · Aktiver Betrieb: 2 von 6 bereit*.
 

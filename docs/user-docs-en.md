@@ -94,7 +94,7 @@ Set *Mode* to *dry run* in the *Run* box (for the cluster) or in a datastore's w
 
 The dry run compares with reality as it goes: what it would have started is counted as done for its own next decision (so it does not decide the same backup every minute) until the real data shows the same or something else. It is therefore a good picture of *when* Sentinel would act, not a promise of the exact result later.
 
-### Readiness (what is missing for the dry run, and later)
+### Readiness (what is missing for the dry run and for active operation)
 
 Admins see the box *Readiness* in the *Run* tab below the *Dry run* box. It looks (read-only) at PVE and PBS for what is ready and what is missing, and shows it as a list. Each row has a mark with a word (*Ready*, *Missing*, *Unknown*), a title, what was found and, for *Missing*, what to do. A line on top reads like *Dry run: 5 of 6 ready · Active operation: 2 of 6 ready*.
 
