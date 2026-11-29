@@ -348,6 +348,8 @@ PBS_WRITE_USERS = {
     PACKAGE / "emergency.py",  # stage 2, task 10: creates, pushes and deletes its own emergency prune jobs
     # --- stage 4: offsite ---
     PACKAGE / "sync_exec.py",  # prepares, runs and aborts Sentinel's own pulls; deletes idle own slot jobs
+    PACKAGE / "emergency_sync.py",  # creates, pushes and deletes a route's emergency sync job
+    PACKAGE / "route_takeover.py",  # removes and restores the schedule of a route's sync jobs; slot 0
     # --- end stage 4 ---
 }
 
