@@ -172,16 +172,17 @@ class PveRetentionPage(ClusterPageCase):
         box = self.card(self.page(ADMIN))
         self.assertIn("was switched on again in PVE (switched off by Sentinel on", box)
         self.assertIn('data-open-dialog="pve-off-storage-pbs_2da"', box)  # the button again
-        # switched off again, then restored: the FIRST original comes back
+        # switched off again, then restored: the value the human set LAST comes back, and the box says so
         self.off()
         (row,) = db.list_pve_retention(self.cid)
+        self.assertIn("before: keep-daily=7", self.card(self.page(ADMIN)))
         response = self.post(
             "/conductor/pve-retention/restore", {"takeover_id": str(row["id"]), "next": "/clusters/a#run"}
         )
         self.assertEqual(response.headers["location"], "/clusters/a?pve=restored&pve_what=storage%3Apbs-a#run")
-        self.assertEqual(self.fake.storages["pbs-a"]["prune-backups"], "keep-last=3")
+        self.assertEqual(self.fake.storages["pbs-a"]["prune-backups"], "keep-daily=7")
         self.assertEqual(db.list_pve_retention(self.cid), [])
-        self.assertIn("keep-all=1 -> keep-last=3", self.audit("conductor.pve_retention_restore")[0]["new_value"])
+        self.assertIn("keep-all=1 -> keep-daily=7", self.audit("conductor.pve_retention_restore")[0]["new_value"])
         self.assertIn(
             "PVE's retention restored: Storage pbs-a.", self.page(ADMIN, "?pve=restored&pve_what=storage%3Apbs-a")
         )

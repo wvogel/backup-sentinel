@@ -835,8 +835,10 @@ def remember_pve_retention(
     """Remember a PVE storage's or backup job's original `prune-backups` (None: it had none) BEFORE Sentinel
     switches it off: `original` in its canonical property-string form, `raw` as PVE answered it (a string for a
     storage, an object for a job). One open row per (cluster, object): when one is open already (Sentinel switched it off
-    before and a human switched it on again), it is kept as it is - its original stays the FIRST original.
-    Returns (row id, whether it was created now)."""
+    before and a human switched it on again), its remembered value is REPLACED by this one - the value read just
+    before this write, the one a human set last - and the one it replaces is kept as `previous_prune_backups`. A
+    `keep-all=1` (Sentinel's own value) never replaces a remembered one (the writer refuses such an object before
+    it calls this anyway). Returns (row id, whether it was created now)."""
     if kind not in ("storage", "job"):
         raise ValueError(f"not a PVE object kind: {kind!r}")
     remembered = {
@@ -864,6 +866,14 @@ def remember_pve_retention(
                 (PVE_RETENTION, cluster_id, key),
             )
             existing = cur.fetchone()
+            if str(original or "").replace(" ", "") != "keep-all=1":
+                cur.execute(
+                    "UPDATE conductor_takeover SET original = original"
+                    " || jsonb_build_object('previous_prune_backups', original->'prune_backups')"
+                    " || jsonb_build_object('prune_backups', %s::text, 'raw', %s::jsonb, 'by', %s::text)"
+                    " WHERE id = %s",
+                    (original, Jsonb(raw), by, existing["id"]),
+                )
             conn.commit()
             return int(existing["id"]), False
         conn.commit()

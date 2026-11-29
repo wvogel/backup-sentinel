@@ -600,8 +600,11 @@ def switch_off(cluster: Mapping[str, Any], kind: str, ident: str, by: str, now: 
     details = f"prune-backups {change.before or '(none)'} -> {pve_write.KEEP_ALL}"
     details += f"; read back: {change.after or '(none)'}" if change.read_back else "; not read back"
     if not made.get("created"):
-        first = (db.get_takeover(made["row_id"]) or {}).get("original") or {}
-        details += f"; remembered original kept: {first.get('prune_backups') or '(none)'}"
+        stored = (db.get_takeover(made["row_id"]) or {}).get("original") or {}
+        details += (
+            f"; remembered original replaced: {stored.get('previous_prune_backups') or '(none)'}"
+            f" -> {stored.get('prune_backups') or '(none)'}"
+        )
     _audit(by, "conductor.pve_retention_off", target, details)
     _reset_readiness()
     return Outcome("off" if change.read_back else "off_unconfirmed", "", what)

@@ -173,7 +173,7 @@ class PveRetentionCase(unittest.TestCase):
         storage = self.entry("storage", "pbs-a")
         self.assertEqual([v for v, _ in storage.guests], [100, 101])  # 102 keeps everything now, by its job
 
-    def test_a_human_switching_it_on_again_keeps_the_first_original(self) -> None:
+    def test_a_human_switching_it_on_again_makes_the_latest_value_the_one_to_restore(self) -> None:
         pve_retention.switch_off(self.cluster, "storage", "pbs-a", ADMIN, NOW)
         # a human sets it in PVE again; the next sync stores it
         self.fake.storages["pbs-a"]["prune-backups"] = "keep-last=5"
@@ -189,10 +189,29 @@ class PveRetentionCase(unittest.TestCase):
         self.assertEqual(outcome.code, "off")
         (row,) = db.list_pve_retention(self.cid)
         self.assertEqual(row["id"], first)
-        self.assertEqual(row["original"]["prune_backups"], "keep-last=3,keep-daily=7")  # the FIRST original
+        # the value the human set last comes back on a restore (read just before this write), not the first
+        self.assertEqual(row["original"]["prune_backups"], "keep-last=5")
+        self.assertEqual(row["original"]["raw"], "keep-last=5")
         self.assertEqual(row["original"]["off_by"], "dave@example.com")
         self.assertEqual(self.fake.storages["pbs-a"]["prune-backups"], "keep-all=1")
-        self.assertIn("keep-last=5 -> keep-all=1", self.audit("conductor.pve_retention_off")[-1]["new_value"])
+        audit = self.audit("conductor.pve_retention_off")[-1]["new_value"]
+        self.assertIn("keep-last=5 -> keep-all=1", audit)
+        self.assertIn("remembered original replaced: keep-last=3,keep-daily=7 -> keep-last=5", audit)
+        self.assertIn("keep-last=5", pve_retention.restore_confirm(row))
+        # switching off again while it still shows Sentinel's keep-all=1 never overwrites what is remembered
+        again = pve_retention.switch_off(self.cluster, "storage", "pbs-a", ADMIN, NOW + timedelta(hours=3))
+        self.assertNotEqual(again.code, "off")
+        (row,) = db.list_pve_retention(self.cid)
+        self.assertEqual(row["original"]["prune_backups"], "keep-last=5")
+
+    def test_the_database_never_remembers_keep_all_over_a_remembered_value(self) -> None:
+        row_id, created = db.remember_pve_retention(
+            self.cid, "storage", "pbs-a", "keep-last=3", ADMIN, NOW, "keep-last=3"
+        )
+        self.assertTrue(created)
+        same, created = db.remember_pve_retention(self.cid, "storage", "pbs-a", "keep-all=1", ADMIN, NOW, "keep-all=1")
+        self.assertEqual((same, created), (row_id, False))
+        self.assertEqual(db.get_takeover(row_id)["original"]["prune_backups"], "keep-last=3")
 
     def test_refused_by_pve_closes_a_row_made_for_it(self) -> None:
         self.fake.deny("/storage/pbs-a", "PUT")
