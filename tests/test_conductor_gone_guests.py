@@ -16,6 +16,7 @@ from app import db
 from app.services.conductor import observer, timeline_view
 
 HOST = "pbs-a.example.de"
+NODES = [{"name": "node-a", "status": "online"}, {"name": "node-b", "status": "online"}]
 
 
 def setUpModule() -> None:
@@ -98,6 +99,76 @@ class GoneGuestTest(ClusterPageCase):
         self.assertEqual(self.gone(), {100})
         db.sync_cluster_inventory(self.cid, nodes, vms)  # same vmid listed again
         self.assertEqual(self.gone(), set())
+
+    # --- L4: a guest that goes missing is announced; an incomplete inventory is not taken for gone ---
+
+    def inventory(self, vmids) -> list[dict]:
+        return [{"node_name": "node-a", "vmid": v, "name": f"vm{v}", "backup_kind": "daily", "last_backup_at": None}
+                for v in vmids]  # fmt: skip
+
+    def add_guests(self, vmids) -> None:
+        for v in vmids:
+            self.sql("INSERT INTO vms (cluster_id, node_name, vmid, name, backup_kind) VALUES (%s, 'node-a', %s, %s,"
+                     " 'daily')", self.cid, v, f"vm{v}")  # fmt: skip
+
+    def test_a_guest_that_goes_missing_is_announced_once(self) -> None:
+        from app.services import notifications
+        from app.web import sync
+
+        sent = []
+        with mock.patch.object(notifications, "send_gotify", lambda **kw: sent.append(kw["notification_type"])), \
+                mock.patch.object(notifications, "_should_send", side_effect=lambda key, ttl=0, _seen=set():
+                                  key not in _seen and not _seen.add(key)):  # fmt: skip
+            change = db.sync_cluster_inventory(self.cid, NODES, self.inventory((101, 102, 103)))
+            self.assertEqual(change.unconfirmed, ())
+            self.assertEqual(change.confirmed, (self.ids[100],))
+            sync._announce_missing({"name": "a"}, change)
+            sync._announce_missing({"name": "a"}, change)  # the same absence: once
+            again = db.sync_cluster_inventory(self.cid, NODES, self.inventory((101, 102, 103)))
+            self.assertEqual(again.confirmed, ())  # missing already: nothing new
+        self.assertEqual(sent, ["guest_gone"])
+        self.assertEqual(self.gone(), {100})
+
+    def test_many_missing_at_once_are_not_gone_until_the_next_sync_confirms_it(self) -> None:
+        """More than 3 AND more than 20 % in one sync (a narrowed token ACL, a pool the token cannot see)."""
+        from app.services import notifications
+        from app.web import sync
+
+        self.add_guests(range(104, 116))  # 16 guests
+        everyone = [*range(100, 116)]
+        db.sync_cluster_inventory(self.cid, NODES, self.inventory(everyone))
+        partial = [v for v in everyone if v not in (100, 101, 103, 104, 105)]  # 5 of 16 missing
+        sent = []
+        with mock.patch.object(notifications, "send_gotify", lambda **kw: sent.append(kw["notification_type"])), \
+                mock.patch.object(notifications, "_should_send", return_value=True):  # fmt: skip
+            change = db.sync_cluster_inventory(self.cid, NODES, self.inventory(partial))
+            sync._announce_missing({"name": "a"}, change)
+            self.assertEqual(len(change.unconfirmed), 5)
+            self.assertEqual(self.gone(), set())  # planner, summary, emergency and monitoring keep them
+            self.assertEqual(sent, ["inventory_incomplete"])
+            sent.clear()
+            confirm = db.sync_cluster_inventory(self.cid, NODES, self.inventory(partial))
+            sync._announce_missing({"name": "a"}, confirm)
+        self.assertEqual(self.gone(), {100, 101, 103, 104, 105})
+        self.assertEqual(sent, ["guest_gone"] * 5)
+
+    def test_a_few_missing_in_a_big_cluster_are_gone_at_once(self) -> None:
+        self.add_guests(range(104, 130))
+        everyone = [*range(100, 130)]
+        db.sync_cluster_inventory(self.cid, NODES, self.inventory(everyone))
+        change = db.sync_cluster_inventory(self.cid, NODES, self.inventory(everyone[5:]))  # 5 of 30: < 20 %
+        self.assertEqual((len(change.confirmed), change.unconfirmed), (5, ()))
+        self.assertEqual(self.gone(), set(everyone[:5]))
+
+    def test_an_unconfirmed_guest_that_reappears_is_normal_again(self) -> None:
+        self.add_guests(range(104, 112))
+        everyone = [*range(100, 112)]
+        db.sync_cluster_inventory(self.cid, NODES, self.inventory(everyone))
+        db.sync_cluster_inventory(self.cid, NODES, self.inventory(everyone[4:]))  # 4 of 12 > 20 %, > 3
+        db.sync_cluster_inventory(self.cid, NODES, self.inventory(everyone))
+        self.assertEqual(self.gone(), set())
+        rows = {g["vmid"]: g for g in db.list_cluster_guests(self.cid)}
+        self.assertTrue(all(r["missing_since"] is None for r in rows.values()))
 
     def test_the_monitoring_follows_the_same_rule(self) -> None:
         self.backup_event(100, self.now - timedelta(days=21))

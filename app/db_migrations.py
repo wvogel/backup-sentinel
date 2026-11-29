@@ -449,11 +449,13 @@ MIGRATIONS: list[tuple[int, str, list[str]]] = [
     ),
     (
         33,
-        "Conductor: hourly cadence",
+        "Conductor: hourly cadence; guests missing from an incomplete inventory",
         # A guest of cadence `hourly` is backed up every N hours (1..12) within its cluster's daytime window and,
         # unless switched off, also at night (its daily backup). The window is the cluster's (NULL = the built-in
-        # 07:00-19:00). Additive; running it again changes nothing.
+        # 07:00-19:00). A guest that went missing in a sync where suspiciously many did (`missing_unconfirmed`) is
+        # not "gone" until the next sync confirms it. Additive; running it again changes nothing.
         [
+            "ALTER TABLE vms ADD COLUMN IF NOT EXISTS missing_unconfirmed BOOLEAN NOT NULL DEFAULT FALSE",
             "ALTER TABLE vm_policies ADD COLUMN IF NOT EXISTS c_hourly_every SMALLINT"
             " CHECK (c_hourly_every BETWEEN 1 AND 12)",
             "ALTER TABLE vm_policies ADD COLUMN IF NOT EXISTS c_hourly_nightly BOOLEAN NOT NULL DEFAULT TRUE",

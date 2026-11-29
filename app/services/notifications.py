@@ -276,6 +276,34 @@ def notify_size_anomaly(
     )
 
 
+def notify_guest_gone(cluster_name: str, vm_name: str, vmid: int, vm_id: int, missing_since: datetime) -> None:
+    """L4: a guest no longer in PVE (`db_clusters.gone_sql`) - no longer backed up, its backups stay. Once per
+    guest and absence (vm id + missing_since)."""
+    if not _should_send(f"guest-gone:{vm_id}:{missing_since.isoformat()}", None):
+        return
+    send_gotify(
+        title=ts("notify.guest_gone_title", vm=vm_name, vmid=vmid, cluster=cluster_name),
+        message=f"Cluster: {cluster_name}\n{ts('notify.guest_gone_message', vm=vm_name, vmid=vmid)}",
+        priority=6,
+        notification_type="guest_gone",
+        cluster_name=cluster_name,
+    )
+
+
+def notify_inventory_incomplete(cluster_name: str, count: int) -> None:
+    """L4: suspiciously many guests missing from PVE's answer in one sync - not treated as gone before the next
+    sync confirms it. Once a day per cluster."""
+    if not _should_send(f"inventory-incomplete:{cluster_name}"):
+        return
+    send_gotify(
+        title=ts("notify.inventory_incomplete_title", cluster=cluster_name, count=count),
+        message=f"Cluster: {cluster_name}\n{ts('notify.inventory_incomplete_message', count=count)}",
+        priority=7,
+        notification_type="inventory_incomplete",
+        cluster_name=cluster_name,
+    )
+
+
 def notify_sync_failed(cluster_name: str, detail: str) -> None:
     key = f"sync-failed:{cluster_name}"
     if not _should_send(key):
