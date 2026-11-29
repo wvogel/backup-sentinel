@@ -248,3 +248,62 @@ class EmailPartsTests(unittest.TestCase):
         html_part, image = related.iter_parts()
         self.assertEqual(html_part.get_content_type(), "text/html")
         self.assertEqual((image.get_content_type(), image["Content-ID"]), ("image/png", "<logo>"))
+
+
+class ConductorSectionTests(unittest.TestCase):
+    """Stage 5: the weekly report lists what Sentinel ran itself (same counting as the monthly appendix)."""
+
+    HOST = "pbs-frankfurt.example.com"
+
+    def section(self):
+        from datetime import UTC, datetime
+
+        from app.services import conductor_report
+
+        at = datetime(2026, 10, 10, 2, tzinfo=UTC)
+
+        def own(kind, ok=True, grp="vm/100"):
+            return {"pbs_host": self.HOST, "store": "nas-x1-volume1", "ns": "", "grp": grp, "kind": kind,
+                    "started_at": at, "ended_at": at, "ok": ok, "detail": "refused", "snapshot_time": None}  # fmt: skip
+
+        held = [{"day": at.date(), "pbs_host": self.HOST, "store": "nas-x1-volume1", "kind": "start_gc",
+                 "reason": "gc_running", "n": 2}]  # fmt: skip
+        tasks = [own("prune", grp=f"vm/{i}") for i in range(3)] + [own("gc"), own("verify", ok=False)]
+        return conductor_report.summarize(
+            tasks, held, [], names={self.HOST: "pbs-frankfurt"}, slugs_by_store={}, cluster_slugs={},
+            tz="Europe/Berlin",
+        )  # fmt: skip
+
+    def email(self, section):
+        from app.services import conductor_report
+        from app.web import sync
+
+        with (
+            mock.patch.object(sync.db, "vm_governance_rows", return_value=[]),
+            mock.patch.object(sync.db, "list_datastore_usage", return_value=[]),
+            mock.patch.object(sync.db, "weekly_backup_stats", return_value={"failed": 0, "full_runs": []}),
+            mock.patch.object(sync.db, "cluster_summaries", return_value=[]),
+            mock.patch.object(sync.email_assets, "brand_logo_png", return_value=None),
+            mock.patch.object(conductor_report, "section", return_value=section),
+        ):
+            return sync.weekly_report_email(inline_images=False)
+
+    def test_weekly_report_lists_sentinels_own_work(self):
+        _subject, text, html, _pngs = self.email(self.section())  # the server language (de by default)
+        self.assertIn("pbs-frankfurt · nas-x1-volume1", text)
+        self.assertIn("1× GC", text)
+        self.assertIn("1× GC · 3× Prune · 1 fehlgeschlagen · 2× zurückgehalten", text)  # in kind order
+        self.assertIn("Was Sentinel selbst ausgeführt hat (1):", text)
+        self.assertIn("pbs-frankfurt · nas-x1-volume1", html)
+        self.assertNotIn("refused", text + html)
+
+    def test_weekly_report_without_activity_has_no_conductor_section(self):
+        _subject, text, _html, _pngs = self.email(None)
+        self.assertNotIn("Sentinel selbst", text)
+        self.assertNotIn("Sentinel ran itself", text)
+
+    def test_a_failure_to_read_leaves_the_mail_as_it_was(self):
+        from app.services import conductor_report
+
+        with mock.patch.object(conductor_report, "section", side_effect=RuntimeError("db down")):
+            self.assertIsNone(conductor_report.weekly_section(datetime(2026, 10, 12, 8, tzinfo=UTC)))

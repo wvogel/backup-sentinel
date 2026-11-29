@@ -303,3 +303,59 @@ def section(start: datetime, end: datetime, *, now: datetime, tz: str) -> dict[s
         return None
     names, slugs_by_store, cluster_slugs = _context()
     return summarize(tasks, days, audit, names=names, slugs_by_store=slugs_by_store, cluster_slugs=cluster_slugs, tz=tz)
+
+
+# --- the weekly report ---
+
+WEEKLY_DAYS = 7
+
+
+def weekly_lines(section_data: Mapping[str, Any] | None) -> list[tuple[str, str]]:
+    """(datastore label, "3× Prune · 1× GC · 1 fehlgeschlagen · 2× zurückgehalten") per datastore, in the
+    section's order; same counting as the monthly appendix."""
+    from app.i18n import ts
+
+    out = []
+    for d in (section_data or {}).get("datastores", []):
+        parts = []
+        failed = aborted = unknown = held = 0
+        for row in d["rows"]:
+            if row["ok"]:
+                key = f"weekly.conductor_kind_{row['kind']}"
+                label = ts(key)
+                parts.append(ts("weekly.conductor_ran", n=row["ok"], kind=row["kind"] if label == key else label))
+            failed += row["failed"] or 0
+            aborted += row["aborted"] or 0
+            unknown += row["unknown"] or 0
+            held += row["held"] or 0
+        for n, key in (
+            (failed, "weekly.conductor_failed"),
+            (aborted, "weekly.conductor_aborted"),
+            (unknown, "weekly.conductor_unknown"),
+            (held, "weekly.conductor_held"),
+        ):
+            if n:
+                parts.append(ts(key, n=n))
+        if parts:
+            out.append((d["label"], " · ".join(parts)))
+    return out
+
+
+def weekly_section(now: datetime) -> Any:
+    """The weekly report's section "what Sentinel ran itself" over the last WEEKLY_DAYS days (a
+    `weekly_report.Section`), or None when nothing happened. Never raises: the weekly mail goes out without
+    it when it cannot be read (logged)."""
+    import logging
+
+    from app.services import weekly_report
+
+    try:
+        data = section(now - timedelta(days=WEEKLY_DAYS), now, now=now, tz=DEFAULT_TIMEZONE)
+        lines = weekly_lines(data)
+    except Exception:
+        logging.getLogger(__name__).exception("Weekly report: the conductor's activity could not be read")
+        return None
+    if not lines:
+        return None
+    items = [weekly_report.Item(name=label, detail=detail, tone="info") for label, detail in lines]
+    return weekly_report.Section(key="weekly.conductor_title", tone="info", items=items)

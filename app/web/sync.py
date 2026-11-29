@@ -19,7 +19,7 @@ from app.config import (
     SYNC_INTERVAL_MINUTES,
 )
 from app.i18n import ts
-from app.services import email_assets, pbs_space, topology_store, weekly_report
+from app.services import conductor_report, email_assets, pbs_space, topology_store, weekly_report
 from app.services.backup_location import CachedLookups, assign_pbs_servers, match_pbs_connection
 from app.services.backup_status import assess_slow_backup
 from app.services.conductor import emergency, engine, executor, proposal_store
@@ -675,6 +675,8 @@ def weekly_report_email(*, inline_images: bool = True) -> tuple[str, str, str, d
     stats = db.weekly_backup_stats(now - timedelta(days=7))
     vm_rows = db.vm_governance_rows()
     report = weekly_report.collect(vm_rows, datastores, stats, now, db.cluster_summaries(vm_rows=vm_rows))
+    if (conductor := conductor_report.weekly_section(now)) is not None:  # stage 5: what Sentinel ran itself
+        report.infos.append(conductor)
     pngs = {"wordmark": email_assets.wordmark_png()}
     if logo := email_assets.brand_logo_png():
         pngs["logo"] = logo
@@ -741,8 +743,6 @@ async def auto_sync_loop() -> None:
 
 
 def _conductor_rollup() -> None:
-    from app.services import conductor_report
-
     conductor_report.rollup(datetime.now(UTC))
 
 

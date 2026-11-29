@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo
 from app import db
 from app.config import DEFAULT_TIMEZONE
 from app.i18n import tl
+from app.services import conductor_report
 from app.services import nis2_metrics as m
 from app.services.backup_status import format_duration
 from app.services.human_format import format_count
@@ -446,6 +447,8 @@ def build_nis2_report(
         "trend_months": months,
         "overall": overall,
         "clusters": cluster_details,
+        # Stage 5: what Sentinel ran itself in the period (None: nothing, or older than the own tasks reach).
+        "conductor": conductor_report.section(period.start, period.end, now=now, tz=tz),
     }
 
 
@@ -453,5 +456,6 @@ def cluster_view(report: dict[str, Any], slug: str) -> dict[str, Any] | None:
     """The report narrowed to one cluster (its page first, its appendices)."""
     for c in report["clusters"]:
         if c["slug"] == slug:
-            return report | {"overall": None, "clusters": [c], "single": True}
+            narrowed = conductor_report.for_cluster(report.get("conductor"), slug)  # stage 5
+            return report | {"overall": None, "clusters": [c], "single": True, "conductor": narrowed}
     return None

@@ -1,0 +1,46 @@
+{#- Appendix: what Sentinel ran itself (stage 5; app/services/conductor_report.py). Every row and every event is
+    listed (no cap), dates without a time of day, no detail text; cells wrap, nothing is cut. -#}
+{%- macro word(prefix, value) -%}{%- set key = prefix ~ value -%}{%- set text = tr(key) -%}{{ value if text == 'nis2.' ~ key else text }}{%- endmacro -%}
+{%- macro count(value) -%}{{ '–' if value is none else value }}{%- endmacro -%}
+{%- macro day(value) -%}{%- if value.strftime is defined -%}{{ value.strftime('%Y-%m-%d' if lang == 'en' else '%d.%m.%Y') }}{%- else -%}{{ value }}{%- endif -%}{%- endmacro -%}
+{% if r.conductor %}
+<section class="appendix conductor-activity">
+  <h2 class="app">{{ tr('conductor_title') }}</h2>
+  <div class="sub">{{ tr('conductor_intro') }}</div>
+  {% for d in r.conductor.datastores %}
+  <div class="group">{{ d.label }}</div>
+  <table>
+    <thead><tr>
+      <th style="white-space: normal">{{ tr('conductor_col_kind') }}</th>
+      <th class="num" style="white-space: normal">{{ tr('conductor_col_ok') }}</th>
+      <th class="num" style="white-space: normal">{{ tr('conductor_col_failed') }}</th>
+      <th class="num" style="white-space: normal">{{ tr('conductor_col_aborted') }}</th>
+      <th class="num" style="white-space: normal">{{ tr('conductor_col_unknown') }}</th>
+      <th class="num" style="white-space: normal">{{ tr('conductor_col_held') }}</th>
+      <th class="num" style="white-space: normal">{{ tr('conductor_col_pct') }}</th>
+    </tr></thead>
+    <tbody>{% for row in d.rows %}<tr>
+      <td class="wrap"><b>{{ word('conductor_kind_', row.kind) }}</b></td>
+      <td class="num">{{ count(row.ok) }}</td>
+      <td class="num">{{ count(row.failed) }}</td>
+      <td class="num">{{ count(row.aborted) }}</td>
+      <td class="num">{{ count(row.unknown) }}</td>
+      <td class="num">{{ count(row.held) }}</td>
+      <td class="num">{{ '–' if row.pct is none else row.pct ~ ' %' }}</td>
+    </tr>{% endfor %}</tbody>
+  </table>
+  {% endfor %}
+  {% if r.conductor.events %}
+  <div class="group">{{ tr('conductor_events') }}</div>
+  <table class="conductor-events">
+    <thead><tr><th>{{ tr('conductor_col_date') }}</th><th>{{ tr('conductor_col_event') }}</th><th>{{ tr('conductor_col_target') }}</th><th>{{ tr('conductor_col_change') }}</th></tr></thead>
+    <tbody>{% for e in r.conductor.events %}<tr>
+      <td>{{ day(e.date) }}</td>
+      <td class="wrap">{{ word('conductor_event_', e.event) }}</td>
+      <td class="wrap">{{ e.target }}</td>
+      <td class="wrap">{% for part in e.change.split(' → ') if part %}{{ word('conductor_word_', part) }}{% if not loop.last %} → {% endif %}{% endfor %}</td>
+    </tr>{% endfor %}</tbody>
+  </table>
+  {% endif %}
+</section>
+{% endif %}

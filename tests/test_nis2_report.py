@@ -1,14 +1,15 @@
 import json
+import re
 import sys
 import unittest
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 
 from nis2_fixture import Nis2Fixture
 
-from app.services import nis2_render, nis2_report
+from app.services import conductor_report, nis2_render, nis2_report
 from app.services.reporting import serialize_report_payload
 
 OCT = date(2026, 10, 1)
@@ -240,3 +241,115 @@ class RenderTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# --- stage 5: what Sentinel ran itself (the conductor's appendix) ---
+
+C_HOST = "pbs-frankfurt.example.com"
+
+
+def _own(kind, *, at, ok=True, store="nas-x1-volume1", grp="vm/100", detail=""):
+    return {
+        "pbs_host": C_HOST,
+        "store": store,
+        "ns": "",
+        "grp": grp,
+        "kind": kind,
+        "started_at": at,
+        "ended_at": at + timedelta(minutes=5),
+        "ok": ok,
+        "detail": detail,
+        "snapshot_time": None,
+    }
+
+
+def _conductor(tasks=(), audit=()):
+    return conductor_report.summarize(
+        list(tasks),
+        [],
+        list(audit),
+        names={C_HOST: "pbs-frankfurt"},
+        slugs_by_store={(C_HOST, "nas-x1-volume1"): ["pve-berlin"], (C_HOST, "store-k"): ["pve-kiel"]},
+        cluster_slugs={},
+        tz="Europe/Berlin",
+    )
+
+
+def build_with(section, lang="de"):
+    fx = Nis2Fixture()
+    fx.conductor_section = section
+    with fx.patch():
+        return nis2_report.build_nis2_report(OCT, trigger="auto", lang=lang, now=AFTER_OCT)
+
+
+def _appendix(html):
+    found = re.search(r'<section class="appendix conductor-activity">.*?</section>', html, re.S)
+    return found.group(0) if found else ""
+
+
+class ConductorAppendixTest(unittest.TestCase):
+    def test_report_has_the_conductor_section_when_sentinel_ran_something(self):
+        r = build_with(_conductor([_own("gc", at=datetime(2026, 10, 3, 2, tzinfo=UTC))]))
+        self.assertEqual(r["conductor"]["datastores"][0]["rows"][0]["kind"], "gc")
+        html = nis2_render.render_html(r)
+        appendix = _appendix(html)
+        self.assertIn("Ablauf: was Sentinel selbst ausgeführt hat", appendix)
+        self.assertIn("pbs-frankfurt · nas-x1-volume1", appendix)
+        self.assertIn("Garbage Collection", appendix)
+        self.assertIn("100 %", appendix)
+        self.assertNotIn("nis2.", html)
+        self.assertEqual(html.count('class="appendix'), 5)
+        json.dumps(serialize_report_payload(r))
+
+    def test_report_has_no_conductor_section_without_activity(self):
+        r = build_with(None)
+        self.assertIsNone(r["conductor"])
+        html = nis2_render.render_html(r)
+        self.assertNotIn("Ablauf: was Sentinel selbst ausgeführt hat", html)
+        self.assertEqual(html.count('class="appendix'), 4)
+
+    def test_rendered_appendix_lists_every_row_without_ellipsis(self):
+        audit = [
+            {"key": "conductor.switch", "target": "global", "details": "running -> stop",
+             "created_at": datetime(2026, 10, 1, 8, tzinfo=UTC) + timedelta(hours=i)}
+            for i in range(30)
+        ]  # fmt: skip
+        appendix = _appendix(nis2_render.render_html(build_with(_conductor(audit=audit))))
+        events = re.search(r'<table class="conductor-events">.*?</table>', appendix, re.S).group(0)
+        self.assertEqual(events.count("<tr>"), 31)  # the head + 30 events
+        self.assertNotIn("…", appendix)
+        self.assertNotIn("...", appendix)
+        self.assertNotIn("text-overflow", appendix)
+
+    def test_rendered_appendix_has_no_time_of_day_and_no_detail(self):
+        tasks = [
+            _own("verify", at=datetime(2026, 10, 4, 3, tzinfo=UTC), ok=False, detail="chunk refused at 12:34"),
+            _own("verify", at=datetime(2026, 10, 5, 3, tzinfo=UTC), ok=False, grp="vm/101", detail="aborted on stop"),
+        ]
+        audit = [
+            {"key": "conductor.switch", "target": C_HOST, "details": "pause until 2026-10-02T10:15+00:00 -> running",
+             "created_at": datetime(2026, 10, 2, 9, 15, tzinfo=UTC)},
+            {"key": "conductor.activate", "target": f"{C_HOST}/nas-x1-volume1",
+             "details": "mode dry_run -> active; NOT restored: refused (HTTP 500) 11:11",
+             "created_at": datetime(2026, 10, 2, 9, 30, tzinfo=UTC)},
+        ]  # fmt: skip
+        for lang in ("de", "en"):
+            appendix = _appendix(nis2_render.render_html(build_with(_conductor(tasks, audit), lang=lang)))
+            events = re.search(r'<table class="conductor-events">.*?</table>', appendix, re.S).group(0)
+            self.assertIsNone(re.search(r"\b\d{1,2}:\d{2}\b", events), lang)
+            for text in ("refused", "chunk", "HTTP", "aborted on stop"):
+                self.assertNotIn(text, appendix, lang)
+            self.assertIn("02.10.2026" if lang == "de" else "2026-10-02", events)
+        de = _appendix(nis2_render.render_html(build_with(_conductor(tasks, audit))))
+        self.assertIn("Dry-Run → aktiv", de)
+        self.assertIn("Pause → läuft", de)
+
+    def test_cluster_view_narrows_the_section(self):
+        tasks = [
+            _own("gc", at=datetime(2026, 10, 3, 2, tzinfo=UTC)),
+            _own("prune", at=datetime(2026, 10, 3, 3, tzinfo=UTC), store="store-k"),
+        ]
+        r = build_with(_conductor(tasks))
+        kiel = nis2_report.cluster_view(r, "pve-kiel")
+        self.assertEqual([d["store"] for d in kiel["conductor"]["datastores"]], ["store-k"])
+        self.assertIsNone(nis2_report.cluster_view(r, "pve-hamburg")["conductor"])

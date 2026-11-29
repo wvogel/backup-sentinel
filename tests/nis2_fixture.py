@@ -142,6 +142,13 @@ class Nis2Fixture:
 
         names = [n for n in dir(self) if n.startswith("nis2_")]
         patches = [patch(f"app.services.nis2_report.db.{n}", getattr(self, n)) for n in names]
+        # Stage 5: the conductor's appendix (no database here); a test sets `conductor_section` to show one.
+        patches.append(
+            patch(
+                "app.services.nis2_report.conductor_report.section",
+                lambda *a, **kw: getattr(self, "conductor_section", None),
+            )
+        )
 
         class _Multi:
             def __enter__(s):
