@@ -5387,3 +5387,13 @@ button.topo-light:hover { transform: none; box-shadow: none; background: var(--p
   .pve-retention-table td::before { content: attr(data-label); color: var(--muted); text-align: left; }
 }
 .pve-retention-warn { display: flex; gap: 6px; align-items: baseline; margin: 4px 0 0; font-size: 0.85rem; font-weight: 600; }
+
+/* --- stage 4: offsite --- a route's own switch in the datastore dialog */
+.conductor-route-switch { margin: 6px 0 14px; }
+.conductor-route-state { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; margin: 0 0 6px; }
+.conductor-route-mode { display: inline-block; padding: 1px 8px; border: 1px solid var(--line); border-radius: 999px; font-weight: 600; font-size: 0.85rem; }
+.conductor-route-mode.is-dry_run { border-style: dashed; }
+.conductor-route-mode.is-active { border-color: var(--ok); color: var(--ok); }
+.conductor-route-mode-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; margin: 0 0 6px; }
+.conductor-route-mode-form label { display: flex; flex-direction: column; gap: 2px; }
+/* --- end stage 4 --- */

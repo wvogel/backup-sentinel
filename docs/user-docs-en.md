@@ -117,6 +117,8 @@ The list is loaded when the tab opens, not stored and reused for a minute; *Chec
 
 How an admin sets it up, with the rights it needs, is in the admin guide, *Active operation per datastore*.
 
+**Offsite routes (experimental):** a route has a switch of its own, *Off / Dry-Run / Active* (in the datastore's window). While it is active, Sentinel pulls each guest of the route once per cycle itself, inside the windows, through sync jobs of its own without schedule (`bs-pull-…`); the route's old sync jobs have no schedule then, and an emergency sync job (`bs-esync-…`) fires once if Sentinel fails. In the timeline own pulls show on the offsite datastore's lane as solid bars with an *S*. Details: admin guide, *Pulling offsite routes itself*.
+
 ### Stat Tiles
 
 Interactive stat tiles show node count, VM count, critical/warning counts, encryption percentage and restore-due count. Click a tile to filter the VM table below to matching rows only (from the *Run* tab it switches to *Overview* first).

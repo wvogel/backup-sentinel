@@ -21,7 +21,12 @@ from app.config import DEFAULT_TIMEZONE
 from app.i18n import t
 from app.services import job_view, pbs_topology, topology_store
 from app.services.backup_status import format_duration
-from app.services.conductor import dryrun, executor, observer
+from app.services.conductor import (
+    dryrun,
+    executor,
+    observer,
+    sync_exec,  # stage 4: offsite
+)
 
 BACK = timedelta(hours=24)
 AHEAD = timedelta(hours=12)
@@ -50,6 +55,9 @@ COUNTED = ("backup", "sync", "verify", "gc")  # what "runs" right now (a prune h
 # The executor's reasons that are no start of their own: the ones whose row says "done" (the others hold the action).
 EXECUTED_REASONS = (executor.OUTCOME_UNKNOWN, executor.GLOBAL_STOP)
 HELD_REASONS = frozenset(executor.REASONS) - set(EXECUTED_REASONS)
+# --- stage 4: offsite --- the pull executor's reasons hold a start too
+HELD_REASONS |= frozenset(sync_exec.REASONS)
+# --- end stage 4 ---
 STARTS = ("backup", "sync", "verify", "gc")  # held "not started"; the others (prune, protect, abort) "not carried out"
 OWN_DAYS = dryrun.OWN_DAYS  # the box is offered while Sentinel has own tasks this recent
 

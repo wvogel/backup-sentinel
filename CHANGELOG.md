@@ -5,6 +5,21 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Offsite — to be released as v3.44.0
+
+**Sentinel can pull an offsite route itself, for the routes you choose.** Each offsite route gets a switch of its own (*off → Dry-Run → active*). On a route switched to *active* Sentinel pulls each guest's group onto the offsite PBS once per cycle, inside the route's windows, collision-free and restart-safe – after a checked takeover of the route's PBS sync jobs, with an emergency sync job as dead-man's switch. Opt-in per route and off by default; experimental until it has run on a pilot. This release is not "v4": v4.0 is reserved for full conduct.
+
+#### Added
+- **A route's own switch** in the datastore window (box *Sentinel pulls this route*): the form sets *Off* or *Dry-Run* only; *Switch to active …* (after 24 h of Dry-Run) opens a checklist (offsite PBS ≥ 4.1 and all tasks readable, the token's rights including `Remote.Read` on `/remote/<remote>/<store>`, the owners of the offsite groups per group, the remote, the source datastore, the sync jobs, and whether Sentinel would copy less than today – then only with an explicit, audited confirmation); *Hand back …* restores every remembered schedule exactly and reports a job a human changed since. Audited old → new.
+- **Pulls through own sync jobs without schedule** (`bs-pull-…`, one per slot): prepared right before each run for exactly one group, run as exactly the group's current owner (owners are mixed within a namespace; a group's owner is never changed), `transfer-last=1`, `remove-vanished=0`, `verified-only`/`encrypted-only` as the taken-over job. Never two pulls of one group, never beside a sync into the namespace, at most *pulls per direction*, slow datastores respected; own pulls are aborted at window end and on stop, never someone else's; a pull of unknown outcome is not repeated blindly.
+- **Emergency sync job per active route** (`bs-esync-…`): fires once at the next cycle start + 2 h that lies at least 2 h ahead, pushed forward while Sentinel runs; a run and a job not pushed for 2 days are notified.
+- **"Offsite läuft" and the timeline** follow Sentinel's own pulls from their first minute (solid bars with *S* on the offsite lane).
+- **`pbs-bootstrap.sh --conductor-remote REMOTE/STORE …`**: `RemoteSyncOperator` on exactly `/remote/REMOTE/STORE` for the user and the token (`--revoke`, `--dry-run`).
+- Notifications: an own pull failed, an offsite copy overdue, the emergency sync ran or was not pushed, a route changed by hand since the takeover.
+- Under the hood: migrations 35 and 36 (route switch, route jobs, pull slots, own pulls and job ids in the task history); the read-only scan allows exactly the new writers `sync_exec`, `emergency_sync`, `route_takeover`.
+
 ## [v3.42.0] - 2026-11-29
 
 **Sentinel can now conduct production, for the datastores you choose.** Until now Backup Sentinel was read-only towards Proxmox: it watched and reported, and the only thing it ever wrote was the restore test on its own scratch host. This release makes two exceptions, both an admin's decision: a PBS datastore an admin switches to *active*, where Sentinel then runs prune, garbage collection and verify itself instead of the scheduled jobs; and one PVE setting, `prune-backups=keep-all=1` on a PBS storage or backup job, changed only when an admin clicks *Switch off in PVE* for it. Nothing else is written to PVE or PBS. This is **opt-in per datastore and off by default**: nothing changes on an existing installation until an admin takes a datastore over, and a datastore only ever goes through *off → dry run → active*. Sentinel starts **no backups and no syncs** yet, never deletes a snapshot or a group by name, never aborts a garbage collection or a task it did not start, and does nothing on a datastore that is not active. The feature is **experimental** until it has run for some weeks on a pilot; start with one datastore you can restore from. The decision is in ADR-0006; how to set it up is in the admin guide, *Active operation per datastore*.

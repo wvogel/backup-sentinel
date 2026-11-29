@@ -245,6 +245,9 @@ def _datastores(
                         "cycle_inherited": not r["cycle_start"],
                         "cycle_title": inh.label(chain.resolve_route_value("cycle_start", None, inh.app).source),
                         "rate_in": r["rate_in"],
+                        # --- stage 4: offsite --- the route's own switch (off / Dry-Run / active)
+                        "switch": _route_switch(r),
+                        # --- end stage 4 ---
                     }
                     for r in routes
                     if (r["src_host"], r["src_store"]) == (host, store)
@@ -267,6 +270,20 @@ def _datastores(
                     ),
                 }
     return result
+
+
+# --- stage 4: offsite ---
+def _route_switch(route: Mapping[str, Any]) -> dict[str, Any] | None:
+    from app.services.conductor import route_view  # imported here: it reaches the engine, which imports this
+
+    try:
+        return route_view.route_switch(route, datetime.now(UTC))
+    except Exception:
+        logger.exception("Conductor: switch of route %s unreadable", route.get("id"))
+        return None
+
+
+# --- end stage 4 ---
 
 
 def _pve_left() -> dict[tuple[str, str], list[dict[str, Any]]]:

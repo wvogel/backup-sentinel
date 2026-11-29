@@ -6,7 +6,8 @@ usage() {
 Usage:
   pbs-bootstrap.sh --server-url URL --cluster-slug SLUG --enrollment-secret SECRET \
                    [--api-url URL] [--namespace NS]
-  pbs-bootstrap.sh --conductor STORE [STORE ...] --cluster-slug SLUG [--revoke] [--dry-run]
+  pbs-bootstrap.sh --conductor STORE [STORE ...] [--conductor-remote REMOTE/STORE ...] --cluster-slug SLUG
+                   [--revoke] [--dry-run]
 
 Run this script on a Proxmox Backup Server node (as root).
 --namespace limits the cluster to that namespace and its children, e.g. the
@@ -23,6 +24,11 @@ other roles stay as they are. PBS has no smaller built-in role that may start a
 garbage collection. DatastoreAdmin could also delete snapshots and groups;
 Backup Sentinel has no call that does. A datastore is only conducted once an
 admin switches it to "active" in Backup Sentinel.
+  --conductor-remote REMOTE/STORE (on the PULLING, offsite PBS, with --conductor naming its offsite
+             datastore): lets Sentinel pull a route itself once an admin switches the route to "active".
+             It gives the role RemoteSyncOperator (Remote.Audit + Remote.Read) on exactly
+             /remote/REMOTE/STORE - one line per source datastore, never the whole remote; PBS checks
+             Remote.Read on that path. Sentinel never sends remove-vanished and never changes a group's owner.
   --revoke   remove exactly these ACL lines again
   --dry-run  print what would be done and change nothing
 EOF
@@ -36,6 +42,7 @@ NAMESPACE=""
 NAMESPACE_SET=0
 CONDUCTOR=0
 CONDUCTOR_STORES=()
+CONDUCTOR_REMOTES=()
 REVOKE=0
 DRY_RUN=0
 
@@ -50,6 +57,12 @@ while [[ $# -gt 0 ]]; do
       CONDUCTOR=1; shift
       while [[ $# -gt 0 && "$1" != --* ]]; do
         CONDUCTOR_STORES+=("$1"); shift
+      done
+      ;;
+    --conductor-remote)
+      shift
+      while [[ $# -gt 0 && "$1" != --* ]]; do
+        CONDUCTOR_REMOTES+=("$1"); shift
       done
       ;;
     --revoke)            REVOKE=1;  shift ;;
@@ -92,6 +105,13 @@ if [[ "$CONDUCTOR" == 1 ]]; then
       exit 1
     fi
   done
+  for REMOTE_STORE in "${CONDUCTOR_REMOTES[@]+"${CONDUCTOR_REMOTES[@]}"}"; do
+    # REMOTE/STORE: a remote name and a datastore name, nothing else (never the whole remote, never a path).
+    if [[ ! "$REMOTE_STORE" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; then
+      echo "Not REMOTE/STORE: '${REMOTE_STORE}'" >&2
+      exit 1
+    fi
+  done
 
   # The token, matched WHOLE (its name or its full id as "tokenid"), never as a part of another token's name.
   TOKENS_RAW="$(proxmox-backup-manager user list-tokens "$API_USER" --output-format json 2>/dev/null || true)"
@@ -123,31 +143,39 @@ if [[ "$CONDUCTOR" == 1 ]]; then
       | grep -F -- "\"ugid\":\"$3\"" >/dev/null
   }
 
-  for STORE in "${CONDUCTOR_STORES[@]}"; do
-    ACL_PATH="/datastore/${STORE}"
-    for AUTH_ID in "$API_USER" "$CONDUCTOR_TOKEN_ID"; do
-      LINE="${ACL_PATH} ${CONDUCTOR_ROLE} ${AUTH_ID}"
-      if [[ "$REVOKE" == 1 ]]; then
-        if ! acl_present "$ACL_PATH" "$CONDUCTOR_ROLE" "$AUTH_ID"; then
-          echo "absent: ${LINE}"
-        elif [[ "$DRY_RUN" == 1 ]]; then
-          echo "would remove: ${LINE}"
-        else
-          proxmox-backup-manager acl update "$ACL_PATH" "$CONDUCTOR_ROLE" \
-            --auth-id "$AUTH_ID" --delete 1
-          echo "removed: ${LINE}"
-        fi
+  apply_line() {  # path role auth-id
+    local ACL_PATH="$1" ROLE="$2" AUTH_ID="$3"
+    local LINE="${ACL_PATH} ${ROLE} ${AUTH_ID}"
+    if [[ "$REVOKE" == 1 ]]; then
+      if ! acl_present "$ACL_PATH" "$ROLE" "$AUTH_ID"; then
+        echo "absent: ${LINE}"
+      elif [[ "$DRY_RUN" == 1 ]]; then
+        echo "would remove: ${LINE}"
       else
-        if acl_present "$ACL_PATH" "$CONDUCTOR_ROLE" "$AUTH_ID"; then
-          echo "present: ${LINE}"
-        elif [[ "$DRY_RUN" == 1 ]]; then
-          echo "would add: ${LINE}"
-        else
-          proxmox-backup-manager acl update "$ACL_PATH" "$CONDUCTOR_ROLE" \
-            --auth-id "$AUTH_ID" --propagate 1
-          echo "added: ${LINE}"
-        fi
+        proxmox-backup-manager acl update "$ACL_PATH" "$ROLE" --auth-id "$AUTH_ID" --delete 1
+        echo "removed: ${LINE}"
       fi
+    else
+      if acl_present "$ACL_PATH" "$ROLE" "$AUTH_ID"; then
+        echo "present: ${LINE}"
+      elif [[ "$DRY_RUN" == 1 ]]; then
+        echo "would add: ${LINE}"
+      else
+        proxmox-backup-manager acl update "$ACL_PATH" "$ROLE" --auth-id "$AUTH_ID" --propagate 1
+        echo "added: ${LINE}"
+      fi
+    fi
+  }
+
+  for STORE in "${CONDUCTOR_STORES[@]}"; do
+    for AUTH_ID in "$API_USER" "$CONDUCTOR_TOKEN_ID"; do
+      apply_line "/datastore/${STORE}" "$CONDUCTOR_ROLE" "$AUTH_ID"
+    done
+  done
+  # stage 4: offsite - Remote.Read on exactly each source datastore of a route
+  for REMOTE_STORE in "${CONDUCTOR_REMOTES[@]+"${CONDUCTOR_REMOTES[@]}"}"; do
+    for AUTH_ID in "$API_USER" "$CONDUCTOR_TOKEN_ID"; do
+      apply_line "/remote/${REMOTE_STORE}" "RemoteSyncOperator" "$AUTH_ID"
     done
   done
 

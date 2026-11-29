@@ -117,6 +117,8 @@ Die Liste wird beim Öffnen des Reiters geladen, nicht gespeichert und eine Minu
 
 Wie ein Admin das einrichtet, mit den nötigen Rechten, steht im Admin-Handbuch unter *Aktiver Betrieb je Datastore*.
 
+**Offsite-Routen (experimentell):** Eine Route hat ihren eigenen Schalter *Aus / Dry-Run / Aktiv* (im Fenster des Datastores). Ist sie aktiv, zieht Sentinel jeden Gast der Route einmal pro Zyklus selbst, innerhalb der Fenster, mit eigenen Sync-Jobs ohne Zeitplan (`bs-pull-…`); die alten Sync-Jobs der Route haben dann keinen Zeitplan, und ein Notfall-Sync-Job (`bs-esync-…`) feuert einmal, falls Sentinel ausfällt. In der Zeitleiste erscheinen eigene Pulls auf der Spur des Offsite-Datastores als volle Balken mit *S*. Details: Admin-Handbuch, *Offsite-Routen selbst ziehen*.
+
 ### Statistik-Kacheln
 
 Interaktive Statistik-Kacheln zeigen Node-Anzahl, VM-Anzahl, Kritisch/Warnung-Zähler, Verschlüsselungsgrad und Restore-fällig-Anzahl. Klicken Sie auf eine Kachel, um die VM-Tabelle darunter auf passende Zeilen zu filtern (aus dem Reiter *Ablauf* wechselt sie zuerst zur *Übersicht*).

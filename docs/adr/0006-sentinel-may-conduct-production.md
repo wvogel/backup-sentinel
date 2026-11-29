@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted. Stage 2 (v3.42.0) puts it into effect for PBS datastores: a datastore can be switched to *active*, and Sentinel then runs prune, garbage collection and verify there. Backups and syncs (a cluster's switch) stay `off` or `dry_run` until later stages. Experimental until it has run for some weeks on a pilot. v4.0 is reserved for the release in which Sentinel conducts the backups completely (backups, syncs and restore tests too, stages 3–5).
+Accepted. Stage 2 (v3.42.0) puts it into effect for PBS datastores: a datastore can be switched to *active*, and Sentinel then runs prune, garbage collection and verify there. Backups and syncs (a cluster's switch) stay `off` or `dry_run` until later stages. Stage 4 (to be released as v3.44.0) adds offsite routes: a route an admin switches to *active* is pulled by Sentinel itself through own sync jobs without schedule, after a checked takeover of its sync jobs (handed back on a click). Experimental until it has run for some weeks on a pilot. v4.0 is reserved for the release in which Sentinel conducts the backups completely (backups, syncs and restore tests too, stages 3–5).
 
 ## Context
 

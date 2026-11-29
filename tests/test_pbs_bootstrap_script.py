@@ -281,6 +281,37 @@ class ConductorBootstrapTests(unittest.TestCase):
         self.assertIn("Usage", r.stdout)
         self.assertEqual(self.calls(), [])
 
+    # --- stage 4: offsite ---
+
+    def test_bootstrap_conductor_remote_dry_run_prints_exactly_the_acl_lines(self):
+        r = self.run_script("--conductor", "nas-off", "--conductor-remote", "berlin/nas-a", "--cluster-slug",
+                            "pve-berlin", "--dry-run")  # fmt: skip
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = r.stdout
+        self.assertIn(f"would add: /remote/berlin/nas-a RemoteSyncOperator {TOKEN}", out)
+        self.assertIn(f"would add: /remote/berlin/nas-a RemoteSyncOperator {USER}", out)
+        self.assertIn(f"would add: /datastore/nas-off DatastoreAdmin {TOKEN}", out)
+        self.assertNotIn("/remote/berlin RemoteSyncOperator", out.replace("/remote/berlin/nas-a", ""))  # never all
+        self.assertEqual(self.updates(), [])
+
+    def test_conductor_remote_adds_one_line_per_source_store_and_revokes_them(self):
+        r = self.run_script("--conductor", "nas-off", "--conductor-remote", "berlin/nas-a", "berlin/nas-b",
+                            "--cluster-slug", "pve-berlin")  # fmt: skip
+        self.assertEqual(r.returncode, 0, r.stderr)
+        remote = [u for u in self.updates() if "/remote/" in u]
+        self.assertEqual(sorted(remote), sorted(
+            f"acl update /remote/berlin/{s} RemoteSyncOperator --auth-id {who} --propagate 1"
+            for s in ("nas-a", "nas-b") for who in (USER, TOKEN)
+        ))  # fmt: skip
+
+    def test_conductor_remote_refuses_anything_but_remote_slash_store(self):
+        for bad in ("berlin", "berlin/", "/remote/berlin/nas-a", "berlin/nas-a/x", "berlin/../x"):
+            r = self.run_script("--conductor", "nas-off", "--conductor-remote", bad, "--cluster-slug", "pve-berlin")
+            self.assertEqual(r.returncode, 1, bad)
+            self.assertEqual(self.updates(), [], bad)
+
+    # --- end stage 4 ---
+
 
 if __name__ == "__main__":
     unittest.main()

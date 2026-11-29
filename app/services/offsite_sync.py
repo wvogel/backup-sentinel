@@ -382,8 +382,14 @@ def watching(cluster_id: int) -> bool:
     datastore this cluster backs up to: the page then polls every 30 s. Database only."""
     conns = db.list_pbs_connections()
     hosts = proposal_store.pbs_hosts(conns)
-    jobs = _pull_jobs(conns, hosts, db.list_pve_pbs_targets(cluster_id))
-    return any(j.get("running_since") or j.get("running_upid") for j, _s in jobs)
+    targets = db.list_pve_pbs_targets(cluster_id)
+    jobs = _pull_jobs(conns, hosts, targets)
+    if any(j.get("running_since") or j.get("running_upid") for j, _s in jobs):
+        return True
+    # --- stage 4: offsite --- an own pull of a route copying from one of the cluster's datastores is open
+    stores = {(proposal_store.target_host(t, hosts), t["datastore"]) for t in targets}
+    return any(r["kind"] == "sync" and (r.get("src_host"), r.get("src_store")) in stores for r in db.open_own_tasks())
+    # --- end stage 4 ---
 
 
 def peek(cluster_id: int) -> dict[int, dict[str, Any]] | None:
@@ -403,11 +409,54 @@ def _pull_jobs(
     stores = {(proposal_store.target_host(t, hosts), t["datastore"]) for t in targets}
     known = {c["id"] for c in conns}
     jobs = []
-    for job in db.list_pbs_sync_jobs():
+    own = _own_slot_jobs(conns, hosts)  # stage 4: Sentinel's pull slot jobs, as prepared for their group
+    for job in [j for j in db.list_pbs_sync_jobs() if (j["pbs_id"], j["job_id"]) not in own] + list(own.values()):
         source = job_source(job, hosts) if job.get("direction") == "pull" else None
         if source and source[:2] in stores and job["pbs_id"] in known:
             jobs.append((job, source))
     return jobs
+
+
+# --- stage 4: offsite ---
+def _own_slot_jobs(conns: list[dict[str, Any]], hosts: Mapping[int, str]) -> dict[tuple[int, str], dict[str, Any]]:
+    """(pbs_id, job id) -> a job-like dict per pull slot of a route: its prepared namespaces, the route's remote
+    and source. It replaces the stored row of the same job (the hourly job sync stores it without the group's
+    namespaces, or not yet at all), so "offsite läuft" follows Sentinel's own pulls from their first minute."""
+    slots = db.list_pull_slots()
+    if not slots:
+        return {}
+    routes = {r["id"]: r for r in db.list_conductor_routes()}
+    ids_by_host: dict[str, list[int]] = {}
+    for conn in sorted(conns, key=lambda c: c["id"]):
+        if conn["id"] in hosts:
+            ids_by_host.setdefault(hosts[conn["id"]], []).append(conn["id"])
+    out: dict[tuple[int, str], dict[str, Any]] = {}
+    for slot in slots:
+        route = routes.get(slot["route_id"])
+        if route is None:
+            continue
+        src_ids = ids_by_host.get(route["src_host"], [])
+        for pbs_id in ids_by_host.get(slot["pbs_host"], []):
+            out[(pbs_id, slot["job_id"])] = {
+                "pbs_id": pbs_id,
+                "job_id": slot["job_id"],
+                "direction": "pull",
+                "store": slot["store"],
+                "ns": slot["ns"] or "",
+                "remote_name": route["remote_name"],
+                "remote_host": route["src_host"],
+                "remote_pbs_id": src_ids[0] if src_ids else None,
+                "remote_fingerprint": "",
+                "remote_store": route["src_store"],
+                "remote_ns": slot["remote_ns"] or "",
+                "schedule": "",
+                "running_since": None,
+                "running_upid": None,
+            }
+    return out
+
+
+# --- end stage 4 ---
 
 
 def _runs(
