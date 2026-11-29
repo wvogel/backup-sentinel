@@ -408,3 +408,130 @@ class AutoRoutesTestCase(unittest.TestCase):
         from app.web import sync
 
         self.assertIn("refresh_topology(cluster)", inspect.getsource(sync.sync_cluster_backups))
+
+
+class ConductorOwnStateTestCase(unittest.TestCase):
+    """Own tasks, switches and takeover (migration 25)."""
+
+    T0 = datetime(2026, 11, 29, 20, 0, tzinfo=UTC)
+
+    def setUp(self) -> None:
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "TRUNCATE conductor_tasks, conductor_switches, conductor_takeover, conductor_datastore RESTART IDENTITY"
+            )
+            conn.commit()
+
+    def test_own_task_roundtrip(self) -> None:
+        task_id = db.record_own_task(
+            pbs_host="pbs-frankfurt.example.com",
+            store="store-a",
+            kind="prune",
+            upid="UPID:pbs:1",
+            started_at=self.T0,
+            keep={"keep-last": 3},
+        )
+        (open_task,) = db.open_own_tasks()
+        self.assertEqual(open_task["id"], task_id)
+        self.assertEqual(open_task["keep"], {"keep-last": 3})
+        self.assertEqual((open_task["ns"], open_task["grp"], open_task["detail"]), ("", "", ""))
+        self.assertIsNone(open_task["ok"])
+        end = self.T0 + timedelta(minutes=5)
+        db.finish_own_task(task_id, ended_at=end, ok=True, detail="done")
+        self.assertEqual(db.open_own_tasks(), [])
+        (listed,) = db.list_own_tasks(self.T0 - timedelta(hours=1))
+        self.assertEqual((listed["ok"], listed["ended_at"], listed["detail"]), (True, end, "done"))
+        self.assertEqual(db.list_own_tasks(self.T0 + timedelta(hours=1)), [])
+        self.assertEqual(db.own_upids(self.T0 - timedelta(hours=1)), {"UPID:pbs:1"})
+
+    def test_own_upid_is_unique(self) -> None:
+        kwargs = {"pbs_host": "pbs-frankfurt.example.com", "store": "store-a", "kind": "gc", "started_at": self.T0}
+        db.record_own_task(upid="UPID:pbs:2", **kwargs)
+        with self.assertRaises(Exception):
+            db.record_own_task(upid="UPID:pbs:2", **kwargs)
+        # a synchronous task has no UPID: any number of them is fine, and none is listed as a UPID
+        db.record_own_task(**kwargs)
+        db.record_own_task(**kwargs)
+        self.assertEqual(db.own_upids(self.T0 - timedelta(hours=1)), {"UPID:pbs:2"})
+
+    def test_switch_set_replace_clear(self) -> None:
+        until = self.T0 + timedelta(hours=2)
+        db.set_switch("global", "", "pause", until, "admin")
+        db.set_switch("pbs", "pbs-frankfurt.example.com", "maintenance", None, "admin")
+        db.set_switch("global", "", "stop", None, "other")
+        rows = {(r["scope"], r["key"]): r for r in db.list_switches()}
+        self.assertEqual(len(rows), 2)
+        self.assertEqual((rows["global", ""]["state"], rows["global", ""]["set_by"]), ("stop", "other"))
+        self.assertIsNone(rows["global", ""]["until"])
+        self.assertIsNotNone(rows["global", ""]["set_at"])
+        db.clear_switch("global", "")
+        db.clear_switch("global", "")  # clearing nothing is fine
+        self.assertEqual([(r["scope"], r["key"]) for r in db.list_switches()], [("pbs", "pbs-frankfurt.example.com")])
+
+    def test_takeover_open_only_hides_restored(self) -> None:
+        host = "pbs-frankfurt.example.com"
+        first = db.remember_takeover(
+            host, "store-a", "prune_job", "job1", {"schedule": "daily", "keep-last": 3}, self.T0
+        )
+        db.remember_takeover(host, "store-a", "gc_schedule", "", {"gc-schedule": "sat 03:00"}, self.T0)
+        db.remember_takeover(host, "store-b", "prune_job", "job9", {}, self.T0)
+        self.assertEqual(len(db.list_takeover(host, "store-a")), 2)
+        db.mark_restored(first, self.T0 + timedelta(hours=1))
+        (still,) = db.list_takeover(host, "store-a")
+        self.assertEqual(still["kind"], "gc_schedule")
+        self.assertEqual(still["original"], {"gc-schedule": "sat 03:00"})
+        both = db.list_takeover(host, "store-a", open_only=False)
+        self.assertEqual(len(both), 2)
+        self.assertEqual(next(r for r in both if r["id"] == first)["original"]["keep-last"], 3)
+
+    def test_conductor_active(self) -> None:
+        self.assertFalse(db.conductor_active())
+        db.set_conductor_datastore("pbs-frankfurt.example.com", "store-a", mode="dry_run")
+        self.assertFalse(db.conductor_active())
+        db.set_conductor_datastore("pbs-frankfurt.example.com", "store-a", mode="active")
+        self.assertTrue(db.conductor_active())
+
+    def test_migration_25_is_idempotent(self) -> None:
+        from app import db_migrations
+
+        self.addCleanup(db_migrations.run_migrations)
+        db.set_conductor_datastore("pbs-frankfurt.example.com", "store-a", mode="dry_run", slow=True)
+        db.insert_conductor_decisions(
+            [
+                {
+                    "decided_at": self.T0,
+                    "pbs_host": "pbs-frankfurt.example.com",
+                    "store": "store-a",
+                    "ns": "",
+                    "grp": "",
+                    "node": "",
+                    "kind": "gc",
+                    "reason": "",
+                    "virtual_start": self.T0,
+                    "virtual_end": self.T0,
+                    "mode": "dry_run",
+                    "upid": "",
+                    "ended": False,
+                    "src_host": "",
+                    "src_store": "",
+                }
+            ]
+        )
+        with db.connect() as conn, conn.cursor() as cur:  # the v3.39 schema: none of the new objects
+            cur.execute("DROP TABLE conductor_tasks, conductor_switches, conductor_takeover")
+            cur.execute("ALTER TABLE conductor_datastore DROP COLUMN active_since")
+            cur.execute("ALTER TABLE conductor_decisions DROP COLUMN task_id")
+            cur.execute("DELETE FROM schema_migrations WHERE version = 25")
+            conn.commit()
+        before = (db.list_conductor_datastores(), db.list_conductor_decisions(self.T0))
+        self.assertEqual(db_migrations.run_migrations(), [25])
+        (statements,) = [s for v, _d, s in db_migrations.MIGRATIONS if v == 25]
+        with db.connect() as conn, conn.cursor() as cur:
+            for statement in statements:
+                cur.execute(statement)
+            conn.commit()
+        self.assertEqual(db_migrations.run_migrations(), [])
+        after = (db.list_conductor_datastores(), db.list_conductor_decisions(self.T0))
+        strip = lambda rows: [{k: v for k, v in r.items() if k not in ("active_since", "task_id")} for r in rows]  # noqa: E731
+        self.assertEqual((strip(after[0]), strip(after[1])), (strip(before[0]), strip(before[1])))
+        db.record_own_task(pbs_host="h", store="s", kind="gc", started_at=self.T0)  # the tables work again

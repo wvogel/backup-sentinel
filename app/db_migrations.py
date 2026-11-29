@@ -302,6 +302,53 @@ MIGRATIONS: list[tuple[int, str, list[str]]] = [
             "UPDATE conductor_pbs SET pulls_per_direction = NULL WHERE pulls_per_direction = 1",
         ],
     ),
+    (
+        25,
+        "Conductor: own tasks, switches and takeover (stage 2)",
+        # What Sentinel started on a PBS (so a restart never starts it twice), the pause/stop/maintenance
+        # switches and what a takeover disabled (so a hand-back restores exactly that). Additive only.
+        [
+            """CREATE TABLE IF NOT EXISTS conductor_tasks (
+    id BIGSERIAL PRIMARY KEY,
+    pbs_host TEXT NOT NULL,
+    store TEXT NOT NULL,
+    ns TEXT NOT NULL DEFAULT '',
+    grp TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL,
+    upid TEXT NOT NULL DEFAULT '',
+    started_at TIMESTAMPTZ NOT NULL,
+    ended_at TIMESTAMPTZ,
+    ok BOOLEAN,
+    detail TEXT NOT NULL DEFAULT '',
+    snapshot_time TIMESTAMPTZ,
+    keep JSONB
+)""",
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_conductor_tasks_upid ON conductor_tasks (upid) WHERE upid <> ''",
+            "CREATE INDEX IF NOT EXISTS idx_conductor_tasks_started ON conductor_tasks (started_at)",
+            """CREATE TABLE IF NOT EXISTS conductor_switches (
+    scope TEXT NOT NULL CHECK (scope IN ('global', 'pbs')),
+    key TEXT NOT NULL DEFAULT '',
+    state TEXT NOT NULL CHECK (state IN ('pause', 'stop', 'maintenance')),
+    until TIMESTAMPTZ,
+    set_by TEXT NOT NULL DEFAULT '',
+    set_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (scope, key)
+)""",
+            """CREATE TABLE IF NOT EXISTS conductor_takeover (
+    id BIGSERIAL PRIMARY KEY,
+    pbs_host TEXT NOT NULL,
+    store TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('gc_schedule', 'prune_job', 'verify_job', 'emergency_prune')),
+    job_id TEXT NOT NULL DEFAULT '',
+    original JSONB NOT NULL DEFAULT '{}'::jsonb,
+    taken_at TIMESTAMPTZ NOT NULL,
+    restored_at TIMESTAMPTZ
+)""",
+            "CREATE INDEX IF NOT EXISTS idx_conductor_takeover_store ON conductor_takeover (pbs_host, store)",
+            "ALTER TABLE conductor_datastore ADD COLUMN IF NOT EXISTS active_since TIMESTAMPTZ",
+            "ALTER TABLE conductor_decisions ADD COLUMN IF NOT EXISTS task_id BIGINT",
+        ],
+    ),
 ]
 
 

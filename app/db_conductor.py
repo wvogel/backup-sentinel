@@ -239,6 +239,14 @@ def _upsert(table: str, key: dict[str, Any], fields: dict[str, Any]) -> None:
     values = ", ".join(["%s"] * len(columns))
     params = [*key.values(), *fields.values()]
     updates = [f"{c} = EXCLUDED.{c}" for c in fields]
+    if "mode" in fields and table == "conductor_datastore":
+        columns.append("active_since")
+        values += ", CASE WHEN %s = 'active' THEN now() END"
+        params.append(fields["mode"])
+        updates.append(
+            "active_since = CASE WHEN EXCLUDED.mode = 'active' THEN COALESCE(conductor_datastore.active_since, now())"
+            " END"
+        )
     if "mode" in fields and table in ("conductor_cluster", "conductor_datastore"):
         columns.append("dry_run_since")
         values += ", CASE WHEN %s = 'dry_run' THEN now() END"
@@ -478,6 +486,148 @@ def conductor_dry_run_active() -> bool:
             " OR EXISTS (SELECT 1 FROM conductor_datastore WHERE mode = 'dry_run') AS active"
         )
         return bool(cur.fetchone()["active"])
+
+
+def conductor_active() -> bool:
+    """Whether any datastore is in mode `active` (Sentinel conducts it)."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute("SELECT EXISTS (SELECT 1 FROM conductor_datastore WHERE mode = 'active') AS active")
+        return bool(cur.fetchone()["active"])
+
+
+# --- What Sentinel started itself, the switches and the takeover (stage 2) ---
+
+_TASK_JSON = {"keep"}
+
+
+def record_own_task(
+    *,
+    pbs_host: str,
+    store: str,
+    ns: str = "",
+    grp: str = "",
+    kind: str,
+    upid: str = "",
+    started_at: datetime,
+    ended_at: datetime | None = None,
+    ok: bool | None = None,
+    detail: str = "",
+    snapshot_time: datetime | None = None,
+    keep: dict[str, Any] | None = None,
+) -> int:
+    """Remember a task Sentinel started on a PBS; returns its id. The UPID is unique when not empty."""
+    fields = _wrap(
+        {
+            "pbs_host": pbs_host,
+            "store": store,
+            "ns": ns,
+            "grp": grp,
+            "kind": kind,
+            "upid": upid,
+            "started_at": started_at,
+            "ended_at": ended_at,
+            "ok": ok,
+            "detail": detail,
+            "snapshot_time": snapshot_time,
+            "keep": keep,
+        },
+        _TASK_JSON,
+    )
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            f"INSERT INTO conductor_tasks ({', '.join(fields)}) VALUES ({', '.join(['%s'] * len(fields))}) RETURNING id",
+            list(fields.values()),
+        )
+        task_id = cur.fetchone()["id"]
+        conn.commit()
+    return int(task_id)
+
+
+def finish_own_task(task_id: int, *, ended_at: datetime, ok: bool, detail: str = "") -> None:
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "UPDATE conductor_tasks SET ended_at = %s, ok = %s, detail = %s WHERE id = %s",
+            (ended_at, ok, detail, task_id),
+        )
+        conn.commit()
+
+
+def list_own_tasks(since: datetime) -> list[dict[str, Any]]:
+    """Own tasks started at or after `since`, plus every one still open."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT * FROM conductor_tasks WHERE started_at >= %s OR ended_at IS NULL ORDER BY id",
+            (since,),
+        )
+        return [dict(row) for row in cur.fetchall()]
+
+
+def own_upids(since: datetime) -> set[str]:
+    """The UPIDs of own tasks started at or after `since` (synchronous tasks have none)."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute("SELECT upid FROM conductor_tasks WHERE started_at >= %s AND upid <> ''", (since,))
+        return {row["upid"] for row in cur.fetchall()}
+
+
+def open_own_tasks() -> list[dict[str, Any]]:
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute("SELECT * FROM conductor_tasks WHERE ended_at IS NULL ORDER BY id")
+        return [dict(row) for row in cur.fetchall()]
+
+
+def set_switch(scope: str, key: str, state: str, until: datetime | None, by: str) -> None:
+    """Set (or replace) a pause/stop/maintenance switch; scope `global` or `pbs`."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO conductor_switches (scope, key, state, until, set_by, set_at)"
+            " VALUES (%s, %s, %s, %s, %s, now())"
+            " ON CONFLICT (scope, key) DO UPDATE SET state = EXCLUDED.state, until = EXCLUDED.until,"
+            " set_by = EXCLUDED.set_by, set_at = EXCLUDED.set_at",
+            (scope, key, state, until, by),
+        )
+        conn.commit()
+
+
+def clear_switch(scope: str, key: str) -> None:
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute("DELETE FROM conductor_switches WHERE scope = %s AND key = %s", (scope, key))
+        conn.commit()
+
+
+def list_switches() -> list[dict[str, Any]]:
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute("SELECT * FROM conductor_switches ORDER BY scope, key")
+        return [dict(row) for row in cur.fetchall()]
+
+
+def remember_takeover(pbs_host: str, store: str, kind: str, job_id: str, original: dict[str, Any], at: datetime) -> int:
+    """Remember what a takeover changed (the original schedule or job) so a hand-back restores exactly it."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO conductor_takeover (pbs_host, store, kind, job_id, original, taken_at)"
+            " VALUES (%s, %s, %s, %s, %s, %s) RETURNING id",
+            (pbs_host, store, kind, job_id, Jsonb(original), at),
+        )
+        takeover_id = cur.fetchone()["id"]
+        conn.commit()
+    return int(takeover_id)
+
+
+def list_takeover(pbs_host: str, store: str, *, open_only: bool = True) -> list[dict[str, Any]]:
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT * FROM conductor_takeover WHERE pbs_host = %s AND store = %s"
+            + (" AND restored_at IS NULL" if open_only else "")
+            + " ORDER BY id",
+            (pbs_host, store),
+        )
+        return [dict(row) for row in cur.fetchall()]
+
+
+def mark_restored(takeover_id: int, at: datetime) -> None:
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute("UPDATE conductor_takeover SET restored_at = %s WHERE id = %s", (at, takeover_id))
+        conn.commit()
 
 
 # --- What the conductor's observer reads (app.services.conductor.observer) ---

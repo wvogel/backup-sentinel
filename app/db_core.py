@@ -592,6 +592,62 @@ def init_db() -> None:
             cur.execute(
                 "CREATE INDEX IF NOT EXISTS idx_conductor_decisions_decided ON conductor_decisions (decided_at)"
             )
+            # Own tasks, switches and takeover (migration 25).
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS conductor_tasks (
+                    id BIGSERIAL PRIMARY KEY,
+                    pbs_host TEXT NOT NULL,
+                    store TEXT NOT NULL,
+                    ns TEXT NOT NULL DEFAULT '',
+                    grp TEXT NOT NULL DEFAULT '',
+                    kind TEXT NOT NULL,
+                    upid TEXT NOT NULL DEFAULT '',
+                    started_at TIMESTAMPTZ NOT NULL,
+                    ended_at TIMESTAMPTZ,
+                    ok BOOLEAN,
+                    detail TEXT NOT NULL DEFAULT '',
+                    snapshot_time TIMESTAMPTZ,
+                    keep JSONB
+                )
+                """
+            )
+            cur.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_conductor_tasks_upid ON conductor_tasks (upid) WHERE upid <> ''"
+            )
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_conductor_tasks_started ON conductor_tasks (started_at)")
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS conductor_switches (
+                    scope TEXT NOT NULL CHECK (scope IN ('global', 'pbs')),
+                    key TEXT NOT NULL DEFAULT '',
+                    state TEXT NOT NULL CHECK (state IN ('pause', 'stop', 'maintenance')),
+                    until TIMESTAMPTZ,
+                    set_by TEXT NOT NULL DEFAULT '',
+                    set_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    PRIMARY KEY (scope, key)
+                )
+                """
+            )
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS conductor_takeover (
+                    id BIGSERIAL PRIMARY KEY,
+                    pbs_host TEXT NOT NULL,
+                    store TEXT NOT NULL,
+                    kind TEXT NOT NULL CHECK (kind IN ('gc_schedule', 'prune_job', 'verify_job', 'emergency_prune')),
+                    job_id TEXT NOT NULL DEFAULT '',
+                    original JSONB NOT NULL DEFAULT '{}'::jsonb,
+                    taken_at TIMESTAMPTZ NOT NULL,
+                    restored_at TIMESTAMPTZ
+                )
+                """
+            )
+            cur.execute(
+                "CREATE INDEX IF NOT EXISTS idx_conductor_takeover_store ON conductor_takeover (pbs_host, store)"
+            )
+            cur.execute("ALTER TABLE conductor_datastore ADD COLUMN IF NOT EXISTS active_since TIMESTAMPTZ")
+            cur.execute("ALTER TABLE conductor_decisions ADD COLUMN IF NOT EXISTS task_id BIGINT")
             cur.execute("ALTER TABLE pbs_sync_jobs ADD COLUMN IF NOT EXISTS remote_pbs_id BIGINT")
             cur.execute("ALTER TABLE pbs_sync_jobs ADD COLUMN IF NOT EXISTS running_since TIMESTAMPTZ")
             cur.execute("ALTER TABLE pbs_sync_jobs ADD COLUMN IF NOT EXISTS running_upid TEXT")
