@@ -46,9 +46,9 @@ RIGHTS_TIMEOUT = 5.0
 SCRIPT = "proxmox-bootstrap.sh --conductor"
 NOTICES = (
     "off", "off_unconfirmed", "unknown", "denied", "conflict", "failed", "not_sent", "refused",
-    "restored", "restored_already", "changed", "legacy", "maxfiles",
+    "restored", "restored_already", "changed", "legacy", "maxfiles", "already",
 )  # fmt: skip
-_OK = {"off", "off_unconfirmed", "restored", "restored_already"}
+_OK = {"off", "off_unconfirmed", "restored", "restored_already", "already"}
 _IDENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:\-]{0,63}")
 
 
@@ -574,6 +574,11 @@ def switch_off(cluster: Mapping[str, Any], kind: str, ident: str, by: str, now: 
         if made.get("created"):
             db.mark_restored(made["row_id"], now)
         return Outcome("maxfiles", str(exc), what)
+    except pve_write.AlreadyKeepAll as exc:
+        # PVE keeps everything there already (the stored value was stale or unknown): nothing to do,
+        # and the box stops offering it at once.
+        _store(cluster["id"], kind, ident, pve_write.KEEP_ALL)
+        return Outcome("already", str(exc), what)
     except ValueError as exc:
         if made.get("created"):
             db.mark_restored(made["row_id"], now)

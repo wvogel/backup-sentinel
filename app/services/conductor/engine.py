@@ -89,9 +89,10 @@ def real_state(state: State) -> State:
 def active_actions(actions: Iterable[Action], state: State) -> list[Action]:
     """The actions of a real plan that the executor may carry out: verify, GC,
     prune and protect/unprotect on a datastore in mode `active`, and an abort of an own verify
-    (a real UPID observed in `state`) on such a datastore. Stage 4: a pull of a route in mode `active` and
-    an abort of an own pull. Backups never."""
+    (a real UPID observed in `state`) on such a datastore; (stage 3) the backup of a guest of a
+    cluster in mode `active`; (stage 4) a pull of a route in mode `active` and an abort of an own pull."""
     active = {d.key for d in state.datastores if d.mode == "active"}
+    active_clusters = {c.id for c in state.clusters if c.mode == "active"}  # stage 3
     active_routes = {r.id for r in state.routes if r.mode == "active"}  # stage 4
     real_tasks = {t.upid: t for t in state.tasks if t.upid and not t.upid.startswith(dryrun.VIRTUAL_PREFIX)}
     chosen: list[Action] = []
@@ -106,13 +107,17 @@ def active_actions(actions: Iterable[Action], state: State) -> list[Action]:
         # --- end stage 4 ---
         elif action.kind == "abort":
             task = real_tasks.get(action.upid)
-            # Only an own verify: GC is never aborted; an own sync joins in stage 4.
+            # An own verify or (stage 4) an own pull: GC is never aborted, a foreign task never.
             if task is not None and task.ours and task.kind == "verify" and task.ds in active:
                 chosen.append(action)
             # --- stage 4: offsite --- an own pull (any route: window end ends what Sentinel started)
             elif task is not None and task.ours and task.kind == "sync":
                 chosen.append(action)
             # --- end stage 4 ---
+        # --- stage 3: a backup of a guest of a cluster in mode `active` (backup_exec starts it) ---
+        elif action.kind == "start_backup" and action.cluster_id in active_clusters:
+            chosen.append(action)
+        # --- end stage 3 ---
     return chosen
 
 

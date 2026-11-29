@@ -150,10 +150,12 @@ def _all_entries() -> list[Entry]:
 
 
 def counts() -> dict[int, int]:
-    """Cluster id -> how many storages/jobs make PVE prune (only clusters with any)."""
+    """Cluster id -> how many storages/jobs make PVE prune (only clusters with any; a storage whose retention
+    is not known is not counted)."""
     result: dict[int, int] = {}
     for e in _all_entries():
-        result[e.cluster_id] = result.get(e.cluster_id, 0) + 1
+        if not e.unknown:
+            result[e.cluster_id] = result.get(e.cluster_id, 0) + 1
     return result
 
 
@@ -339,10 +341,13 @@ def box(cluster: Mapping[str, Any], admin: bool = False) -> dict[str, Any] | Non
     """The warning box "PVE prunt selbst" of the cluster page (None: PVE prunes nowhere and Sentinel switched
     nothing off). Per storage/job its card state (task 9d, app.services.conductor.pve_retention); for an admin
     also the token's rights (the button's disabled reason) and the confirm box's numbers. `off`: what Sentinel
-    switched off in PVE (to restore)."""
+    switched off in PVE (to restore). `unreadable`: the storages whose retention is not known - one muted line,
+    no card, not counted."""
     from app.services.conductor import pve_retention  # it builds on this module
 
     found = entries(cluster["id"], cluster.get("name") or "")
+    unreadable = [e.ident for e in found if e.unknown]
+    found = [e for e in found if not e.unknown]
     granted = None
     if admin:
         objects = [(e.kind, e.ident) for e in found] + [
@@ -350,7 +355,7 @@ def box(cluster: Mapping[str, Any], admin: bool = False) -> dict[str, Any] | Non
         ]
         granted = pve_retention.rights(cluster, list(dict.fromkeys(objects)), cached_only=True) if objects else None
     off = pve_retention.off_items(cluster, found, granted)
-    if not found and not off:
+    if not found and not off and not unreadable:
         return None
     names = pbs_topology.display_names(db.list_pbs_connections())
     cards = pve_retention.cards(cluster, found, granted)
@@ -368,6 +373,7 @@ def box(cluster: Mapping[str, Any], admin: bool = False) -> dict[str, Any] | Non
     return {
         "items": items,
         "off": off,
+        "unreadable": unreadable,
         "admin": admin,
         "as_of": cluster.get("last_pve_sync_success_at"),
         "count": len(found),

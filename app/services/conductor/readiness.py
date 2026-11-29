@@ -24,7 +24,7 @@ import time as _time
 from collections.abc import Callable, Iterable, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Any
 from urllib import parse
 from zoneinfo import ZoneInfo
@@ -38,7 +38,7 @@ from app.services.conductor import app_defaults, job_retention, page, proposal_s
 from app.services.conductor import settings as chain
 from app.services.conductor.settings import MARK
 from app.services.pbs import _pbs_get_payload, may_list_all_tasks
-from app.services.proxmox import _pve_get_payload, build_token_header
+from app.services.proxmox import _pve_get_payload, build_token_header, storage_retention
 from app.services.proxmox_progress import running_backups
 
 logger = logging.getLogger(__name__)
@@ -477,7 +477,7 @@ def _missing_rights(wanted: list[tuple[str, tuple[str, ...]]], read: Callable[[s
     for path, privileges in wanted:
         have = _privileges(read(path), path)
         missing += [(p, path) for p in privileges if p not in have]
-    return missing
+    return list(dict.fromkeys(missing))  # two pulls into one datastore ask for the same right twice
 
 
 def _list_missing(missing: list[tuple[str, str]]) -> str:
@@ -500,7 +500,7 @@ def _pve_rights(ctx: Context, rd: _Reader) -> list[Check]:
                 False,
                 title,
                 t("readiness.rights_missing", list=_list_missing(missing)),
-                t("readiness.fix_rights_script"),
+                t("readiness.fix_pve_rights_script"),
             )
         ]
     return [Check("pve_rights", True, title, t("readiness.pve_rights_ok"), "")]
@@ -541,25 +541,10 @@ def _pbs_rights(ctx: Context, rd: _Reader) -> list[Check]:
     return rows or [Check("pbs_rights", None, t("readiness.kind_pbs_rights"), t("readiness.no_pbs"), "", info=True)]
 
 
-def _keep_limit(storage: Mapping[str, Any]) -> str | None:
-    """The retention a PVE storage carries, None when it keeps everything."""
-    prune = str(storage.get("prune-backups") or "").strip()
-    if prune:
-        items = dict(part.split("=", 1) for part in prune.split(",") if "=" in part)
-        if str(items.get("keep-all", "")).strip() in ("1", "true"):
-            return None
-        if any(k.startswith("keep-") and k != "keep-all" for k in items):
-            return prune
-    try:
-        files = int(storage.get("maxfiles") or 0)
-    except (TypeError, ValueError):
-        files = 0
-    return f"maxfiles={files}" if files > 0 else None
-
-
 def _storage_keep(ctx: Context, rd: _Reader) -> list[Check]:
-    """The keep limit is read from each PBS storage's own config (`/storage/<id>`):
-    the list is not relied on to carry `prune-backups` or `maxfiles`."""
+    """The keep limit of each PBS storage, from the list `GET /storage`: it carries every storage's full config
+    (`prune-backups`, `maxfiles`) with Datastore.Audit/AllocateSpace - the single read `GET /storage/<id>` would
+    need Datastore.Allocate. The same source as the sync (`proxmox.storage_retention`)."""
     title = t("readiness.storage_keep_title")
     try:
         storages = rd.pve(ctx.cluster, "/storage")
@@ -567,27 +552,16 @@ def _storage_keep(ctx: Context, rd: _Reader) -> list[Check]:
         return [_unknown("storage_keep", title, exc)]
     if not isinstance(storages, list):
         return [_unk("storage_keep", title, t("readiness.bad_answer"))]
-    limited, unreadable = [], []
+    limited = []
     for item in storages:
         if not (isinstance(item, dict) and item.get("type") == "pbs" and item.get("storage")):
             continue
-        name = str(item["storage"])
-        try:
-            config = rd.pve(ctx.cluster, f"/storage/{name}")
-        except APIError:
-            unreadable.append(name)
-            continue
-        if not isinstance(config, dict):
-            unreadable.append(name)
-        elif limit := _keep_limit(config):
-            limited.append(f"{name} ({limit})")
+        text = storage_retention(item)
+        if job_retention.parse_pve(text):  # keep-all=1, maxfiles=0 or nothing: PVE prunes nothing
+            limited.append(f"{item['storage']} ({text})")
     if limited:
         detail = t("readiness.storage_keep_limited", list=_join(limited))
-        if unreadable:
-            detail += " " + t("readiness.storage_keep_unreadable", list=_join(unreadable))
         return [Check("storage_keep", False, title, detail, t("readiness.fix_storage_keep"))]
-    if unreadable:
-        return [_unk("storage_keep", title, t("readiness.storage_keep_unreadable", list=_join(unreadable)))]
     return [Check("storage_keep", True, title, t("readiness.storage_keep_ok"), "")]
 
 
@@ -631,7 +605,8 @@ def _offsite_route(ctx: Context, rd: _Reader, route: dict[str, Any]) -> Check:
     if owner == token:
         return Check(key, True, title, t("readiness.offsite_owner_ok", group=where, owner=owner), "")
     # A fact for the stage that pulls (how a pull works when Sentinel is not the owner), not a defect.
-    return Check(key, None, title, t("readiness.offsite_owner_differs", group=where, owner=owner, token=token), "")
+    detail = t("readiness.offsite_owner_differs", group=where, owner=owner, token=token)
+    return Check(key, None, title, detail, "", info=True)  # a fact, nothing unknown
 
 
 def _foreign_jobs(ctx: Context, rd: _Reader) -> list[Check]:
@@ -1161,7 +1136,9 @@ def view(checks: list[Check]) -> dict[str, Any]:
 
 # --- one datastore: the checklist of its takeover (switching it to active) -------------------------
 
-MIN_DRY_RUN_HOURS = 24  # a datastore is in dry run at least this long before it may be switched to active
+# No minimum time in dry run before "Aktiv schalten" (the operator removed the 24 h minimum on 2026-11-29): the
+# datastore must be in dry run; looking at the dry run first is advice, not a gate.
+MIN_DRY_RUN_HOURS = 0
 OWN_JOB_PREFIX = "bs-"  # (pbs_write.OWN_JOB_PREFIX) a job of Sentinel's own: this id prefix AND the mark
 # The rows of a datastore's checklist, in the shown order.
 DATASTORE = (
@@ -1453,17 +1430,13 @@ def _rights_row(store: str, conn: Mapping[str, Any], rd: _Reader) -> Check:
 
 
 def _dry_run_row(row: Mapping[str, Any], now: datetime) -> Check:
-    title = t("readiness.ds_dry_run_title", hours=MIN_DRY_RUN_HOURS)
+    title = t("readiness.ds_dry_run_title")
     mode = row.get("mode") or "off"
     since = row.get("dry_run_since")
     if mode == "active":
         return Check("ds_dry_run", False, title, t("readiness.ds_already_active"), "")
     if mode != "dry_run" or since is None:
         return Check("ds_dry_run", False, title, t("readiness.ds_not_dry_run"), t("readiness.fix_dry_run"))
-    left = since + timedelta(hours=MIN_DRY_RUN_HOURS) - now
-    if left > timedelta(0):
-        hours = int(left.total_seconds() // 3600) + (1 if left.total_seconds() % 3600 else 0)
-        return Check("ds_dry_run", False, title, t("readiness.ds_dry_run_short", hours=hours), "")
     return Check(
         "ds_dry_run", True, title, t("readiness.ds_dry_run_ok", hours=int((now - since).total_seconds() // 3600)), ""
     )
@@ -1702,3 +1675,11 @@ def datastore_rows(checks: Iterable[Check]) -> list[dict[str, Any]]:
             }
         )
     return rows
+
+
+# --- stage 3: the rows of a cluster's takeover (Sentinel runs its backups), app/services/conductor/readiness_backup.py ---
+from app.services.conductor import readiness_backup  # noqa: E402 - it uses this module's Check, Context, _Reader
+
+_CHECKS.update(readiness_backup.CHECKS)
+ACTIVE = (*ACTIVE, *readiness_backup.KINDS)
+# --- end stage 3 ---

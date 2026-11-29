@@ -124,6 +124,9 @@ class Cluster:
     week_start: datetime  # start of the current backup week (UTC)
     pause_until: datetime | None
     stopped: bool
+    # Stage 3: the end of the current backup day's night window (start_time .. night_end, UTC). From then until
+    # the next start_time no new backup starts. None: no window (always open).
+    night_end: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,6 +135,9 @@ class Node:
     name: str
     online: bool
     maintenance_until: datetime | None
+    # Stage 3: nothing new starts on the node before this (an emergency job's run just ended there: its guests'
+    # snapshots are listed only after the next sync).
+    settle_until: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)

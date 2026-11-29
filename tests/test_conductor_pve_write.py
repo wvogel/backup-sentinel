@@ -135,7 +135,7 @@ def test_bad_input_is_refused_before_anything_goes_out(fake, call, args):
 
 
 def test_an_unknown_job_or_storage_is_not_sent(fake):
-    with pytest.raises(pve_write.NotSent, match="no such vzdump job"):
+    with pytest.raises(pve_write.NotSent, match="No such job"):
         pve_write.job_keep_all(CLUSTER, "backup-9")
     with pytest.raises(pve_write.NotSent, match="does not exist"):
         pve_write.storage_keep_all(CLUSTER, "pbs-z")
@@ -250,7 +250,17 @@ class OnlyTheseCalls(unittest.TestCase):
             if isinstance(node, ast.Call) and getattr(node.func, "id", getattr(node.func, "attr", "")) == "api_send"
         ]
         self.assertEqual(len(calls), 1, "one place sends")
-        self.assertEqual(calls[0].args[0].value, "PUT")
+        # Stage 3: that one place takes the method of `_send`'s callers - PUT (stage 2's two calls and a job's
+        # enabled), POST (a vzdump, an own job) and DELETE (an own backup's abort, an own job) only.
+        self.assertEqual(calls[0].args[0].id, "method")
+        methods = {
+            kw.value.value
+            for node in ast.walk(ast.parse(source))
+            if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "_send"
+            for kw in node.keywords
+            if kw.arg == "method"
+        }
+        self.assertEqual(methods, {"POST", "DELETE"})  # every other `_send` is a PUT (the default)
 
 
 # ----- task 9d fix round 1 ------------------------------------------------------------------

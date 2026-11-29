@@ -104,8 +104,9 @@ _NEVER = datetime.min.replace(tzinfo=UTC)
 
 
 def backup_slots(ds: Datastore) -> int:
-    """Concurrent backup writers a datastore takes: 2, a slow one 1."""
-    return 1 if ds.slow else 2
+    """Concurrent backup writers a datastore takes: 2, a slow one too (operator decision 2026-11-29: incremental
+    backups write little; the "one heavy thing" rule for verify/GC/sync against backups stays)."""
+    return 2
 
 
 def expected_backup_s(g: Guest) -> int:
@@ -129,6 +130,12 @@ def is_due(g: Guest, snaps: Iterable[Snap] | None, cluster: Cluster) -> bool:
 
 def _last_backup(snaps: Iterable[Snap] | None) -> datetime:
     return max((s.ended for s in finished(snaps)), default=_NEVER)
+
+
+def in_night(cluster: Cluster, now: datetime) -> bool:
+    """Whether new backups may start now: within the backup day's night window (start_time until night_end;
+    a cluster without a window: always)."""
+    return cluster.night_end is None or now < cluster.night_end
 
 
 def _active(until: datetime | None, now: datetime) -> bool:
@@ -307,6 +314,10 @@ def _backup_candidates(ctx: _Ctx) -> list[Guest]:
             continue
         if not _cluster_may_start(cluster, ctx.state):
             continue
+        if not in_night(cluster, ctx.state.now):  # stage 3: no new backup outside the night window
+            continue
+        if g.attempts and _held_back(ctx, "backup", g.target):  # stage 3 A8: a gap before the retry
+            continue
         if ctx.occ.has_group("backup", g.target):  # its backup is running right now
             continue
         if is_due(g, ctx.state.snaps.get(g.target), cluster):
@@ -328,6 +339,8 @@ def _can_start(ctx: _Ctx, g: Guest) -> bool:
     now = ctx.state.now
     node = ctx.nodes.get((g.cluster_id, g.node))
     if node is None or not node.online or _active(node.maintenance_until, now):
+        return False
+    if _active(node.settle_until, now):  # stage 3: an emergency job's run just ended on the node
         return False
     if ctx.occ.node_busy(g.cluster_id, g.node):
         return False

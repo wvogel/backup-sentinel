@@ -221,6 +221,7 @@ def pbs_connection_labels(pbs_ids: Collection[int]) -> dict[int, dict[str, str]]
 
 _CLUSTER_FIELDS = {
     "mode", "start_time", "night_end", "weekly_day", "default_storage", "default_offsite_route", "default_fleecing",
+    "active_since",  # stage 3
 }  # fmt: skip
 _CLUSTER_DEFAULTS: dict[str, Any] = {
     "mode": "off",
@@ -532,9 +533,12 @@ def conductor_dry_run_active() -> bool:
 
 
 def conductor_active() -> bool:
-    """Whether any datastore is in mode `active` (Sentinel conducts it)."""
+    """Whether any datastore or (stage 3) any cluster is in mode `active` (Sentinel conducts it)."""
     with connect() as conn, conn.cursor() as cur:
-        cur.execute("SELECT EXISTS (SELECT 1 FROM conductor_datastore WHERE mode = 'active') AS active")
+        cur.execute(
+            "SELECT EXISTS (SELECT 1 FROM conductor_datastore WHERE mode = 'active')"
+            " OR EXISTS (SELECT 1 FROM conductor_cluster WHERE mode = 'active') AS active"
+        )
         return bool(cur.fetchone()["active"])
 
 
@@ -821,10 +825,12 @@ def list_takeover(pbs_host: str, store: str, *, open_only: bool = True) -> list[
 
 def list_open_takeovers() -> list[dict[str, Any]]:
     """Every takeover row not restored yet, of every datastore (one query for a page). The per-cluster rows of
-    PVE's retention (`pve_retention`) are not a datastore's: `list_pve_retention`."""
+    PVE's retention (`pve_retention`) and of a cluster's takeover (stage 3: `pve_backup_job`, `emergency_backup`)
+    are not a datastore's: `list_pve_retention`, `list_cluster_takeover`."""
     with connect() as conn, conn.cursor() as cur:
         cur.execute(
-            "SELECT * FROM conductor_takeover WHERE restored_at IS NULL AND kind <> 'pve_retention'"
+            "SELECT * FROM conductor_takeover WHERE restored_at IS NULL"
+            " AND kind NOT IN ('pve_retention', 'pve_backup_job', 'emergency_backup')"
             " ORDER BY pbs_host, store, id"
         )
         return [dict(row) for row in cur.fetchall()]
@@ -1021,13 +1027,13 @@ def list_backup_durations(cluster_id: int, since: datetime) -> list[dict[str, An
 
 
 def list_backup_failures(cluster_ids: Collection[int], since: datetime) -> list[dict[str, Any]]:
-    """{cluster_id, vmid, started_at} of the failed backups of these clusters since `since`."""
+    """{cluster_id, vmid, started_at, upid} of the failed backups of these clusters since `since`."""
     if not cluster_ids:
         return []
     with connect() as conn, conn.cursor() as cur:
         cur.execute(
             """
-            SELECT v.cluster_id, v.vmid, be.started_at
+            SELECT v.cluster_id, v.vmid, be.started_at, be.upid
             FROM backup_events be JOIN vms v ON v.id = be.vm_id
             WHERE v.cluster_id = ANY(%s) AND be.started_at >= %s AND be.status = 'failed'
             """,

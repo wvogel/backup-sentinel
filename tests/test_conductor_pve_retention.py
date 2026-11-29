@@ -204,6 +204,18 @@ class PveRetentionCase(unittest.TestCase):
         (row,) = db.list_pve_retention(self.cid)
         self.assertEqual(row["original"]["prune_backups"], "keep-last=5")
 
+    def test_an_object_that_keeps_everything_already_says_so_and_leaves_the_box(self) -> None:
+        # the stored value is stale: PVE keeps everything there already
+        self.fake.storages["pbs-a"]["prune-backups"] = "keep-all=1"
+        outcome = pve_retention.switch_off(self.cluster, "storage", "pbs-a", ADMIN, NOW)
+        self.assertEqual(outcome.code, "already")
+        self.assertTrue(outcome.ok)
+        self.assertEqual(self.fake.writes(), [])
+        self.assertEqual(db.list_pve_retention(self.cid), [])
+        self.assertEqual(self.stored_value(), "keep-all=1")
+        self.assertNotIn(("storage", "pbs-a"), {(e.kind, e.ident) for e in pve_prune.entries(self.cid)})
+        self.assertIn("schon alles", pve_retention.notice({"pve": "already", "pve_what": "storage:pbs-a"})["text"])
+
     def test_the_database_never_remembers_keep_all_over_a_remembered_value(self) -> None:
         row_id, created = db.remember_pve_retention(
             self.cid, "storage", "pbs-a", "keep-last=3", ADMIN, NOW, "keep-last=3"

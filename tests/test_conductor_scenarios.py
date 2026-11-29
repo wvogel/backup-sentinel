@@ -52,7 +52,7 @@ def assert_invariants(world, *, coverage=True, exempt=()):
     problems = [f"rejected by the simulated API: {r}" for r in world.rejected]
 
     for b in (i for i in iv if i.kind == "backup" and i.ours):
-        slots = 1 if world.datastores[b.ds].slow else 2
+        slots = 2  # a slow datastore takes two as well (operator decision 2026-11-29)
         on_ds = _at(world, iv, b.start, lambda i, b=b: i.kind == "backup" and i.ds == b.ds)
         if len(on_ds) > slots:
             problems.append(f"{len(on_ds)} backups on {b.ds} at {b.start}")

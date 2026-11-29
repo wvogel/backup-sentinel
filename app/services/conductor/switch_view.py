@@ -106,3 +106,22 @@ def run_tab_line(cluster_id: int, topology: Mapping[str, Any], connections: list
             for d in db.list_conductor_datastores()
         )
     return global_switch(db.list_switches(), now) if shown else None
+
+
+# --- stage 3: a cluster's own pause / stop (scope `cluster`, key = the cluster id) ---
+
+
+def cluster_switch(rows: Iterable[Mapping[str, Any]], cluster_id: int, now: datetime) -> dict[str, Any]:
+    """The cluster's own switch as one state: running, paused (until) or stopped."""
+    row = live(rows, "cluster", str(cluster_id), now)
+    if row is None:
+        return {"state": "running", "text": t("conductor_backup.switch_running"), "by": ""}
+    if row["state"] == "stop":
+        return {"state": "stopped", "text": t("conductor_backup.switch_stopped"), "by": row.get("set_by") or ""}
+    until = row.get("until")
+    text = (
+        t("conductor_backup.switch_paused", until=clock(until, now))
+        if until
+        else t("conductor_backup.switch_paused_open")
+    )
+    return {"state": "paused", "text": text, "by": row.get("set_by") or ""}

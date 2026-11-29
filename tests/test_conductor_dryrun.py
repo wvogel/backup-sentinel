@@ -226,7 +226,9 @@ class DryRunTestCase(unittest.TestCase):
 
     def test_virtual_backup_occupies_slot_next_tick(self) -> None:
         guests = [guest(100, cid=self.cid), guest(101, node="pve2", cid=self.cid, est_incremental_s=1200)]
-        self.feed(make_state(NOW, self.cid, guests, slow=True))
+        # a foreign backup holds one of the datastore's two slots (slow or not, a datastore takes two)
+        foreign = Task("backup", DS, "", "vm/900", "pve9", None, NOW - timedelta(hours=1), False, None, "UPID:x")
+        self.feed(make_state(NOW, self.cid, guests, slow=True, tasks=(foreign,)))
         self.tick(NOW)
         self.tick(NOW + timedelta(minutes=1))
         self.assertEqual([d["grp"] for d in self.decisions()], ["vm/100"])
@@ -362,7 +364,10 @@ class NoWriteTests(unittest.TestCase):
                 }
             ],
         )
-        db.set_conductor_cluster(self.cid, mode="dry_run", default_storage="pbs-a")
+        # stage 3: backups start only in the night window; this test's clock may be any hour of the day
+        db.set_conductor_cluster(
+            self.cid, mode="dry_run", default_storage="pbs-a", start_time="00:00", night_end="23:59"
+        )
         db.set_conductor_datastore(*DS, mode="dry_run")
 
     def test_no_api_send_called(self) -> None:

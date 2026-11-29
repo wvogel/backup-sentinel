@@ -632,7 +632,7 @@ def init_db() -> None:
             cur.execute(
                 """
                 CREATE TABLE IF NOT EXISTS conductor_switches (
-                    scope TEXT NOT NULL CHECK (scope IN ('global', 'pbs')),
+                    scope TEXT NOT NULL CHECK (scope IN ('global', 'pbs', 'cluster', 'node')),
                     key TEXT NOT NULL DEFAULT '',
                     state TEXT NOT NULL CHECK (state IN ('pause', 'stop', 'maintenance')),
                     until TIMESTAMPTZ,
@@ -649,7 +649,7 @@ def init_db() -> None:
                     pbs_host TEXT NOT NULL,
                     store TEXT NOT NULL,
                     kind TEXT NOT NULL CHECK (kind IN ('gc_schedule', 'prune_job', 'verify_job', 'emergency_prune',
-                                                       'pve_retention')),
+                                                       'pve_retention', 'pve_backup_job', 'emergency_backup')),
                     job_id TEXT NOT NULL DEFAULT '',
                     original JSONB NOT NULL DEFAULT '{}'::jsonb,
                     taken_at TIMESTAMPTZ NOT NULL,
@@ -675,6 +675,21 @@ def init_db() -> None:
                 cur.execute(f"ALTER TABLE conductor_tasks ADD COLUMN IF NOT EXISTS {column} TEXT NOT NULL DEFAULT ''")
             # The PBS connection that started an own task (migration 26).
             cur.execute("ALTER TABLE conductor_tasks ADD COLUMN IF NOT EXISTS pbs_connection_id BIGINT")
+            # --- stage 3: own backups, cluster takeover (migration 32; the CHECKs: in the CREATEs above) ---
+            cur.execute("ALTER TABLE conductor_tasks ADD COLUMN IF NOT EXISTS cluster_id BIGINT")
+            cur.execute("ALTER TABLE conductor_tasks ADD COLUMN IF NOT EXISTS node TEXT NOT NULL DEFAULT ''")
+            cur.execute("ALTER TABLE conductor_tasks ADD COLUMN IF NOT EXISTS vmid INTEGER")
+            cur.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_conductor_tasks_open_backup ON conductor_tasks (cluster_id, vmid)"
+                " WHERE kind = 'backup' AND ended_at IS NULL"
+            )
+            cur.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_conductor_takeover_cluster ON conductor_takeover"
+                " (cluster_id, kind, job_id) WHERE kind IN ('pve_backup_job', 'emergency_backup') AND restored_at IS NULL"
+            )
+            cur.execute("ALTER TABLE conductor_cluster ADD COLUMN IF NOT EXISTS active_since TIMESTAMPTZ")
+            cur.execute("ALTER TABLE vm_policies ADD COLUMN IF NOT EXISTS c_attention_ack_at TIMESTAMPTZ")
+            # --- end stage 3 ---
             cur.execute("ALTER TABLE pbs_sync_jobs ADD COLUMN IF NOT EXISTS remote_pbs_id BIGINT")
             cur.execute("ALTER TABLE pbs_sync_jobs ADD COLUMN IF NOT EXISTS running_since TIMESTAMPTZ")
             cur.execute("ALTER TABLE pbs_sync_jobs ADD COLUMN IF NOT EXISTS running_upid TEXT")

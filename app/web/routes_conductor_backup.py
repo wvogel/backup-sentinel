@@ -1,0 +1,194 @@
+"""Stage 3: a cluster switched to active (Sentinel runs its backups), handed back, paused, stopped, continued.
+
+Admin only (state-changing requests default to admin, app.web.auth; the preview is an admin read). Every change is
+in the audit log with old -> new. The work is app.services.conductor.cluster_takeover.
+"""
+
+from __future__ import annotations
+
+import logging
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import HTMLResponse, RedirectResponse
+from starlette import status
+from starlette.datastructures import FormData
+
+from app import db
+from app.i18n import t
+from app.services.conductor import cluster_takeover, switch_view, validate
+from app.services.conductor.validate import Invalid
+from app.web.common import common_context, settings_actor, templates
+
+router = APIRouter()
+logger = logging.getLogger(__name__)
+
+
+def _cluster(slug: str) -> dict[str, Any]:
+    cluster = db.get_cluster_by_slug(slug)
+    if not cluster:
+        raise HTTPException(status_code=404, detail="Cluster not found")
+    return cluster
+
+
+def _audit(request: Request, event: str, target: str, details: str) -> None:
+    try:
+        db.append_audit_event(settings_actor(request), event, target, details)
+    except Exception:
+        logger.exception("Audit entry %s for %s could not be written", event, target)
+
+
+def _back(slug: str, **params: str) -> RedirectResponse:
+    query = "&".join(f"{k}={v}" for k, v in params.items())
+    return RedirectResponse(
+        url=f"/clusters/{slug}{'?' + query if query else ''}#run", status_code=status.HTTP_303_SEE_OTHER
+    )
+
+
+async def _run(handler: Any) -> Any:
+    try:
+        return await run_in_threadpool(handler)
+    except Invalid as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+
+
+@router.get("/clusters/{cluster_slug}/conductor/activate-preview", response_class=HTMLResponse)
+def activate_preview(request: Request, cluster_slug: str) -> HTMLResponse:
+    """The confirm box of *Aktiv schalten …* (asks PVE and PBS, GET only; admins only)."""
+    if getattr(request.state, "role", "admin") != "admin":
+        raise HTTPException(status_code=403, detail="Forbidden")
+    cluster = _cluster(cluster_slug)
+    pv = cluster_takeover.preview(cluster["id"])
+    view = cluster_takeover.row_groups(pv.checks)
+    blocked = bool(cluster_takeover.gate_of(pv.checks)) or bool(pv.error)
+    return templates.TemplateResponse(
+        request,
+        "_conductor_cluster_take.html",
+        common_context(request) | {"cluster": cluster, "pv": pv, "rv": view, "blocked": blocked},
+    )
+
+
+@router.post("/clusters/{cluster_slug}/conductor/activate")
+async def activate(request: Request, cluster_slug: str) -> RedirectResponse:
+    form = await request.form()
+
+    def handle() -> RedirectResponse:
+        cluster = _cluster(cluster_slug)
+        confirmed = [str(v) for v in form.getlist("confirm_dropped") if isinstance(v, str)]
+        result = cluster_takeover.take(cluster["id"], settings_actor(request), datetime.now(UTC), confirmed=confirmed)
+        if result.error in ("busy", "tick_busy"):
+            raise HTTPException(status_code=409, detail=t("conductor_backup.busy"))
+        outcome = "active" if result.done else ("stopped" if result.error else "refused")
+        return _back(cluster_slug, cluster_takeover="" + outcome)
+
+    return await _run(handle)
+
+
+@router.post("/clusters/{cluster_slug}/conductor/hand-back")
+async def hand_back(request: Request, cluster_slug: str) -> RedirectResponse:
+    def handle() -> RedirectResponse:
+        cluster = _cluster(cluster_slug)
+        result = cluster_takeover.hand_back(cluster["id"], settings_actor(request), datetime.now(UTC))
+        if result.error in ("busy", "tick_busy"):
+            raise HTTPException(status_code=409, detail=t("conductor_backup.busy"))
+        outcome = "handed_back" if result.done else "handed_back_partial"
+        return _back(cluster_slug, cluster_takeover=outcome)
+
+    return await _run(handle)
+
+
+def _minutes(form: FormData) -> int:
+    value = form.get("minutes")
+    if value == "custom":
+        value = form.get("minutes_custom")
+    return validate.number(str(value or ""), switch_view.PAUSE_MIN, switch_view.PAUSE_MAX, "minutes")
+
+
+def _change(request: Request, cluster: dict[str, Any], state: str | None, until: datetime | None) -> None:
+    now = datetime.now(UTC)
+    key = str(cluster["id"])
+    old = switch_view.cluster_switch(db.list_switches(), cluster["id"], now)["state"]
+    if state is None:
+        db.clear_switch("cluster", key)
+        new = "running"
+    else:
+        db.set_switch("cluster", key, state, until, settings_actor(request))
+        new = f"{state} until {until.isoformat()}" if until else state
+    _audit(request, "conductor.cluster_switch", cluster["slug"], f"{old} -> {new}")
+
+
+@router.post("/clusters/{cluster_slug}/conductor/pause")
+async def pause(request: Request, cluster_slug: str) -> RedirectResponse:
+    """The cluster's own pause (15-1440 minutes): no new backup starts, what runs finishes, nothing is aborted."""
+    form = await request.form()
+
+    def handle() -> RedirectResponse:
+        cluster = _cluster(cluster_slug)
+        minutes = _minutes(form)
+        if switch_view.cluster_switch(db.list_switches(), cluster["id"], datetime.now(UTC))["state"] == "stopped":
+            raise HTTPException(status_code=409, detail=t("switch.pause_while_stopped"))
+        _change(request, cluster, "pause", datetime.now(UTC) + timedelta(minutes=minutes))
+        return _back(cluster_slug)
+
+    return await _run(handle)
+
+
+@router.post("/clusters/{cluster_slug}/conductor/stop")
+async def stop(request: Request, cluster_slug: str) -> RedirectResponse:
+    """The cluster's own stop until "continue": Sentinel's running backups of the cluster are aborted, the emergency
+    jobs are no longer pushed (they take over after their time)."""
+
+    def handle() -> RedirectResponse:
+        cluster = _cluster(cluster_slug)
+        if switch_view.cluster_switch(db.list_switches(), cluster["id"], datetime.now(UTC))["state"] != "stopped":
+            _change(request, cluster, "stop", None)
+        return _back(cluster_slug)
+
+    return await _run(handle)
+
+
+@router.post("/clusters/{cluster_slug}/conductor/continue")
+async def resume(request: Request, cluster_slug: str) -> RedirectResponse:
+    def handle() -> RedirectResponse:
+        cluster = _cluster(cluster_slug)
+        if switch_view.cluster_switch(db.list_switches(), cluster["id"], datetime.now(UTC))["state"] != "running":
+            _change(request, cluster, None, None)
+        return _back(cluster_slug)
+
+    return await _run(handle)
+
+
+@router.post("/clusters/{cluster_slug}/conductor/guest/{vmid}/confirm-target")
+async def confirm_target(request: Request, cluster_slug: str, vmid: int) -> RedirectResponse:
+    """A6: the admin accepts that a guest is backed up to another target than its former job's (a full backup)."""
+    form = await request.form()
+
+    def handle() -> RedirectResponse:
+        from app.services.conductor import backup_exec
+
+        cluster = _cluster(cluster_slug)
+        storage = validate.storage_name(str(form.get("storage") or ""), "storage")
+        backup_exec.confirm_target(cluster["id"], vmid, storage)
+        _audit(request, "conductor.backup_target_confirmed", cluster_slug, f"guest {vmid} -> {storage}")
+        return _back(cluster_slug)
+
+    return await _run(handle)
+
+
+@router.post("/clusters/{cluster_slug}/conductor/takeover-item")
+async def takeover_item(request: Request, cluster_slug: str) -> RedirectResponse:
+    """R4: a job a hand-back left alone - switch it on anyway, or mark it as dealt with (audited)."""
+    form = await request.form()
+
+    def handle() -> RedirectResponse:
+        cluster = _cluster(cluster_slug)
+        row_id = validate.number(str(form.get("takeover_id") or ""), 1, 2**62, "takeover_id")
+        action = validate.choice(str(form.get("action") or ""), ("enable", "dismiss"), "action")
+        why = cluster_takeover.resolve_item(cluster["id"], row_id, action, settings_actor(request), datetime.now(UTC))
+        if why:
+            raise Invalid(f"takeover_id: {why}")
+        return _back(cluster_slug)
+
+    return await _run(handle)

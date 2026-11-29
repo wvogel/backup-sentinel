@@ -396,6 +396,13 @@ def cluster_detail(request: Request, cluster_slug: str) -> HTMLResponse:
     except Exception:
         logger.exception("The conductor's switches for cluster %s could not be read", cluster_slug)
         switch = None
+    try:  # stage 3: the box "Aktiver Betrieb" of the cluster (database only)
+        from app.services.conductor import cluster_takeover
+
+        cluster_active = cluster_takeover.page_view(cluster["id"], datetime.now(UTC))
+    except Exception:
+        logger.exception("The active operation of cluster %s could not be read", cluster_slug)
+        cluster_active = None
     try:  # PVE prunes by itself (task 9c): from stored data; the box for admins and operators, a marker for all
         pve_box = pve_prune.box(cluster, admin=getattr(request.state, "role", "admin") == "admin")
     except Exception:
@@ -409,6 +416,7 @@ def cluster_detail(request: Request, cluster_slug: str) -> HTMLResponse:
         "pve_notice": pve_retention.notice(request.query_params),
         "lights": lights,
         "switch": switch,
+        "cluster_active": cluster_active,  # stage 3
         "run": _dry_run_on(cluster, topology),
         "nodes": nodes,
         "vm_rows": vm_rows,

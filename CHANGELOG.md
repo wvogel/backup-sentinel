@@ -20,6 +20,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Notifications: an own pull failed, an offsite copy overdue, the emergency sync ran or was not pushed, a route changed by hand since the takeover.
 - Under the hood: migrations 35 and 36 (route switch, route jobs, pull slots, own pulls and job ids in the task history); the read-only scan allows exactly the new writers `sync_exec`, `emergency_sync`, `route_takeover`.
 
+## [v3.43.0] - 2026-11-29
+
+**Sentinel can now run the backups of a cluster you switch to active.** Opt-in per cluster, experimental: one vzdump per guest to its one target (`remove=0`, the guest's job options carried over, `notification-mode=none`), collision-free per node and datastore, restart-safe, with one retry; the cluster's backup jobs are switched off and remembered, Sentinel's own emergency backup jobs take over should it stop. Syncs and restore tests are not conducted yet.
+
+### Added
+
+- *Switch to active …* for a cluster (Run tab, box *Active operation*): a fresh checklist of what Sentinel's backups need (other rows shown, never blocking), ALL enabled backup jobs that will be switched off, one target per guest, a confirm list of every dropped second target, owner warnings, the emergency jobs to be created; *Hand back …* restores exactly what was remembered and reports what a human changed.
+- Emergency backup jobs per target storage and cadence, moved forward while Sentinel runs (day ranges to the month end, checked with PVE's schedule analysis before every write).
+- Pause / stop / continue per cluster; stop aborts only Sentinel's own running backups.
+- Notifications: a failed own backup (with the cause, e.g. a target storage's keep limit), one without result, a guest that failed twice, an emergency job not pushed for two days. Sentinel's backups appear on their node's lane in the timeline.
+- `docs/conductor-pve-api.md`: the PVE calls of stage 3 (schema, source, seen live).
+
+### Changed
+
+- A datastore flagged slow takes two concurrent backup writers like any other (operator decision 2026-11-29: incremental backups write little); the rule that a verify there yields to a backup stays.
+- No minimum time in dry run before *Switch to active*, for a datastore and for a cluster: the operator removed the 24 h minimum on 2026-11-29. The datastore (or cluster) must be in dry run; looking at the dry run first is advice, not a gate.
+
+## [v3.42.2] - 2026-11-29
+
+### Fixed
+- **"Switch off in PVE" on an object that keeps everything already** no longer answers "it is not (any more) as the box shows it. Reload the page." It says that PVE keeps everything there already and that there is nothing to do, and the card leaves the box at once instead of after the next sync.
+
+## [v3.42.1] - 2026-11-29
+
+### Fixed
+
+- *PVE prunes by itself*: the box no longer shows a card with "cannot be determined" and an active *Switch off in PVE* button for every PBS storage when Sentinel's token lacks `Datastore.Allocate`. The sync now takes each storage's retention from the storage list, which the normal token may read; a storage whose retention is still unknown is named in one muted line under the cards, without a button, and no longer counts on the start page or at the Run tab. The readiness row *PVE storages without a keep limit* reads the same list.
+- Readiness: the *To do* under *PVE token: rights for active operation* now names `proxmox-bootstrap.sh --conductor` (with `--dry-run` first) instead of the PBS command and the outdated note that the PVE script had no conductor mode; the PBS rows name only the PBS command.
+- Readiness: the missing PBS rights are listed once each, also when two syncs pull into the same datastore.
+- Run tab, *Scheduled jobs*: a PBS registered twice (one token per cluster) is listed once, with each job once.
+- Readiness, offsite rows: "the group is owned by another user" is shown as a note (i), not as unknown (?).
+
 ## [v3.42.0] - 2026-11-29
 
 **Sentinel can now conduct production, for the datastores you choose.** Until now Backup Sentinel was read-only towards Proxmox: it watched and reported, and the only thing it ever wrote was the restore test on its own scratch host. This release makes two exceptions, both an admin's decision: a PBS datastore an admin switches to *active*, where Sentinel then runs prune, garbage collection and verify itself instead of the scheduled jobs; and one PVE setting, `prune-backups=keep-all=1` on a PBS storage or backup job, changed only when an admin clicks *Switch off in PVE* for it. Nothing else is written to PVE or PBS. This is **opt-in per datastore and off by default**: nothing changes on an existing installation until an admin takes a datastore over, and a datastore only ever goes through *off → dry run → active*. Sentinel starts **no backups and no syncs** yet, never deletes a snapshot or a group by name, never aborts a garbage collection or a task it did not start, and does nothing on a datastore that is not active. The feature is **experimental** until it has run for some weeks on a pilot; start with one datastore you can restore from. The decision is in ADR-0006; how to set it up is in the admin guide, *Active operation per datastore*.

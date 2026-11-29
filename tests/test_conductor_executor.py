@@ -713,10 +713,12 @@ class NotifyConductorTests(ExecutorTestCase):
         for lang in ("de", "en"):
             for kind in notifications.CONDUCTOR_KINDS:
                 for part in ("title", "message"):
-                    key = f"notify.conductor_{kind}_{part}"
+                    stage3 = kind in notifications._CONDUCTOR_BACKUP  # stage 3: texts under conductor_backup.*
+                    key = f"conductor_backup.notify_{kind}_{part}" if stage3 else f"notify.conductor_{kind}_{part}"
                     self.assertNotEqual(tl(lang, key, subject="s"), key, (lang, key))
                 # the label of the notification list (templates/notifications.html)
-                key = f"notifications.type_conductor_{kind}"
+                stage3 = kind in notifications._CONDUCTOR_BACKUP
+                key = f"conductor_backup.type_conductor_{kind}" if stage3 else f"notifications.type_conductor_{kind}"
                 self.assertNotEqual(tl(lang, key), key, (lang, key))
             for reason in executor.REASONS:
                 key = f"conductor.reason.{reason}"

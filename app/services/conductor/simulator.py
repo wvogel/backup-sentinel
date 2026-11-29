@@ -71,6 +71,7 @@ class SimCluster:
     start_time: str = START_TIME  # local start of the backup day
     weekly_day: int = 4  # Friday: start of the backup week
     mode: str = "active"
+    night_end: str | None = None  # stage 3: the night window's end ("07:00"); None = no window
     pause_until: datetime | None = None
     stopped: bool = False
 
@@ -349,6 +350,18 @@ class World:
         c = self.clusters[cluster_id]
         return _last_local(at or self.now, self.tz, c.start_time)
 
+    def _night_end(self, c: SimCluster) -> datetime | None:
+        """The end of the current backup day's night window (the planner's `Cluster.night_end`)."""
+        if c.night_end is None:
+            return None
+        hours, minutes = (int(x) for x in c.night_end.split(":"))
+        local = self.day_start(c.id).astimezone(self.tz)
+        for ahead in range(3):
+            candidate = datetime.combine(local.date() + timedelta(days=ahead), time(hours, minutes), tzinfo=self.tz)
+            if candidate.astimezone(UTC) > self.day_start(c.id):
+                return candidate.astimezone(UTC)
+        return None
+
     def week_start(self, cluster_id: int, at: datetime | None = None) -> datetime:
         c = self.clusters[cluster_id]
         return _last_local(at or self.now, self.tz, c.start_time, c.weekly_day)
@@ -398,6 +411,7 @@ class World:
                 week_start=self.week_start(c.id),
                 pause_until=c.pause_until,
                 stopped=c.stopped,
+                night_end=self._night_end(c),
             )
             for c in self.clusters.values()
         )

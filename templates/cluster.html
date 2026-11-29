@@ -363,6 +363,7 @@
 <div class="settings-tab-panel" id="panel-run" role="tabpanel" aria-labelledby="tab-run">
 {#- The operator's switch (every role sees the state, admins the buttons): not tied to the dry-run box below. -#}
 {% if switch %}{% from "_conductor_switch.html" import line as switch_line with context %}{{ switch_line(switch, '/clusters/' ~ cluster.slug ~ '#run') }}{% endif %}
+{% if cluster_active and cluster_active.mode != 'off' %}{% include "_conductor_cluster_active.html" %}{% endif %}{#- stage 3 -#}
 {% if pve_box %}{% include "_pve_prune.html" %}{% elif pve_notice %}<p class="pve-retention-notice {{ 'is-ok' if pve_notice.ok else 'is-bad' }}" role="status">{{ pve_notice.text }}</p>{% endif %}
 {% if conductor and conductor.admin %}{% include "_conductor_settings.html" %}
 {% elif conductor and conductor.settings.mode != 'off' %}<p class="muted conductor-mode-line">{{ t('conductor.mode_line', mode=t('conductor.mode_' ~ conductor.settings.mode)) }}</p>{% endif %}

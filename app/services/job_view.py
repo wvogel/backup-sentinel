@@ -34,20 +34,36 @@ def _job_row(job: dict[str, Any]) -> dict[str, Any]:
 
 
 def build_view(
-    jobs: list[dict[str, Any]], collisions: list[Collision], cluster_name: str, pbs_names: dict[int, str]
+    jobs: list[dict[str, Any]],
+    collisions: list[Collision],
+    cluster_name: str,
+    pbs_names: dict[int, str],
+    hosts: dict[int, Hashable] | None = None,
 ) -> dict[str, Any] | None:
-    """Jobs grouped PVE first, then one group per PBS; collisions newest first.
+    """Jobs grouped PVE first, then one group per PBS host (`hosts`: PBS id -> host; one PBS registered twice -
+    one token per cluster - is listed once, its identical rows once); collisions newest first.
     None when there is nothing scheduled to show."""
     if not jobs:
         return None
+    hosts = hosts or {}
     ordered = sorted(jobs, key=lambda j: (KIND_ORDER.get(j["kind"], 9), j["job_id"]))
     groups: list[dict[str, Any]] = []
     pve = [_job_row(j) for j in ordered if j["owner_kind"] == "cluster"]
     if pve:
         groups.append({"title": cluster_name, "jobs": pve})
+    by_host: dict[Hashable, list[int]] = {}
     for pbs_id in sorted({j["owner_id"] for j in jobs if j["owner_kind"] == "pbs"}):
-        rows = [_job_row(j) for j in ordered if j["owner_kind"] == "pbs" and j["owner_id"] == pbs_id]
-        groups.append({"title": pbs_names.get(pbs_id) or f"PBS {pbs_id}", "jobs": rows})
+        by_host.setdefault(hosts.get(pbs_id, pbs_id), []).append(pbs_id)
+    for ids in by_host.values():
+        rows, seen = [], set()
+        for j in ordered:
+            if j["owner_kind"] != "pbs" or j["owner_id"] not in ids:
+                continue
+            row = _job_row(j)
+            if (same := (row["kind"], row["target"], row["schedule"])) not in seen:
+                seen.add(same)
+                rows.append(row)
+        groups.append({"title": pbs_names.get(ids[0]) or f"PBS {ids[0]}", "jobs": rows})
     rows = [
         {
             "kind": c.kind,
@@ -92,7 +108,7 @@ def load(cluster: dict[str, Any], now: datetime) -> dict[str, Any] | None:
         now,
         same_pbs=lambda pbs_id: hosts.get(pbs_id, pbs_id),
     )
-    return build_view(jobs, collisions, cluster["name"], {i: v["name"] for i, v in labels.items()})
+    return build_view(jobs, collisions, cluster["name"], {i: v["name"] for i, v in labels.items()}, hosts)
 
 
 def _never_slow(pbs_id: int, store: str) -> bool:

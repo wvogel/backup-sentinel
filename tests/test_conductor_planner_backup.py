@@ -28,13 +28,18 @@ def state(guests, *, datastores=None, **kw):
     return f.state(guests, datastores=datastores or (ds(),), **kw)
 
 
+# One of DS_A's two backup slots taken by another cluster's backup (a datastore takes two, slow or not).
+ONE_SLOT_TAKEN = [backup_task(900, "pve-node-9", cluster_id=2)]
+
 # --- the brief's cases ---
 
 
 def test_shortest_first_across_nodes_one_slot():
     long_a = guest(100, "pve-node-1", inc=10 * 3600)
     short_b = guest(101, "pve-node-2", inc=300)
-    assert started(plan(state([long_a, short_b], datastores=[ds(slow=True)]))) == [("pve-node-2", "vm/101")]
+    assert started(plan(state([long_a, short_b], datastores=[ds()], tasks=ONE_SLOT_TAKEN))) == [
+        ("pve-node-2", "vm/101")
+    ]
 
 
 def test_two_slots_two_nodes():
@@ -76,7 +81,7 @@ def test_backup_ending_one_second_before_day_start_does_not():
 def test_weekly_after_dailies():
     weekly_short = guest(100, "pve-node-1", cadence="weekly", inc=60)
     daily_long = guest(101, "pve-node-2", inc=5 * 3600)
-    actions = plan(state([weekly_short, daily_long], datastores=[ds(slow=True)]))
+    actions = plan(state([weekly_short, daily_long], datastores=[ds()], tasks=ONE_SLOT_TAKEN))
     assert started(actions) == [("pve-node-2", "vm/101")]
     assert actions[0].reason == "due_daily"
 
@@ -95,7 +100,7 @@ def test_bitmap_lost_uses_full_estimate_and_sorts_last():
     intact = guest(101, "pve-node-2", inc=600, full=4 * 3600)
     assert expected_backup_s(lost) == 4 * 3600
     assert expected_backup_s(intact) == 600
-    assert started(plan(state([lost, intact], datastores=[ds(slow=True)]))) == [("pve-node-2", "vm/101")]
+    assert started(plan(state([lost, intact], datastores=[ds()], tasks=ONE_SLOT_TAKEN))) == [("pve-node-2", "vm/101")]
 
 
 def test_retry_goes_to_end_of_node_queue():
@@ -256,12 +261,14 @@ def test_unknown_estimate_sorts_late():
     unknown = guest(100, "pve-node-1", inc=0, full=0)
     long_known = guest(101, "pve-node-2", inc=5 * 3600)
     assert expected_backup_s(unknown) == UNKNOWN_ESTIMATE_S
-    assert started(plan(state([unknown, long_known], datastores=[ds(slow=True)]))) == [("pve-node-2", "vm/101")]
+    assert started(plan(state([unknown, long_known], datastores=[ds()], tasks=ONE_SLOT_TAKEN))) == [
+        ("pve-node-2", "vm/101")
+    ]
 
 
 def test_backup_slots():
     assert backup_slots(ds()) == 2
-    assert backup_slots(ds(slow=True)) == 1
+    assert backup_slots(ds(slow=True)) == 2  # operator decision 2026-11-29: a slow datastore takes two as well
 
 
 def test_action_shape():
@@ -315,7 +322,9 @@ def test_unknown_estimate_sorts_after_known_long_guest():
     unknown = guest(100, "pve-node-1", inc=0, full=0)
     known_long = guest(101, "pve-node-2", inc=8 * 3600)
     assert UNKNOWN_ESTIMATE_S >= 24 * 3600
-    assert started(plan(state([unknown, known_long], datastores=[ds(slow=True)]))) == [("pve-node-2", "vm/101")]
+    assert started(plan(state([unknown, known_long], datastores=[ds()], tasks=ONE_SLOT_TAKEN))) == [
+        ("pve-node-2", "vm/101")
+    ]
 
 
 def _retry_with_blocked_fresh(fresh_ds, **kw):
@@ -335,7 +344,7 @@ def test_retry_runs_when_fresh_guest_datastore_missing():
 
 
 def test_retry_runs_when_fresh_guest_datastore_full():
-    full = [backup_task(900, "pve-node-9", ds_key=DS_B, cluster_id=2)]
+    full = [backup_task(v, f"pve-node-{v}", ds_key=DS_B, cluster_id=2) for v in (900, 901)]
     actions = _retry_with_blocked_fresh(DS_B, datastores=[ds(), ds(DS_B, slow=True)], tasks=full)
     assert [(a.group, a.reason) for a in actions] == [("vm/100", "retry")]
 
@@ -350,3 +359,12 @@ def test_retry_runs_when_fresh_guest_pbs_in_maintenance():
 def test_retry_still_waits_for_startable_fresh_guest_on_other_datastore():
     actions = _retry_with_blocked_fresh(DS_B, datastores=[ds(), ds(DS_B)])
     assert [(a.group, a.reason) for a in actions] == [("vm/101", "due_daily")]
+
+
+def test_a_retry_waits_for_its_gap():
+    failed = guest(100, attempts=1)
+    key = ("backup", failed.target)
+    assert started(plan(state([failed], not_before={key: NOW + timedelta(minutes=10)}))) == []
+    assert started(plan(state([failed], not_before={key: NOW - timedelta(minutes=1)}))) == [("pve-node-1", "vm/100")]
+    fresh = guest(100)  # no attempt yet: the entry does not hold a first backup
+    assert started(plan(state([fresh], not_before={key: NOW + timedelta(minutes=10)}))) == [("pve-node-1", "vm/100")]
