@@ -201,6 +201,10 @@ class OverlayTests(unittest.TestCase):
 
 
 class ExecutorTests(Base):
+    def setUp(self) -> None:
+        super().setUp()
+        db.set_conductor_datastore(*OFF_DS, mode="active")  # the executor re-reads the switch before each write
+
     def obs(self, mode: str = "active") -> observer.Observation:
         datastore = Datastore(key=OFF_DS, mode=mode, slow=False, gc_interval_days=7, verify_recheck_days=30,
                               last_gc_end=NOW - timedelta(days=1), known=True)  # fmt: skip

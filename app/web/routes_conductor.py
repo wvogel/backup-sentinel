@@ -595,6 +595,8 @@ async def hand_back_datastore(request: Request) -> RedirectResponse:
         result = takeover.hand_back(host, store, settings_actor(request), datetime.now(UTC))
         if result.busy:
             raise HTTPException(status_code=409, detail=t("takeover.busy"))
+        if result.tick_busy:
+            raise HTTPException(status_code=409, detail=t("takeover.tick_busy"))
         outcome = "hand_back_partial" if not result.ok else ("handed_back_skipped" if result.changed else "handed_back")
         if result.ok and not result.changed and result.emergency_left:
             outcome = "emergency_left"

@@ -929,7 +929,11 @@ class FixRoundTests(ViewTestCase):
             "unsupported_kind": ("backup", "sync", "protect", "unprotect"),
             "already_running": ("gc", "verify"),
             "guard_one_start": ("gc", "verify"),
-            "gc_running": ("prune",),
+            "gc_running": ("prune", "verify"),
+            "verify_running": ("gc",),
+            "prune_running": ("gc",),
+            "switched_off": ("gc", "verify", "prune", "protect", "unprotect"),
+            "held_by_switch": ("gc", "verify", "prune", "protect", "unprotect"),
             "guard_prune_limit": ("prune",),
             "guard_protect_limit": ("protect", "unprotect"),
             "already_protected": ("protect",),
@@ -965,7 +969,9 @@ class FixRoundTests(ViewTestCase):
                     text = tv.reason_text(kind, reason, active=True)
                     self.assertTrue(text and text != f"conductor.reason.{reason}", (lang, kind, reason))
                     for other, needles in words[lang].items():
-                        if other == kind or ((reason, kind) == ("gc_running", "prune") and other == "gc"):
+                        # a reason that names the other task that blocks it
+                        blocker = {"gc_running": "gc", "verify_running": "verify", "prune_running": "prune"}
+                        if other == kind or blocker.get(reason) == other:
                             continue
                         self.assertFalse(any(n.lower() in text.lower() for n in needles), (lang, kind, reason, text))
 

@@ -24,8 +24,9 @@ happened: its row stays open. PBS refusing because the configuration's digest ch
 job in between) is answered by reading the job again and trying that one write once more; a second
 refusal stops.
 
-`hand_back(pbs_host, store, by, now)`: mode -> `dry_run` first (nothing new starts), aborts Sentinel's own
-running verifies (never a GC), restores every remembered job and schedule - one that is gone or was
+`hand_back(pbs_host, store, by, now)`: under the engine's advisory lock (waiting at most `LOCK_WAIT` for a
+tick in progress; else nothing is done, `tick_busy`) mode -> `dry_run` first (nothing new starts) and aborts
+Sentinel's own running verifies (never a GC); then, without the lock, restores every remembered job and schedule - one that is gone or was
 changed on the PBS since is left alone and reported in `skipped` (a gone one is closed; a changed one stays
 open with the marker `skipped` and is closed by a later hand-back once it is back as remembered and switched
 on), calls `emergency.remove` only when everything was restored (else the emergency job stays: it is then
@@ -49,12 +50,14 @@ from urllib import parse
 from app import db
 from app.services.api_client import APIError
 from app.services.conductor import emergency, executor, pbs_write, readiness
+from app.services.conductor.engine import CONDUCTOR_LOCK_ID
 from app.services.conductor.readiness import Check, Inspection
 from app.services.pbs import _pbs_get_payload
 
 logger = logging.getLogger(__name__)
 
 READ_TIMEOUT = 10.0
+LOCK_WAIT = 30.0  # seconds a hand-back waits for a tick in progress (the engine's advisory lock)
 _DIGEST_CHANGED = "modified configuration"  # PBS: "detected modified configuration - file changed by ..."
 HAND_BACK_DETAIL = "aborted: hand back"
 _KIND = {"prune": "prune_job", "verify": "verify_job"}
@@ -102,6 +105,7 @@ class HandBackResult:
     old_mode: str = ""
     new_mode: str = ""
     busy: bool = False  # another switch of this datastore is running: nothing done
+    tick_busy: bool = False  # the conductor's tick held its lock longer than LOCK_WAIT: nothing done
     emergency_left: bool = False  # the emergency prune job(s) should have gone but could not be removed
 
     @property
@@ -413,11 +417,17 @@ def hand_back(pbs_host: str, store: str, by: str, now: datetime) -> HandBackResu
 
 def _hand_back(pbs_host: str, store: str, by: str, now: datetime) -> HandBackResult:
     result = HandBackResult()
-    result.old_mode = db.get_conductor_datastore(pbs_host, store).get("mode") or "off"
-    if result.old_mode == "active":
-        db.set_conductor_datastore(pbs_host, store, mode="dry_run")
-    result.new_mode = db.get_conductor_datastore(pbs_host, store).get("mode") or "off"
-    result.aborted = _abort_own_verifies(pbs_host, store)
+    # Under the engine's lock, waiting for a tick in progress: once it is ours no tick plans or acts on the
+    # datastore as active any more, and the verifies the last tick started are open own tasks to abort.
+    with db.advisory_lock(CONDUCTOR_LOCK_ID, wait=LOCK_WAIT) as lock:
+        if not lock.acquired:
+            logger.warning("Conductor hand-back of %s/%s not done: the tick lock is busy", pbs_host, store)
+            return HandBackResult(tick_busy=True)
+        result.old_mode = db.get_conductor_datastore(pbs_host, store).get("mode") or "off"
+        if result.old_mode == "active":
+            db.set_conductor_datastore(pbs_host, store, mode="dry_run")
+        result.new_mode = db.get_conductor_datastore(pbs_host, store).get("mode") or "off"
+        result.aborted = _abort_own_verifies(pbs_host, store)
     conn = executor.connection_for(pbs_host)
     rows = [r for r in db.list_takeover(pbs_host, store) if r["kind"] in ("prune_job", "verify_job", "gc_schedule")]
     for row in reversed(rows):

@@ -50,6 +50,7 @@ class ExecutorTestCase(unittest.TestCase):
         self.fake = FakePbs(HOST)
         self.fake.now = NOW
         self.fake.add_datastore(STORE)
+        db.set_conductor_datastore(*DS, mode="active")  # the executor re-reads the switch before each write
         patcher = pytest.MonkeyPatch()
         self.addCleanup(patcher.undo)
         self.fake.patch(patcher)
@@ -221,6 +222,7 @@ class StartTests(ExecutorTestCase):
 
     def test_one_start_of_each_kind_per_datastore_per_tick(self) -> None:
         self.fake.add_datastore("nas-b")
+        db.set_conductor_datastore(HOST, "nas-b", mode="active")
         self.snapshot()
         self.snapshot("101")
         other = Action(kind="start_gc", ds=(HOST, "nas-b"))
@@ -258,6 +260,77 @@ class StartTests(ExecutorTestCase):
             cur.execute("UPDATE pbs_connections SET api_token_secret = '' WHERE id = %s", (self.conn_id,))
             conn.commit()
         self.assertEqual(executor.connections_by_host(db.list_pbs_connections())[HOST]["id"], later)
+
+
+class LiveSwitchTests(ExecutorTestCase):
+    """Before each write the executor re-reads the datastore's switch and the global/PBS switches (S2b)."""
+
+    def test_a_stop_set_between_two_actions_stops_the_second(self) -> None:
+        for backup_id in ("100", "101"):
+            self.snapshot(backup_id)
+        real = executor.pbs_write.prune_group
+
+        def prune_then_stop(*args, **kw):
+            result = real(*args, **kw)
+            db.set_switch("global", "", "stop", None, "admin@example.com")
+            return result
+
+        with mock.patch.object(executor.pbs_write, "prune_group", side_effect=prune_then_stop):
+            self.act([prune("vm/100"), prune("vm/101"), GC])
+        self.assertEqual([w for w in self.writes()], [("POST", f"/admin/datastore/{STORE}/prune")])
+        self.assertEqual([r["reason"] for r in self.decisions()], ["prune_due", "held_by_switch", "held_by_switch"])
+
+    def test_pause_and_maintenance_set_meanwhile_hold_as_well(self) -> None:
+        self.snapshot()
+        for scope, key, state in (("global", "", "pause"), ("pbs", HOST, "maintenance")):
+            executor.reset()
+            db.set_switch(scope, key, state, NOW + timedelta(hours=1), "admin@example.com")
+            self.act([prune(), GC, verify()])
+            self.assertEqual(self.writes(), [], state)
+            db.clear_switch(scope, key)
+        self.act([GC])
+        self.assertEqual(self.writes(), [("POST", f"/admin/datastore/{STORE}/gc")])
+
+    def test_a_datastore_no_longer_active_gets_nothing(self) -> None:
+        self.snapshot()
+        db.set_conductor_datastore(*DS, mode="dry_run")  # handed back after the plan
+        self.act([GC, verify(), prune()])
+        self.assertEqual(self.writes(), [])
+        self.assertEqual({r["reason"] for r in self.decisions()}, {"switched_off"})
+        self.assertEqual(self.own(), [])
+
+
+class LiveRecheckPairTests(ExecutorTestCase):
+    """The fresh read of what runs completes the pair: no GC beside a verify, no verify beside a GC (S3)."""
+
+    def test_no_gc_start_while_a_verify_runs(self) -> None:
+        self.snapshot()
+        self.fake.request("POST", f"/api2/json/admin/datastore/{STORE}/verify",
+                          {"backup-type": "vm", "backup-id": "100"})  # someone's verify, just now  # fmt: skip
+        stale = replace(self.obs(), state=replace(self.obs().state, tasks=()))
+        before = len(self.writes())
+        self.act([GC], stale)
+        self.assertEqual(len(self.writes()), before)
+        (row,) = self.decisions()
+        self.assertEqual(row["reason"], "verify_running")
+
+    def test_no_gc_start_while_a_prune_task_runs(self) -> None:
+        self.fake.add_job("prune", "daily", store=STORE, schedule="daily", **{"keep-last": 3})
+        self.fake.run_job("prune", "daily")
+        stale = replace(self.obs(), state=replace(self.obs().state, tasks=()))
+        self.act([GC], stale)
+        self.assertEqual(self.writes(), [])
+        (row,) = self.decisions()
+        self.assertEqual(row["reason"], "prune_running")
+
+    def test_no_verify_start_while_a_gc_runs(self) -> None:
+        self.snapshot()
+        self.fake.request("POST", f"/api2/json/admin/datastore/{STORE}/gc")
+        stale = replace(self.obs(), state=replace(self.obs().state, tasks=()))
+        self.act([verify()], stale)
+        self.assertEqual(self.writes(), [("POST", f"/admin/datastore/{STORE}/gc")])  # only the GC itself
+        (row,) = self.decisions()
+        self.assertEqual(row["reason"], "gc_running")
 
 
 class RefusalTests(ExecutorTestCase):

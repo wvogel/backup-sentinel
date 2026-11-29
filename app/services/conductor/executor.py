@@ -18,8 +18,12 @@ verify there). In this order:
    running is not started a second time (the guard after a crash between the start and its record), no
    prune while a GC runs; unreadable → nothing. At most one start of each kind per datastore and
    MAX_PRUNES_PER_DATASTORE prunes per datastore per tick (the planner limits this already; the guard
-   logs when it bites). After PBS refused a kind on a datastore for lack of rights (403), that kind is
-   held there for PERMISSION_HOLD (in memory).
+   logs when it bites). The fresh read also completes the pair: no GC while a verify or prune of the
+   datastore runs, no verify while a GC runs. After PBS refused a kind on a datastore for lack of rights
+   (403), that kind is held there for PERMISSION_HOLD (in memory). Right before EVERY write (start, prune,
+   protect/unprotect) the datastore's switch and the global and PBS switches are read again from the
+   database: a datastore no longer `active` (SWITCHED_OFF), or stop, pause or maintenance set meanwhile
+   (HELD_BY_SWITCH), gets nothing more this tick. Aborts are not held by this: they only end work.
 4. protect / unprotect of one snapshot (protection follows the source): a synchronous metadata write, so
    no re-check of what runs (never blocked by GC, verify or sync), at most MAX_PROTECTS_PER_DATASTORE per
    datastore per tick. Recorded as an ended own task with its `snapshot_time` (ok True; refused: False; no
@@ -56,7 +60,7 @@ from typing import Any
 from app import db
 from app.services import job_view, notifications
 from app.services.api_client import APIError
-from app.services.conductor import dryrun, pbs_write, readiness
+from app.services.conductor import dryrun, observer, pbs_write, readiness
 from app.services.conductor.model import Action, DsKey
 from app.services.conductor.observer import LOST_PREFIX, Observation
 from app.services.conductor.planner import MAX_PROTECTS_PER_DATASTORE, MAX_PRUNES_PER_DATASTORE, protected_without_copy
@@ -87,6 +91,10 @@ NO_CONNECTION = "no_connection"
 ALREADY_RUNNING = "already_running"
 RECHECK_FAILED = "recheck_failed"
 GC_RUNNING = "gc_running"
+VERIFY_RUNNING = "verify_running"
+PRUNE_RUNNING = "prune_running"
+SWITCHED_OFF = "switched_off"  # the datastore is no longer active (handed back or switched) since the plan
+HELD_BY_SWITCH = "held_by_switch"  # stop, pause or PBS maintenance was set since the plan
 OUTCOME_UNKNOWN = "outcome_unknown"
 GLOBAL_STOP = "global_stop"
 PERMISSION_HELD = "permission_hold"
@@ -102,7 +110,7 @@ UNSUPPORTED = "unsupported_kind"
 REASONS = (
     NO_CONNECTION, ALREADY_RUNNING, RECHECK_FAILED, GC_RUNNING, OUTCOME_UNKNOWN, GLOBAL_STOP, PERMISSION_HELD,
     GUARD_ONE_START, GUARD_PRUNE_LIMIT, GUARD_PROTECT_LIMIT, NOT_ABORTABLE, ABORT_FAILED, ABORT_SENT, UNSUPPORTED,
-    ALREADY_PROTECTED, SOURCE_STILL_PROTECTED,
+    ALREADY_PROTECTED, SOURCE_STILL_PROTECTED, VERIFY_RUNNING, PRUNE_RUNNING, SWITCHED_OFF, HELD_BY_SWITCH,
 )  # fmt: skip
 _START_KINDS = {"start_gc": "gc", "start_verify": "verify"}
 _PROTECTION_KINDS = ("protect", "unprotect")
@@ -123,7 +131,7 @@ _held_rows: dict[tuple, tuple[str, datetime, datetime]] = {}
 _HOLD_REASONS = {
     NO_CONNECTION, ALREADY_RUNNING, RECHECK_FAILED, GC_RUNNING, PERMISSION_HELD, GUARD_ONE_START,
     GUARD_PRUNE_LIMIT, GUARD_PROTECT_LIMIT, NOT_ABORTABLE, ABORT_FAILED, ABORT_SENT, UNSUPPORTED,
-    ALREADY_PROTECTED, SOURCE_STILL_PROTECTED,
+    ALREADY_PROTECTED, SOURCE_STILL_PROTECTED, VERIFY_RUNNING, PRUNE_RUNNING, SWITCHED_OFF, HELD_BY_SWITCH,
 }  # fmt: skip
 _HELD_UNSEEN = timedelta(hours=1)  # an action not seen this long is forgotten
 # A protection held because the live flag said so (already protected / source still protected) is not asked
@@ -432,6 +440,27 @@ class _Run:
             self._guard_logged.add(what)
             logger.warning("Conductor executor guard: %s", text)
 
+    def _switch_holds(self, action: Action) -> bool:
+        """Right before a write: the datastore's switch and the global and PBS switches, read again from the
+        database (a hand-back, stop, pause or maintenance may have come since the plan). Not `active` any more:
+        SWITCHED_OFF; stop, pause or maintenance of its PBS now set: HELD_BY_SWITCH; unreadable: held as well."""
+        try:
+            mode = db.get_conductor_datastore(*action.ds).get("mode")
+            pause, stopped, maintenance = observer._switches(self.now)
+        except Exception:
+            logger.exception("Conductor: switches unreadable; %s on %s not carried out", action.kind,
+                             _label(*action.ds))  # fmt: skip
+            self.row(action, reason=RECHECK_FAILED)
+            return True
+        if mode != MODE:
+            self.row(action, reason=SWITCHED_OFF)
+            return True
+        held_until = [u for u in (pause, maintenance.get(action.ds[0])) if u is not None and u > self.now]
+        if stopped or held_until:
+            self.row(action, reason=HELD_BY_SWITCH)
+            return True
+        return False
+
     def _held(self, kind: str, action: Action) -> bool:
         until = _permission_held.get((kind, action.ds))
         if until is not None and self.now < until:
@@ -593,6 +622,15 @@ class _Run:
             logger.info("Conductor: a %s already runs on %s; not started again", kind, _label(host, store))
             self.row(action, reason=ALREADY_RUNNING)
             return
+        # One of verify/GC per datastore, and no GC while a prune runs (as the planner): on the fresh read too.
+        beside = {"gc": (("verify", VERIFY_RUNNING), ("prune", PRUNE_RUNNING)), "verify": (("gc", GC_RUNNING),)}
+        for other, reason in beside[kind]:
+            if any(t["kind"] == other and t["store"] == store for t in running):
+                logger.info("Conductor: a %s runs on %s; no %s started", other, _label(host, store), kind)
+                self.row(action, reason=reason)
+                return
+        if self._switch_holds(action):
+            return
         self._started.add((action.ds, kind))
         snapshot = action.snapshots[0] if len(action.snapshots) == 1 else None
         if len(action.snapshots) > 1:
@@ -645,6 +683,8 @@ class _Run:
             return
         if any(t["kind"] == "gc" and t["store"] == store for t in running):  # never prune while GC runs
             self.row(action, reason=GC_RUNNING)
+            return
+        if self._switch_holds(action):
             return
         self._prunes[action.ds] = self._prunes.get(action.ds, 0) + 1
         keep = dict(action.keep or {})
@@ -714,6 +754,8 @@ class _Run:
             return
         snapshot = action.snapshots[0]
         if not self._live_flag_allows(action, conn, snapshot):
+            return
+        if self._switch_holds(action):
             return
         self._protects[action.ds] = self._protects.get(action.ds, 0) + 1
         try:

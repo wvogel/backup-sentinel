@@ -356,6 +356,50 @@ class TakeoverTestCase(unittest.TestCase):
         self.assertTrue(takeover.hand_back(HOST, STORE, BY, NOW).ok)
         self.assertEqual(self.writes(), [])
 
+    def test_a_tick_holding_the_lock_delays_the_hand_back_until_it_finished(self) -> None:
+        import threading
+        import time
+
+        from app.services.conductor.engine import CONDUCTOR_LOCK_ID
+
+        self.jobs()
+        self.assertTrue(self.take().ok)
+        held, release, seen = threading.Event(), threading.Event(), {}
+
+        def tick() -> None:
+            with db.advisory_lock(CONDUCTOR_LOCK_ID) as lock:
+                self.assertTrue(lock.acquired)
+                held.set()
+                release.wait(5)
+                seen["mode_at_tick_end"] = self.mode()  # the hand back has not switched yet
+
+        worker = threading.Thread(target=tick)
+        worker.start()
+        held.wait(5)
+        threading.Timer(0.6, release.set).start()
+        started = time.monotonic()
+        back = takeover.hand_back(HOST, STORE, BY, NOW)
+        worker.join(5)
+        self.assertTrue(back.ok, back)
+        self.assertGreaterEqual(time.monotonic() - started, 0.5)  # it waited for the tick
+        self.assertEqual(seen["mode_at_tick_end"], "active")
+        self.assertEqual(self.mode(), "dry_run")
+
+    def test_a_tick_holding_the_lock_too_long_refuses_the_hand_back_with_nothing_changed(self) -> None:
+        from app.services.conductor.engine import CONDUCTOR_LOCK_ID
+
+        self.jobs()
+        self.assertTrue(self.take().ok)
+        self.fake.calls.clear()
+        with mock.patch.object(takeover, "LOCK_WAIT", 0.3), db.advisory_lock(CONDUCTOR_LOCK_ID) as lock:
+            self.assertTrue(lock.acquired)
+            back = takeover.hand_back(HOST, STORE, BY, NOW)
+        self.assertFalse(back.ok)
+        self.assertTrue(back.tick_busy)
+        self.assertEqual(self.mode(), "active")
+        self.assertEqual(self.writes(), [])
+        self.assertTrue(takeover.hand_back(HOST, STORE, BY, NOW).ok)  # once the tick is done it works
+
     def test_hand_back_reports_a_job_that_is_gone(self) -> None:
         self.jobs()
         self.fake.add_job("prune", "edited", store=STORE, schedule="8:00", **{"keep-last": 4})
