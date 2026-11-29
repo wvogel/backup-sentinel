@@ -237,3 +237,33 @@ def test_coverage_is_unknown_without_a_recent_observation(w) -> None:
 def test_the_fix_names_the_slug_of_the_checked_token() -> None:
     assert rr.token_slug("backup-sentinel@pbs!pve-berlin-collector") == "pve-berlin"
     assert rr.token_slug("sentinel@pbs!conductor") == "<slug>"
+
+
+# --- after the merge with stage 3: the cluster's gate and the route's gate stay apart ---
+
+
+def test_route_rows_never_block_a_clusters_activation() -> None:
+    from app.services.conductor import cluster_takeover, readiness_backup
+    from app.services.conductor.readiness import Check
+
+    assert not set(rr.KEYS) & (readiness_backup.GATE_KINDS | set(readiness_backup.KINDS))
+    failing = [Check(key, ok, key, "", "") for key in rr.KEYS for ok in (False, None)]
+    assert cluster_takeover.gate_of(failing) == []
+    assert not [c for c in failing if readiness_backup.blocks_activation(c)]
+
+
+@gated
+def test_a_stopped_cluster_off_and_its_rows_do_not_block_the_route(w) -> None:
+    from offsite_world import NOW, OLD_JOB
+
+    from app import db
+
+    ready(w)
+    w.dst.add_job("sync", OLD_JOB, store="nas-off", remote="berlin", owner="root@pam", schedule="sat 18:15",
+                  **{"remote-store": "nas-a", "transfer-last": 1, "encrypted-only": True, "verified-only": True})  # fmt: skip
+    before = rr.check_route(w.route_id, now=NOW)
+    db.set_conductor_cluster(w.cid, mode="off")  # nothing a cluster's checklist would accept
+    db.set_switch("cluster", str(w.cid), "stop", None, "alice@example.com")
+    after = rr.check_route(w.route_id, now=NOW)
+    assert {c.kind for c in after} <= set(rr.KEYS)  # only the route's own rows
+    assert [c.key for c in rr.blocking(after, True)] == [c.key for c in rr.blocking(before, True)]

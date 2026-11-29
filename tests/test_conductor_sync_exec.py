@@ -12,7 +12,7 @@ if os.environ.get("BSENTINEL_DB_TESTS") != "1":
     raise unittest.SkipTest("set BSENTINEL_DB_TESTS=1 to run database tests (they truncate all tables)")
 
 from conductor_factories import DS_A, DS_B, guest, route, state, vsnap
-from offsite_world import DST, NOW, OLD_JOB, TOKEN, OffsiteWorld
+from offsite_world import DST, NOW, OLD_JOB, SRC, TOKEN, OffsiteWorld
 
 from app import db
 from app.services.api_client import APIError
@@ -361,3 +361,16 @@ def test_no_slot_job_is_created_once_the_route_was_switched_back(w, monkeypatch)
     monkeypatch.setattr(db, "get_conductor_route", switched_back)
     w.tick(NOW)
     assert not [c for c in w.writes() if c[1] == "/config/sync"]  # no slot job created
+
+
+def test_a_backup_started_on_a_slow_source_after_the_observation_holds_the_pull(w) -> None:
+    # stage 3's own backup writes to the route's source datastore: the fresh read before the run sees it
+    db.set_conductor_datastore(SRC, "nas-a", slow=True)
+    stale = observer.Observation(w.state(NOW))  # observed before the backup started
+    w.src._new_task("backup", "nas-a:vm/200")
+    with mock.patch.object(engine.observer, "observe_full", return_value=stale):
+        engine.tick(NOW, act=executor.act)
+    assert not w.runs() and sync_exec.END_BUSY in reasons(w)
+    db.set_conductor_datastore(SRC, "nas-a", slow=False)  # a fast source: the pull goes beside the backup
+    w.tick(NOW + timedelta(minutes=1))
+    assert len(w.runs()) == 1

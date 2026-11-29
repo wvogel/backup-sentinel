@@ -292,6 +292,13 @@ class StartAndSettle(ExecCase):
         )
         assert len(self.posts()) == 1  # the last free slot: one start, also within one tick
 
+    def test_running_pulls_take_no_backup_slot_also_on_a_slow_datastore(self) -> None:
+        # stage 4: Sentinel's own pulls (and foreign syncs) out of and into the datastore never hold a backup
+        pull = {"kind": "sync", "store": STORE, "ns": "", "group": "vm/900", "upid": "UPID:pull-a"}
+        self.pbs_tasks = [pull, {**pull, "group": "vm/901", "upid": "UPID:pull-b"}]
+        self.act(self.action(100), self.action(101, "pve-node-2"), obs=self.obs(slow=True))
+        assert len(self.posts()) == 2  # two backup writers, the pulls beside them
+
     def test_an_unreadable_pbs_is_recheck_failed(self) -> None:
         self.mp.setattr(backup_exec, "fetch_running_tasks", mock.Mock(side_effect=observer.APIError("down")))
         self.act(self.action(100))

@@ -10,12 +10,14 @@ from conductor_factories import (
     DS_A,
     DS_B,
     NOW,
+    backup_task,
     cluster,
     ds,
     guest,
     kinds,
     route,
     state,
+    sync_task,
     task,
     vsnap,
 )
@@ -154,3 +156,58 @@ def test_active_actions_pass_syncs_of_active_routes_and_own_sync_aborts_only() -
 def test_real_state_switches_every_route_not_active_off() -> None:
     s = sstate([], routes=(route(1, mode="active"), route(2, mode="dry_run"), route(3, mode="off")))
     assert [r.mode for r in real_state(s).routes] == ["active", "off", "off"]
+
+
+# --- after the merge with stage 3: own backups and own pulls side by side ---
+
+
+def _active_both(guests, *, datastores, snaps=None, **kw):
+    """A cluster AND a route switched to active (the real plan of both stages at once)."""
+    return real_state(
+        state(
+            list(guests),
+            datastores=datastores,
+            snaps=pullable(*guests) if snaps is None else snaps,
+            routes=(route(mode="active"),),
+            clusters=[cluster(mode="active")],
+            **kw,
+        )
+    )
+
+
+def test_an_own_pull_on_a_slow_datastore_holds_no_backup_and_two_writers_start() -> None:
+    due = [guest(101, "pve-node-2", ds=DS_A), guest(102, "pve-node-3", ds=DS_A)]
+    pull = sync_task(100, upid="UPID:own-pull")  # Sentinel's own pull out of DS_A into DS_B
+    for slow in ((DS_A,), (DS_A, DS_B)):
+        stores = [ds(k, slow=k in slow, mode="active") for k in (DS_A, DS_B)]
+        s = _active_both(due, datastores=stores, tasks=[pull], snaps={})
+        chosen = active_actions(plan(s), s)
+        assert sorted(a.group for a in chosen if a.kind == "start_backup") == ["vm/101", "vm/102"]
+        assert not [a for a in chosen if a.kind == "abort"]  # the pull is never aborted for a backup
+
+
+def test_an_own_backup_on_a_slow_end_holds_the_active_routes_pull_and_on_a_fast_one_does_not() -> None:
+    g = sguest(100)
+    backup = backup_task(200, "pve-node-9", ds_key=DS_A)  # Sentinel's own backup of the active cluster
+    for slow_end in (DS_A, DS_B):
+        on_end = replace(backup, ds=slow_end)
+        stores = [ds(k, slow=k == slow_end, mode="active") for k in (DS_A, DS_B)]
+        s = _active_both([g], datastores=stores, tasks=[on_end])
+        assert pulls(plan(s)) == []
+    fast = [ds(DS_A, mode="active"), ds(DS_B, mode="active")]
+    s = _active_both([g], datastores=fast, tasks=[backup])
+    assert [a.group for a in active_actions(plan(s), s) if a.kind == "start_sync"] == ["vm/100"]
+
+
+def test_the_night_window_gates_backups_not_pulls() -> None:
+    g = sguest(100)
+    snaps = {g.target: (vsnap(DONE - timedelta(days=1)),)}  # backup due today, and a pullable snapshot
+    night_over = replace(cluster(mode="active"), night_end=NOW - timedelta(hours=1))
+    s = real_state(sstate([g], clusters=[night_over], routes=(route(mode="active"),), snaps=snaps))
+    chosen = active_actions(plan(s), s)
+    assert [a.kind for a in chosen] == ["start_sync"]  # the pull follows its route's window, not the night
+    # and the other way round: night open, the route's window closed -> the backup, no pull
+    night_open = replace(night_over, night_end=NOW + timedelta(hours=1))
+    closed = route(mode="active", window_open=False, window_end=None)
+    s = real_state(sstate([g], clusters=[night_open], routes=(closed,), snaps=snaps))
+    assert [a.kind for a in active_actions(plan(s), s)] == ["start_backup"]

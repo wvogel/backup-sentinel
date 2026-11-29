@@ -528,3 +528,28 @@ class PveWriterUsers(unittest.TestCase):
         self.assertEqual(pbs_write_refs(pve), [])
         self.assertEqual(pve_write_refs(pbs), [])
         self.assertNotIn(PACKAGE / PVE_WRITER_MODULE, PBS_WRITE_USERS)
+
+
+class BothStagesWriters(unittest.TestCase):
+    """After the merge of stage 3 (backups on PVE) and stage 4 (pulls on PBS): the two allow-lists hold exactly
+    both stages' writers - each listed file exists and really uses its writer (no stale allowance), and the
+    stage-3 modules never reach the PBS writer nor the stage-4 modules the PVE writer."""
+
+    STAGE3 = frozenset({"backup_exec.py", "cluster_takeover.py", "emergency_backup.py"})
+    STAGE4 = frozenset({"sync_exec.py", "emergency_sync.py", "route_takeover.py"})
+
+    def test_the_allow_lists_are_exactly_both_stages_writers(self):
+        self.assertEqual(
+            {p.name for p in PBS_WRITE_USERS}, {"executor.py", "takeover.py", "emergency.py", *self.STAGE4}
+        )
+        self.assertEqual({p.name for p in PVE_WRITE_USERS}, {"pve_retention.py", *self.STAGE3})
+        self.assertFalse({p.name for p in PBS_WRITE_USERS} & self.STAGE3)
+        self.assertFalse({p.name for p in PVE_WRITE_USERS} & self.STAGE4)
+
+    def test_every_allowed_writer_exists_and_uses_its_writer(self):
+        for path in PBS_WRITE_USERS:
+            with self.subTest(path=path.name):
+                self.assertTrue(pbs_write_refs(path.read_text(encoding="utf-8"), str(path)))
+        for path in PVE_WRITE_USERS:
+            with self.subTest(path=path.name):
+                self.assertTrue(pve_write_refs(path.read_text(encoding="utf-8"), str(path)))
