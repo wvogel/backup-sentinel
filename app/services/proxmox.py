@@ -197,11 +197,7 @@ def fetch_cluster_inventory(
         backup_jobs=[j for j in backup_jobs if isinstance(j, dict)],
         fetch_errors=fetch_errors,
         pbs_targets=pbs_storage_targets(storage_config) if storage_config is not None else None,
-        storages=(
-            pve_storages(storage_config, fetch_storage_retention(base_url, auth_header, storage_config, timeout))
-            if storage_config is not None
-            else None
-        ),
+        storages=pve_storages(storage_config) if storage_config is not None else None,
         qdevice=fetch_qdevice(base_url, auth_header, timeout=timeout),
         ha=fetch_ha(base_url, auth_header, timeout=timeout),
     )
@@ -355,7 +351,7 @@ def _csv(value: Any) -> list[str]:
     return [part.strip() for part in str(value or "").split(",") if part.strip()]
 
 
-RETENTION_UNKNOWN = "?"  # pve_storages.prune_backups when the storage's own config could not be read
+RETENTION_UNKNOWN = "?"  # pve_storages.prune_backups when a storage's retention is not known (rows of v3.42.0)
 
 
 def storage_retention(config: dict[str, Any]) -> str:
@@ -373,34 +369,13 @@ def storage_retention(config: dict[str, Any]) -> str:
 _storage_retention = storage_retention
 
 
-def fetch_storage_retention(
-    base_url: str, auth_header: str, storage_config: list[dict[str, Any]], timeout: float = 10.0
-) -> dict[str, str]:
-    """The own retention of every PBS storage, each read on its own (`GET /storage/<id>`: the list is not relied
-    on to carry `prune-backups` / `maxfiles`); a storage whose read fails is RETENTION_UNKNOWN - unknown is not
-    "none" (task 9c)."""
-    found: dict[str, str] = {}
-    for cfg in storage_config:
-        if not isinstance(cfg, dict) or cfg.get("type") != "pbs" or not cfg.get("storage"):
-            continue
-        storage_id = str(cfg["storage"])
-        try:
-            data = _pve_get_payload(
-                base_url, f"/api2/json/storage/{parse.quote(storage_id, safe='')}", auth_header, timeout=timeout
-            ).get("data")
-        except ProxmoxSyncError as exc:
-            logger.warning("Cannot read the config of storage %s: %s", storage_id, exc)
-            found[storage_id] = RETENTION_UNKNOWN
-            continue
-        found[storage_id] = storage_retention(data) if isinstance(data, dict) else RETENTION_UNKNOWN
-    return found
-
-
 def pve_storages(storage_config: list[dict[str, Any]], retention: dict[str, str] | None = None) -> list[dict[str, Any]]:
     """Every storage of the config: {"storage_id", "type", "content" (list),
     "nodes" (list, empty = all nodes), "shared", "disabled", "prune_backups"} - the last is the storage's own
-    retention (`retention` - per storage, from `fetch_storage_retention` - else what the list carries):
-    PVE prunes by it after each backup (the conductor shows it, task 9c); RETENTION_UNKNOWN = not readable."""
+    retention, from the list itself: `GET /storage` carries each storage's full config (`prune-backups`,
+    `maxfiles`) with only Datastore.Audit/AllocateSpace, while `GET /storage/<id>` needs Datastore.Allocate.
+    PVE prunes by it after each backup (the conductor shows it, task 9c); `retention` overrides per storage
+    (RETENTION_UNKNOWN = not known)."""
     retention = retention or {}
     return [
         {

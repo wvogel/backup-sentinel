@@ -5,7 +5,7 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## [v3.43.0] - 2026-11-29
 
 **Sentinel can now run the backups of a cluster you switch to active.** Opt-in per cluster, experimental: one vzdump per guest to its one target (`remove=0`, the guest's job options carried over, `notification-mode=none`), collision-free per node and datastore, restart-safe, with one retry; the cluster's backup jobs are switched off and remembered, Sentinel's own emergency backup jobs take over should it stop. Syncs and restore tests are not conducted yet.
 
@@ -21,6 +21,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A datastore flagged slow takes two concurrent backup writers like any other (operator decision 2026-11-29: incremental backups write little); the rule that a verify there yields to a backup stays.
 - No minimum time in dry run before *Switch to active*, for a datastore and for a cluster: the operator removed the 24 h minimum on 2026-11-29. The datastore (or cluster) must be in dry run; looking at the dry run first is advice, not a gate.
+## [v3.42.2] - 2026-11-29
+
+### Fixed
+- **"Switch off in PVE" on an object that keeps everything already** no longer answers "it is not (any more) as the box shows it. Reload the page." It says that PVE keeps everything there already and that there is nothing to do, and the card leaves the box at once instead of after the next sync.
+
+## [v3.42.1] - 2026-11-29
+
+### Fixed
+
+- *PVE prunes by itself*: the box no longer shows a card with "cannot be determined" and an active *Switch off in PVE* button for every PBS storage when Sentinel's token lacks `Datastore.Allocate`. The sync now takes each storage's retention from the storage list, which the normal token may read; a storage whose retention is still unknown is named in one muted line under the cards, without a button, and no longer counts on the start page or at the Run tab. The readiness row *PVE storages without a keep limit* reads the same list.
+- Readiness: the *To do* under *PVE token: rights for active operation* now names `proxmox-bootstrap.sh --conductor` (with `--dry-run` first) instead of the PBS command and the outdated note that the PVE script had no conductor mode; the PBS rows name only the PBS command.
+- Readiness: the missing PBS rights are listed once each, also when two syncs pull into the same datastore.
+- Run tab, *Scheduled jobs*: a PBS registered twice (one token per cluster) is listed once, with each job once.
+- Readiness, offsite rows: "the group is owned by another user" is shown as a note (i), not as unknown (?).
 
 ## [v3.42.0] - 2026-11-29
 

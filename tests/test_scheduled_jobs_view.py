@@ -174,7 +174,8 @@ def test_load_merges_one_pbs_registered_twice(monkeypatch):
     calls = _stub_db(monkeypatch, jobs, tasks)
     view = job_view.load({"id": 1, "name": "pve-a"}, NOW)
     assert calls["pbs_ids"] == [7, 8]
-    assert [g["title"] for g in view["groups"]] == ["pve-a", "pbs-a", "pbs-a-copy"]
+    assert [g["title"] for g in view["groups"]] == ["pve-a", "pbs-a"]  # one host, one group
+    assert [r["kind"] for r in view["groups"][1]["jobs"]] == ["prune", "gc"]
     assert len(view["collisions"]) == 1  # same host: counted once
 
 
@@ -192,3 +193,13 @@ def test_load_safe_hides_box_on_error(monkeypatch, caplog):
     monkeypatch.setattr(db, "list_scheduled_jobs", boom)
     assert job_view.load_safe({"id": 1, "name": "pve-a"}, NOW) is None
     assert "Scheduled jobs box failed" in caplog.text
+
+
+def test_a_pbs_registered_twice_is_listed_once():
+    twin = [dict(j, owner_id=8) for j in _jobs() if j["owner_kind"] == "pbs"]
+    other = [dict(j, owner_id=9, job_id="p9") for j in _jobs() if j["kind"] == "prune"]
+    hosts = {7: "pbs-a.example.com", 8: "pbs-a.example.com", 9: "pbs-b.example.com"}
+    view = job_view.build_view(_jobs() + twin + other, [], "pve-a", {7: "pbs-a", 8: "pbs-a (2)", 9: "pbs-b"}, hosts)
+    assert [g["title"] for g in view["groups"]] == ["pve-a", "pbs-a", "pbs-b"]
+    assert [r["kind"] for r in view["groups"][1]["jobs"]] == ["prune", "gc"]
+    assert len(view["groups"][2]["jobs"]) == 1

@@ -2,21 +2,23 @@
     on a PBS after each backup, each with its keep values, the guests it covers and, per namespace, which rule
     decides there. Task 9d: per card the button "In PVE abstellen" (admins; disabled with the reason while the
     token lacks a right) with its confirm box, the state of an earlier switch-off, and the storages/jobs Sentinel
-    switched off (to restore). `pve_box` is app/services/conductor/pve_prune.py box(); shown to admins and
+    switched off (to restore); one muted line for the storages whose retention is not known. `pve_box` is app/services/conductor/pve_prune.py box(); shown to admins and
     operators. -#}
 {%- set back = '/clusters/' ~ cluster.slug ~ '#run' %}
 <fieldset class="dash-section pve-prune-box{% if not pve_box['items'] %} is-off-only{% endif %}" id="pve-prune">
   {%- if pve_box['items'] %}
   <legend><span class="pve-prune-mark" aria-hidden="true">!</span> {{ t('pve_prune.title') }}</legend>
-  {%- else %}
+  {%- elif pve_box.off %}
   <legend>{{ t('pve_retention.off_title') }}</legend>
+  {%- else %}
+  <legend>{{ t('pve_prune.title') }}</legend>
   {%- endif %}
   {%- if pve_notice %}
   <p class="pve-retention-notice {{ 'is-ok' if pve_notice.ok else 'is-bad' }}" role="status">{{ pve_notice.text }}</p>
   {%- endif %}
   {%- if pve_box['items'] %}
   <p class="pve-prune-intro">{{ t('pve_prune.intro') }}</p>
-  {%- else %}
+  {%- elif pve_box.off %}
   <p class="pve-prune-intro">{{ t('pve_retention.off_intro') }}</p>
   {%- endif %}
   <p class="muted pve-prune-asof">{% if pve_box.as_of %}{{ t('pve_prune.as_of', time=pve_box.as_of|datetime_local) }}{% else %}{{ t('pve_prune.as_of_never') }}{% endif %}</p>
@@ -76,6 +78,9 @@
     </div>
   {% endfor %}
   </div>
+  {%- if pve_box.unreadable %}
+  <p class="muted pve-prune-unreadable">{{ t('pve_prune.unreadable_one' if pve_box.unreadable|length == 1 else 'pve_prune.unreadable', count=pve_box.unreadable|length, names=pve_box.unreadable|join(', ')) }}</p>
+  {%- endif %}
   {%- if pve_box['items'] %}
   <p class="pve-prune-fix"><strong>{{ t('readiness.fix_label') }}</strong> {{ t('pve_prune.fix') }}</p>
   {%- endif %}
