@@ -1726,5 +1726,8 @@
   "pve_retention.legacy_reason": "older job (vzdump.cron): please change it in PVE yourself.",
   "offsite.vol_running_tip": "Offsite running since {since} (for {duration})",
   "offsite.tip_volume_since": "volume {k} of {n} since {time} ({duration})",
-  "offsite.took": "took {duration}"
+  "offsite.took": "took {duration}",
+  "readiness.emergency_missing": "Emergency job missing: {ns} on {store}",
+  "readiness.emergency_missing_detail": "Sentinel wants an emergency prune job there, but the PBS has none (by the stored job configuration). If Sentinel fails, nothing prunes there.",
+  "readiness.fix_emergency_missing": "Sentinel creates it again on the next run; if that keeps failing, check the token's rights and the log."
 }

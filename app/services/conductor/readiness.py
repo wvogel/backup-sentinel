@@ -772,7 +772,7 @@ def _unset_retention(ctx: Context, rd: _Reader) -> list[Check]:
 
 def _emergency(ctx: Context, rd: _Reader | None) -> list[Check]:
     """Per active datastore: the namespaces WITHOUT an emergency prune job (info: if Sentinel dies nothing
-    prunes there). Per active datastore and per one still being handed back (open emergency rows): each
+    prunes there) and those whose job is wanted but absent on the PBS (missing). Per active datastore and per one still being handed back (open emergency rows): each
     emergency job not pushed for more than 2 days (missing; during a global stop an info row instead - the
     jobs are not pushed then on purpose). From the database only."""
     from app.services.conductor import emergency  # (it reaches the executor, which imports this module)
@@ -800,6 +800,16 @@ def _emergency(ctx: Context, rd: _Reader | None) -> list[Check]:
                         info=True,
                     )
                 )  # fmt: skip
+            for ns in emergency.missing(host, store):
+                rows.append(
+                    Check(
+                        f"{key}/{ns}:missing",
+                        False,
+                        t("readiness.emergency_missing", ns=_ns_label(ns), store=label),
+                        t("readiness.emergency_missing_detail"),
+                        t("readiness.fix_emergency_missing"),
+                    )
+                )
         late = emergency.stale(host, store, now)
         if late and stopped:
             rows.append(

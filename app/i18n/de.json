@@ -1726,5 +1726,8 @@
   "pve_retention.legacy_reason": "älterer Job (vzdump.cron): bitte in PVE selbst umstellen.",
   "offsite.vol_running_tip": "Offsite läuft seit {since} (seit {duration})",
   "offsite.tip_volume_since": "Volume {k} von {n} seit {time} ({duration})",
-  "offsite.took": "Dauer {duration}"
+  "offsite.took": "Dauer {duration}",
+  "readiness.emergency_missing": "Notfall-Job fehlt: {ns} auf {store}",
+  "readiness.emergency_missing_detail": "Sentinel will dort einen Notfall-Prune-Job, aber auf dem PBS ist keiner (laut der gespeicherten Job-Konfiguration). Fällt Sentinel aus, prunt dort nichts.",
+  "readiness.fix_emergency_missing": "Sentinel legt ihn beim nächsten Lauf neu an; schlägt das weiter fehl, die Rechte des Tokens und das Log prüfen."
 }

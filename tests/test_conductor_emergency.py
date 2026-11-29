@@ -773,3 +773,63 @@ class PushTestCase(unittest.TestCase):
         with mock.patch.object(emergency, "_now", return_value=NOW + timedelta(days=3)):
             rows = readiness._CHECKS["emergency"](self.ctx("dry_run"), None)
         self.assertEqual(sum(1 for r in rows if r.ok is False and not r.info), 3, rows)
+
+    # --- pre-final wave ------------------------------------------------------------------------------------
+
+    def test_under_a_global_stop_the_removal_retry_still_runs_and_nothing_is_pushed(self) -> None:
+        self.push()
+        self.db.set_conductor_datastore(HOST, STORE, mode="dry_run")  # handed back, nothing else open
+        self.fake.deny("/config/prune/", method="DELETE")
+        self.assertFalse(emergency.remove(HOST, STORE))
+        self.fake._denied.clear()
+        self.db.set_switch("global", "", "stop", None, "alice@example.com")
+        self.push(NOW + timedelta(days=1))  # the removal is retried under the stop
+        self.assertEqual(self.fake.jobs["prune"], {})
+        self.assertEqual(self.db.list_takeover(HOST, STORE), [])
+
+    def test_under_a_global_stop_an_active_datastore_is_still_not_pushed(self) -> None:
+        self.push()
+        self.db.set_switch("global", "", "stop", None, "alice@example.com")
+        self.fake.calls.clear()
+        self.push(NOW + timedelta(days=1))
+        self.assertEqual(self.writes(), [])
+        self.assertEqual({j["schedule"] for j in self.fake.jobs["prune"].values()}, {"2026-12-07 03:00"})
+
+    def test_ensure_returns_false_when_a_wanted_job_could_not_be_created(self) -> None:
+        self.db.set_conductor_datastore(HOST, STORE, mode="dry_run")
+        self.fake.deny("/config/prune", method="POST")
+        self.assertFalse(emergency.ensure(HOST, STORE, NOW))
+        self.assertEqual(self.fake.jobs["prune"], {})
+        self.fake._denied.clear()
+        emergency.reset()
+        self.assertTrue(emergency.ensure(HOST, STORE, NOW))
+        self.assertEqual(len(self.fake.jobs["prune"]), 3)
+        self.assertTrue(emergency.ensure(HOST, STORE, NOW))  # nothing to do: done
+
+    def test_ensure_returns_false_when_the_prune_jobs_cannot_be_read(self) -> None:
+        self.fake.deny("/config/prune")
+        self.assertFalse(emergency.ensure(HOST, STORE, NOW))
+
+    def test_a_wanted_job_absent_on_the_pbs_is_a_missing_row_distinct_from_no_emergency_prune(self) -> None:
+        from app.services.conductor import readiness
+
+        self.groups({"": ["vm/100"], "a": ["vm/101"], "a/b": ["vm/102"], "new": ["vm/103"]})  # "new": no row
+        self.push()
+        self.sync_configs()
+        del self.fake.jobs["prune"][emergency.job_id(STORE, "a")]  # deleted on the PBS by hand
+        self.sync_configs()
+        emergency.reset()  # a restart: only the stored job configurations are known
+        self.fake.deny("/config/prune")  # the push cannot recreate it
+        self.push(NOW + timedelta(minutes=1))
+        self.assertEqual(emergency.missing(HOST, STORE), ["a"])
+        with mock.patch.object(emergency, "_now", return_value=NOW + timedelta(minutes=1)):
+            rows = readiness._CHECKS["emergency"](self.ctx(), None)
+        (miss,) = [r for r in rows if r.ok is False and not r.info]
+        self.assertIn("a", miss.title)
+        self.assertTrue(miss.title.startswith(("Notfall-Job fehlt", "Emergency job missing")), miss.title)
+        (info,) = [r for r in rows if r.info]
+        self.assertIn("new", info.title)  # not wanted: the info row, not a ✗
+
+    def test_a_job_just_created_counts_as_present_before_the_hourly_sync(self) -> None:
+        self.push()  # created; scheduled_jobs not synced yet
+        self.assertEqual(emergency.missing(HOST, STORE), [])
