@@ -12,6 +12,10 @@
 {% endmacro %}
 <form action="/clusters/{{ cluster.slug }}/conductor/activate" method="post" class="conductor-take-form js-takeover-form">
   <p class="conductor-take-intro">{{ t('conductor_backup.take_intro') }}</p>
+  {%- set n_new = pv.coverage.changes|selectattr('kind', 'equalto', 'new')|list|length %}
+  {%- set n_cad = pv.coverage.changes|selectattr('kind', 'equalto', 'cadence')|list|length %}
+  {% if pv.coverage.dropped or pv.coverage.changes %}<label class="conductor-checkline"><input type="checkbox" class="js-cluster-confirm-all"><span>{{ t('conductor_backup.confirm_all') }}</span></label>{% endif %}
+  <p class="conductor-take-summary"><strong>{{ t('conductor_backup.summary', dropped=pv.coverage.dropped|length, new=n_new, cadence=n_cad) }}</strong></p>
   {% if pv.error %}<p class="conductor-takeover-warn">{{ t('conductor_backup.take_jobs_unreadable', error=pv.error) }}</p>{% endif %}
 
   <fieldset class="dash-section conductor-take-section">
@@ -46,11 +50,19 @@
     </ul>
   </fieldset>
 
+  {% if pv.coverage.changes %}
+  <fieldset class="dash-section conductor-take-section">
+    <legend>{{ t('conductor_backup.changes_title') }}</legend>
+    {% for c in pv.coverage.changes %}
+    <label class="conductor-checkline conductor-take-confirm"><input type="checkbox" name="confirm_dropped" value="{{ c.token }}" class="js-takeover-confirm"><span><strong>{{ c.name or c.vmid }} ({{ c.vmid }})</strong>: {% if c.kind == 'new' %}{{ t('conductor_backup.change_new', cadence=t('conductor_backup.cadence_' ~ c.after)) }}{% else %}{{ t('conductor_backup.change_cadence', before=t('conductor_backup.cadence_' ~ c.before), after=t('conductor_backup.cadence_' ~ c.after)) }}{% endif %}</span></label>
+    {% endfor %}
+  </fieldset>
+  {% endif %}
+
   {% if pv.coverage.dropped %}
   <fieldset class="dash-section conductor-take-section">
     <legend>{{ t('conductor_backup.dropped_title') }}</legend>
     <p class="muted conductor-hint">{{ t('conductor_backup.dropped_hint') }}</p>
-    <label class="conductor-checkline"><input type="checkbox" class="js-cluster-confirm-all"><span>{{ t('conductor_backup.confirm_all') }}</span></label>
     {% for d in pv.coverage.dropped %}
     <label class="conductor-checkline conductor-take-confirm"><input type="checkbox" name="confirm_dropped" value="{{ d.token }}" class="js-takeover-confirm"><span><strong>{{ d.name or d.vmid }} ({{ d.vmid }})</strong> → {{ d.storage }} <span class="muted">({{ d.job_id }})</span>: {{ t('conductor_backup.dropped_' ~ d.reason) }}</span></label>
     {% endfor %}
@@ -74,7 +86,7 @@
 
   <div class="conductor-dialog-foot">
     <button type="button" class="button-secondary" data-close-dialog>{{ t('conductor.cancel') }}</button>
-    <button type="submit" class="button-primary js-takeover-submit" data-blocked="{{ '1' if blocked else '0' }}"{% if blocked or pv.coverage.dropped %} disabled{% endif %}>{{ t('conductor_backup.take_submit') }}</button>
+    <button type="submit" class="button-primary js-takeover-submit" data-blocked="{{ '1' if blocked else '0' }}"{% if blocked or pv.coverage.dropped or pv.coverage.changes %} disabled{% endif %}>{{ t('conductor_backup.take_submit') }}</button>
   </div>
-  {% if blocked %}<p class="muted conductor-hint conductor-take-why">{{ t('conductor_backup.blocked') }}</p>{% elif pv.coverage.dropped %}<p class="muted conductor-hint conductor-take-why js-takeover-confirm-why">{{ t('conductor_backup.confirm_needed') }}</p>{% endif %}
+  {% if blocked %}<p class="muted conductor-hint conductor-take-why">{{ t('conductor_backup.blocked') }}</p>{% elif pv.coverage.dropped or pv.coverage.changes %}<p class="muted conductor-hint conductor-take-why js-takeover-confirm-why">{{ t('conductor_backup.confirm_needed') }}</p>{% endif %}
 </form>

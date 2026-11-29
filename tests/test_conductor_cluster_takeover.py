@@ -122,6 +122,13 @@ class TakeCase(unittest.TestCase):
 
 
 class Take(TakeCase):
+    def test_an_unconfirmed_change_refuses(self) -> None:
+        self.fake.jobs["backup-a"]["exclude"] = "102"  # 102 is no longer in any job: new in Sentinel's backups
+        result = self.take()
+        self.assertEqual([c.key for c in result.refused], ["changed:new:102:>daily"])
+        self.assertEqual(self.fake.writes(), [])
+        self.assertTrue(self.take(confirmed=("101@pbs-b", "new:102:>daily")).done)
+
     def test_take_disables_every_enabled_job_none_left_running(self) -> None:
         result = self.take()
         self.assertTrue(result.done, result)
@@ -394,3 +401,14 @@ class Monitoring(TakeCase):
         self.assertTrue(ct.expected_from_conductor(self.cid, vms))
         self.assertEqual({v["vmid"]: (v["backup_kind"], v["backup_storages"]) for v in vms},
                          {100: ("daily", ["pbs-a"]), 101: ("weekly", ["pbs-a"]), 102: ("none", [])})  # fmt: skip
+
+
+class ChangesTests(unittest.TestCase):
+    def test_a_guest_no_job_covers_and_a_cadence_change_are_listed(self) -> None:
+        jobs = [{"id": "a", "storage": "pbs-a", "vmid": "100,101", "schedule": "21:00", "enabled": 1},
+                {"id": "w", "storage": "pbs-a", "vmid": "102", "schedule": "sat 02:00", "enabled": 1}]  # fmt: skip
+        plans = {100: plan("pbs-a"), 101: plan("pbs-a", cadence="weekly"), 102: plan("pbs-a"), 103: plan("pbs-a")}
+        cov = ct.coverage_of(jobs, GUESTS, plans, ALL)
+        self.assertEqual([(c.vmid, c.kind, c.before, c.after) for c in cov.changes],
+                         [(101, "cadence", "daily", "weekly"), (102, "cadence", "weekly", "daily"), (103, "new", "", "daily")])  # fmt: skip
+        self.assertEqual(cov.changes[2].token, "new:103:>daily")

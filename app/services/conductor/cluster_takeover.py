@@ -78,6 +78,23 @@ class Dropped:
 class Coverage:
     targets: list[GuestTarget]
     dropped: list[Dropped]
+    changes: list[Changed] = field(default_factory=list)  # I5: what gets backed up differently
+
+
+@dataclass(frozen=True)
+class Changed:
+    """A guest Sentinel backs up differently from today's jobs: `new` (no job covers it today) or `cadence`
+    (its job's cadence differs from Sentinel's). Confirmed like a dropped pair (`token`)."""
+
+    vmid: int
+    name: str
+    kind: str  # "new" | "cadence"
+    before: str  # the job's cadence ("" for new)
+    after: str  # Sentinel's cadence
+
+    @property
+    def token(self) -> str:
+        return f"{self.kind}:{self.vmid}:{self.before}>{self.after}"
 
 
 @dataclass(frozen=True)
@@ -158,7 +175,20 @@ def coverage_of(
                 continue
             reason = "second_target" if target_of[vmid] else "no_backup"
             dropped.setdefault((vmid, storage), Dropped(vmid, names[vmid], storage, str(job.get("id")), reason))
-    return Coverage(targets, sorted(dropped.values(), key=lambda d: (d.vmid, d.storage)))
+    changes: list[Changed] = []
+    live = [j for j in jobs if enabled(j) and str(j.get("storage") or "")]
+    for g in targets:
+        if not g.storage:
+            continue
+        covering = [j for j in live if job_options.covers(j, g.vmid, all_vmids)]
+        if not covering:
+            changes.append(Changed(g.vmid, g.name, "new", "", g.cadence))
+            continue
+        on_target = {job_options.job_cadence(j) for j in covering if str(j.get("storage")) == g.storage}
+        wanted = "weekly" if g.cadence == "weekly" else "daily"
+        if on_target and wanted not in on_target:
+            changes.append(Changed(g.vmid, g.name, "cadence", sorted(on_target)[0], g.cadence))
+    return Coverage(targets, sorted(dropped.values(), key=lambda d: (d.vmid, d.storage)), changes)
 
 
 def changed(original: Mapping[str, Any], now: Mapping[str, Any]) -> list[str]:
@@ -371,9 +401,12 @@ def _take(cluster_id: int, by: str, now: datetime, confirmed: set[str], t: Any) 
         return TakeResult(refused=[_refusal("legacy", t("conductor_backup.readiness_legacy_job"))])
     cov = coverage(cluster_id, jobs)
     open_pairs = [d for d in cov.dropped if d.token not in confirmed]
-    if open_pairs:
+    open_changes = [c for c in cov.changes if c.token not in confirmed]
+    if open_pairs or open_changes:
         return TakeResult(refused=[_refusal(f"dropped:{d.token}", t("conductor_backup.take_unconfirmed", guest=d.vmid,
-                                            storage=d.storage)) for d in open_pairs])  # fmt: skip
+                                            storage=d.storage)) for d in open_pairs]
+                          + [_refusal(f"changed:{c.token}", t("conductor_backup.take_change_unconfirmed", guest=c.vmid))
+                             for c in open_changes])  # fmt: skip
     ensured = emergency_backup.ensure(cluster_id, now, locked=True, jobs=to_disable(jobs))  # I7: carried from these
     if ensured.failed:
         return TakeResult(created=ensured.created, error=t("conductor_backup.take_emergency_failed",
