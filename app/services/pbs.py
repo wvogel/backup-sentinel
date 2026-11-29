@@ -183,6 +183,8 @@ def _guest_snapshots(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "verify_state": str(verification.get("state") or "") or None,
                 "verify_upid": str(verification.get("upid") or "") or None,
                 "encrypted": _is_encrypted(snap.get("files")),
+                # Never pruned. A pull does not carry it (seen live): the conductor sets it on the copy.
+                "protected": bool(snap.get("protected", False)),
             }
         except (KeyError, TypeError, ValueError):
             continue

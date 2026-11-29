@@ -62,6 +62,10 @@ class Snap:
     # When its last verification ON THIS datastore failed (None: no failure
     # known). The observer reports `verified` None for such a snapshot.
     verify_failed_at: datetime | None = None
+    # PBS's `protected` flag (never pruned). None = unknown (a listing stored
+    # before the flag was read, or an own protect/unprotect of unknown outcome
+    # the next listing has not shown yet): nothing is decided on an unknown flag.
+    protected: bool | None = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -154,11 +158,15 @@ class State:
     # group -> its resolved retention (keep-* -> count), from the settings
     # chain (`settings.resolve_retention`). A group without one is not pruned.
     retention: Mapping[GroupKey, Mapping[str, int]] = field(default_factory=dict)
+    # (offsite group, snapshot time) whose protection Sentinel set itself: its
+    # latest successful own protect/unprotect of that snapshot is a protect.
+    # Only such a protection is ever removed again (a human's never).
+    own_protected: frozenset[tuple[GroupKey, datetime]] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)
 class Action:
-    kind: str  # start_backup | start_sync | start_verify | start_gc | prune | abort
+    kind: str  # start_backup | start_sync | start_verify | start_gc | prune | protect | unprotect | abort
     ds: DsKey | None
     ns: str = ""
     group: str = ""
@@ -168,7 +176,8 @@ class Action:
     upid: str = ""  # for abort
     reason: str = ""  # i18n key suffix, e.g. "due_daily"
     src: DsKey | None = None  # start_sync: the datastore pulled from
-    # start_verify: the snapshot times to verify (empty: the whole group),
+    # start_verify: the snapshot times to verify (empty: the whole group);
+    # protect / unprotect: the one snapshot whose flag is set. For a verify:
     # whether PBS may skip what carries a verification (`ignore-verified`),
     # re-verify after that many days (`outdated-after`) and read threads
     # (None: PBS's default).

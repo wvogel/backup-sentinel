@@ -37,6 +37,17 @@ pulled manifest carries the source's verification), `outdated-after` and the
 read threads; a prune carries its resolved retention (`State.retention`) — a
 group without one is not pruned, no default is invented here.
 
+Protection follows the source (spec "Protected snapshots"): a duty of the
+OFFSITE datastore's switch. A finished copy whose source snapshot (same guest,
+same backup time) is protected gets `protect`; a copy Sentinel protected itself
+(`State.own_protected`) whose source snapshot still exists, is known
+unprotected and whose source datastore is readable gets `unprotect`. A flag
+that is unknown (`Snap.protected None`) decides nothing. These are metadata
+writes: no task kind, never heavy, never blocked by GC/verify/sync, never
+aborted, at most MAX_PROTECTS_PER_DATASTORE per datastore (oldest first). A
+protected source snapshot without any copy is only reported
+(`protected_without_copy`): a pull cannot fetch one chosen older snapshot.
+
 Aborts are emitted only for tasks Sentinel started (`ours`): a sync whose route
 window closed (or whose guest's route no longer exists), and a verify on a slow datastore where a backup starts in the
 same plan. Never for a backup, GC, prune or restore, and never because of a
@@ -69,6 +80,7 @@ from app.services.conductor.model import (
 UNKNOWN_ESTIMATE_S = 24 * 3600
 
 MAX_PRUNES_PER_DATASTORE = 20
+MAX_PROTECTS_PER_DATASTORE = 20  # protect + unprotect per datastore per plan
 # A snapshot whose verification failed is not verified again before this many days.
 VERIFY_FAILED_RETRY_DAYS = 7
 
@@ -247,6 +259,7 @@ def plan(state: State) -> list[Action]:
     # then waits for the cycle after the prunes.
     _plan_prunes(ctx)
     _plan_gcs(ctx)
+    _plan_protection(ctx)  # not a task: occupies nothing, so its place in the order changes nothing
     return list(ctx.actions)
 
 
@@ -678,3 +691,66 @@ def _plan_gcs(ctx: _Ctx) -> None:
         idle = not ctx.occ.heavy(d.key) and not ctx.occ.count(d.key, "prune")
         if _gc_due(ctx, d) and idle and not ctx.occ.chosen("prune", d.key):
             ctx.emit(Action(kind="start_gc", ds=d.key))
+
+
+# --- protection follows the source ---
+
+
+def _copies(state: State) -> list[tuple[Guest, GroupKey]]:
+    """(guest, offsite group) of every guest with an offsite copy, one per offsite group."""
+    seen: dict[GroupKey, Guest] = {}
+    for g in sorted(state.guests, key=lambda g: (g.cluster_id, g.vmid)):
+        if g.target is not None and g.offsite is not None and g.route_id is not None:
+            seen.setdefault(g.offsite, g)
+    return [(g, key) for key, g in sorted(seen.items())]
+
+
+def _protection_wanted(state: State, g: Guest, key: GroupKey) -> list[tuple[datetime, str]]:
+    """(snapshot time, "protect" | "unprotect") of one offsite group (see the module docstring)."""
+    sources = {s.time: s for s in finished(state.snaps.get(g.target))}
+    out = []
+    for copy in finished(state.snaps.get(key)):
+        source = sources.get(copy.time)
+        if source is None:  # gone at the source (or never there): the copy stays as it is
+            continue
+        if source.protected is True and copy.protected is False:
+            out.append((copy.time, "protect"))
+        elif source.protected is False and copy.protected is True and (key, copy.time) in state.own_protected:
+            out.append((copy.time, "unprotect"))
+    return out
+
+
+def _plan_protection(ctx: _Ctx) -> None:
+    allowed = {d.key for d in ctx.maintained()}
+    per_ds: dict[DsKey, list[tuple[datetime, GroupKey, str]]] = {}
+    for g, key in _copies(ctx.state):
+        src = ctx.datastores.get((g.target[0], g.target[1]))
+        if (key[0], key[1]) not in allowed or src is None or not src.known:
+            continue
+        for at, kind in _protection_wanted(ctx.state, g, key):
+            per_ds.setdefault((key[0], key[1]), []).append((at, key, kind))
+    for dskey, wanted in sorted(per_ds.items()):
+        for at, key, kind in sorted(wanted)[:MAX_PROTECTS_PER_DATASTORE]:
+            reason = "source_protected" if kind == "protect" else "source_unprotected"
+            ctx.emit(Action(kind=kind, ds=dskey, ns=key[2], group=key[3], snapshots=(at,), reason=reason))
+
+
+def protected_without_copy(state: State) -> list[tuple[Guest, datetime]]:
+    """(guest, source snapshot time) of every snapshot protected at the source that has no copy at all on
+    the guest's offsite namespace although the group was pulled successfully after it (a newer one may simply
+    not be due yet). Only where the offsite datastore is in dry run or active and both datastores are
+    readable; an unknown flag is not reported (never claim what is not known)."""
+    datastores = {d.key: d for d in state.datastores}
+    out = []
+    for g, key in _copies(state):
+        src, dst = datastores.get((g.target[0], g.target[1])), datastores.get((key[0], key[1]))
+        if src is None or dst is None or not (src.known and dst.known) or dst.mode not in _ACTIVE_MODES:
+            continue
+        last = state.last_sync.get(key)
+        if last is None:
+            continue
+        copies = {s.time for s in state.snaps.get(key, ())}  # one still being written is a copy too
+        for s in finished(state.snaps.get(g.target)):
+            if s.protected is True and s.time < last and s.time not in copies:
+                out.append((g, s.time))
+    return out

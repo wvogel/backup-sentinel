@@ -442,21 +442,28 @@ CONDUCTOR_KINDS = {
     "gc_overdue": 6,
     "emergency_ran": 7,
     "emergency_stale": 7,
+    "protected_no_copy": 6,
 }
 # A corrupt snapshot is announced once per snapshot (its time is the detail, part of the key), an emergency
 # prune run once per run (its period is the detail): kept 30 days.
 _CONDUCTOR_PER_DETAIL = {"verify_corrupt", "emergency_ran"}
 _CONDUCTOR_ONCE_S = 30 * 86400
+# A protected source snapshot without an offsite copy is announced once per snapshot, for good.
+_CONDUCTOR_FOREVER = {"protected_no_copy"}
 
 
 def notify_conductor(kind: str, subject: str, detail: str = "") -> None:
     """One conductor alert: a failed GC, a corrupt snapshot an own verify found (`detail` = the snapshot),
     a verify task that ended with an error, a provenance mismatch, an overdue GC. `subject` names the
     datastore ("pbs/store") or the group ("pbs/store/ns/vm/100"). At most once per 24 h per kind and subject;
-    a corrupt snapshot once per snapshot. `detail` is PBS's text or a time (not translated)."""
+    a corrupt snapshot once per snapshot, a protected source snapshot without an offsite copy once for good. `detail` is PBS's text or a time (not translated)."""
     if kind not in CONDUCTOR_KINDS:
         raise ValueError(f"unknown conductor notification {kind!r}")
-    if kind in _CONDUCTOR_PER_DETAIL:
+    if kind in _CONDUCTOR_FOREVER:
+        from app.db_notifications import FOREVER_PREFIX
+
+        claimed = _should_send(f"{FOREVER_PREFIX}conductor:{kind}:{subject}:{detail}")
+    elif kind in _CONDUCTOR_PER_DETAIL:
         claimed = _should_send(f"conductor:{kind}:{subject}:{detail}", _CONDUCTOR_ONCE_S)
     else:
         claimed = _should_send(f"conductor:{kind}:{subject}")

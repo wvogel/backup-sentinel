@@ -20,6 +20,11 @@ verify there). In this order:
    MAX_PRUNES_PER_DATASTORE prunes per datastore per tick (the planner limits this already; the guard
    logs when it bites). After PBS refused a kind on a datastore for lack of rights (403), that kind is
    held there for PERMISSION_HOLD (in memory).
+4. protect / unprotect of one snapshot (protection follows the source): a synchronous metadata write, so
+   no re-check of what runs (never blocked by GC, verify or sync), at most MAX_PROTECTS_PER_DATASTORE per
+   datastore per tick. Recorded as an ended own task with its `snapshot_time` (ok True; refused: False; no
+   answer: no result, "outcome unknown") - the observer lays it over the listing until the next listing
+   shows it, so it is not sent again blindly. A 403 holds both kinds on that datastore.
 
 Record before relying on it: the own task is written right after PBS answers with the UPID, in its own
 transaction. If that fails, the UPID is logged as an ERROR and the start is not repeated: the task then
@@ -51,7 +56,7 @@ from app.services.api_client import APIError
 from app.services.conductor import dryrun, pbs_write, readiness
 from app.services.conductor.model import Action, DsKey
 from app.services.conductor.observer import LOST_PREFIX, Observation
-from app.services.conductor.planner import MAX_PRUNES_PER_DATASTORE
+from app.services.conductor.planner import MAX_PROTECTS_PER_DATASTORE, MAX_PRUNES_PER_DATASTORE, protected_without_copy
 from app.services.pbs import fetch_running_tasks, fetch_task_status, may_list_all_tasks
 
 logger = logging.getLogger(__name__)
@@ -84,15 +89,19 @@ GLOBAL_STOP = "global_stop"
 PERMISSION_HELD = "permission_hold"
 GUARD_ONE_START = "guard_one_start"
 GUARD_PRUNE_LIMIT = "guard_prune_limit"
+GUARD_PROTECT_LIMIT = "guard_protect_limit"
 NOT_ABORTABLE = "not_abortable"
 ABORT_FAILED = "abort_failed"
 ABORT_SENT = "abort_sent"
 UNSUPPORTED = "unsupported_kind"
 REASONS = (
     NO_CONNECTION, ALREADY_RUNNING, RECHECK_FAILED, GC_RUNNING, OUTCOME_UNKNOWN, GLOBAL_STOP, PERMISSION_HELD,
-    GUARD_ONE_START, GUARD_PRUNE_LIMIT, NOT_ABORTABLE, ABORT_FAILED, ABORT_SENT, UNSUPPORTED,
+    GUARD_ONE_START, GUARD_PRUNE_LIMIT, GUARD_PROTECT_LIMIT, NOT_ABORTABLE, ABORT_FAILED, ABORT_SENT, UNSUPPORTED,
 )  # fmt: skip
 _START_KINDS = {"start_gc": "gc", "start_verify": "verify"}
+_PROTECTION_KINDS = ("protect", "unprotect")
+# The kind a 403 holds: both protection kinds need the same privilege.
+_HOLD_KIND = {"unprotect": "protect"}
 _DETAIL_MAX = 200
 _HTTP_PREFIX = re.compile(r"^\S+ API returned HTTP \d+ for (?:[A-Z]+ )?\S+: ", re.S)
 
@@ -101,12 +110,13 @@ _unreadable_since: dict[int, datetime] = {}  # own task id -> status first found
 _unknown_ticks: dict[int, int] = {}  # own task id of a start of unknown outcome -> ticks waited
 _permission_held: dict[tuple[str, DsKey], datetime] = {}  # (kind, datastore) -> held until
 _abort_logged: set[str] = set()  # UPIDs whose refused or repeated abort was logged
-# A held action leaves ONE row per hold: (kind, datastore, ns, group, upid) -> (reason, first row, last seen).
+# A held action leaves ONE row per hold: (kind, datastore, ns, group, upid or protected snapshot) -> (reason,
+# first row, last seen).
 _held_rows: dict[tuple, tuple[str, datetime, datetime]] = {}
 # The reasons whose row is written once per hold (the planner plans the held action again every minute).
 _HOLD_REASONS = {
     NO_CONNECTION, ALREADY_RUNNING, RECHECK_FAILED, GC_RUNNING, PERMISSION_HELD, GUARD_ONE_START,
-    GUARD_PRUNE_LIMIT, NOT_ABORTABLE, ABORT_FAILED, ABORT_SENT, UNSUPPORTED,
+    GUARD_PRUNE_LIMIT, GUARD_PROTECT_LIMIT, NOT_ABORTABLE, ABORT_FAILED, ABORT_SENT, UNSUPPORTED,
 }  # fmt: skip
 _HELD_UNSEEN = timedelta(hours=1)  # an action not seen this long is forgotten
 _HELD_RENEW = timedelta(hours=24)  # a hold lasting this long gets its row again
@@ -340,6 +350,12 @@ def _notify_state(obs: Observation, now: datetime) -> None:
             continue
         if now - d.last_gc_end > 2 * timedelta(days=d.gc_interval_days):
             _notify("gc_overdue", _label(*d.key), f"{d.last_gc_end:%Y-%m-%d %H:%M} UTC")
+    # A protected source snapshot without an offsite copy (a pull cannot fetch it): once per snapshot, where
+    # the offsite datastore is active (in dry run the readiness box only notes it).
+    active = {d.key for d in obs.state.datastores if d.mode == MODE}
+    for g, when in protected_without_copy(obs.state):
+        if (g.offsite[0], g.offsite[1]) in active:
+            _notify("protected_no_copy", _label(*g.target), f"{when:%Y-%m-%d %H:%M} UTC")
 
 
 # --- 2./3. aborts, starts and prunes ---
@@ -359,13 +375,16 @@ class _Run:
         self._running: dict[str, list[dict[str, Any]] | None] = {}
         self._started: set[tuple[DsKey, str]] = set()
         self._prunes: dict[DsKey, int] = {}
+        self._protects: dict[DsKey, int] = {}
         self._guard_logged: set[tuple[str, Any]] = set()
 
     # rows
 
     def row(self, action: Action, *, seconds: int = 0, upid: str = "", task_id: int | None = None,
             reason: str | None = None) -> None:  # fmt: skip
-        key = (action.kind, action.ds, action.ns, action.group, action.upid)
+        # (a protect/unprotect has no UPID: its snapshot tells two of one group apart)
+        which = action.snapshots if action.kind in _PROTECTION_KINDS else action.upid
+        key = (action.kind, action.ds, action.ns, action.group, which)
         if reason in _HOLD_REASONS:
             held = _held_rows.get(key)
             if held is not None and held[0] == reason and self.now - held[1] < _HELD_RENEW:
@@ -457,7 +476,7 @@ class _Run:
         if isinstance(exc, APIError) and exc.status == 403:
             detail = PERMISSION
             readiness.reset()  # the checklist reads the rights again
-            _permission_held[(kind, action.ds)] = self.now + PERMISSION_HOLD
+            _permission_held[(_HOLD_KIND.get(kind, kind), action.ds)] = self.now + PERMISSION_HOLD
         elif isinstance(exc, ValueError):
             detail = f"refused: {exc}"[:_DETAIL_MAX]
         else:
@@ -618,6 +637,38 @@ class _Run:
         task_id = self.record("prune", action, conn, ended=True, ok=True, keep=keep)
         self.row(action, task_id=task_id)
 
+    def protection(self, action: Action) -> None:
+        """Protect or unprotect ONE snapshot (synchronous; nothing it waits for, see the module docstring)."""
+        host, store = action.ds
+        if len(action.snapshots) != 1:
+            self._guard((action.kind, action), f"{action.kind} of {action.group} names no single snapshot")
+            self.row(action, reason=UNSUPPORTED)
+            return
+        if self._protects.get(action.ds, 0) >= MAX_PROTECTS_PER_DATASTORE:
+            self._guard(("protect", action.ds), f"more than {MAX_PROTECTS_PER_DATASTORE} protections on {host}/{store}")
+            self.row(action, reason=GUARD_PROTECT_LIMIT)
+            return
+        if self._held("protect", action):
+            return
+        conn = self._conn(action)
+        if conn is None:
+            return
+        self._protects[action.ds] = self._protects.get(action.ds, 0) + 1
+        snapshot = action.snapshots[0]
+        try:
+            pbs_write.set_protected(conn, store, action.ns, action.group, snapshot, action.kind == "protect")
+        except (APIError, ValueError) as exc:
+            if _unknown(exc):  # PBS may have done it: no result; the next listing tells
+                logger.warning("Conductor: %s of %s@%s: no answer (%s); outcome unknown", action.kind,
+                               _label(host, store, action.ns, action.group), f"{snapshot:%Y-%m-%d %H:%M}", exc)  # fmt: skip
+                task_id = self.record(action.kind, action, conn, ended=True, ok=None, detail=UNKNOWN, snapshot=snapshot)
+                self.row(action, task_id=task_id, reason=OUTCOME_UNKNOWN)
+                return
+            self.failed(action, action.kind, conn, exc, snapshot=snapshot)
+            return
+        task_id = self.record(action.kind, action, conn, ended=True, ok=True, snapshot=snapshot)
+        self.row(action, task_id=task_id)
+
     def attempt(self, action: Action) -> None:
         try:
             if action.kind == "abort":
@@ -626,6 +677,8 @@ class _Run:
                 self.start(action)
             elif action.kind == "prune":
                 self.prune(action)
+            elif action.kind in _PROTECTION_KINDS:
+                self.protection(action)
             else:
                 self._guard(("kind", action.kind), f"{action.kind} is not carried out in stage 2")
                 self.row(action, reason=UNSUPPORTED)

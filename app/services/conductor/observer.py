@@ -665,7 +665,7 @@ def _snapshots(stored: _Stored, ctx: _SnapContext) -> _Snapshots:
         # Limit: a dead unfinished row plus a retry of the same group shows two
         # snapshots in progress until the next sync relists the group.
         if not any(at >= task.started - _SNAP_TASK_SLACK for at in rows.get(key, {})):
-            rows.setdefault(key, {})[task.started] = {"finished": False, "encrypted": None}
+            rows.setdefault(key, {})[task.started] = {"finished": False, "encrypted": None, "protected": False}
 
     # A row stored before the verification was listed (migration 22's marker
     # still false) has an UNKNOWN verification: its group gets no verify yet.
@@ -750,7 +750,8 @@ def _snapshots(stored: _Stored, ctx: _SnapContext) -> _Snapshots:
             if encrypted is None and event is not None:
                 encrypted = event["encrypted"]
             if not row["finished"] and (key in running_groups or key[0] not in ctx.readable):
-                out.append(Snap(at, None, None, bool(encrypted)))  # in progress (or cannot be told)
+                # in progress (or cannot be told)
+                out.append(Snap(at, None, None, bool(encrypted), protected=row.get("protected")))
                 continue
             if not row["finished"] and _task_near(failed_backups.get(key, ()), at):
                 # A snapshot a failed backup left behind (no running task, the PBS never completed it) is no
@@ -767,7 +768,7 @@ def _snapshots(stored: _Stored, ctx: _SnapContext) -> _Snapshots:
                 verified = max(local) if local and state == "ok" else None
             elif verified_here(state, upid, own, sources is not None):
                 verified = verified_at(key, at, upid)
-            out.append(Snap(at, end_of(key, at, event), verified, bool(encrypted)))
+            out.append(Snap(at, end_of(key, at, event), verified, bool(encrypted), protected=row.get("protected")))
         snaps[key] = tuple(out)
     return _Snapshots(snaps, failed, held)
 
@@ -1216,6 +1217,51 @@ def _apply_own_verifies(
     return _Overlay(out, out_failed, holds, corrupt)
 
 
+_PROTECTION_KINDS = ("protect", "unprotect")
+
+
+def _apply_own_protections(
+    snaps: Mapping[GroupKey, tuple[Snap, ...]],
+    own: list[dict[str, Any]],
+    listed_at: Mapping[str, datetime],
+) -> dict[GroupKey, tuple[Snap, ...]]:
+    """An own protect/unprotect the stored listing cannot show yet (it ended at or after the PBS's last
+    listing, `listed_at` per host): a successful one is laid over the listed flag (protected / not), one that
+    failed or whose outcome is unknown makes the flag unknown - nothing is decided on that snapshot until the
+    next listing shows the truth (an unknown one is retried only if that listing still shows it unchanged).
+    The latest own task per snapshot wins. Limit: a listing read before the task but stored after it ends the
+    overlay early; the worst case is one more, harmless PUT."""
+    latest: dict[tuple[GroupKey, datetime], Mapping[str, Any]] = {}
+    for row in sorted(own, key=lambda r: r["id"]):
+        if row["kind"] not in _PROTECTION_KINDS or row["ended"] is None or row.get("snapshot_time") is None:
+            continue
+        if row["ended"] < listed_at.get(row["host"], _NEVER):
+            continue  # the listing is newer: it decides
+        latest[(_group_key(row), row["snapshot_time"])] = row
+    if not latest:
+        return dict(snaps)
+    out = {}
+    for key, group in snaps.items():
+        changed = []
+        for snap in group:
+            row = latest.get((key, snap.time))
+            if row is not None:
+                flag = (row["kind"] == "protect") if row["ok"] is True else None
+                snap = replace(snap, protected=flag)
+            changed.append(snap)
+        out[key] = tuple(changed)
+    return out
+
+
+def _own_protected() -> frozenset[tuple[GroupKey, datetime]]:
+    """State.own_protected: snapshots whose latest successful own protect/unprotect is a protect."""
+    return frozenset(
+        ((r["pbs_host"], r["store"], r["ns"] or "", r["grp"] or ""), r["snapshot_time"])
+        for r in db.list_own_protections()
+        if r["kind"] == "protect"
+    )
+
+
 def _switches(now: datetime) -> tuple[datetime | None, bool, dict[str, datetime]]:
     """(global pause until, global stop, PBS host -> maintenance until) from the
     operator's switches; one whose limit has passed is not set, one without a limit holds."""
@@ -1589,7 +1635,13 @@ def _observe(now: datetime) -> Observation:
     askable = {k for k in stores if k[0] in readable and k not in ds_down}
     answers = _read_own_verifies(own, stored, hosts, askable, by_host, now)
     overlay = _apply_own_verifies(found.snaps, found.verify_failed, answers, own, snap_ctx, now)
-    snaps = _with_failures(overlay.snaps, overlay.verify_failed)
+    # What an own protect/unprotect did: laid over the listing until the next listing shows it.
+    listed_at: dict[str, datetime] = {}
+    for conn in observed:
+        if conn.get("last_sync_at") is not None:
+            host = hosts[conn["id"]]
+            listed_at[host] = max(listed_at.get(host, conn["last_sync_at"]), conn["last_sync_at"])
+    snaps = _with_failures(_apply_own_protections(overlay.snaps, own, listed_at), overlay.verify_failed)
 
     estimates = {cid: _estimates(rows) for cid, rows in stored.durations.items()}
     failures: dict[tuple[int, int], int] = {}
@@ -1686,6 +1738,7 @@ def _observe(now: datetime) -> Observation:
         pbs_maintenance=pbs_maintenance,
         global_pause_until=pause_until,
         global_stopped=stopped,
+        own_protected=_own_protected(),
     )
     global _not_ready, _observed
     _not_ready = frozenset(not_ready)

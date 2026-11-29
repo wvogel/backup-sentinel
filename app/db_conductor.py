@@ -651,6 +651,18 @@ def note_own_task(task_id: int, detail: str) -> None:
         conn.commit()
 
 
+def list_own_protections() -> list[dict[str, Any]]:
+    """Per snapshot (pbs_host, store, ns, grp, snapshot_time): the latest SUCCESSFUL own protect or unprotect,
+    however old (a protection Sentinel set years ago is still its own to take back)."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT DISTINCT ON (pbs_host, store, ns, grp, snapshot_time) pbs_host, store, ns, grp, snapshot_time, kind"
+            " FROM conductor_tasks WHERE kind IN ('protect', 'unprotect') AND ok IS TRUE AND snapshot_time IS NOT NULL"
+            " ORDER BY pbs_host, store, ns, grp, snapshot_time, id DESC"
+        )
+        return [dict(row) for row in cur.fetchall()]
+
+
 def open_own_tasks() -> list[dict[str, Any]]:
     with connect() as conn, conn.cursor() as cur:
         cur.execute("SELECT * FROM conductor_tasks WHERE ended_at IS NULL ORDER BY id")
@@ -736,7 +748,7 @@ def list_pbs_snapshots(pbs_ids: Collection[int]) -> list[dict[str, Any]]:
     with connect() as conn, conn.cursor() as cur:
         cur.execute(
             "SELECT pbs_id, store, ns, backup_type, backup_id, backup_time, finished, verify_state, verify_upid,"
-            " encrypted, verify_listed FROM pbs_snapshots WHERE pbs_id = ANY(%s)",
+            " encrypted, verify_listed, protected FROM pbs_snapshots WHERE pbs_id = ANY(%s)",
             (list(pbs_ids),),
         )
         return list(cur.fetchall())
@@ -845,7 +857,7 @@ def list_cluster_backup_runs(cluster_id: int, since: datetime, until: datetime) 
 _DECISION_COLUMNS = (
     "decided_at", "cluster_id", "pbs_host", "store", "ns", "grp", "node", "kind", "reason",
     "virtual_start", "virtual_end", "mode", "upid", "route_id", "aborted_at", "ended", "src_host", "src_store",
-    "task_id",
+    "task_id", "snapshot_time",
 )  # fmt: skip
 
 

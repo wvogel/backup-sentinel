@@ -343,6 +343,24 @@ class FakePbs:
         entry["snapshots"].append(snapshot)
         return stamp
 
+    def pull_from(
+        self, source: FakePbs, src_store: str, store: str, backup_type: str, backup_id: str, when: datetime | int,
+        *, src_ns: str = "", ns: str = "",
+    ) -> int:  # fmt: skip
+        """What a sync job's pull leaves on this PBS: a copy of one snapshot of `source` with the source's
+        manifest (its verification) but NOT its protection - seen live (PBS 4.2): a sync does not carry the
+        `protected` flag."""
+        stamp = int(when.timestamp()) if isinstance(when, datetime) else int(when)
+        (snap,) = [
+            s
+            for s in source.datastores[src_store]["snapshots"]
+            if (s["ns"], s["backup-type"], s["backup-id"], s["backup-time"]) == (src_ns, backup_type, backup_id, stamp)
+        ]
+        entry = self.datastores[store]
+        entry["groups"].setdefault((ns, backup_type, backup_id), {"owner": self.authid})
+        entry["snapshots"].append({**snap, "ns": ns, "protected": False, "owner": self.authid})
+        return stamp
+
     def add_namespace(self, store: str, ns: str) -> None:
         """An (empty) namespace; namespaces holding snapshots are listed anyway."""
         self.datastores[store].setdefault("namespaces", set()).add(ns)

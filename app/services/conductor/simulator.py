@@ -169,6 +169,7 @@ class SimSnap:
     encrypted: bool
     verified_on: str | None = None
     failed_at: datetime | None = None  # its last verification (on its own PBS) failed then
+    protected: bool = False  # never pruned; a pull does NOT copy it (seen live, PBS 4.2)
 
 
 @dataclass
@@ -248,6 +249,8 @@ class World:
         self.corrupted: dict[tuple[GroupKey, datetime], int] = {}  # snapshot -> verifications left to fail
         self.verify_attempts: list[tuple[datetime, GroupKey, datetime, bool]] = []  # (at, group, snapshot, ok)
         self.last_prune: dict[GroupKey, datetime] = {}
+        # (group, snapshot time) Sentinel protected itself (its own protect, no own unprotect since)
+        self.own_protected: set[tuple[GroupKey, datetime]] = set()
         self.last_sync: dict[GroupKey, datetime] = {}
         self.not_before: dict[tuple[str, GroupKey], datetime] = {}
         # (cluster_id, vmid) -> (backup day start, failures in that day)
@@ -336,6 +339,10 @@ class World:
                 cycle = self.cycle_start(g.route_id)
                 self.last_sync[g.offsite] = cycle if synced else cycle - timedelta(days=6)
 
+    def set_protected(self, key: GroupKey, time: datetime, protected: bool = True) -> None:
+        """A human (or the PBS UI) sets the flag of one snapshot."""
+        self.snaps[key] = [replace(s, protected=protected) if s.time == time else s for s in self.snaps[key]]
+
     # --- derived per cycle ---
 
     def day_start(self, cluster_id: int, at: datetime | None = None) -> datetime:
@@ -367,6 +374,7 @@ class World:
                 s.verified if s.verified_on == key[0] else None,
                 s.encrypted,
                 s.failed_at if s.verified is None else None,
+                s.protected,
             )
             for s in self.snaps.get(key, ())
         ]
@@ -491,6 +499,7 @@ class World:
             last_sync=dict(self.last_sync),
             not_before=dict(self.not_before),
             retention=retention,
+            own_protected=frozenset(self.own_protected),
         )
 
     def retention_of(self, key: GroupKey) -> dict[str, int] | None:
@@ -618,16 +627,32 @@ class World:
 
     def _do_prune(self, a: Action) -> None:
         """Synchronous: stamps the prune and keeps the newest N finished
-        snapshots (never the newest); an unfinished one is left alone."""
+        snapshots (never the newest); an unfinished one is left alone, and so is
+        a protected one (it takes no keep slot)."""
         key = (a.ds[0], a.ds[1], a.ns, a.group)
         if not a.keep or not a.keep.get("keep-last"):
             return self._reject(a, "prune without a retention")
         keep = max(1, int(a.keep["keep-last"]))
         snaps = sorted(self.snaps.get(key, ()), key=lambda s: s.time)
-        done = [s for s in snaps if s.ended is not None]
-        self.snaps[key] = sorted([s for s in snaps if s.ended is None] + done[-keep:], key=lambda s: s.time)
+        done = [s for s in snaps if s.ended is not None and not s.protected]
+        kept = [s for s in snaps if s.ended is None or s.protected]
+        self.snaps[key] = sorted(kept + done[-keep:], key=lambda s: s.time)
         self.last_prune[key] = self.now
         self.prunes.append((self.now, key))
+
+    def _do_protect(self, a: Action, protected: bool = True) -> None:
+        """Synchronous, one snapshot: PBS answers 400 for one that does not exist."""
+        key = (a.ds[0], a.ds[1], a.ns, a.group)
+        if len(a.snapshots) != 1 or not any(s.time == a.snapshots[0] for s in self.snaps.get(key, ())):
+            return self._reject(a, "no such snapshot")
+        self.set_protected(key, a.snapshots[0], protected)
+        if protected:
+            self.own_protected.add((key, a.snapshots[0]))
+        else:
+            self.own_protected.discard((key, a.snapshots[0]))
+
+    def _do_unprotect(self, a: Action) -> None:
+        self._do_protect(a, protected=False)
 
     def _do_abort(self, a: Action) -> None:
         for t in self.tasks:
@@ -692,8 +717,8 @@ class World:
             return
         s = t.pull_snap
         if s is not None and not any(x.time == s.time for x in self.snaps.get(t.key, ())):
-            # The manifest is copied with its verify state (and where it was set).
-            self.snaps.setdefault(t.key, []).append(s)
+            # The manifest is copied with its verify state (and where it was set), not the protection.
+            self.snaps.setdefault(t.key, []).append(replace(s, protected=False))
             self.snaps[t.key].sort(key=lambda x: x.time)
         self.last_sync[t.key] = at
 

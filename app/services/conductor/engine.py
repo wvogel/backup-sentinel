@@ -36,9 +36,10 @@ logger = logging.getLogger(__name__)
 
 # pg advisory lock key of the conductor's tick ("BSCO").
 CONDUCTOR_LOCK_ID = 0x4253434F
-# Kinds the executor may get in stage 2, gated by the datastore's switch.
-# Backups and syncs (dryrun._CLUSTER_KINDS) never reach it, whatever the cluster's mode.
-_DATASTORE_KINDS = ("start_verify", "start_gc", "prune")
+# Kinds the executor may get in stage 2, gated by the datastore's switch (protect / unprotect: the
+# OFFSITE datastore's, the one the action names). Backups and syncs (dryrun._CLUSTER_KINDS) never reach
+# it, whatever the cluster's mode.
+_DATASTORE_KINDS = ("start_verify", "start_gc", "prune", "protect", "unprotect")
 
 Act = Callable[[list[Action], observer.Observation, datetime], None]
 
@@ -77,8 +78,8 @@ def real_state(state: State) -> State:
 
 
 def active_actions(actions: Iterable[Action], state: State) -> list[Action]:
-    """The actions of a real plan that the executor may carry out: verify, GC
-    and prune on a datastore in mode `active`, and an abort of an own verify
+    """The actions of a real plan that the executor may carry out: verify, GC,
+    prune and protect/unprotect on a datastore in mode `active`, and an abort of an own verify
     (a real UPID observed in `state`) on such a datastore. Backups and syncs
     never (stage 2)."""
     active = {d.key for d in state.datastores if d.mode == "active"}

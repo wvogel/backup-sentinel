@@ -27,8 +27,10 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib import parse
+from zoneinfo import ZoneInfo
 
 from app import db
+from app.config import DEFAULT_TIMEZONE
 from app.i18n import get_language, t
 from app.services import job_view, pbs_topology, topology_store
 from app.services.api_client import APIError, quiet_reads
@@ -62,8 +64,9 @@ ACTIVE = (
     "unset_retention",
     "emergency",
 )
-# Notes that belong to the dry-run group but are no check (not counted): PBS not registered in Sentinel.
-INFO = ("pbs_unregistered",)
+# Notes that belong to the dry-run group but are no check (not counted): PBS not registered in Sentinel;
+# a snapshot protected at the source without an offsite copy (a pull cannot fetch it, stage 4).
+INFO = ("pbs_unregistered", "protected_copy")
 
 
 @dataclass(frozen=True)
@@ -116,6 +119,9 @@ class Context:
     ns_rows: Mapping[tuple[str, str, str], Mapping[str, Any]] = field(default_factory=dict)
     roots: frozenset[tuple[str, str, str]] = frozenset()
     direct: frozenset[tuple[str, str, str]] = frozenset()
+    # For "protected_copy": (guest label, source snapshot time, the offsite datastore's switch) of each
+    # snapshot protected at the source without an offsite copy, from the last tick's observation.
+    protected_no_copy: tuple[tuple[str, datetime, str], ...] = ()
 
 
 # --- reading -------------------------------------------------------------------------------
@@ -794,6 +800,47 @@ _CHECKS: dict[str, Callable[[Context, _Reader], list[Check]]] = {
 _CHECKS["pbs_unregistered"] = _pbs_unregistered
 
 
+def _protected_copy(ctx: Context, rd: _Reader | None) -> list[Check]:
+    """A snapshot protected at the source that has no offsite copy (the pull took a newer one; a pull
+    cannot fetch one chosen older snapshot): a note per snapshot - "i" while the offsite datastore is in
+    dry run, a warning (never counted, blocks nothing) when it is active. Nothing when there is none."""
+    tz = ZoneInfo(DEFAULT_TIMEZONE)
+    rows = []
+    for label, when, mode in sorted(ctx.protected_no_copy, key=lambda r: (r[1], r[0])):
+        rows.append(
+            Check(
+                f"protected_copy:{label}@{int(when.timestamp())}",
+                False if mode == "active" else None,
+                t("readiness.protected_copy_row", guest=label, time=when.astimezone(tz).strftime("%d.%m.%Y %H:%M")),
+                t("readiness.protected_copy_detail"),
+                "",
+                info=True,
+            )
+        )
+    return rows
+
+
+_CHECKS["protected_copy"] = _protected_copy
+
+
+def protected_no_copy(cluster_id: int, names: Mapping[int, str]) -> tuple[tuple[str, datetime, str], ...]:
+    """Context.protected_no_copy of one cluster, from the last tick (nothing before the first one)."""
+    from app.services.conductor import engine, planner  # (lazy, like the observer in _load)
+
+    last = engine.last()
+    if last is None:
+        return ()
+    state = last[0].state
+    modes = {d.key: d.mode for d in state.datastores}
+    out = []
+    for g, when in planner.protected_without_copy(state):
+        if g.cluster_id != cluster_id:
+            continue
+        label = f"{names[g.vmid]} ({g.vmid})" if names.get(g.vmid) else str(g.vmid)
+        out.append((label, when, modes.get((g.offsite[0], g.offsite[1]), "off")))
+    return tuple(out)
+
+
 def _guarded(kind: str, ctx: Context, rd: _Reader) -> list[Check]:
     with quiet_reads():
         try:
@@ -903,6 +950,7 @@ def _load(cluster_id: int) -> Context:
             if mode == "active"
             for ns in _guest_places(host, store).direct
         ),
+        protected_no_copy=protected_no_copy(cluster_id, {row["vmid"]: row.get("name") or "" for row in vm_rows}),
     )
 
 

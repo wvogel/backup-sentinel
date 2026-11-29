@@ -5061,6 +5061,10 @@ button.topo-gear svg { width: 13px; height: 13px; }
 .rt-swatch.is-real.is-gc { fill: var(--warn); stroke: var(--warn); }
 .rt-bar.is-real.is-prune,
 .rt-swatch.is-real.is-prune { stroke: var(--muted); }
+.rt-bar.is-real.is-protect,
+.rt-swatch.is-real.is-protect { fill: var(--ok); stroke: var(--ok); }
+.rt-bar.is-real.is-unprotect,
+.rt-swatch.is-real.is-unprotect { fill: var(--warn); stroke: var(--warn); }
 .rt-bar.is-real.is-restore,
 .rt-swatch.is-real.is-restore,
 .rt-bar.is-real.is-other,
@@ -5081,6 +5085,10 @@ button.topo-gear svg { width: 13px; height: 13px; }
 .rt-swatch.is-virtual.is-gc { fill: url(#rt-hatch-gc); stroke: var(--warn); }
 .rt-bar.is-virtual.is-prune,
 .rt-swatch.is-virtual.is-prune { stroke: var(--muted); stroke-dasharray: 2 2; }
+.rt-bar.is-virtual.is-protect,
+.rt-swatch.is-virtual.is-protect { fill: none; stroke: var(--ok); stroke-dasharray: 2 2; }
+.rt-bar.is-virtual.is-unprotect,
+.rt-swatch.is-virtual.is-unprotect { fill: none; stroke: var(--warn); stroke-dasharray: 2 2; }
 .rt-bar.is-virtual.is-restore,
 .rt-swatch.is-virtual.is-restore { fill: url(#rt-hatch-restore); stroke: var(--unknown); }
 .rt-bar.is-virtual.is-other,

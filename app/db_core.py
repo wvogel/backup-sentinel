@@ -650,6 +650,8 @@ def init_db() -> None:
             )
             cur.execute("ALTER TABLE conductor_datastore ADD COLUMN IF NOT EXISTS active_since TIMESTAMPTZ")
             cur.execute("ALTER TABLE conductor_decisions ADD COLUMN IF NOT EXISTS task_id BIGINT")
+            # The snapshot a protect/unprotect decision names (migration 28).
+            cur.execute("ALTER TABLE conductor_decisions ADD COLUMN IF NOT EXISTS snapshot_time TIMESTAMPTZ")
             # The PBS connection that started an own task (migration 26).
             cur.execute("ALTER TABLE conductor_tasks ADD COLUMN IF NOT EXISTS pbs_connection_id BIGINT")
             cur.execute("ALTER TABLE pbs_sync_jobs ADD COLUMN IF NOT EXISTS remote_pbs_id BIGINT")

@@ -28,7 +28,10 @@ AHEAD = timedelta(hours=12)
 TICK_HOURS = 3
 LATEST_DECISIONS = 30
 KINDS = ("backup", "sync", "verify", "gc", "prune")
-KNOWN = (*KINDS, "restore")  # any other kind of PBS task is drawn as "other"
+# Any other kind of PBS task is drawn as "other". Protect / unprotect (a snapshot's flag, set by
+# Sentinel only) appear in the legend only when drawn.
+KNOWN = (*KINDS, "restore", "protect", "unprotect")
+INSTANT = dryrun.INSTANT  # no duration: drawn as a tick at their moment
 MAX_BARS = 150  # per row of a lane; beyond that the ones nearest to "now" stay
 MAX_JOBS = 100  # real tasks listed in the text alternative
 # What a bar needs of its row: its height, the pitch of stacked bars, the room above and below.
@@ -39,7 +42,10 @@ MAX_LEVELS = 6
 # A bar of a few minutes stays visible (percent of the window; the stroke of the bar adds to it).
 MIN_PCT = 0.3
 # Reasons the planner gives; a kind started without one gets this sentence instead.
-DEFAULT_REASON = {kind: f"conductor.reason_kind.{kind}" for kind in ("sync", "verify", "gc", "prune", "backup")}
+DEFAULT_REASON = {
+    kind: f"conductor.reason_kind.{kind}"
+    for kind in ("sync", "verify", "gc", "prune", "backup", "protect", "unprotect")
+}
 COUNTED = ("backup", "sync", "verify", "gc")  # what "runs" right now (a prune has no duration)
 
 
@@ -188,7 +194,7 @@ def _decision(d: Mapping[str, Any], tz: tzinfo, words: _Names) -> dict[str, Any]
     guest = _guest(d["group"], d["guest"])
     where = _where(d, words)
     end_text = _clock(d["end"], tz, d["end"].astimezone(tz).date() != d["start"].astimezone(tz).date())
-    if kind == "prune":
+    if kind in INSTANT:
         times = _clock(d["start"], tz, True)
     elif aborted:
         times = t("conductor.rt_range_aborted", start=_clock(d["start"], tz, True), end=end_text)
@@ -208,6 +214,8 @@ def _decision(d: Mapping[str, Any], tz: tzinfo, words: _Names) -> dict[str, Any]
             else t("conductor.rt_aborted", time=stopped)
         )
     lines = [f"{what}: {guest}" if guest else what, times]
+    if d.get("snapshot_time") is not None and not note:  # protect / unprotect: which snapshot (under the reason)
+        note = t("conductor.rt_snapshot", time=_clock(d["snapshot_time"], tz, True))
     if where:
         lines.append(" → ".join(where))
     lines.append(t("conductor.rt_tip_virtual", reason=reason))
@@ -239,7 +247,7 @@ def _real_tip(bar: Mapping[str, Any], tz: tzinfo) -> str:
         lines.append(t("conductor.rt_range_running", start=_clock(start, tz, True)))
     else:
         same_day = end.astimezone(tz).date() == start.astimezone(tz).date()
-        if kind == "prune" and (end - start) < timedelta(minutes=2):
+        if kind in INSTANT and (end - start) < timedelta(minutes=2):
             lines.append(_clock(start, tz, True))
         else:
             lines.append(
@@ -280,11 +288,11 @@ def _bar(
         return None
     kind = _kind(src["kind"])
     x = _pct(start, since, until)
-    w = 0.0 if kind == "prune" else max(MIN_PCT, _pct(end, since, until) - x)
+    w = 0.0 if kind in INSTANT else max(MIN_PCT, _pct(end, since, until) - x)
     x = min(x, 100 - w)
     aborted = bool(src.get("aborted"))
     classes = ["rt-bar", f"is-{kind}", "is-virtual" if virtual else "is-real"]
-    if kind == "prune":
+    if kind in INSTANT:
         classes.append("is-tick")
     if aborted:
         classes.append("is-aborted")
@@ -299,7 +307,7 @@ def _bar(
         "cut": _num(min(100.0, x + w)) if aborted else None,
         "cls": " ".join(classes),
         "order": order,
-        "tick": kind == "prune",
+        "tick": kind in INSTANT,
         "kind": kind,
         "virtual": virtual,
     }
@@ -547,7 +555,7 @@ def counts_by_cluster(now: datetime) -> dict[int, dict[str, int]]:
         counts = dict.fromkeys(COUNTED, 0)
         for row in running:
             mine = row["cluster_id"] == cid or (row["cluster_id"] is None and (row["pbs_host"], row["store"]) in stores)
-            if mine:
+            if mine and dryrun.TASK_KIND.get(row["kind"]) in counts:  # an instant one never runs
                 counts[dryrun.TASK_KIND[row["kind"]]] += 1
         result[cid] = counts
     return result

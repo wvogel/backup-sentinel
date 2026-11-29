@@ -42,7 +42,11 @@ TASK_KIND = {
     "start_verify": "verify",
     "start_gc": "gc",
     "prune": "prune",
+    "protect": "protect",
+    "unprotect": "unprotect",
 }
+# Decided and done at once (no virtual duration): a prune, a protect, an unprotect.
+INSTANT = ("prune", "protect", "unprotect")
 _CLUSTER_KINDS = ("start_backup", "start_sync")  # gated by the cluster's switch; the rest by the datastore's
 VIRTUAL_PREFIX = "virtual:"
 MODE = "dry_run"  # conductor_decisions.mode of the dry run's rows; the rest is not virtual
@@ -69,7 +73,8 @@ def overlay(
     """The observed state with the dry run's virtual tasks on top: the ones
     still running occupy their node and slots; the ended ones (at most
     EFFECT_DAYS old, not aborted) leave their effect until real data
-    supersedes it. A prune counts from its decision on."""
+    supersedes it. A prune counts from its decision on; a protect / unprotect
+    sets the copy's flag (and makes it Sentinel's own protection, or no longer)."""
     now = state.now
     horizon = now - timedelta(days=EFFECT_DAYS)
     running: list[Task] = []
@@ -79,12 +84,13 @@ def overlay(
     last_prune = dict(state.last_prune)
     gc_end: dict[tuple[str, str], datetime] = {}
     verified: list[tuple[GroupKey, datetime, datetime]] = []
+    flags: dict[tuple[GroupKey, datetime], bool] = {}
     for row in sorted(rows, key=lambda r: r["id"]):
         kind = TASK_KIND.get(row["kind"])
         if kind is None or row.get("mode", MODE) != MODE:  # an abort row: its effect is on the aborted row
             continue
         key = _key(row)
-        if row["aborted_at"] is None and row["virtual_end"] > now and kind != "prune":
+        if row["aborted_at"] is None and row["virtual_end"] > now and kind not in INSTANT:
             src = (row["src_host"], row["src_store"]) if row["src_host"] else None
             running.append(
                 Task(
@@ -120,7 +126,15 @@ def overlay(
             gc_end[ds] = max(gc_end.get(ds, row["virtual_end"]), row["virtual_end"])
         elif kind == "prune":
             last_prune[key] = max(last_prune.get(key, row["decided_at"]), row["decided_at"])
+        elif kind in ("protect", "unprotect") and row.get("snapshot_time") is not None:
+            flags[(key, row["snapshot_time"])] = kind == "protect"  # the latest decision wins
     failed = verify_failed or {}
+    own_protected = set(state.own_protected)
+    for (key, at), flag in flags.items():
+        if not any(s.time == at for s in snaps.get(key, ())):
+            continue  # the copy is gone: nothing to lay over
+        snaps[key] = [replace(s, protected=flag) if s.time == at else s for s in snaps[key]]
+        (own_protected.add if flag else own_protected.discard)((key, at))
 
     def verifiable(key: GroupKey, s: Snap, started: datetime, ended: datetime) -> bool:
         """A virtual verify covers finished snapshots up to its start, unless a
@@ -149,6 +163,7 @@ def overlay(
         last_sync=last_sync,
         last_prune=last_prune,
         datastores=datastores,
+        own_protected=frozenset(own_protected),
     )
 
 
@@ -204,6 +219,8 @@ def decision_row(action: Action, now: datetime, seconds: int, mode: str = MODE) 
         "ended": seconds == 0,
         "src_host": src[0],
         "src_store": src[1],
+        # protect / unprotect: the one snapshot whose flag is set
+        "snapshot_time": action.snapshots[0] if action.kind in ("protect", "unprotect") and action.snapshots else None,
     }
 
 
@@ -365,6 +382,7 @@ def timeline(
             "aborted": row["aborted_at"] is not None,
             "aborted_at": row["aborted_at"],
             "abort_reason": abort_reasons.get(row["id"], ""),
+            "snapshot_time": row.get("snapshot_time"),
         }
         targets = [ds_lane(row["pbs_host"], row["store"])]
         if kind == "backup":

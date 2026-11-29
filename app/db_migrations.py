@@ -363,6 +363,17 @@ MIGRATIONS: list[tuple[int, str, list[str]]] = [
         # takeover): it resolves to no retention, never to a default. Additive only.
         ["ALTER TABLE conductor_namespace ADD COLUMN IF NOT EXISTS no_prune BOOLEAN NOT NULL DEFAULT FALSE"],
     ),
+    (
+        28,
+        "Snapshots: the protected flag; the snapshot of a decision",
+        # Protection follows the source (the conductor protects the offsite copy of a protected snapshot):
+        # the listing's `protected` per snapshot, NULL = not listed yet (unknown, nothing is decided on it),
+        # and which snapshot a protect/unprotect decision names. Additive only.
+        [
+            "ALTER TABLE pbs_snapshots ADD COLUMN IF NOT EXISTS protected BOOLEAN",
+            "ALTER TABLE conductor_decisions ADD COLUMN IF NOT EXISTS snapshot_time TIMESTAMPTZ",
+        ],
+    ),
 ]
 
 
