@@ -359,6 +359,8 @@
 </div>
 
 <div class="settings-tab-panel" id="panel-run" role="tabpanel" aria-labelledby="tab-run">
+{#- The operator's switch (every role sees the state, admins the buttons): not tied to the dry-run box below. -#}
+{% if switch %}{% from "_conductor_switch.html" import line as switch_line with context %}{{ switch_line(switch, '/clusters/' ~ cluster.slug ~ '#run') }}{% endif %}
 {% if conductor and conductor.admin %}{% include "_conductor_settings.html" %}
 {% elif conductor and conductor.settings.mode != 'off' %}<p class="muted conductor-mode-line">{{ t('conductor.mode_line', mode=t('conductor.mode_' ~ conductor.settings.mode)) }}</p>{% endif %}
 {#- The dry run (read-only, every role): refreshed by static/js/run-box.js while the tab is open. -#}

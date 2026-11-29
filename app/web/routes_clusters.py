@@ -300,13 +300,8 @@ def dry_run_fragment(request: Request, cluster_slug: str) -> HTMLResponse:
     run = _dry_run_box(cluster)
     if run is None:
         return HTMLResponse("", status_code=204)
-    try:
-        switch = switch_view.global_switch(db.list_switches(), datetime.now(UTC))
-    except Exception:
-        logger.exception("The conductor's switches could not be read")
-        switch = None
     return templates.TemplateResponse(
-        request, "_conductor_run.html", common_context(request) | {"run": run, "cluster": cluster, "switch": switch}
+        request, "_conductor_run.html", common_context(request) | {"run": run, "cluster": cluster}
     )
 
 
@@ -388,9 +383,15 @@ def cluster_detail(request: Request, cluster_slug: str) -> HTMLResponse:
     except Exception:
         logger.exception("Maintenance lights of cluster %s could not be built", cluster_slug)
         lights = {}
+    try:
+        switch = switch_view.run_tab_line(cluster["id"], topology, db.list_pbs_connections(), datetime.now(UTC))
+    except Exception:
+        logger.exception("The conductor's switches for cluster %s could not be read", cluster_slug)
+        switch = None
     context = {
         "cluster": cluster,
         "lights": lights,
+        "switch": switch,
         "run": _dry_run_on(cluster, topology),
         "nodes": nodes,
         "vm_rows": vm_rows,

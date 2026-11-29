@@ -664,6 +664,9 @@ async def pause_all(request: Request) -> RedirectResponse:
     def handle() -> RedirectResponse:
         minutes = _minutes(form, switch_view.PAUSE_MIN, switch_view.PAUSE_MAX)
         back = validate.relative_path(_text(form, "next"))
+        held = switch_view.live(db.list_switches(), "global", "", datetime.now(UTC))
+        if held is not None and held["state"] == "stop":  # a live stop is never replaced by a pause
+            raise HTTPException(status_code=409, detail=t("switch.pause_while_stopped"))
         _change_switch(request, "global", "", "pause", datetime.now(UTC) + timedelta(minutes=minutes))
         return _redirect(back)
 
@@ -678,7 +681,9 @@ async def stop_all(request: Request) -> RedirectResponse:
 
     def handle() -> RedirectResponse:
         back = validate.relative_path(_text(form, "next"))
-        _change_switch(request, "global", "", "stop", None)
+        row = switch_view.live(db.list_switches(), "global", "", datetime.now(UTC))
+        if row is None or row["state"] != "stop":  # pressing Stop again keeps who stopped it, and since when
+            _change_switch(request, "global", "", "stop", None)
         return _redirect(back)
 
     return await _run(handle)

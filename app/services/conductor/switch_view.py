@@ -15,7 +15,7 @@ from app.i18n import t
 from app.services.proxmox_progress import APP_TIMEZONE
 
 PAUSE_MIN, PAUSE_MAX = 15, 1440
-MAINTENANCE_MIN, MAINTENANCE_MAX, MAINTENANCE_DEFAULT = 1, 1440, 120
+MAINTENANCE_MIN, MAINTENANCE_MAX, MAINTENANCE_DEFAULT = 15, 1440, 120
 PAUSE_CHOICES = (30, 60, 120, 240)
 
 
@@ -75,3 +75,34 @@ def nav_state(now: datetime) -> str:
     if sw != "running":
         return sw
     return "running" if db.open_own_tasks() else ""
+
+
+def live(rows: Iterable[Mapping[str, Any]], scope: str, key: str, now: datetime) -> Mapping[str, Any] | None:
+    """The row of a switch while it holds (an expired limit counts as not set)."""
+    return next((r for r in rows if r["scope"] == scope and r["key"] == key and _live(r, now)), None)
+
+
+def home_line(now: datetime, *, always: bool = False) -> dict[str, Any] | None:
+    """The slim status line of the start page (and, `always`, of Settings): shown while a datastore is under
+    conduction or a global switch holds, so "continue" is one click from the home page; None otherwise
+    (today's production shows nothing)."""
+    state = global_switch(db.list_switches(), now)
+    if always or state["state"] != "running" or db.conductor_active():
+        return state
+    return None
+
+
+def run_tab_line(cluster_id: int, topology: Mapping[str, Any], connections: list[Mapping[str, Any]], now: datetime):
+    """The status line of a cluster's Run tab: shown when the cluster is in dry run or a datastore of its
+    diagram is `active` or in dry run - independent of the dry-run box."""
+    from app.services import job_view
+    from app.services.conductor import dryrun
+
+    shown = db.get_conductor_cluster(cluster_id)["mode"] == "dry_run"
+    if not shown:
+        stores = set(dryrun.topology_stores(topology, {c["id"]: job_view.pbs_host(c["api_url"]) for c in connections}))
+        shown = any(
+            d["mode"] in ("active", "dry_run") and (d["pbs_host"], d["store"]) in stores
+            for d in db.list_conductor_datastores()
+        )
+    return global_switch(db.list_switches(), now) if shown else None

@@ -1542,7 +1542,7 @@
   "light.maint_title": "Maintenance",
   "light.maint_hint": "Nothing new starts on this PBS, neither as source nor as target. What runs finishes; the emergency prune jobs keep being pushed.",
   "light.maint_set_hint": "Nothing new starts on this PBS until the time is up or someone chooses \"Continue\".",
-  "light.maint_minutes": "Minutes (default 120, at most 1440)",
+  "light.maint_minutes": "Minutes (default 120, 15 to 1440)",
   "light.maint_button": "Prepare for maintenance",
   "light.maint_free_now": "Free now: nothing runs any more.",
   "light.maint_free_from": "Free from about {time} (estimate from the last run)",
@@ -1552,5 +1552,6 @@
   "takeover.notice_ok_emergency_later": "{ds} is active: Sentinel runs prune, GC and verify there. The jobs switched off are remembered. The emergency jobs are created at the next run.",
   "takeover.emergency_removing": "The emergency prune job is still being removed (next attempt automatic).",
   "readiness.emergency_stopped": "Emergency jobs on {store} are not pushed because of the stop",
-  "readiness.emergency_stopped_detail": "Emergency jobs are not pushed because of the stop – they take over after their time."
+  "readiness.emergency_stopped_detail": "Emergency jobs are not pushed because of the stop – they take over after their time.",
+  "switch.pause_while_stopped": "Stopped: a pause would replace the stop. Choose \"Continue\" first."
 }

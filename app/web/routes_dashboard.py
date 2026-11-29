@@ -10,7 +10,7 @@ from app import db
 from app.config import SYNC_INTERVAL_MINUTES
 from app.services import pbs_activity, pbs_space, sync_progress
 from app.services.backup_status import pbs_sync_state, sync_freshness
-from app.services.conductor import timeline_view
+from app.services.conductor import switch_view, timeline_view
 from app.services.human_format import format_size_coarse
 from app.services.proxmox_progress import cached_running_backups
 from app.services.reporting import build_compliance_summary
@@ -90,6 +90,15 @@ def theme_stylesheet() -> Response:
     )
 
 
+def _switch_line(now: datetime) -> dict | None:
+    """The operator's switch as a slim line, while a datastore is conducted or a switch holds."""
+    try:
+        return switch_view.home_line(now)
+    except Exception:
+        logger.exception("The conductor's switches could not be read")
+        return None
+
+
 @router.get("/", response_class=HTMLResponse)
 def dashboard(request: Request) -> HTMLResponse:
     # The per-VM governance query is the expensive one: run it once and hand
@@ -149,6 +158,7 @@ def dashboard(request: Request) -> HTMLResponse:
         "encryption": _encryption_total(clusters),
         "restore_coverage": db.restore_test_coverage(vm_rows),
         "restore_panel": _restore_dashboard_panel(),
+        "switch": _switch_line(now),
     }
     return templates.TemplateResponse(request, "dashboard.html", common_context(request) | context)
 

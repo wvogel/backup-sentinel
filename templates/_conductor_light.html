@@ -52,7 +52,7 @@
         <input type="hidden" name="pbs" value="{{ l.host }}">
         <input type="hidden" name="next" value="/clusters/{{ cluster.slug }}#overview">
         <label class="light-maint-minutes">{{ t('light.maint_minutes') }}
-          <input type="number" name="minutes" value="120" min="1" max="1440" step="1" inputmode="numeric" required>
+          <input type="number" name="minutes" value="120" min="15" max="1440" step="1" inputmode="numeric" required>
         </label>
         <button type="submit" class="button-secondary">{{ t('light.maint_button') }}</button>
       </form>

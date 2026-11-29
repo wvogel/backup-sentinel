@@ -71,17 +71,6 @@
     if (bar) stop(bar);
   });
 
-  // The pause dialog: the number field for a custom duration shows only for "custom".
-  host.addEventListener("change", (event) => {
-    const select = event.target.closest && event.target.closest(".js-sw-minutes");
-    if (!select) return;
-    const dialog = select.closest("dialog");
-    dialog.classList.toggle("sw-custom-on", select.value === "custom");
-    const custom = dialog.querySelector('[name="minutes_custom"]');
-    custom.required = select.value === "custom";
-    if (custom.required) custom.focus();
-  });
-
   // A failed first load says so (the text comes with the placeholder); a failed
   // refresh keeps the old content. The next round tries again.
   function failed() {

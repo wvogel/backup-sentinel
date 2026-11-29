@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import asdict
+from datetime import UTC, datetime
 
 from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
@@ -12,7 +14,7 @@ from app import db
 from app.config import APP_BASE_URL
 from app.i18n import t
 from app.services import theme, tls_trust
-from app.services.conductor import app_defaults, validate
+from app.services.conductor import app_defaults, switch_view, validate
 from app.services.conductor import settings as chain
 from app.services.conductor.prefill import KEEP_KEYS
 from app.services.crypto import encrypt
@@ -21,6 +23,7 @@ from app.services.theme_store import active_theme
 from app.web.common import PREVIEW_CSP, common_context, mask_setting_value, settings_actor, templates
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 
 PERF_SCALE_MIN = 1024**3  # shown as "1 GB/s" (sizes scale binary, like the Proxmox GUI)
@@ -103,9 +106,19 @@ def settings(request: Request) -> HTMLResponse:
             else ""
         ),
         "conductor_defaults": _conductor_context(),
+        "switch": _switch_line(),
         **_appearance_context(request),
     }
     return templates.TemplateResponse(request, "settings.html", common_context(request) | context)
+
+
+def _switch_line() -> dict | None:
+    """The operator's global switch, always shown at the top of the Run tab of Settings."""
+    try:
+        return switch_view.home_line(datetime.now(UTC), always=True)
+    except Exception:
+        logger.exception("The conductor's switches could not be read")
+        return None
 
 
 def _conductor_context() -> dict:

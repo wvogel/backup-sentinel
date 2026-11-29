@@ -530,3 +530,15 @@ document.addEventListener("change", (event) => {
   const sel = event.target.closest?.("select[data-autosubmit]");
   if (sel && sel.form) sel.form.submit();
 });
+
+// The pause dialog of the operator's switch (Run tab, Settings, start page): the number field for a custom
+// duration shows only for "custom".
+document.addEventListener("change", (event) => {
+  const select = event.target.closest && event.target.closest(".js-sw-minutes");
+  if (!select) return;
+  const dialog = select.closest("dialog");
+  dialog.classList.toggle("sw-custom-on", select.value === "custom");
+  const custom = dialog.querySelector('[name="minutes_custom"]');
+  custom.required = select.value === "custom";
+  if (custom.required) custom.focus();
+});

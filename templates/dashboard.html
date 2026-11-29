@@ -6,6 +6,8 @@
 {% import "_storage_icons.html" as sicons with context %}
 {% import "_volume_bar.html" as vol with context %}
 {% import "_probe_countdown.html" as pc with context %}
+{#- The operator's switch, only while a datastore is conducted or a switch holds: "Weiter" is one click from here. -#}
+{% if switch %}{% from "_conductor_switch.html" import line as switch_line with context %}{{ switch_line(switch, '/') }}{% endif %}
 
 {# ── Restore tests: one box, heading in the border — KPI tiles on top like a
    cluster row's; below, the running restore left, utilization rings right. ── #}

@@ -13,6 +13,7 @@ if os.environ.get("BSENTINEL_DB_TESTS") != "1":
     raise unittest.SkipTest("set BSENTINEL_DB_TESTS=1 to run database tests (they truncate all tables)")
 
 import pytest
+from conductor_page_fixture import ADMIN, VIEWER, ClusterPageCase
 from fake_pbs import FakePbs
 from jinja2 import ChoiceLoader, DictLoader
 from test_conductor_executor import AUTHID, DS, GC, HOST, NOW, STORE, ExecutorTestCase, verify
@@ -304,22 +305,16 @@ class NavMarkerTests(SwitchTestCase):
         self.assertNotIn("conductor-", self.render(""))
 
 
-class RunBoxTests(SwitchTestCase):
-    """The status line and the buttons of the Run tab's box."""
-
-    RUN: ClassVar[dict] = {
-        "headline": "h", "since": "", "notes": [], "ticks": [], "now": {"x": 0, "label": ""}, "span": "",
-        "lanes": [], "legend": [], "decisions": [], "jobs": [], "jobs_more": "", "jobs_title": "",
-    }  # fmt: skip
+class SwitchLineTests(SwitchTestCase):
+    """The status line (the macro of templates/_conductor_switch.html) per state and role."""
 
     def render(self, role: str, lang: str = "de") -> str:
         switch = switch_view.global_switch(db.list_switches(), datetime.now(UTC))
         saved = get_language()
         set_language(lang)
         try:
-            return templates.env.get_template("_conductor_run.html").render(
-                run=self.RUN, switch=switch, role=role, cluster={"slug": "pve-berlin"}
-            )
+            module = templates.env.get_template("_conductor_switch.html").make_module({"role": role})
+            return str(module.line(switch, "/clusters/pve-berlin#run"))
         finally:
             set_language(saved)
 
@@ -355,3 +350,97 @@ class RunBoxTests(SwitchTestCase):
             self.assertIn("Gestoppt seit", html)
             self.assertNotIn("<button", html)
             self.assertNotIn("<dialog", html)
+
+
+class ReachabilityTests(ClusterPageCase):
+    """A stop must always be reachable (and liftable): on the Run tab of every conducted cluster whatever the
+    dry-run box does, on the start page and in Settings."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.addCleanup(SwitchTestCase.clean)
+        SwitchTestCase.clean()
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+
+        from app.web import auth, routes_dashboard, routes_settings
+
+        app = FastAPI()
+        app.add_middleware(auth.RoleMiddleware)
+        app.include_router(routes_dashboard.router)
+        app.include_router(routes_settings.router)
+        self.home = TestClient(app)
+        self.conducted(False)
+
+    def conducted(self, on: bool, mode: str = "active") -> None:
+        db.set_conductor_cluster(self.cid, mode="off")
+        db.set_conductor_datastore("pbs-a.example.de", "store-a", mode=mode if on else "off")
+
+    def run_tab(self, headers: dict = ADMIN) -> str:
+        return self.page(headers).split('id="panel-run"', 1)[1]
+
+    def start_page(self, headers: dict = ADMIN) -> str:
+        with mock.patch("app.web.routes_dashboard.cached_running_backups", return_value={}):
+            response = self.home.get("/", headers=headers)
+        self.assertEqual(response.status_code, 200)
+        return response.text
+
+    def settings(self, headers: dict = ADMIN) -> str:
+        response = self.home.get("/settings", headers=headers)
+        self.assertEqual(response.status_code, 200)
+        return response.text
+
+    def test_an_active_datastore_without_any_dry_run_has_the_stop_button_on_the_run_tab(self) -> None:
+        self.conducted(True)
+        self.assertNotIn("data-run-fragment", self.page(ADMIN))  # nothing in dry run: no box
+        run = self.run_tab()
+        self.assertIn('data-open-dialog="sw-stop"', run)
+        self.assertIn('data-open-dialog="sw-pause"', run)
+
+    def test_a_dry_run_datastore_has_it_too_a_viewer_only_the_status(self) -> None:
+        self.conducted(True, "dry_run")
+        self.assertIn('data-open-dialog="sw-stop"', self.run_tab())
+        viewer = self.run_tab(VIEWER)
+        self.assertIn("sw-line", viewer)
+        self.assertNotIn("data-open-dialog", viewer)
+
+    def test_a_cluster_that_is_not_conducted_shows_no_line(self) -> None:
+        self.assertNotIn("sw-line", self.run_tab())
+
+    def test_a_live_stop_shows_with_continue_on_the_start_page_and_in_settings(self) -> None:
+        db.set_switch("global", "", "stop", None, WHO)  # nothing in dry run, no datastore active
+        for html in (self.start_page(), self.settings()):
+            self.assertIn("Stopped since", html)
+            self.assertIn('action="/conductor/continue"', html)
+        for html in (self.start_page(VIEWER),):
+            self.assertIn("Stopped since", html)
+            self.assertNotIn('action="/conductor/continue"', html)
+
+    def test_start_page_line_follows_an_active_datastore(self) -> None:
+        self.assertNotIn("sw-line", self.start_page())  # production today: nothing
+        self.conducted(True)
+        html = self.start_page()
+        self.assertIn("sw-running", html)
+        self.assertIn('data-open-dialog="sw-stop"', html)
+
+    def test_settings_always_shows_the_line_to_admins(self) -> None:
+        html = self.settings()
+        self.assertIn("sw-running", html)
+        self.assertIn('data-open-dialog="sw-stop"', html)
+
+
+class MaintenancePlannerTests(unittest.TestCase):
+    """A PBS in maintenance holds a sync INTO it and a sync OUT of it (the planner on the observed switch state;
+    FakePbs does not run syncs in stage 2, so the real-observer chain ends at the planner here)."""
+
+    def test_both_ends_of_a_sync_hold(self) -> None:
+        import test_conductor_planner_sync as ps
+
+        from app.services.conductor.planner import plan
+
+        g = ps.sguest(100)
+        until = ps.NOW + timedelta(hours=1)
+        self.assertEqual(ps.syncs(plan(ps.sstate([g]))), ["vm/100"])
+        self.assertEqual(plan(ps.sstate([g], pbs_maintenance={"pbs-a": until})), [])  # out of it (the source)
+        self.assertEqual(plan(ps.sstate([g], pbs_maintenance={"pbs-b": until})), [])  # into it (the target)
+        self.assertEqual(ps.syncs(plan(ps.sstate([g], pbs_maintenance={"pbs-c": until}))), ["vm/100"])

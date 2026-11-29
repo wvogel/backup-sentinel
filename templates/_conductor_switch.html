@@ -1,0 +1,83 @@
+{#- The operator's global switch (pause / stop / continue) as one status line: everybody sees the state, admins the
+    buttons that apply. `switch` is switch_view.global_switch, `next` where the buttons come back to. Shown on the
+    Run tab of every conducted cluster, in Settings -> Ablauf and on the start page: a stop is always liftable. -#}
+{% macro line(switch, next) %}
+    <div class="sw-line sw-{{ switch.state }}">
+    <p class="sw-state"><span class="sw-mark" aria-hidden="true"></span><strong>{{ switch.text }}</strong>
+      {%- if switch.by %} <span class="muted">{{ t('switch.by', user=switch.by) }}</span>{% endif %}
+      <span class="muted sw-scope">{{ t('switch.scope') }}</span></p>
+    {%- if role == 'admin' %}
+    <div class="sw-buttons">
+      {%- if switch.state == 'running' %}
+      <button type="button" class="button-secondary" data-open-dialog="sw-pause">{{ t('switch.pause_button') }}</button>
+      {%- endif %}
+      {%- if switch.state != 'stopped' %}
+      <button type="button" class="button-secondary" data-open-dialog="sw-stop">{{ t('switch.stop_button') }}</button>
+      {%- endif %}
+      {%- if switch.state != 'running' %}
+      <form action="/conductor/continue" method="post">
+        <input type="hidden" name="next" value="{{ next }}">
+        <button type="submit" class="button-primary">{{ t('switch.continue') }}</button>
+      </form>
+      {%- endif %}
+    </div>
+    {%- endif %}
+  </div>
+  {%- if role == 'admin' and switch.state == 'running' %}
+  <dialog class="log-dialog conductor-dialog sw-dialog" id="sw-pause" aria-labelledby="sw-pause-title">
+    <div class="log-dialog-head">
+      <h3 id="sw-pause-title">{{ t('switch.pause_title') }}</h3>
+      <button type="button" class="log-dialog-btn" data-close-dialog title="{{ t('common.close') }}" aria-label="{{ t('common.close') }}">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+    <form action="/conductor/pause" method="post" class="conductor-dialog-form">
+      <input type="hidden" name="next" value="{{ next }}">
+      <div class="conductor-dialog-body">
+        <p>{{ t('switch.pause_intro') }}</p>
+        <p><strong>{{ t('switch.scope') }}</strong></p>
+        <label>{{ t('switch.duration') }}
+          <select name="minutes" class="js-sw-minutes">
+            {%- for m in (30, 60, 120, 240) %}<option value="{{ m }}"{% if m == 60 %} selected{% endif %}>{{ t('switch.minutes_' ~ m) }}</option>{% endfor %}
+            <option value="custom">{{ t('switch.custom') }}</option>
+          </select>
+        </label>
+        <label class="js-sw-custom">{{ t('switch.custom_minutes') }}
+          <input type="number" name="minutes_custom" min="15" max="1440" step="1" inputmode="numeric" placeholder="15–1440">
+        </label>
+      </div>
+      <div class="conductor-dialog-foot">
+        <button type="button" class="button-secondary" data-close-dialog>{{ t('conductor.cancel') }}</button>
+        <button type="submit" class="button-primary">{{ t('switch.pause_submit') }}</button>
+      </div>
+    </form>
+  </dialog>
+  {%- endif %}
+  {%- if role == 'admin' and switch.state != 'stopped' %}
+  <dialog class="log-dialog conductor-dialog sw-dialog" id="sw-stop" aria-labelledby="sw-stop-title">
+    <div class="log-dialog-head">
+      <h3 id="sw-stop-title">{{ t('switch.stop_title') }}</h3>
+      <button type="button" class="log-dialog-btn" data-close-dialog title="{{ t('common.close') }}" aria-label="{{ t('common.close') }}">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+    <form action="/conductor/stop" method="post" class="conductor-dialog-form">
+      <input type="hidden" name="next" value="{{ next }}">
+      <div class="conductor-dialog-body">
+        <p><strong>{{ t('switch.scope') }}</strong></p>
+        <ul class="conductor-take-list">
+          <li>{{ t('switch.stop_nothing_new') }}</li>
+          <li>{{ t('switch.stop_verifies') }}</li>
+          <li>{{ t('switch.stop_gc') }}</li>
+          <li>{{ t('switch.stop_emergency') }}</li>
+        </ul>
+        <p class="muted">{{ t('switch.stop_until') }}</p>
+      </div>
+      <div class="conductor-dialog-foot">
+        <button type="button" class="button-secondary" data-close-dialog>{{ t('conductor.cancel') }}</button>
+        <button type="submit" class="button-danger">{{ t('switch.stop_submit') }}</button>
+      </div>
+    </form>
+  </dialog>
+  {%- endif %}
+{% endmacro %}

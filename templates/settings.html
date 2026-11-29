@@ -416,6 +416,7 @@
 {% from "_conductor_datastore.html" import window_row %}
 {%- set cd = conductor_defaults %}
 {%- set cv = cd.current %}
+{% from "_conductor_switch.html" import line as switch_line with context %}{{ switch_line(switch, '/settings#conductor') }}
 {#- The defaults every cluster, PBS, datastore and route inherits when it sets nothing of its own (shown there in
     grey with "App-Standard" as the source). Each group is saved, and reset to the built-in constants, on its own. -#}
 <section class="settings-cluster-section" id="conductor">

@@ -1477,3 +1477,25 @@ class SwitchRoutesTestCase(unittest.TestCase):
         self.assertEqual(audit[0]["old_value"], self.HOST)
         self.assertEqual(audit[2]["new_value"].split(" -> ")[1], "running")
         self.assertEqual(self.post("/conductor/pbs/continue", {"pbs": "pbs-zzz.example.de"}).status_code, 404)
+
+    def test_pause_never_replaces_a_live_stop(self) -> None:
+        self.post("/conductor/stop")
+        written = self.row()
+        before = len(self.audit())
+        response = self.post("/conductor/pause", {"minutes": "30"})
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(self.row()["state"], "stop")
+        self.assertEqual((self.row()["set_at"], len(self.audit())), (written["set_at"], before))
+
+    def test_pause_replaces_an_expired_stop_or_a_pause(self) -> None:
+        self.post("/conductor/pause", {"minutes": "30"})
+        self.assertEqual(self.post("/conductor/pause", {"minutes": "60"}).status_code, 303)
+
+    def test_stop_again_keeps_who_and_since(self) -> None:
+        self.post("/conductor/stop")
+        first = self.row()
+        before = len(self.audit())
+        self.post("/conductor/stop", headers={"x-forwarded-email": "alice@example.com"})
+        again = self.row()
+        self.assertEqual((again["set_at"], again["set_by"]), (first["set_at"], first["set_by"]))
+        self.assertEqual(len(self.audit()), before)  # a no-op, not audited

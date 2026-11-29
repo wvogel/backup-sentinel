@@ -1542,7 +1542,7 @@
   "light.maint_title": "Wartung",
   "light.maint_hint": "Auf diesem PBS startet nichts Neues, weder als Quelle noch als Ziel. Was läuft, läuft zu Ende; die Notfall-Prune-Jobs werden weiter geschoben.",
   "light.maint_set_hint": "Auf diesem PBS startet nichts Neues, bis die Zeit um ist oder jemand „Weiter“ wählt.",
-  "light.maint_minutes": "Minuten (Standard 120, höchstens 1440)",
+  "light.maint_minutes": "Minuten (Standard 120, 15 bis 1440)",
   "light.maint_button": "Wartung vorbereiten",
   "light.maint_free_now": "Jetzt frei: nichts läuft mehr.",
   "light.maint_free_from": "Frei ab ca. {time} (Schätzung nach dem letzten Lauf)",
@@ -1552,5 +1552,6 @@
   "takeover.notice_ok_emergency_later": "{ds} ist aktiv: Sentinel führt dort Prune, GC und Verify aus. Die abgeschalteten Jobs sind gemerkt. Die Notfall-Jobs werden beim nächsten Lauf angelegt.",
   "takeover.emergency_removing": "Notfall-Prune-Job wird noch entfernt (nächster Versuch automatisch).",
   "readiness.emergency_stopped": "Notfall-Jobs auf {store} werden wegen Stopp nicht weitergeschoben",
-  "readiness.emergency_stopped_detail": "Notfall-Jobs werden wegen Stopp nicht weitergeschoben – sie übernehmen nach ihrer Zeit."
+  "readiness.emergency_stopped_detail": "Notfall-Jobs werden wegen Stopp nicht weitergeschoben – sie übernehmen nach ihrer Zeit.",
+  "switch.pause_while_stopped": "Gestoppt: eine Pause würde den Stopp ersetzen. Erst „Weiter“ wählen."
 }
