@@ -670,7 +670,7 @@ A restore test **waits** while its datastore cannot be read, the conductor is st
 
 **Priority:** backup > sync > restore test > verify > GC, with one exception against starvation: a due GC on an otherwise idle datastore goes first. Backups always start, also beside a restore test. The conductor never aborts a restore test, and never aborts anything for one.
 
-**A running restore test occupies its datastore** while it reads from the PBS (until the restore has finished copying; booting and probing occupy nothing): meanwhile no GC starts there, no verify on a slow datastore, and the tested guest's group is not pruned.
+**A running restore test occupies its datastore** while it reads from the PBS (until the restore has finished copying, also between the disks of a guest with several disks; booting and probing occupy nothing): meanwhile no GC starts there, no verify on a slow datastore, and the tested guest's group is not pruned.
 
 It shows in three places: the Run box of the cluster page (lane *Restore tests* with "planned / waiting" and "ran", rows in *Latest decisions*), the PBS's maintenance light (a startable test counts as "due", a waiting one is listed without colour) and the restore page under the waiting run ("Waiting for the conductor: GC running on …"). The queue, its pause, its self-heal and the watchdog are unchanged.
 

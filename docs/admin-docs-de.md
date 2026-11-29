@@ -670,7 +670,7 @@ Ein Restore-Test **wartet**, wenn sein Datastore gerade nicht lesbar ist, der Ab
 
 **Priorität:** Backup > Sync > Restore-Test > Verify > GC – mit einer Ausnahme gegen Verhungern: Eine fällige GC auf einem sonst freien Datastore geht vor. Backups starten immer, auch neben einem Restore-Test. Der Ablauf bricht nie einen Restore-Test ab und bricht auch nichts für einen ab.
 
-**Ein laufender Restore-Test belegt seinen Datastore**, solange er vom PBS liest (bis die Wiederherstellung kopiert ist; Booten und Prüfen belegen nichts): Währenddessen startet dort keine GC, auf einem langsamen Datastore kein Verify, und die Gruppe des getesteten Gasts wird nicht geprunt.
+**Ein laufender Restore-Test belegt seinen Datastore**, solange er vom PBS liest (bis die Wiederherstellung kopiert ist, auch zwischen den Disks eines Gasts mit mehreren Disks; Booten und Prüfen belegen nichts): Währenddessen startet dort keine GC, auf einem langsamen Datastore kein Verify, und die Gruppe des getesteten Gasts wird nicht geprunt.
 
 Sichtbar ist das an drei Stellen: im Lauf-Kasten der Cluster-Seite (Spur *Restore-Tests* mit „geplant / wartet“ und „gelaufen“, Zeilen in *Letzte Entscheidungen*), in der Wartungsampel des PBS (ein startbarer Test zählt als „steht an“, ein wartender wird ohne Farbe gelistet) und auf der Restore-Seite unter dem wartenden Lauf („Wartet auf den Ablauf: GC läuft auf …“). Die Queue, ihre Pause, die Selbstheilung und der Watchdog sind unverändert.
 

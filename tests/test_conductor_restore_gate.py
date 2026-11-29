@@ -255,6 +255,44 @@ class GateTest(GateCase):
             [r.getMessage() for r in logs.records], [f"restore run {run['id']} held by the conductor: restore_wait_gc"]
         )
 
+    # --- review fixes ---
+
+    def test_a_tick_in_progress_does_not_flip_the_answer(self):
+        # engine sets its last tick to None while it observes: the gate keeps the last one it saw (I1).
+        self.mode("active")
+        self.tick(tasks=self.gc_running())
+        run = self.queued()
+        restore_gate.check(run, plan_for(), now=NOW)
+        engine._set_last(None)
+        answer = restore_gate.check(run, plan_for(), now=NOW + timedelta(seconds=40))
+        self.assertEqual((answer.hold, answer.reason), (True, "restore_wait_gc"))
+        self.assertEqual([r["reason"] for r in self.rows()], ["restore_wait_gc"])
+        stale = restore_gate.check(run, plan_for(), now=NOW + restore_gate.GATE_MAX_AGE + timedelta(seconds=1))
+        self.assertEqual(stale.reason, "restore_wait_conductor_unknown")
+
+    def test_gate_max_age_covers_two_ticks_of_the_loop(self):
+        from app.web import sync
+
+        self.assertEqual(restore_gate.TICK_SECONDS, sync.CONDUCTOR_TICK_SECONDS)
+        self.assertGreaterEqual(restore_gate.GATE_MAX_AGE, timedelta(seconds=2 * sync.CONDUCTOR_TICK_SECONDS))
+
+    def test_an_earlier_queued_want_does_not_take_the_slot(self):
+        # A (head of the queue, skipped by the disk check before the gate) must not hold B on a slow store (I2a).
+        self.mode("active")
+        a, b = self.queued(100), self.queued(101)
+        want_a = RestoreWant(a["id"], (HOST, STORE, "", "vm/100"), self.cid, NOW, True)
+        self.tick(datastores=[ds(DSK, slow=True, last_gc_end=RECENT_GC)], restore_queue=(want_a,))
+        answer = restore_gate.check(b, plan_for(101), now=NOW)
+        self.assertEqual((answer.hold, answer.reason), (False, "restore_start"))
+
+    def test_a_finished_restore_still_in_the_tick_does_not_starve_a_due_gc(self):
+        # The tick still shows the last restore run reading; drain knows nothing runs (M2).
+        self.mode("active")
+        earlier = task("restore", 100, ds_key=DSK, ours=False, upid="restore-run:999")
+        self.tick(datastores=[ds(DSK, last_gc_end=NOW - timedelta(days=9))], tasks=[earlier])
+        answer = restore_gate.check(self.queued(101), plan_for(101), now=NOW)
+        self.assertEqual(answer.reason, "restore_wait_gc_due")
+
 
 class RunningTasksTest(GateCase):
     def running(self, vmid=100, phase="restoring", pbs="pbs-a", ns=""):
@@ -279,6 +317,8 @@ class RunningTasksTest(GateCase):
             (t.kind, t.ds, t.ns, t.group, t.ours, t.upid),
             ("restore", DSK, "", "vm/100", False, f"restore-run:{run_id}"),
         )
+        db_restore.update_run(run_id, phase="finalizing")  # a disk at 100 %, the next one still to read (I4)
+        self.assertEqual(len(restore_gate.running_tasks([], db.list_pbs_connections())), 1)
         for phase in ("probing", "booting", "network"):
             db_restore.update_run(run_id, phase=phase)
             self.assertEqual(restore_gate.running_tasks([], db.list_pbs_connections()), [], phase)
@@ -310,7 +350,7 @@ class RunningTasksTest(GateCase):
         self.assertEqual([w.run_id for w in wants], [first["id"], second["id"]])  # queue order, not ask order
         self.assertIsInstance(wants[0], RestoreWant)
         self.assertEqual(wants[0].group, (HOST, STORE, "", "vm/100"))
-        db_restore.update_run(first["id"], status="running")
+        db_restore.update_run(first["id"], status="passed")  # started and finished
         self.assertEqual([w.run_id for w in restore_gate.waiting_wants(NOW)], [second["id"]])
         self.assertIsNone(restore_gate.queue_note(first["id"]))
 
@@ -321,10 +361,19 @@ class RunningTasksTest(GateCase):
         self.tick(tasks=self.gc_running())
         run = self.queued()
         restore_gate.check(run, plan_for(), now=NOW)
-        self.assertEqual(len(restore_gate.waiting_wants(NOW + timedelta(hours=1))), 1)
+        self.assertEqual(len(restore_gate.waiting_wants(NOW + timedelta(minutes=4))), 1)
         self.assertEqual(restore_gate.waiting_wants(NOW + restore_gate.WANT_MAX_AGE + timedelta(minutes=1)), ())
         with mock.patch.object(restore_config, "queue_paused", return_value=True):
             self.assertEqual(restore_gate.waiting_wants(NOW), ())
+        self.assertEqual(restore_gate.WANT_MAX_AGE, timedelta(minutes=5))
+
+    def test_no_want_reserves_while_a_restore_runs(self):
+        self.mode("active")
+        self.tick(tasks=self.gc_running())
+        restore_gate.check(self.queued(100), plan_for(100), now=NOW)
+        running = db_restore.create_run(self.vm[101])
+        db_restore.update_run(running, status="running")
+        self.assertEqual(restore_gate.waiting_wants(NOW), ())  # I2b: the single slot is taken
 
     def test_queue_note_tells_the_last_wait(self):
         self.mode("active")

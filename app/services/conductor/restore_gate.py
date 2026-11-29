@@ -31,23 +31,28 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from app import db, db_conductor_restore
+from app import db, db_conductor_restore, db_restore
 from app.services import backup_location, job_view
 from app.services.conductor import planner
 from app.services.conductor.model import GroupKey, RestoreWant, Task
 
 logger = logging.getLogger(__name__)
 
-GATE_MAX_AGE = timedelta(minutes=3)
-# Phases of a running run that read the PBS (setup before the first named phase is None/"setup").
-READING_PHASES = (None, "setup", "preflight", "helper", "restoring")
+# The conductor loop ticks every TICK_SECONDS (web.sync.CONDUCTOR_TICK_SECONDS) after a tick's observation:
+# two ticks apart plus one more for a slow observation is still fresh; beyond it the view is unknown.
+TICK_SECONDS = 60
+GATE_MAX_AGE = timedelta(seconds=3 * TICK_SECONDS)
+# Phases of a running run that read the PBS (setup before the first named phase is None/"setup"; a disk
+# at 100 % is "finalizing" while the next disk of a multi-disk guest is still to be read).
+READING_PHASES = (None, "setup", "preflight", "helper", "restoring", "finalizing")
 UPID_PREFIX = "restore-run:"
 KIND = "restore_test"
 KIND_MANUAL = "restore_test_manual"
 RENEW = timedelta(hours=24)  # a reason lasting this long gets its row again
-# A want the gate was not asked about for this long no longer reserves its datastore in the planner (the
-# queue skips it before the gate, e.g. it does not fit the disk now): it must not starve a GC.
-WANT_MAX_AGE = timedelta(hours=2)
+# A want the gate was not asked about for this long (a few cycles of the 45 s queue watchdog) no longer
+# reserves its datastore in the planner (the queue skips it before the gate, e.g. it does not fit the disk
+# now): it must not starve a GC.
+WANT_MAX_AGE = timedelta(minutes=5)
 WAIT_UNKNOWN = "restore_wait_conductor_unknown"
 WAIT_ERROR = "restore_wait_gate_error"
 GATE_WAITS = (WAIT_UNKNOWN, WAIT_ERROR)
@@ -73,11 +78,16 @@ _held_logged: dict[int, str] = {}  # run id -> the held reason logged last
 _unresolved_logged: set[str] = set()
 _errors_logged: set[str] = set()
 _dns_cache: dict[str, tuple[float, set[str]]] = {}
+# The last tick the gate saw: engine.last() is None while a tick observes (it is cleared first), which must
+# not turn every answer into "unknown" for the length of an observation.
+_last_tick: Any = None
 
 
 def reset() -> None:
     """Forget everything in memory (tests)."""
+    global _last_tick
     with _lock:
+        _last_tick = None
         _wants.clear()
         _asked.clear()
         _answers.clear()
@@ -216,11 +226,19 @@ def _reason(want: RestoreWant, mode: str, now: datetime) -> str:
     """The planner's reason on the last tick's state, with the source datastore's fresh mode."""
     from app.services.conductor import engine  # engine imports observer, observer imports this module
 
-    last = engine.last()
+    last = _tick(engine.last())
     if last is None or now - last[0].state.now > GATE_MAX_AGE:
         return WAIT_UNKNOWN
     obs, actions = last
-    state = engine.real_state(obs.state)
+    # Judged alone: the queue starts one run at a time, so another queued want (skipped before the gate, e.g.
+    # by the disk check) must not take the slot; and the drain only asks when no restore run is active, so a
+    # restore run the tick still saw reading has ended.
+    observed = engine.real_state(obs.state)
+    state = replace(
+        observed,
+        restore_queue=(),
+        tasks=tuple(t for t in observed.tasks if not t.upid.startswith(UPID_PREFIX)),
+    )
     key = (want.group[0], want.group[1])
     store = next((d for d in state.datastores if d.key == key), None)
     if store is None:  # the tick has not seen this datastore yet (just switched on)
@@ -241,6 +259,15 @@ def _reason(want: RestoreWant, mode: str, now: datetime) -> str:
             if a.kind.startswith("start_") and (a.ds == key or a.src == key):
                 return "restore_wait_busy_slow"
     return verdict.reason
+
+
+def _tick(last: Any) -> Any:
+    """The last tick, or the one seen before while a tick is in progress (engine.last() is None then)."""
+    global _last_tick
+    with _lock:
+        if last is not None:
+            _last_tick = last
+        return _last_tick
 
 
 def _forget(run_id: int) -> None:
@@ -313,8 +340,8 @@ def waiting_wants(now: datetime | None = None) -> tuple[RestoreWant, ...]:
             _drop(run_id)
         fresh = [r for r in order if r in _wants and now - _asked.get(r, now) <= WANT_MAX_AGE]
         wants = tuple(_wants[r] for r in fresh)
-    if wants and restore_config.queue_paused():
-        return ()
+    if wants and (restore_config.queue_paused() or db_restore.has_active_run()):
+        return ()  # nothing starts while paused or while the single slot is taken
     return wants
 
 
