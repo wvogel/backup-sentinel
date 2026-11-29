@@ -166,7 +166,9 @@ def api_send(
         raw = _send_body(method, url, headers, body, timeout)
     except error.HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace")
-        raise APIError(f"{label} API returned HTTP {exc.code} for {method} {path}: {detail}") from exc
+        failure = APIError(f"{label} API returned HTTP {exc.code} for {method} {path}: {detail}")
+        failure.status = exc.code  # a caller must tell a 403 from a 400
+        raise failure from exc
     except error.URLError as exc:
         raise APIError(f"{label} API request failed for {method} {path}: {exc.reason}") from exc
     if not raw:

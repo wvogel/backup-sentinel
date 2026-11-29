@@ -220,7 +220,7 @@ def test_verify_scopes_and_the_verification_state(fake: FakePbs) -> None:
         {"backup-type": "vm", "backup-id": "100", "read-threads": "1"},
     )
     task = running(fake)[0]
-    assert (task["worker_type"], task["worker_id"]) == ("verify_group", "nas-a:/vm/100")
+    assert (task["worker_type"], task["worker_id"]) == ("verify_group", "nas-a:vm/100")
     assert [(t["kind"], t["store"], t["group"]) for t in pbs.fetch_running_tasks(CONN)] == [
         ("verify", "nas-a", "vm/100")
     ]
@@ -236,7 +236,7 @@ def test_verify_scopes_and_the_verification_state(fake: FakePbs) -> None:
         {"backup-type": "vm", "backup-id": "100", "backup-time": str(stamp), "ignore-verified": "0"},
     )
     snap = running(fake)[0]
-    assert (snap["worker_type"], snap["worker_id"]) == ("verify_snapshot", f"nas-a:/vm/100/{stamp:08X}")
+    assert (snap["worker_type"], snap["worker_id"]) == ("verify_snapshot", f"nas-a:vm/100/{stamp:08X}")
     fake.finish(snap_upid, ok=False)
     states = {
         r["backup-time"]: r["verification"]["state"]
@@ -412,3 +412,85 @@ def test_offline_maintenance_refuses_reads_but_not_the_config(fake: FakePbs) -> 
     # read-only still reads
     fake.request("PUT", "/api2/json/config/datastore/nas-a", {"maintenance-mode": "read-only"})
     fake.request("GET", "/api2/json/admin/datastore/nas-a/snapshots")
+
+
+def test_upid_escapes_the_worker_id_systemd_style_while_the_task_row_keeps_it_plain(fake: FakePbs) -> None:
+    fake.add_datastore("nas-off")
+    fake.add_snapshot("nas-off", "vm", "111", T0 - timedelta(days=1))
+    upid = fake.request(
+        "POST", "/api2/json/admin/datastore/nas-off/prune", {"backup-type": "vm", "backup-id": "111", "use-task": "1"}
+    )
+    assert upid.split(":")[6:8] == ["prune", "nas\\x2doff\\x3a\\x3avm-111"]
+    row = running(fake)[0]
+    assert row["worker_id"] == "nas-off::vm/111" and row["node"] == "pbs-frankfurt"
+    fake.add_datastore("site-a-1")
+    other = fake.request("POST", "/api2/json/admin/datastore/site-a-1/gc")
+    assert other.split(":")[7] == "site\\x2da\\x2d1"
+
+
+def test_a_percent_encoded_upid_addresses_the_task(fake: FakePbs) -> None:
+    from urllib.parse import quote
+
+    upid = fake.request("POST", "/api2/json/admin/datastore/nas-a/gc")
+    path = f"/api2/json/nodes/localhost/tasks/{quote(upid, safe='')}"
+    assert fake.request("GET", path + "/status")["status"] == "running"
+    fake.request("DELETE", path)
+    assert fake.request("GET", path + "/status")["status"] == "stopped"
+
+
+def test_job_runs_have_the_live_worker_types_and_ids(fake: FakePbs) -> None:
+    fake.add_job("prune", "s-1234abcd-0001", store="nas-a", schedule="daily")
+    fake.add_job("verify", "v-1234abcd-0001", store="nas-a", schedule="daily")
+    fake.run_job("prune", "s-1234abcd-0001")
+    fake.run_job("verify", "v-1234abcd-0001")
+    rows = {r["worker_type"]: r["worker_id"] for r in running(fake)}
+    assert rows == {"prunejob": "nas-a", "verificationjob": "nas-a:v-1234abcd-0001"}
+    # the app's reader attributes a prune job run to the store, never to a group
+    assert {(t["kind"], t["store"], t["group"]) for t in pbs.fetch_running_tasks(CONN)} == {
+        ("prune", "nas-a", ""),
+        ("verify", "nas-a", ""),
+    }
+
+
+def test_the_verify_worker_id_in_the_root_namespace_has_no_empty_part_and_the_time_is_upper_case_hex(
+    fake: FakePbs,
+) -> None:
+    stamp = fake.add_snapshot("nas-a", "vm", "21411", 0x6AF74984)
+    fake.request(
+        "POST",
+        "/api2/json/admin/datastore/nas-a/verify",
+        {"backup-type": "vm", "backup-id": "21411", "backup-time": str(stamp), "ignore-verified": "0"},
+    )
+    assert running(fake)[0]["worker_id"] == "nas-a:vm/21411/6AF74984"
+    assert [(t["kind"], t["store"], t["group"]) for t in pbs.fetch_running_tasks(CONN)] == [
+        ("verify", "nas-a", "vm/21411")
+    ]
+
+
+def test_single_digit_hours_are_calendar_events(fake: FakePbs) -> None:
+    for text in ("0:30", "8:00", "00:01", "23:00", "sat 1:00", "sat 18:15", "sun 0:15", "mon 08:00", "fri 22:15"):
+        fake.request("PUT", "/api2/json/config/datastore/nas-a", {"gc-schedule": text})
+        assert fake.datastores["nas-a"]["gc-schedule"] == text
+
+
+def test_a_snapshot_may_carry_a_verification_of_another_node_or_none(fake: FakePbs) -> None:
+    carried = fake.add_snapshot(
+        "nas-a", "vm", "100", T0 - timedelta(days=3), verified="ok", verified_upid="UPID:pbs-source:0:0:0:0:verify:x:y:"
+    )
+    plain = fake.add_snapshot("nas-a", "vm", "100", T0 - timedelta(days=1))
+    rows = snapshot_rows(fake)
+    assert rows[carried]["verification"]["upid"].startswith("UPID:pbs-source:")
+    assert "verification" not in rows[plain]
+
+
+def test_outdated_after_is_floor_of_elapsed_days_greater_than_n(fake: FakePbs) -> None:
+    exactly = fake.add_snapshot(
+        "nas-a", "vm", "100", T0 - timedelta(days=20), verified="ok", verified_at=T0 - timedelta(days=7, hours=20)
+    )
+    older = fake.add_snapshot(
+        "nas-a", "vm", "100", T0 - timedelta(days=19), verified="ok", verified_at=T0 - timedelta(days=8, minutes=1)
+    )
+    fake.finish(verify(fake, **{"outdated-after": "7"}))
+    rows = snapshot_rows(fake)
+    assert rows[exactly]["verification"]["upid"] == ""  # 7.8 days: floor 7, not > 7
+    assert rows[older]["verification"]["upid"] != ""  # 8.0 days: floor 8 > 7

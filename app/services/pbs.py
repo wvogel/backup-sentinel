@@ -22,8 +22,13 @@ class PBSSyncError(APIError):
     pass
 
 
+def pbs_auth_header(conn: dict[str, Any]) -> str:
+    """The Authorization header value of a PBS connection (the one place that builds it)."""
+    return f"PBSAPIToken={conn['api_token_id']}:{conn['api_token_secret']}"
+
+
 def _pbs_get_payload(conn: dict[str, Any], path: str, **kwargs: Any) -> dict[str, Any]:
-    auth_header = f"PBSAPIToken={conn['api_token_id']}:{conn['api_token_secret']}"
+    auth_header = pbs_auth_header(conn)
     try:
         return api_get_payload(conn["api_url"].rstrip("/"), path, auth_header, label="PBS", **kwargs)
     except APIError as exc:
@@ -32,7 +37,7 @@ def _pbs_get_payload(conn: dict[str, Any], path: str, **kwargs: Any) -> dict[str
 
 def _pbs_get_bytes(conn: dict[str, Any], path: str, **kwargs: Any) -> bytes:
     """A file from the PBS as it lies there (e.g. a snapshot's index file)."""
-    auth_header = f"PBSAPIToken={conn['api_token_id']}:{conn['api_token_secret']}"
+    auth_header = pbs_auth_header(conn)
     try:
         return api_get_bytes(conn["api_url"].rstrip("/"), path, auth_header, label="PBS", **kwargs)
     except APIError as exc:

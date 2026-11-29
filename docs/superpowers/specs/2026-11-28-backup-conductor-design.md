@@ -193,6 +193,17 @@ daily default — the same treatment the old namespace-wide prune job gave it, s
 nothing grows forever and nothing is pruned harder than before. Sentinel never
 deletes whole groups. Prune never removes the newest snapshot of a group.
 
+### Protected snapshots
+
+PBS never prunes a snapshot marked `protected`, whoever starts the prune; Sentinel
+relies on that and never deletes snapshots or groups itself. A sync does **not**
+carry the flag, so Sentinel makes the offsite copy follow its source: a copy
+whose source snapshot is protected gets protected (a duty of the offsite
+datastore's switch). Sentinel removes only protections it set itself, and only
+when the source snapshot still exists and is no longer protected. A protected
+source snapshot without an offsite copy is reported, not fetched (a pull cannot
+select one older snapshot).
+
 ### Resources and limits
 
 - **Node:** one backup at a time.

@@ -3,13 +3,14 @@
 What the conductor's stage 2 asks of a Proxmox Backup Server, and what the PBS
 API says about it. Example names only (`pbs-frankfurt`, store `nas-a`).
 
-**Source of every fact: schema.** It is read from the public API viewer data
+**Source of every fact: schema, or seen live.** Facts marked **seen live (PBS 4.2)** were read
+read-only on real PBS 4.2.10-4.2.12 systems (2026-11-29) and win over the schema wherever the two differ
+(list at the end of the table section). The rest is read from the public API viewer data
 (`https://pbs.proxmox.com/docs/api-viewer/apidoc.js`, the current PBS 4.x
 docs as served on 2026-11-29; the newest changelog entry fetched with it reads
 `proxmox-backup 4.2.14-1`) and, where the schema is silent, from the
-`proxmox-backup` source (marked *source*). **Nothing is seen live yet**; the
-operator checklist at the end lists what needs a live read-only look on the
-pilot. `tests/fake_pbs.py` implements exactly this sheet.
+`proxmox-backup` source (marked *source*). What is still not seen live is listed at the end
+("Still not seen live"). `tests/fake_pbs.py` implements exactly this sheet.
 
 Paths below are relative to `/api2/json`. Parameters are form-encoded by
 `api_client.api_send`; booleans as `1`/`0`. A privilege is *on an ACL path*;
@@ -38,14 +39,30 @@ Paths below are relative to `/api2/json`. Parameters are form-encoded by
 | **Groups / snapshots** `GET /admin/datastore/{store}/groups`, `.../snapshots` | `ns`; snapshots also `backup-type`, `backup-id` | `Datastore.Audit` on `/datastore/{store}[/{ns}]`, or `Datastore.Backup` for owned groups | groups: `{backup-type, backup-id, backup-count, last-backup, files, owner?, comment?}`; snapshots: `{backup-type, backup-id, backup-time, files, owner?, protected?, size?, verification?: {state: "ok"\|"failed", upid}}` |
 | **Own privileges** `GET /access/permissions?path=` | `path` | any user | `{path: {Priv: propagate-bit}}`; a privilege that is listed is granted |
 
-Task ids (*source*, `admin/datastore.rs`): backup `store:[ns/]type/id[/time]`;
-GC `store`; verify: store-wide `store` (or `store:ns`), group
-`store:{ns}/{type}/{id}`, snapshot `store:{ns}/{type}/{id}/{time as %08X hex}`
-(a root namespace leaves an empty `ns`: `store:/vm/100`); **prune
-`{store}:{ns}:{type}/{id}`**, e.g. `nas-a::vm/100` for the root namespace.
-`pbs._task_target` does not read that prune form (it finds the group after the
-first colon only in `store:[ns/]type/id`): it yields the store without a
-group. Stage 2 must parse prune ids itself before it relies on them.
+Task ids (worker id = the `worker_id` of the task row; **never parse it out of
+a UPID**, see "UPID escaping"):
+- backup `store:[ns/]type/id[/time]`; GC `store` (*source*).
+- **prune (group, synchronous or `use-task`): worker type `prune`,
+  `{store}:{ns}:{type}/{id}`**, e.g. `nas-a:berlin:vm/111`, root namespace
+  `nas-a::vm/114` (seen live, PBS 4.2).
+- **prune job run: worker type `prunejob`, worker id = the STORE only** (no job id,
+  no namespace; seen live, PBS 4.2). Which namespaces a run pruned can only be
+  taken from the job configuration (store, `ns`, `max-depth`); with more than one
+  prune job on the store a run cannot be attributed and marks nothing.
+- **verify job run: worker type `verificationjob`, `{store}:{job-id}`** (seen live, PBS 4.2).
+- **verify of a group or snapshot in the ROOT namespace: `{store}:vm/21411` and
+  `{store}:vm/21411/6AF74984`** (no empty ns part; the time is hex, upper case, `%08X`; seen live,
+  PBS 4.2). In a non-root namespace: `{store}:{ns}/{type}/{id}[/{hex}]` (*source*, not seen live).
+  Store-wide verify: `store` (or `store:ns`, *source*).
+- `pbs._task_target` reads all of these correctly (a prune job and a verify job run give the store without
+  a group; tested against the fake).
+
+**UPID escaping (seen live, PBS 4.2).** In the UPID's worker-id field the
+escaping is systemd-style: `-` becomes `\x2d`, `:` becomes `\x3a`, `/` becomes `-`;
+letters, digits, `_` and `.` stay. Worker id `nas-off:site-a:vm/111` appears as
+`nas\x2doff\x3asite\x2da\x3avm-111`. The UPID's node field is the PBS's node name
+(its hostname), also when the task list was asked through `localhost`; the task row's `node` says `localhost`
+then. Worker ids are read from the task rows only, never out of a UPID.
 
 ## Decisions the later tasks depend on
 
@@ -129,6 +146,11 @@ errors as text); `fetch_pbs_task_history` already reads it.
 
 ## Other facts worth knowing
 
+- **A pulled snapshot does not reliably carry the source's verification (seen live, PBS 4.2).** In one
+  offsite group the oldest copy carried `verification{state: ok, upid}` with the UPID of the SOURCE PBS's node, a
+  newer copy had been verified by the local verification job (UPID of this PBS's node), and the two newest
+  copies had no `verification` object at all. Both shapes exist; `verification` is optional on a snapshot
+  row. Provenance by the UPID's node works for the carried case.
 - A pull copies the verification state with the manifest, so `verification` on
   a snapshot in a sync target is the source's. Because the verify filter skips
   any snapshot with a stored state (ok or failed) at every scope, a verify on
@@ -144,17 +166,50 @@ errors as text); `fetch_pbs_task_history` already reads it.
   `read-only` refuses writes only.
 - "Garbage collection already running" comes back as that bare text from the
   start call (*source*).
-- `outdated-after` is in days; `0` is deprecated.
+- `outdated-after` is in days; `0` is deprecated. A snapshot is verified again only when
+  `floor(elapsed days since its last verify) > outdated-after` (PBS; the fake follows it).
 - Maintenance modes: a datastore in `read-only`/`offline` refuses write
   operations (*source*: GC and prune look the store up for writing); the fake
   refuses GC and prune then.
-- UPID format (schema regex): `UPID:{node}:{pid 8 hex}:{pstart 8-9 hex}:{task_id 8-16 hex}:{starttime 8 hex}:{wtype}:{wid}:{authid}:`; the worker id carries
-  non-alphanumerics escaped as `\xNN` (the exact set is unconfirmed; the fake
-  escapes everything outside `A-Za-z0-9._-`).
+- UPID format (schema regex): `UPID:{node}:{pid 8 hex}:{pstart 8-9 hex}:{task_id 8-16 hex}:{starttime 8 hex}:{wtype}:{wid}:{authid}:`; the worker id is escaped
+  systemd-style (**seen live**, see "UPID escaping" above). A UPID travels as one percent-encoded path segment
+  (`:` and `\` included) in `/nodes/localhost/tasks/{upid}`.
 - The fake's guesses (not facts): HTTP 400 for an unknown datastore, the text
   of an aborted/failed task status, UTC buckets in the prune arithmetic.
 
-## Operator checklist (read-only GETs on the pilot PBS)
+## Seen live (PBS 4.2.10-4.2.12, 2026-11-29, read-only)
+
+Each of these corrects or confirms the schema-based text above (invented names only; the real outputs stay
+out of the repo):
+- **seen live (PBS 4.2):** UPID escaping, systemd-style (above).
+- **seen live (PBS 4.2):** worker types and ids `prune` (`store:ns:vm/111`, root `store::vm/114`), `prunejob`
+  (id = store), `verificationjob` (`store:job-id`), verify of a group or snapshot in the root namespace
+  (`store:vm/21411/6AF74984`).
+- **seen live (PBS 4.2):** calendar strings in real configs include single-digit hours (`0:30`, `8:00`, `sat 1:00`,
+  `sun 0:15`); the fake accepts all of them.
+- **seen live (PBS 4.2):** snapshot rows may or may not carry `verification`; a carried one may name the
+  source's node.
+- **seen live (PBS 4.2):** the node name in a UPID is the PBS's hostname.
+- **seen live (PBS 4.2):** a prune job without `ns` means the root namespace with full depth: it covers every
+  namespace of the store. A prune job without any `keep-*` exists (schedule only): it prunes nothing.
+- **seen live (PBS 4.2):** prune job rows carry no `disable` key while it is unset; verify and sync jobs have no
+  `disable` at all and always showed a `schedule`. Datastore config rows have no `maintenance-mode` key when
+  unset and no embedded `keep-*` / `prune-schedule`.
+- **seen live (PBS 4.2):** the GC status answer has `store`, `schedule`, `next-run`, `last-run-endtime`,
+  `last-run-state: "OK"`, `duration`, `upid`, the counters and `cache-stats{hits,misses}`; task rows have
+  `upid`, `node`, `pid`, `pstart`, `starttime`, `endtime`, `status: "OK"`, `user`, `worker_type`, `worker_id`.
+- **seen live (PBS 4.2):** PBS has only built-in roles. `Datastore.Modify` (GC, prune of foreign-owned groups,
+  datastore and prune-job config) exists only in `DatastoreAdmin`; `Datastore.Verify` in `DatastoreAdmin` and
+  `DatastorePowerUser`. The conductor's token therefore needs `DatastoreAdmin` on `/datastore/<store>` of each
+  conducted datastore; this role could also delete snapshots and groups, and Sentinel has no call that does.
+  A task is aborted without `Sys.Modify` only by the auth-id that started it: start and abort with the same
+  connection.
+
+**Still not seen live:** a calendar expression that fires "first on a date, then daily"; whether a sync carries
+the `protected` flag; the status text of a failed and of an aborted task (the fake's text is a guess);
+`maintenance-mode` as returned when set; the verify worker id in a non-root namespace.
+
+## Operator checklist (read-only GETs on the pilot PBS; items 1, 3-7 and 9 are done, see above)
 
 1. `GET /version` once: confirm the PBS release (the schema above is the
    current 4.x docs, the pilot may be older: a missing `disable` on a prune

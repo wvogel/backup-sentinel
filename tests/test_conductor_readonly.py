@@ -12,6 +12,10 @@ from pathlib import Path
 PACKAGE = Path(__file__).resolve().parent.parent / "app" / "services" / "conductor"
 PURE = {"model.py", "planner.py", "settings.py", "prefill.py", "simulator.py", "validate.py"}
 WRITE_NAMES = {"api_send", "api_upload"}
+# The ONE conductor module that writes to a PBS may use `api_send` (imported from the API client, nothing else
+# of the write names); every other module of the package is scanned for it.
+WRITER_MODULE = "pbs_write.py"
+WRITER_MAY_USE = {"api_send"}
 # The observer reads; from the API client a non-pure module may take only these
 # two: the error type and the context that quietens read logging. Never the
 # module itself, never a function that sends.
@@ -79,6 +83,9 @@ def _dotted(node):
 def problems(source, name):
     """What the scan finds in `source` of the module file `name`."""
     pure = name in PURE
+    may = WRITER_MAY_USE if name == WRITER_MODULE else set()
+    write_names = WRITE_NAMES - may
+    allowed_full = {f"app.services.api_client.{n}" for n in may}
     tree = ast.parse(source, filename=name)
     out = []
     bound = {}  # local name -> what it refers to
@@ -90,10 +97,13 @@ def problems(source, name):
             bound[local] = full
         if imported == "*":
             out.append(f"import * from {module}")
-        if {imported, alias.asname, module.split(".")[-1]} & WRITE_NAMES or (
-            _is_under(full, "app.services.api_client") and (pure or full not in API_CLIENT_READ_ONLY)
+        if {imported, alias.asname, module.split(".")[-1]} & write_names or (
+            _is_under(full, "app.services.api_client")
+            and (pure or full not in API_CLIENT_READ_ONLY | allowed_full)
         ):
             out.append(f"imports {full}")
+        if imported in may and module != "app.services.api_client":
+            out.append(f"imports {full} (not from the API client)")
         if _is_under(module, "importlib") or imported == "importlib" or imported in DYNAMIC:
             out.append(f"imports {full}")
         if pure and module == "time" and imported in CLOCK_NAMES:
@@ -102,13 +112,13 @@ def problems(source, name):
             out.append(f"pure module imports {full}")
     for node in ast.walk(tree):
         if isinstance(node, ast.Attribute) and (
-            node.attr in WRITE_NAMES | DYNAMIC_ATTRS
+            node.attr in write_names | DYNAMIC_ATTRS
             or (node.attr in DYNAMIC and _dotted(node.value) in (["builtins"], ["__builtins__"]))
         ):
             out.append(f"uses .{node.attr}")
-        if isinstance(node, ast.Name) and node.id in WRITE_NAMES | DYNAMIC:
+        if isinstance(node, ast.Name) and node.id in write_names | DYNAMIC:
             out.append(f"uses {node.id}")
-        if isinstance(node, ast.Constant) and node.value in WRITE_NAMES:
+        if isinstance(node, ast.Constant) and node.value in write_names:
             out.append(f"names {node.value!r}")
         if not pure:
             continue
@@ -135,6 +145,33 @@ class ReadOnly(unittest.TestCase):
         self.assertTrue({p.name for p in modules} >= PURE, "the pure modules exist")
         found = {p.name: problems(p.read_text(), p.name) for p in modules}
         self.assertEqual({k: v for k, v in found.items() if v}, {})
+
+    def test_only_pbs_write_may_send(self):
+        send = "from app.services.api_client import APIError, api_send\napi_send('POST', 'u', 'p', 'h')"
+        # the writer module is accepted ...
+        self.assertEqual(problems(send, WRITER_MODULE), [])
+        # ... and ONLY it: the same source in any other conductor module is reported, observer.py included
+        for name in ("observer.py", "dryrun.py", "page.py", "pbs_writer.py", "planner.py", "x_pbs_write.py"):
+            with self.subTest(module=name):
+                found = problems(send, name)
+                self.assertTrue(any("imports" in p for p in found), found)
+                self.assertTrue(any("uses api_send" in p for p in found), found)
+        # the writer may not widen itself: uploads, the module itself, a look-alike import stay reported
+        for source in (
+            "from app.services.api_client import api_upload",
+            "from app.services import api_client",
+            "from somewhere_else import api_send",
+            "import app.services.api_client as c\nc.api_upload(1)",
+        ):
+            with self.subTest(source=source):
+                self.assertTrue(problems(source, WRITER_MODULE), source)
+        # the real package: the writer exists, and the package scan passes with it and finds api_send nowhere else
+        real = {p.name for p in PACKAGE.glob("*.py")}
+        self.assertIn(WRITER_MODULE, real)
+        sending = {
+            p.name for p in PACKAGE.glob("*.py") if "api_send" in _all_names(ast.parse(p.read_text(encoding="utf-8")))
+        }
+        self.assertEqual(sending, {WRITER_MODULE})
 
     def test_the_scan_catches_what_it_bans(self):
         everywhere = {
@@ -242,12 +279,16 @@ class ReadPaths(unittest.TestCase):
 WRITE_ALLOWED = {"api_client.py"}
 
 
+# The one conductor module that writes to a PBS (exactly this file, not any file of that name elsewhere).
+WRITE_ALLOWED_PATHS = {PACKAGE / WRITER_MODULE}
+
+
 def _may_write(path):
-    return path.name in WRITE_ALLOWED or path.name.startswith("restore_")
+    return path.name in WRITE_ALLOWED or path.name.startswith("restore_") or path in WRITE_ALLOWED_PATHS
 
 
 class WholeAppScan(unittest.TestCase):
-    def test_only_the_api_client_and_the_restore_code_name_a_write_function(self):
+    def test_only_the_api_client_the_restore_code_and_pbs_write_name_a_write_function(self):
         app = SERVICES.parent
         files = sorted([*SERVICES.rglob("*.py"), *(app / "web").rglob("*.py")])
         self.assertIn(PACKAGE / "observer.py", files)
@@ -265,3 +306,12 @@ class WholeAppScan(unittest.TestCase):
         self.assertTrue(_all_names(stray) & READ_PATH_WRITERS)
         self.assertFalse(_may_write(Path("app/web/sync.py")))
         self.assertTrue(_may_write(Path("app/services/restore_server.py")))
+        self.assertTrue(_may_write(PACKAGE / WRITER_MODULE))
+        # no other conductor module, and no file of that name elsewhere
+        self.assertFalse(_may_write(PACKAGE / "observer.py"))
+        self.assertFalse(_may_write(PACKAGE.parent.parent / "web" / WRITER_MODULE))
+
+    def test_a_stray_api_send_in_another_conductor_module_is_reported(self):
+        stray = ast.parse("from app.services import api_client\napi_client.api_send(1)")
+        self.assertTrue(_all_names(stray) & READ_PATH_WRITERS)
+        self.assertFalse(_may_write(PACKAGE / "observer.py"))

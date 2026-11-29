@@ -11,9 +11,10 @@ deterministic: tasks stay running until `finish()` is called.
     upid = fake.request("POST", "/api2/json/admin/datastore/nas-a/gc")
     fake.finish(upid)
 
-Anything not marked "schema" in the fact sheet is a guess of this fake, not a
-fact about PBS: the status text of a failed task, the UPID escaping, the
-HTTP code of an unknown datastore, the prune bucket arithmetic (UTC, simplified).
+Anything not marked "schema" or "seen live" in the fact sheet is a guess of this
+fake, not a fact about PBS: the status text of a failed task, the HTTP code of an
+unknown datastore, the prune bucket arithmetic (UTC, simplified). The UPID
+escaping and the worker types and ids are seen live (PBS 4.2).
 """
 
 from __future__ import annotations
@@ -164,8 +165,10 @@ _INTERNAL = {"snapshots", "groups", "gc"}
 
 
 def _escape(worker_id: str) -> str:
-    """The worker id as a UPID carries it (guess: everything but [A-Za-z0-9._-] as \\xNN)."""
-    return "".join(c if re.fullmatch(r"[A-Za-z0-9._\-]", c) else f"\\x{ord(c):02x}" for c in worker_id)
+    """The worker id as a UPID carries it, systemd-style (seen live, PBS 4.2): `/` becomes `-`, `-` becomes
+    `\\x2d`, `:` becomes `\\x3a`; letters, digits, `_` and `.` stay. `nas-off:site-a:vm/111` is
+    `nas\\x2doff\\x3asite\\x2da\\x3avm-111`. Nobody parses a worker id out of a UPID."""
+    return "".join("-" if c == "/" else c if re.fullmatch(r"[A-Za-z0-9_.]", c) else f"\\x{ord(c):02x}" for c in worker_id)
 
 
 def _bool(key: str, value: str) -> bool:
@@ -305,6 +308,7 @@ class FakePbs:
         protected: bool = False,
         verified: str | None = None,
         verified_at: datetime | None = None,
+        verified_upid: str = "",
         owner: str | None = None,
     ) -> int:
         stamp = int(when.timestamp()) if isinstance(when, datetime) else int(when)
@@ -321,13 +325,25 @@ class FakePbs:
             "owner": owner or self.authid,
         }
         if verified:
-            snapshot["verification"] = {"state": verified, "upid": ""}
+            # Seen live: a pulled snapshot may carry the SOURCE's verification (its UPID names the source's node),
+            # a locally verified one this PBS's, and some carry no `verification` at all (leave `verified` unset).
+            snapshot["verification"] = {"state": verified, "upid": verified_upid}
             snapshot["_verified_at"] = int((verified_at or self.now).timestamp())
         entry["snapshots"].append(snapshot)
         return stamp
 
     def add_job(self, kind: str, job_id: str, **config: Any) -> None:
         self.jobs[kind][job_id] = {"id": job_id, **config}
+
+    def run_job(self, kind: str, job_id: str) -> str:
+        """A scheduled job run, as PBS records it (seen live): a prune job run is `prunejob` with the STORE as
+        worker id (no job id, no namespace), a verify job run `verificationjob` with `store:job-id`."""
+        config = self.jobs[kind][job_id]
+        if kind == "prune":
+            return self._new_task("prunejob", config["store"])["upid"]
+        if kind == "verify":
+            return self._new_task("verificationjob", f"{config['store']}:{job_id}")["upid"]
+        raise ValueError(f"no run helper for {kind} jobs")
 
     def deny(self, path_prefix: str, method: str | None = None) -> None:
         """Every call at or below `path_prefix` (any method, or only `method`) answers 403."""
@@ -556,6 +572,7 @@ class FakePbs:
         return [self._public(t) for t in (rows[:limit] if limit else rows)]
 
     def _task_status(self, params: dict[str, str], node: str, upid: str) -> Any:
+        upid = parse.unquote(upid)  # the client sends the UPID as one percent-encoded path segment
         task = self._task(upid)
         if task is None:
             raise self._fail(400, f"no such task '{upid}'")
@@ -576,6 +593,7 @@ class FakePbs:
         return out
 
     def _task_log(self, params: dict[str, str], node: str, upid: str) -> Any:
+        upid = parse.unquote(upid)  # the client sends the UPID as one percent-encoded path segment
         task = self._task(upid)
         if task is None:
             raise self._fail(400, f"no such task '{upid}'")
@@ -585,6 +603,7 @@ class FakePbs:
         return lines
 
     def _task_abort(self, params: dict[str, str], node: str, upid: str) -> Any:
+        upid = parse.unquote(upid)  # the client sends the UPID as one percent-encoded path segment
         task = self._task(upid)
         if task is None:
             raise self._fail(400, f"no such task '{upid}'")
@@ -642,9 +661,11 @@ class FakePbs:
         if (btype, bid, stamp) == (None, None, None):
             worker_type, worker_id = "verify", (store if not ns else f"{store}:{ns}")
         elif btype and bid and stamp is None:
-            worker_type, worker_id = "verify_group", f"{store}:{ns}/{btype}/{bid}"
+            # Root namespace seen live (PBS 4.2): no empty ns part. A nested namespace: source, not seen.
+            worker_type, worker_id = "verify_group", f"{store}:{ns + '/' if ns else ''}{btype}/{bid}"
         elif btype and bid and stamp is not None:
-            worker_type, worker_id = "verify_snapshot", f"{store}:{ns}/{btype}/{bid}/{stamp:08X}"
+            worker_type = "verify_snapshot"
+            worker_id = f"{store}:{ns + '/' if ns else ''}{btype}/{bid}/{stamp:08X}"
             if not any(
                 s["ns"] == ns and (s["backup-type"], s["backup-id"], s["backup-time"]) == (btype, bid, stamp)
                 for s in entry["snapshots"]
@@ -669,7 +690,9 @@ class FakePbs:
             if ignore and last:
                 if outdated is None:
                     return False
-                if self.now.timestamp() - snap.get("_verified_at", 0) < outdated * 86400:
+                # PBS: verified again only when floor(elapsed days) > outdated-after (a boundary of exactly N days
+                # and a fraction does not count yet).
+                if int((self.now.timestamp() - snap.get("_verified_at", 0)) // 86400) <= outdated:
                     return False
             return True
 
