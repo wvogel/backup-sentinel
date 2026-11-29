@@ -423,6 +423,7 @@ def cluster_detail(request: Request, cluster_slug: str) -> HTMLResponse:
         "conductor": conductor,
         "conductor_notice": _proposal_notice(request),
         "takeover_notice": takeover_view.notice(request.query_params),
+        "route_takeover_notice": _route_notice(request),  # stage 4: offsite
         "saved_guest": _saved_guest(request, vm_rows),
         "jobs_view": job_view.load_safe(cluster, datetime.now(UTC)),
         "storages_by_vmid": db.job_storages_by_vmid(cluster["id"]),
@@ -607,3 +608,16 @@ def bootstrap_status(cluster_slug: str) -> JSONResponse:
             "last_pve_sync_ok": cluster.get("last_pve_sync_ok"),
         }
     )
+
+
+# --- stage 4: offsite ---
+def _route_notice(request: Request) -> dict | None:
+    from app.services.conductor import route_view
+
+    try:
+        return route_view.notice(request.query_params)
+    except Exception:
+        return None
+
+
+# --- end stage 4 ---

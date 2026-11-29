@@ -16,6 +16,23 @@ from app.services.conductor import settings as chain
 from app.services.proxmox_progress import APP_TIMEZONE
 
 NOTICES = ("ok", "ok_emergency_later", "refused", "stopped", "handed_back", "handed_back_skipped", "hand_back_partial")
+_OK_NOTICES = ("ok", "ok_emergency_later", "handed_back")
+
+
+def notice(query: Mapping[str, str]) -> dict[str, Any] | None:
+    """The result line after a route's take or hand back (`?route_takeover=<outcome>&route=<id>`); a failure stays
+    on screen (sticky)."""
+    outcome = query.get("route_takeover")
+    if outcome not in NOTICES:
+        return None
+    route = str(query.get("route") or "")[:20]
+    ok = outcome in _OK_NOTICES
+    return {
+        "ok": ok,
+        "title": t(f"conductor_offsite.notice_{outcome}_title"),
+        "msg": t(f"conductor_offsite.notice_{outcome}", route=route),
+        "sticky": not ok or outcome == "handed_back_skipped",
+    }
 
 
 def _when(value: datetime | None) -> str:
@@ -29,6 +46,10 @@ def route_switch(route: Mapping[str, Any], now: datetime) -> dict[str, Any]:
     hours = int((now - route["dry_run_since"]) // timedelta(hours=1)) if mode == "dry_run" and since else 0
     own_running = 0
     emergency_text = ""
+    try:  # taken-over jobs still without their schedule (a stopped take, an incomplete hand back)
+        still_off = [r["job_id"] for r in db.list_route_jobs(route["id"], kind="sync_job")]
+    except Exception:
+        still_off = []
     if mode == "active":
         try:
             own_running = sum(
@@ -50,7 +71,8 @@ def route_switch(route: Mapping[str, Any], now: datetime) -> dict[str, Any]:
         "take_ready": mode == "dry_run" and hours >= readiness.MIN_DRY_RUN_HOURS,
         "dry_run_hours": hours,
         "min_hours": readiness.MIN_DRY_RUN_HOURS,
-        "can_hand_back": mode == "active",
+        "can_hand_back": mode == "active" or bool(still_off),
+        "still_off": still_off if mode != "active" else [],
         "preview_url": f"/conductor/route/{route['id']}/activate-preview",
         "own_running": own_running,
         "emergency_text": emergency_text,

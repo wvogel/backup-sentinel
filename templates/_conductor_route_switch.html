@@ -17,6 +17,9 @@
     <button type="submit" class="button-secondary">{{ t('conductor.save') }}</button>
   </form>
   {%- endif %}
+  {%- if sw.still_off %}
+  <p class="conductor-takeover-warn">{{ t('conductor_offsite.still_off', jobs=sw.still_off|join(', ')) }}</p>
+  {%- endif %}
   {%- if sw.mode == 'active' %}
   <p class="muted conductor-hint">{{ t('conductor_offsite.active_hint', n=sw.own_running) }}</p>
   {%- if sw.emergency_text %}<p class="muted conductor-hint">{{ sw.emergency_text }}</p>{% endif %}

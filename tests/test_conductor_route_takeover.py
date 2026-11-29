@@ -138,3 +138,78 @@ def test_hand_back_skips_an_edited_and_a_deleted_job(w) -> None:
     result = route_takeover.hand_back(w.route_id, "admin", NOW + timedelta(minutes=5))
     assert sorted(result.skipped) == sorted([OLD_JOB, "s-1234abcd-0002"]) and result.restored == []
     assert "schedule" not in w.dst.jobs["sync"][OLD_JOB]
+
+
+# --- review C1: a half-way take or an incomplete hand back is never a dead end ---
+
+
+def _fail_put(w, which: int):
+    calls = {"n": 0}
+    original = w.dst._job_put
+
+    def failing(params, kind, job):
+        calls["n"] += 1
+        if calls["n"] == which:
+            from fake_pbs import _Reject
+
+            raise _Reject(500, "disk full")
+        return original(params=params, kind=kind, job=job)
+
+    w.dst._routes = [(p, m, failing if h == original else h) for p, m, h in w.dst._routes]
+    return lambda: setattr(w.dst, "_routes", [(p, m, original if h == failing else h) for p, m, h in w.dst._routes])
+
+
+def _second_job(w):
+    w.dst.add_job("sync", "s-1234abcd-0002", store="nas-off", remote="berlin", owner="root@pam", schedule="sun 2:00",
+                  **{"remote-store": "nas-a", "transfer-last": 1, "encrypted-only": True, "verified-only": True})  # fmt: skip
+
+
+def test_a_stopped_take_offers_hand_back_and_a_retry_keeps_the_remembered_schedule(w) -> None:
+    from app.services.conductor import route_view
+
+    _second_job(w)
+    undo = _fail_put(w, 2)
+    first = route_takeover.take(w.route_id, "admin", NOW, confirmed=True)
+    undo()
+    assert not first.ok and first.disabled == [OLD_JOB]
+    switch = route_view.route_switch(w.db_route(), NOW)
+    assert switch["can_hand_back"] and sorted(switch["still_off"]) == [OLD_JOB, "s-1234abcd-0002"]
+    second = route_takeover.take(w.route_id, "admin", NOW + timedelta(minutes=2), confirmed=True)
+    assert second.ok, (second.failed, second.refused)
+    rows = {r["job_id"]: r["original"] for r in db.list_route_jobs(w.route_id, kind="sync_job")}
+    assert rows[OLD_JOB]["schedule"] == "sat 18:15" and rows["s-1234abcd-0002"]["schedule"] == "sun 2:00"
+    back = route_takeover.hand_back(w.route_id, "admin", NOW + timedelta(minutes=3))
+    assert back.ok and w.dst.jobs["sync"][OLD_JOB]["schedule"] == "sat 18:15"
+
+
+def test_an_incomplete_hand_back_keeps_the_emergency_job_and_the_rows_and_notifies(w, monkeypatch) -> None:
+    from app.services import notifications
+    from app.services.conductor import emergency_sync, route_view
+
+    sent = []
+    monkeypatch.setattr(notifications, "notify_conductor", lambda kind, subject, detail="", **kw: sent.append(kind))
+    assert route_takeover.take(w.route_id, "admin", NOW, confirmed=True).ok
+    undo = _fail_put(w, 1)
+    back = route_takeover.hand_back(w.route_id, "admin", NOW + timedelta(minutes=1))
+    undo()
+    assert not back.ok and back.failed and not back.emergency_left
+    assert esync(w) in w.dst.jobs["sync"]  # the dead-man's switch stays while a job has no schedule
+    assert [r["job_id"] for r in db.list_route_jobs(w.route_id, kind="sync_job")] == [OLD_JOB]
+    assert "offsite_hand_back_incomplete" in sent
+    assert w.db_route()["mode"] == "dry_run" and route_view.route_switch(w.db_route(), NOW)["can_hand_back"]
+    before = w.dst.jobs["sync"][esync(w)]["schedule"]
+    emergency_sync.push(NOW + timedelta(days=7))  # still pushed although the route is not active
+    assert w.dst.jobs["sync"][esync(w)]["schedule"] != before
+    again = route_takeover.hand_back(w.route_id, "admin", NOW + timedelta(days=7, minutes=1))
+    assert again.ok and w.dst.jobs["sync"][OLD_JOB]["schedule"] == "sat 18:15" and esync(w) not in w.dst.jobs["sync"]
+
+
+def test_the_route_notice_line() -> None:
+    from app.services.conductor import route_view
+
+    assert route_view.notice({}) is None
+    ok = route_view.notice({"route_takeover": "handed_back", "route": "3"})
+    assert ok["ok"] and not ok["sticky"]
+    bad = route_view.notice({"route_takeover": "hand_back_partial", "route": "3"})
+    assert not bad["ok"] and bad["sticky"] and bad["msg"]
+    assert route_view.notice({"route_takeover": "<script>", "route": "3"}) is None

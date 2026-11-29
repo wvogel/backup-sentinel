@@ -8,6 +8,9 @@
 {% if takeover_notice %}
 <div class="js-save-status" hidden data-ok="{{ '1' if takeover_notice.ok else '0' }}" data-sticky="{{ '1' if takeover_notice.sticky else '0' }}" data-title="{{ takeover_notice.title }}" data-msg="{{ takeover_notice.msg }}"></div>
 {% endif %}
+{# stage 4 #}{% if route_takeover_notice %}
+<div class="js-save-status" hidden data-ok="{{ '1' if route_takeover_notice.ok else '0' }}" data-sticky="{{ '1' if route_takeover_notice.sticky else '0' }}" data-title="{{ route_takeover_notice.title }}" data-msg="{{ route_takeover_notice.msg }}"></div>
+{% endif %}{# end stage 4 #}
 {% if conductor_notice %}
 <div class="js-save-status" hidden data-ok="1" data-title="{{ t('conductor.proposal_done_title') }}" data-msg="{{ t('conductor.proposal_done', applied=conductor_notice.applied, conflicts=conductor_notice.conflicts, kept=conductor_notice.kept) }}"></div>
 {% endif %}

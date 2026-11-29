@@ -106,16 +106,21 @@ def _take(route_id: int, by: str, now: datetime, confirmed: bool) -> RouteTakeRe
             live = route_readiness.route_jobs_live(route)
             if live is None:
                 raise RuntimeError("the offsite PBS has no connection with a token")
+            # A job remembered by an earlier take that stopped half-way (or an incomplete hand back) keeps its row:
+            # the original as remembered then, never the schedule-less state of now.
+            remembered = {r["job_id"] for r in db.list_route_jobs(route_id, kind="sync_job")}
             for job in live[0]:
-                db.remember_route_job(route_id=route_id, pbs_host=route["dst_host"], kind="sync_job",
-                                      job_id=str(job["id"]), original={k: v for k, v in job.items() if k != "host"},
-                                      at=now)  # fmt: skip
+                if str(job["id"]) not in remembered:
+                    db.remember_route_job(route_id=route_id, pbs_host=route["dst_host"], kind="sync_job",
+                                          job_id=str(job["id"]),
+                                          original={k: v for k, v in job.items() if k != "host"}, at=now)  # fmt: skip
                 if str(job.get("schedule") or "").strip():
                     pbs_write.set_job_disabled(conn, "sync", str(job["id"]), True, schedule=None)
                     result.disabled.append(str(job["id"]))
         except Exception as exc:
             result.failed = executor.short(exc)
             logger.warning("Conductor: takeover of route %s stopped: %s", route_id, result.failed)
+            executor._notify("offsite_hand_back_incomplete", _target(route), f"takeover stopped: {result.failed}")
             _audit(by, "conductor.route_activate", _target(route),
                    f"mode {old} -> {old} (stopped: {result.failed}); disabled: {', '.join(result.disabled) or '-'}")  # fmt: skip
             return result
@@ -196,12 +201,20 @@ def _hand_back(route_id: int, by: str, now: datetime) -> RouteHandBackResult:
             job_id, original = row["job_id"], dict(row.get("original") or {})
             job = jobs.get(job_id)
             remembered = str(original.get("schedule") or "").strip()
-            if job is None or str(job.get("schedule") or "").strip() or not _same(job, original):
-                why = "gone" if job is None else ("scheduled again" if job.get("schedule") else "changed")
+            if job is None or str(job.get("schedule") or "").strip():
+                # gone, or switched on again by a human: nothing is left without a schedule
+                why = "gone" if job is None else "scheduled again"
                 logger.warning("Conductor: hand-back of route %s: sync job %s %s since the takeover; left as it is",
                                route_id, job_id, why)  # fmt: skip
                 result.skipped.append(job_id)
                 db.mark_route_job_restored(row["id"], now)
+                continue
+            if not _same(job, original):
+                # still without a schedule but changed: left off, the row stays open (the next hand back sees it)
+                logger.warning("Conductor: hand-back of route %s: sync job %s changed since the takeover; left off",
+                               route_id, job_id)  # fmt: skip
+                result.skipped.append(job_id)
+                result.failed.append(f"{job_id}: changed since the takeover, still without a schedule")
                 continue
             if remembered:
                 try:
@@ -211,16 +224,21 @@ def _hand_back(route_id: int, by: str, now: datetime) -> RouteHandBackResult:
                     continue  # the row stays open: the next hand-back tries again
             result.restored.append(job_id)
             db.mark_route_job_restored(row["id"], now)
-    result.emergency_left = not emergency_sync.remove(route_id)
+    result.ok = not result.failed
+    if result.ok:
+        result.emergency_left = not emergency_sync.remove(route_id)
+    else:  # a job is still without its schedule: the dead-man's switch stays and keeps being pushed
+        executor._notify("offsite_hand_back_incomplete", _target(route), "; ".join(result.failed)[:400])
     if conn is not None:
         _delete_idle_slots(route_id, conn)
-    result.ok = not result.failed
     details = (f"mode {old} -> dry_run; restored: {', '.join(result.restored) or '-'}; left as they are:"
                f" {', '.join(result.skipped) or '-'}")  # fmt: skip
     if result.failed:
         details += "; not done: " + "; ".join(result.failed)
     if result.emergency_left:
         details += "; emergency sync job left to remove"
+    if not result.ok:
+        details += "; emergency sync job kept"
     _audit(by, "conductor.route_hand_back", _target(route), details)
     readiness.reset()
     return result

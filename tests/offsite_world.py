@@ -80,6 +80,10 @@ class OffsiteWorld:
 
     def close(self) -> None:
         self._patch.stop()
+        # The stage-4 tables are keyed by route id only: leave nothing for a later test's route 1.
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute("TRUNCATE conductor_route_jobs, conductor_pull_slots RESTART IDENTITY")
+            conn.commit()
 
     def _notify(self, kind: str, subject: str, detail: str = "", **_kw: Any) -> None:
         self.notified.append((kind, subject, detail))

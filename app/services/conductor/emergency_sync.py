@@ -146,6 +146,12 @@ def _wanted(route: Mapping[str, Any], conn: Mapping[str, Any], now: datetime) ->
     }
 
 
+def wanted(route: Mapping[str, Any]) -> bool:
+    """Whether a route needs its emergency sync job: switched to active, or a taken-over sync job of it is still
+    without its schedule (a take that stopped half-way, an incomplete hand back)."""
+    return route.get("mode") == "active" or bool(db.list_route_jobs(route["id"], kind="sync_job"))
+
+
 def _route_conn(route: Mapping[str, Any]) -> Mapping[str, Any] | None:
     return executor.connection_for(route["dst_host"])
 
@@ -245,7 +251,7 @@ def push(now: datetime) -> None:
     """Keep every active route's emergency sync job ahead (see the module docstring). Never raises for a PBS."""
     if emergency.stopped(now):
         return
-    routes = [r for r in db.list_conductor_routes() if r.get("mode") == "active"]
+    routes = [r for r in db.list_conductor_routes() if wanted(r)]
     for route in routes:
         try:
             _push(route, now)
