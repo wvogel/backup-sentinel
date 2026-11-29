@@ -23,6 +23,9 @@ case "$1 $2" in
     [[ -f "$STUB_FAIL" ]] && { echo "role list failed" >&2; exit 1; }
     cat "$STUB_ROLES"
     ;;
+  "role modify")
+    [[ -f "$STUB_FAIL_MODIFY" ]] && { echo "role modify failed" >&2; exit 1; }
+    ;;
 esac
 exit 0
 """
@@ -50,14 +53,17 @@ class ConductorBootstrapTests(unittest.TestCase):
         ]
         self.roles.write_text(json.dumps(rows, indent=2))  # pretty-printed on purpose
 
-    def run_script(self, *args, fail=False):
+    def run_script(self, *args, fail=False, fail_modify=False):
         env = dict(os.environ)
         env.update(
             PATH=f"{self.bindir}:{env['PATH']}",
             STUB_LOG=str(self.log),
             STUB_ROLES=str(self.roles),
             STUB_FAIL=str(self.tmp / ("fail" if fail else "none")),
+            STUB_FAIL_MODIFY=str(self.tmp / ("fail" if fail_modify else "none")),
         )
+        if fail_modify:
+            (self.tmp / "fail").write_text("")
         if fail:
             (self.tmp / "fail").write_text("")
         return subprocess.run(
@@ -75,6 +81,21 @@ class ConductorBootstrapTests(unittest.TestCase):
         self.assertIn(f"added: {ROLE} Sys.Modify", r.stdout)
         self.assertNotIn("aclmod", self.log.read_text())
         self.assertNotIn("token", self.log.read_text())
+
+    def test_added_and_removed_are_printed_only_after_the_role_was_changed(self):
+        r = self.run_script("--conductor", fail_modify=True)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertNotIn("added:", r.stdout)
+        self.set_privs(BASE + ",Datastore.Allocate,Sys.Modify")
+        r = self.run_script("--conductor", "--revoke", fail_modify=True)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertNotIn("removed:", r.stdout)
+
+    def test_the_usage_is_english_and_names_the_button_in_both_languages(self):
+        r = self.run_script("--bogus")
+        self.assertIn('"Switch off in PVE (In PVE abstellen)"', r.stdout)
+        text = SCRIPT.read_text()
+        self.assertNotIn('"In PVE abstellen"', text.replace("(In PVE abstellen)", ""))
 
     def test_what_is_present_is_found_not_written_again(self):
         self.set_privs(BASE + ",Sys.Modify")

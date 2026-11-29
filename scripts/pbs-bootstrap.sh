@@ -93,7 +93,11 @@ if [[ "$CONDUCTOR" == 1 ]]; then
     fi
   done
 
-  if ! proxmox-backup-manager user list-tokens "$API_USER" 2>/dev/null | grep -F -- "$TOKEN_NAME" >/dev/null; then
+  # The token, matched WHOLE (its name or its full id as "tokenid"), never as a part of another token's name.
+  TOKENS_FLAT="$(proxmox-backup-manager user list-tokens "$API_USER" --output-format json 2>/dev/null \
+    | tr -d ' \n\r\t' || true)"
+  if [[ "$TOKENS_FLAT" != *"\"tokenid\":\"${TOKEN_NAME}\""* \
+     && "$TOKENS_FLAT" != *"\"tokenid\":\"${CONDUCTOR_TOKEN_ID}\""* ]]; then
     echo "Token ${CONDUCTOR_TOKEN_ID} not found. Onboard the cluster with the normal command first." >&2
     exit 1
   fi

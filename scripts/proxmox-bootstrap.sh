@@ -10,7 +10,8 @@ Usage:
 Run this script on a Proxmox VE node (as root).
 
 --conductor (run once more, after the normal onboarding): lets Backup Sentinel switch
-off PVE's own backup retention ("In PVE abstellen": prune-backups=keep-all=1 on a PBS
+off PVE's own backup retention (the button "Switch off in PVE (In PVE abstellen)":
+prune-backups=keep-all=1 on a PBS
 storage or a backup job) and restore it. It adds exactly the privileges
 Datastore.Allocate and Sys.Modify to Sentinel's role BackupSentinelBackupList (on /,
 so on every storage). Backup Sentinel sends nothing to PVE but that one property, and
@@ -94,14 +95,14 @@ if [[ "$CONDUCTOR" == 1 ]]; then
         continue
       fi
       CHANGE+=("$PRIV")
-      if [[ "$DRY_RUN" == 1 ]]; then echo "would remove: ${ROLE} ${PRIV}"; else echo "removed: ${ROLE} ${PRIV}"; fi
+      if [[ "$DRY_RUN" == 1 ]]; then echo "would remove: ${ROLE} ${PRIV}"; fi
     else
       if has_priv "$PRIV"; then
         echo "present: ${ROLE} ${PRIV}"
         continue
       fi
       CHANGE+=("$PRIV")
-      if [[ "$DRY_RUN" == 1 ]]; then echo "would add: ${ROLE} ${PRIV}"; else echo "added: ${ROLE} ${PRIV}"; fi
+      if [[ "$DRY_RUN" == 1 ]]; then echo "would add: ${ROLE} ${PRIV}"; fi
     fi
   done
   if [[ "$DRY_RUN" != 1 && ${#CHANGE[@]} -gt 0 ]]; then
@@ -116,10 +117,16 @@ if [[ "$CONDUCTOR" == 1 ]]; then
       done
       REST="$(IFS=','; printf '%s' "${KEEP[*]}")"
       pveum role modify "$ROLE" --privs "$REST"
+      DONE="removed"
     else
       ADD="$(IFS=','; printf '%s' "${CHANGE[*]}")"
       pveum role modify "$ROLE" --privs "$ADD" --append 1
+      DONE="added"
     fi
+    # Only once pveum succeeded (set -e stops the script on its failure, before this).
+    for PRIV in "${CHANGE[@]}"; do
+      echo "${DONE}: ${ROLE} ${PRIV}"
+    done
   fi
   if [[ "$REVOKE" != 1 ]]; then
     echo ""
@@ -129,7 +136,8 @@ if [[ "$CONDUCTOR" == 1 ]]; then
     echo "                            and every backup job."
     echo "Backup Sentinel has exactly two calls that use them (PUT /storage/<id> and"
     echo "PUT /cluster/backup/<id>, each with prune-backups only), and neither does any of the"
-    echo "above; it sends them only when an admin clicks \"In PVE abstellen\" or restores it."
+    echo "above; it sends them only when an admin clicks \"Switch off in PVE (In PVE abstellen)\""
+    echo "or restores it."
   fi
   if [[ "$DRY_RUN" == 1 ]]; then
     echo "(dry run: nothing was changed)"

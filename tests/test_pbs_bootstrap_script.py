@@ -25,7 +25,11 @@ case "$1 $2" in
     ;;
   "user list-tokens")
     [[ -f "$STUB_NO_TOKEN" ]] && exit 0
-    echo "[{\"tokenid\":\"pve-berlin-collector\"}]"
+    if [[ -f "$STUB_FULL_ID" ]]; then
+      echo "[{\"tokenid\":\"backup-sentinel@pbs!pve-berlin-collector\"}]"
+    else
+      echo "[{\"tokenid\":\"pve-berlin-collector\"}]"
+    fi
     ;;
   "acl update") ;;
 esac
@@ -56,7 +60,7 @@ class ConductorBootstrapTests(unittest.TestCase):
         # Pretty-printed on purpose: the real command prints a multi-line document.
         self.acl_file.write_text(json.dumps(entries, indent=2))
 
-    def run_script(self, *args, no_token=False, acl_fails=False):
+    def run_script(self, *args, no_token=False, acl_fails=False, full_id=False):
         env = dict(os.environ)
         env.update(
             PATH=f"{self.bindir}:{env['PATH']}",
@@ -64,7 +68,10 @@ class ConductorBootstrapTests(unittest.TestCase):
             STUB_ACL=str(self.acl_file),
             STUB_ACL_FAIL=str(self.tmp / "acl-fail") if acl_fails else str(self.tmp / "none"),
             STUB_NO_TOKEN=str(self.tmp / "no-token") if no_token else str(self.tmp / "none"),
+            STUB_FULL_ID=str(self.tmp / "full-id") if full_id else str(self.tmp / "none"),
         )
+        if full_id:
+            (self.tmp / "full-id").write_text("")
         if acl_fails:
             (self.tmp / "acl-fail").write_text("")
         if no_token:
@@ -86,6 +93,17 @@ class ConductorBootstrapTests(unittest.TestCase):
 
     def conductor(self, *stores, extra=(), **kw):
         return self.run_script("--conductor", *stores, "--cluster-slug", "pve-berlin", *extra, **kw)
+
+    def test_the_token_is_matched_whole_not_as_a_substring(self):
+        # slug "berlin" wants "berlin-collector"; only "pve-berlin-collector" exists: not found, nothing changed
+        r = self.run_script("--conductor", "nas-a", "--cluster-slug", "berlin")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("not found", r.stderr)
+        self.assertEqual(self.updates(), [])
+
+    def test_a_token_listed_with_its_full_id_is_found(self):
+        r = self.conductor("nas-a", full_id=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_grants_the_role_on_exactly_the_named_stores_to_user_and_token(self):
         r = self.conductor("nas-a", "nas-b")
