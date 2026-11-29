@@ -467,15 +467,15 @@ def test_job_runs_have_the_live_worker_types_and_ids(fake: FakePbs) -> None:
 def test_the_verify_worker_id_in_the_root_namespace_has_no_empty_part_and_the_time_is_upper_case_hex(
     fake: FakePbs,
 ) -> None:
-    stamp = fake.add_snapshot("nas-a", "vm", "21411", 0x6AF74984)
+    stamp = fake.add_snapshot("nas-a", "vm", "100", 0x69F2C380)
     fake.request(
         "POST",
         "/api2/json/admin/datastore/nas-a/verify",
-        {"backup-type": "vm", "backup-id": "21411", "backup-time": str(stamp), "ignore-verified": "0"},
+        {"backup-type": "vm", "backup-id": "100", "backup-time": str(stamp), "ignore-verified": "0"},
     )
-    assert running(fake)[0]["worker_id"] == "nas-a:vm/21411/6AF74984"
+    assert running(fake)[0]["worker_id"] == "nas-a:vm/100/69F2C380"
     assert [(t["kind"], t["store"], t["group"]) for t in pbs.fetch_running_tasks(CONN)] == [
-        ("verify", "nas-a", "vm/21411")
+        ("verify", "nas-a", "vm/100")
     ]
 
 

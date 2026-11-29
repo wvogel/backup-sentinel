@@ -52,8 +52,8 @@ a UPID**, see "UPID escaping"):
   taken from the job configuration (store, `ns`, `max-depth`); with more than one
   prune job on the store a run cannot be attributed and marks nothing.
 - **verify job run: worker type `verificationjob`, `{store}:{job-id}`** (seen live, PBS 4.2).
-- **verify of a group or snapshot in the ROOT namespace: `{store}:vm/21411` and
-  `{store}:vm/21411/6AF74984`** (no empty ns part; the time is hex, upper case, `%08X`; seen live,
+- **verify of a group or snapshot in the ROOT namespace: `{store}:vm/100` and
+  `{store}:vm/100/69F2C380`** (no empty ns part; the time is hex, upper case, `%08X`; seen live,
   PBS 4.2). In a non-root namespace: `{store}:{ns}/{type}/{id}[/{hex}]` (*source*, not seen live).
   Store-wide verify: `store` (or `store:ns`, *source*).
 - `pbs._task_target` reads all of these correctly (a prune job and a verify job run give the store without
@@ -224,7 +224,7 @@ out of the repo):
 - **seen live (PBS 4.2):** UPID escaping, systemd-style (above).
 - **seen live (PBS 4.2):** worker types and ids `prune` (`store:ns:vm/111`, root `store::vm/114`), `prunejob`
   (id = store), `verificationjob` (`store:job-id`), verify of a group or snapshot in the root namespace
-  (`store:vm/21411/6AF74984`).
+  (`store:vm/100/69F2C380`).
 - **seen live (PBS 4.2):** calendar strings in real configs include single-digit hours (`0:30`, `8:00`, `sat 1:00`,
   `sun 0:15`); the fake accepts all of them.
 - **seen live (PBS 4.2):** snapshot rows may or may not carry `verification`; a carried one may name the

@@ -113,8 +113,8 @@ class PbsReaderTests(unittest.TestCase):
         # of a group or snapshot in the root namespace has no empty ns part and an upper-case hex time.
         self.assertEqual(pbs._task_target("prunejob", "nas-a"), ("nas-a", "", ""))
         self.assertEqual(pbs._task_target("verificationjob", "nas-a:v-1234abcd-0001"), ("nas-a", "", ""))
-        self.assertEqual(pbs._task_target("verify_group", "nas-a:vm/21411"), ("nas-a", "", "vm/21411"))
-        self.assertEqual(pbs._task_target("verify_snapshot", "nas-a:vm/21411/6AF74984"), ("nas-a", "", "vm/21411"))
+        self.assertEqual(pbs._task_target("verify_group", "nas-a:vm/100"), ("nas-a", "", "vm/100"))
+        self.assertEqual(pbs._task_target("verify_snapshot", "nas-a:vm/100/69F2C380"), ("nas-a", "", "vm/100"))
         # The synchronous prune of the fake (worker id as PBS writes it) reaches the history with its group.
         self.fake.add_snapshot("nas-a", "vm", "100", self.fake.now - timedelta(days=1), ns="berlin")
         self.fake.request(

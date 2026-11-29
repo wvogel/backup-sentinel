@@ -1084,7 +1084,7 @@ class VmDiskTests(DbTestCase):
         self.assertEqual(row["disk_bytes"], 44 * 1024**3)
 
     def test_resync_with_maxdisk_only_keeps_the_sum_of_all_disks(self) -> None:
-        # FS-MD: config fetch failed, PVE's maxdisk is just the boot disk (scsi0).
+        # APP04: config fetch failed, PVE's maxdisk is just the boot disk (scsi0).
         self._sync_with_disks()
         db.sync_cluster_inventory(self.cid, [], [{**_vm(100, "a"), "disk_bytes": 20 * 1024**3}])
         row = {r["vmid"]: r for r in db.vm_governance_rows(self.cid)}[100]
