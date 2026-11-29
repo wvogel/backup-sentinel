@@ -292,12 +292,30 @@ def _outcome(task: Mapping[str, Any] | None) -> str:
         return "ok"
     if task["ok"] is False:
         return "failed"
-    return "aborted" if str(task.get("detail") or "").startswith(executor.ABORT_PREFIX) else "unknown"
+    detail = str(task.get("detail") or "")
+    # Sentinel's abort ("aborted: <reason>", "aborted on stop"), or PBS's own word for one ("abort requested -
+    # aborting task"; seen live v3.43.8: an own verify Sentinel aborted was listed as "outcome unknown").
+    return "aborted" if detail.startswith(executor.ABORT_PREFIX) or "abort" in detail.lower() else "unknown"
 
 
-def _outcome_text(outcome: str, detail: str) -> str:
+def _abort_reason(detail: str) -> str:
+    """Why Sentinel aborted an own task, as text ("" when it was not Sentinel or the reason has no text)."""
+    if detail.startswith(executor.STOP_DETAIL):
+        return t("conductor.reason.global_stop")
+    if not detail.startswith(f"{executor.ABORT_PREFIX}: "):
+        return ""
+    code = detail.removeprefix(f"{executor.ABORT_PREFIX}: ").partition(":")[0].strip()
+    text = reason_text("abort", code, active=True) if code else ""
+    return "" if text.startswith(("conductor.", "conductor_backup.")) else text
+
+
+def _outcome_text(outcome: str, detail: str, why: bool = False) -> str:
+    """An own task's outcome; `why`: an abort by Sentinel with its reason (the task list and the bar; the
+    decisions table has the abort's own row with it)."""
     if outcome == "failed" and detail:
         return t("conductor.rt_exec_failed_detail", detail=detail)
+    if why and outcome == "aborted" and (reason := _abort_reason(detail)):
+        return t("conductor.rt_exec_aborted_why", reason=reason)
     return t(f"conductor.rt_exec_{outcome}")
 
 
@@ -402,7 +420,7 @@ def _real_tip(bar: Mapping[str, Any], tz: tzinfo) -> str:
         outcome = _outcome(bar)
         detail = str(bar.get("detail") or "")
         if outcome in ("failed", "aborted", "unknown"):
-            lines.append(_outcome_text(outcome, detail))
+            lines.append(_outcome_text(outcome, detail, why=True))
             if detail and outcome != "failed":
                 lines.append(detail)
     elif bar["ok"] is False:
@@ -631,7 +649,7 @@ def _real_jobs(
         kind = _kind(r["kind"])
         result = "running" if r["end"] is None else ("failed" if r["ok"] is False else "ok")
         if r.get("ours") and result == "ok" and r["ok"] is None:
-            result = "unknown"
+            result = _outcome(r)  # aborted (by Sentinel: with its reason) or unknown
         rows.append(
             {
                 "ours": bool(r.get("ours")),
@@ -640,7 +658,9 @@ def _real_jobs(
                 "guest": r["guest"] or r["group"],
                 "group": r["group"] if r["guest"] else "",
                 "where": lane_names[r["lane"]],
-                "result": t(f"conductor.rt_result_{result}") if result != "unknown" else t("conductor.rt_exec_unknown"),
+                "result": t(f"conductor.rt_result_{result}")
+                if result in ("ok", "failed", "running")
+                else _outcome_text(result, str(r.get("detail") or ""), why=True),
                 "failed": result == "failed",
             }
         )

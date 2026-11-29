@@ -348,6 +348,8 @@ def _settle_one(
         ok, detail = True, (detail or (exit_text if exit_text != "OK" else ""))
     elif detail.startswith(ABORT_PREFIX):  # Sentinel aborted it: no result, and no failure to back off from
         ok, detail = None, f"{detail}: {exit_text}"
+    elif "abort" in exit_text.lower():  # aborted by someone else ("abort requested - aborting task"): no failure
+        ok, detail = None, exit_text
     elif row["kind"] == "gc" and any(text in exit_text.lower() for text in _GC_LOCKED):
         ok, detail = None, exit_text  # another GC held the store: nothing failed
     else:

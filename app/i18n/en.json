@@ -1534,6 +1534,7 @@
   "conductor.rt_exec_failed": "attempted: failed",
   "conductor.rt_exec_failed_detail": "attempted: failed – {detail}",
   "conductor.rt_exec_aborted": "aborted",
+  "conductor.rt_exec_aborted_why": "aborted by Sentinel: {reason}",
   "conductor.rt_exec_unknown": "outcome unknown",
   "conductor.rt_th_state": "Status",
   "conductor.reason.gc_running.prune": "A garbage collection runs on the datastore: no prune now.",

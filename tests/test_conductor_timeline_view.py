@@ -683,6 +683,29 @@ class ActiveLaneTests(ViewTestCase):
         self.assertIn("outcome unknown", unknown["tip"])
         self.assertTrue(view["legend_muted"])
 
+    def test_an_own_task_sentinel_aborted_is_listed_as_aborted_with_its_reason(self) -> None:
+        # Seen live (v3.43.8): an own verify Sentinel aborted for a backup was listed as "outcome unknown".
+        start = NOW - timedelta(hours=5)
+        view = self.view(
+            [
+                own("verify", start, start + timedelta(minutes=2), ok=None, group="vm/1",
+                    detail="aborted: backup_due: abort requested - aborting task"),
+                own("verify", start + timedelta(hours=1), start + timedelta(hours=2), ok=None, group="vm/2",
+                    detail="aborted on stop"),
+                own("verify", start + timedelta(hours=3), start + timedelta(hours=3, minutes=5), ok=None,
+                    group="vm/3", detail="abort requested - aborting task"),
+                own("gc", start + timedelta(hours=4), start + timedelta(hours=4), ok=None, detail="outcome unknown"),
+            ]
+        )  # fmt: skip
+        results = {j["group"] or j["guest"]: j["result"] for j in view["jobs"]}
+        self.assertEqual(results["vm/1"], "aborted by Sentinel: A backup takes precedence on a slow datastore.")
+        self.assertEqual(results["vm/2"], "aborted by Sentinel: Stopped by the operator: an own run was aborted.")
+        self.assertEqual(results["vm/3"], "aborted")
+        self.assertEqual(results[""], "outcome unknown")
+        bars = {b["tip"].splitlines()[0]: b for b in row_bars(view, DS, False)}
+        tip = next(b["tip"] for k, b in bars.items() if "vm/1" in k)
+        self.assertIn("aborted by Sentinel: A backup takes precedence on a slow datastore.", tip)
+
     def test_prune_and_protect_are_ticks(self) -> None:
         at = NOW - timedelta(hours=3)
         view = self.view([own("prune", at, at), own("protect", at, at), own("unprotect", at, at)])

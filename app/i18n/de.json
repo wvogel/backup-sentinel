@@ -1534,6 +1534,7 @@
   "conductor.rt_exec_failed": "versucht: fehlgeschlagen",
   "conductor.rt_exec_failed_detail": "versucht: fehlgeschlagen – {detail}",
   "conductor.rt_exec_aborted": "abgebrochen",
+  "conductor.rt_exec_aborted_why": "von Sentinel abgebrochen: {reason}",
   "conductor.rt_exec_unknown": "Ausgang unbekannt",
   "conductor.rt_th_state": "Status",
   "conductor.reason.gc_running.prune": "Auf dem Datastore läuft eine Garbage Collection: jetzt kein Prune.",

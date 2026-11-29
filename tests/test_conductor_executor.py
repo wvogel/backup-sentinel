@@ -548,6 +548,19 @@ class CrashAndAbortTests(ExecutorTestCase):
         self.assertTrue(own_verify["detail"].startswith("aborted: backup_starts"))
         self.assertEqual(self.notified, [])  # an aborted verify is no corrupt snapshot
 
+    def test_an_own_verify_pbs_reports_aborted_is_no_failure(self) -> None:
+        # Not aborted by Sentinel (e.g. in the PBS GUI): PBS's word for it is matched generously, no failure.
+        self.snapshot()
+        self.act([verify()])
+        upid = self.fake.tasks[-1]["upid"]
+        self.fake.finish(upid, ok=False, status="abort requested - aborting task")
+        self.act([])
+        row = next(t for t in self.own() if t["upid"] == upid)
+        self.assertIsNone(row["ok"])
+        self.assertIsNotNone(row["ended_at"])
+        self.assertIn("abort", row["detail"])
+        self.assertEqual(self.notified, [])
+
     def test_abort_goes_through_the_connection_that_started_the_task(self) -> None:
         self.snapshot()
         self.act([verify()])
