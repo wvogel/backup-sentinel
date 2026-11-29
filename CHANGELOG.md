@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [v3.43.9] - 2026-11-29
 
+### Added
+- **The Run tab says when its lists are cut:** under the decisions and the task list a line "Ältere Einträge nicht gezeigt (N weitere)" appears when the list is capped.
+- **One line per night for an active cluster** above the decisions: "Heute Nacht: X von Y fälligen Gästen gesichert, Z laufen, W offen, F fehlgeschlagen" – nobody has to count rows.
+
 ### Fixed
 - The progress ring of a running restore test stays round (it was squeezed into an ellipse beside long content).
 - **No second plan of a guest right after its backup.** In the minute after a backup Sentinel had started ended, the plan was made before Sentinel had collected its result and planned the guest again; the guard held it ("Ein Backup dieses Gasts von Sentinel ist noch offen"), so nothing ran twice, but the Run tab showed an extra row. A backup that just ended now keeps its guest until its result is in; once it ended OK the guest counts as backed up tonight.

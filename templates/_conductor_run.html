@@ -91,6 +91,7 @@
     <li><svg width="16" height="10" aria-hidden="true"><rect aria-hidden="true" class="rt-swatch is-real is-ink is-failed" x="1" y="1" width="14" height="8" rx="2"/></svg>{{ t('conductor.rt_legend_failed') }}</li>
   </ul>
 
+  {% if run.night %}<p class="rt-night">{{ run.night }}</p>{% endif %}
   {% if run.decisions %}
   <h4 class="conductor-sub">{{ t('conductor.rt_decisions') }}</h4>
   <div class="table-scroll">
@@ -115,6 +116,7 @@
       </tbody>
     </table>
   </div>
+  {% if run.decisions_more %}<p class="muted">{{ run.decisions_more }}</p>{% endif %}
   {% endif %}
 
   {% if run.jobs %}

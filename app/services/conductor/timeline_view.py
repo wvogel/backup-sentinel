@@ -71,6 +71,7 @@ class Info:
     unreadable: Mapping[Any, str] = field(default_factory=dict)  # observer.unreadable()
     not_ready: Collection[tuple[str, str]] = ()  # observer.verify_not_ready()
     active_since: datetime | None = None  # the earliest switch to active among the shown datastores
+    night: Mapping[str, int] | None = None  # an active cluster's night so far (`night_counts`)
 
 
 def _pct(moment: datetime, since: datetime, until: datetime) -> float:
@@ -685,11 +686,11 @@ def _own_counts(
     return counts
 
 
-def _table(rows: list[dict[str, Any]], tz: tzinfo) -> list[dict[str, Any]]:
+def _table(rows: list[dict[str, Any]], tz: tzinfo) -> tuple[list[dict[str, Any]], int]:
     """The decision list: successful instantaneous rows of the executor (prune, protect, unprotect) fold into
     one line per hour, datastore and kind ("23 prunes carried out", the rows inside); at most
     LATEST_DECISIONS lines, newest first - except that held, failed, aborted and unknown rows are never cut (the
-    ordinary lines give way to them)."""
+    ordinary lines give way to them). Returns the lines and how many were cut."""
     groups: dict[tuple, list[dict[str, Any]]] = {}
     lines: list[dict[str, Any]] = []
     for row in rows:
@@ -729,7 +730,75 @@ def _table(rows: list[dict[str, Any]], tz: tzinfo) -> list[dict[str, Any]]:
     rest = sorted((r for r in lines if not important(r)), key=newest)
     kept = first + rest[: max(0, LATEST_DECISIONS - len(first))]
     kept.sort(key=lambda r: (r["decided_at"], r["id"]), reverse=True)
-    return kept
+    return kept, len(lines) - len(kept)
+
+
+NIGHT_KEYS = ("due", "done", "running", "open", "failed")
+
+
+def night_counts(due: Collection[int], rows: Iterable[Mapping[str, Any]]) -> dict[str, int]:
+    """An active cluster's backup night so far, per guest: `due` the guests it backs up tonight (vmid), `rows`
+    Sentinel's own backups of the cluster since the night began. A guest is done (an own backup ended OK),
+    running (one open), failed (its last one failed as an attempt, none OK) or open (none of these yet). A guest
+    Sentinel backed up although not counted as due (a weekly one carried over) counts as due."""
+    by_guest: dict[int, list[Mapping[str, Any]]] = {}
+    for row in sorted(rows, key=lambda r: (r["started_at"], r["id"])):
+        by_guest.setdefault(int(row["vmid"]), []).append(row)
+    counts = dict.fromkeys(NIGHT_KEYS, 0)
+    for vmid in set(due) | set(by_guest):
+        mine = by_guest.get(vmid, [])
+        attempts = [r for r in mine if r["ended_at"] is not None and r["ok"] is not None]
+        attempts = [r for r in attempts if r["ok"] or not str(r["detail"] or "").startswith(observer.NOT_AN_ATTEMPT)]
+        if any(r["ok"] is True for r in mine):
+            state = "done"
+        elif any(r["ended_at"] is None for r in mine):
+            state = "running"
+        elif attempts and attempts[-1]["ok"] is False:
+            state = "failed"
+        else:
+            state = "open"
+        counts["due"] += 1
+        counts[state] += 1
+    return counts
+
+
+def night_text(counts: Mapping[str, int]) -> str:
+    return t("conductor.rt_night", **{k: counts.get(k, 0) for k in NIGHT_KEYS})
+
+
+def load_night(cluster_id: int, settings: Mapping[str, Any], now: datetime) -> dict[str, int] | None:
+    """`night_counts` of an active cluster from the database: its guests' plans (daily ones; weekly ones on the
+    night the backup week begins) and its own backups since the night began. None for another mode."""
+    if settings.get("mode") != "active":
+        return None
+    from app.services.conductor import app_defaults, page
+    from app.services.conductor import settings as chain
+
+    app = app_defaults.load()
+    effective = {
+        **settings,
+        **{f: chain.resolve_cluster_value(f, settings, app).value for f in ("start_time", "night_end", "weekly_day")},
+    }
+    tz = ZoneInfo(DEFAULT_TIMEZONE)
+    cluster = observer._cluster_settings({"id": cluster_id}, effective, tz, now)
+    vm_rows = db.list_cluster_guests(cluster_id)
+    plans, _targets = page.load_plans(cluster_id, vm_rows, effective)
+    weekly_night = cluster.week_start == cluster.day_start
+    due = [
+        vm["vmid"]
+        for vm in vm_rows
+        if (plan := plans.get(vm["vmid"])) is not None
+        and plan.backup
+        and plan.storage
+        and not plan.problem
+        and (plan.cadence == "daily" or weekly_night)
+    ]
+    rows = [
+        r
+        for r in db.list_own_backups(cluster.day_start, cluster_id)
+        if r["started_at"] >= cluster.day_start or r["ended_at"] is None
+    ]
+    return night_counts(due, rows)
 
 
 def build(
@@ -848,7 +917,7 @@ def build(
     notes = _notes(data, info, words, node_lanes, bool(dry_lanes), bool(active_lanes))
     if not decisions and not active_rows and (dry_on or active_lanes):
         notes.insert(0, {"cls": "info", "text": t("conductor.rt_empty_new")})
-    table = _table([*decisions.values(), *active_rows.values()], tz)
+    table, table_more = _table([*decisions.values(), *active_rows.values()], tz)
     legend_kinds = [k for k in (*KNOWN, "other") if k in KINDS or k in used_kinds]
     jobs, jobs_more = _real_jobs(data["real"], lane_names, tz)
 
@@ -885,9 +954,11 @@ def build(
         "legend_agg": used_agg,
         "show_state": show_active,
         "decisions": table,
+        "decisions_more": t("conductor.rt_more_not_shown", count=table_more) if table_more else "",
+        "night": night_text(info.night) if info.night is not None and info.cluster_mode == "active" else "",
         "has_bars": bool(used_kinds),
         "jobs": jobs,
-        "jobs_more": t("conductor.rt_jobs_more", count=jobs_more) if jobs_more else "",
+        "jobs_more": t("conductor.rt_more_not_shown", count=jobs_more) if jobs_more else "",
         "jobs_title": t("conductor.rt_jobs_title"),
         "span": t(
             "conductor.rt_span", back=int(BACK.total_seconds() // 3600), ahead=int(AHEAD.total_seconds() // 3600)
@@ -948,8 +1019,19 @@ def load(cluster: Mapping[str, Any], now: datetime | None = None) -> dict[str, A
         unreadable=observer.unreadable(),
         not_ready=observer.verify_not_ready(),
         active_since=min(active_marks) if active_marks else None,
+        night=_night_or_none(cid, settings, now),
     )
     return build(data, info, pbs_topology.display_names(connections))
+
+
+def _night_or_none(cluster_id: int, settings: Mapping[str, Any], now: datetime) -> dict[str, int] | None:
+    try:
+        return load_night(cluster_id, settings, now)
+    except Exception:  # the summary never takes the box down
+        import logging
+
+        logging.getLogger(__name__).exception("The night summary of cluster %s could not be read", cluster_id)
+        return None
 
 
 def own_counts_by_cluster(now: datetime) -> dict[int, dict[str, int]]:

@@ -423,13 +423,18 @@ class LargeClusterTests(ViewTestCase):
             if lane["kind"] == "node":  # 30 per node: nothing is cut
                 self.assertTrue(all(row["more"] == "" for row in lane["rows"]))
         self.assertEqual(len(view["decisions"]), tv.LATEST_DECISIONS)  # the tables keep their own caps
+        self.assertRegex(view["decisions_more"], r"^Older entries not shown \(\d+ more\)\.$")  # said under it
 
     def test_the_real_jobs_are_capped_at_100_with_a_note_and_listed_once(self) -> None:
         view = build(self.fixture())
         self.assertEqual(len(view["jobs"]), tv.MAX_JOBS)
         self.assertEqual(
-            view["jobs_more"], f"{self.GUESTS - tv.MAX_JOBS} more are not listed."
+            view["jobs_more"], f"Older entries not shown ({self.GUESTS - tv.MAX_JOBS} more)."
         )  # node duplicates folded
+
+    def test_no_cut_line_when_everything_is_shown(self) -> None:
+        view = build(data(decisions=[decision(1, "gc", NOW - timedelta(hours=1), NOW + timedelta(hours=1))]))
+        self.assertEqual((view["decisions_more"], view["jobs_more"]), ("", ""))
 
     def test_the_rendered_fragment_stays_under_its_size_bound(self) -> None:
         import time
@@ -1107,3 +1112,39 @@ class FixRoundTests(ViewTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def own_backup_row(i: int, vmid: int, started: datetime, ended=None, ok=None, detail="") -> dict:
+    return {"id": i, "vmid": vmid, "started_at": started, "ended_at": ended, "ok": ok, "detail": detail}
+
+
+class NightSummaryTests(unittest.TestCase):
+    def setUp(self) -> None:
+        set_language("en")
+        self.addCleanup(set_language, "de")  # (the default: other modules' tests expect it)
+
+    def test_the_nights_counts_per_guest(self) -> None:
+        at = NOW - timedelta(hours=2)
+        rows = [
+            own_backup_row(1, 100, at, at + timedelta(minutes=5), True),
+            own_backup_row(2, 101, at, at + timedelta(minutes=5), False, "job errors"),
+            own_backup_row(3, 101, at + timedelta(hours=1), at + timedelta(hours=1, minutes=3), True),  # retry OK
+            own_backup_row(4, 102, at, at + timedelta(minutes=5), False, "job errors"),
+            own_backup_row(5, 103, at, None),
+            own_backup_row(6, 104, at, at + timedelta(minutes=1), False, "node_busy: can't acquire lock"),
+            own_backup_row(7, 109, at, at + timedelta(minutes=5), True),  # not counted as due: due all the same
+        ]
+        counts = tv.night_counts([100, 101, 102, 103, 104, 105], rows)
+        self.assertEqual(counts, {"due": 7, "done": 3, "running": 1, "open": 2, "failed": 1})
+        self.assertEqual(tv.night_text(counts),
+                         "Tonight: 3 of 7 due guests backed up, 1 running, 2 open, 1 failed.")  # fmt: skip
+        set_language("de")
+        self.assertEqual(tv.night_text(counts), "Heute Nacht: 3 von 7 fälligen Gästen gesichert, 1 laufen, 2 offen,"
+                         " 1 fehlgeschlagen.")  # fmt: skip
+
+    def test_the_summary_line_is_shown_for_an_active_cluster_only(self) -> None:
+        night = {"due": 2, "done": 1, "running": 1, "open": 0, "failed": 0}
+        active = build(data(), cluster_mode="active", ds_modes={(HOST, "store-a"): "active"}, night=night)
+        self.assertEqual(active["night"], "Tonight: 1 of 2 due guests backed up, 1 running, 0 open, 0 failed.")
+        dry = build(data(), cluster_mode="dry_run", night=night)
+        self.assertEqual(dry["night"], "")
