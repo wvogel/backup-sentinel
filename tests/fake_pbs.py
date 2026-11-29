@@ -268,11 +268,13 @@ class FakePbs:
         self.permissions: dict[str, dict[str, int]] = {"/system/tasks": {"Sys.Audit": 0}}
         self.calls: list[tuple[str, str, dict[str, Any]]] = []
         self.version = {"version": "4.0", "release": "1", "repoid": "0000000000000000000000000000000000000000"}
+        self.timezone = "Europe/Berlin"  # `GET /nodes/{node}/time` (schema: time, localtime, timezone)
         self._denied: list[tuple[str, str | None]] = []
         self._seq = 0
         self._answer_digest: str | None = None  # the top-level `digest` of the last config answer
         self._routes: list[tuple[re.Pattern[str], str, Callable[..., Any]]] = []
         self._route("GET", r"/version", self._version)
+        self._route("GET", r"/nodes/(?P<node>[^/]+)/time", self._time)
         self._route("GET", r"/access/permissions", self._permissions)
         self._route("GET", r"/nodes/(?P<node>[^/]+)/tasks", self._tasks_list)
         self._route("GET", r"/nodes/(?P<node>[^/]+)/tasks/(?P<upid>[^/]+)/status", self._task_status)
@@ -609,6 +611,14 @@ class FakePbs:
 
     def _version(self, params: dict[str, str]) -> Any:
         return dict(self.version)
+
+    def _time(self, params: dict[str, str], node: str) -> Any:
+        """The node's clock and timezone (`localtime` is the epoch shifted by the zone's offset, as PBS does)."""
+        from zoneinfo import ZoneInfo
+
+        stamp = int(self.now.timestamp())
+        offset = self.now.astimezone(ZoneInfo(self.timezone)).utcoffset()
+        return {"time": stamp, "localtime": stamp + int(offset.total_seconds()), "timezone": self.timezone}
 
     def _permissions(self, params: dict[str, str]) -> Any:
         path = params.get("path")

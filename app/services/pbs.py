@@ -934,6 +934,14 @@ def may_list_all_tasks(conn: dict[str, Any], timeout: float = MAINTENANCE_TIMEOU
     return isinstance(privileges, dict) and "Sys.Audit" in privileges
 
 
+def fetch_pbs_timezone(conn: dict[str, Any], timeout: float = MAINTENANCE_TIMEOUT) -> str | None:
+    """The PBS's own timezone (`GET /nodes/localhost/time` -> `timezone`, e.g. "Europe/Berlin"); the zone its
+    calendar events are read in. None when the answer names none. One call, no retries."""
+    data = _pbs_get_payload(conn, "/api2/json/nodes/localhost/time", retries=0, timeout=timeout).get("data")
+    zone = data.get("timezone") if isinstance(data, dict) else None
+    return str(zone) if isinstance(zone, str) and zone.strip() else None
+
+
 def fetch_datastore_maintenance(conn: dict[str, Any], timeout: float = MAINTENANCE_TIMEOUT) -> dict[str, str]:
     """Datastores of this PBS in a maintenance mode: name -> `maintenance-mode` as
     configured ("offline", "read-only,message=..."). From the datastore

@@ -441,6 +441,7 @@ CONDUCTOR_KINDS = {
     "provenance_mismatch": 6,
     "gc_overdue": 6,
     "emergency_ran": 7,
+    "emergency_stale": 7,
 }
 # A corrupt snapshot is announced once per snapshot (its time is the detail, part of the key), an emergency
 # prune run once per run (its period is the detail): kept 30 days.

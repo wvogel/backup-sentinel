@@ -127,12 +127,18 @@ Examples from the docs: `sat 03:00`, `mon..fri 02:00`, `*-*-* 02:00`, `Sat *-1..
 **Sentinel's emergency prune job (Task 10, A5)** uses the date form only: `YYYY-MM-DD 03:00`, the first 03:00 at
 least 7 days after the last sign of life, pushed forward once a day while Sentinel runs (the string changes once
 a day, at 03:00). One job per namespace of an active datastore, `max-depth=0`, id `bs-emg-<24 hex>` (a hash of
-store and namespace), comment `backup-sentinel emergency prune — do not edit`, keep = per option the most
-generous value of every retention in force in that namespace. Accepted limitations: without Sentinel it fires
-ONCE, 7 days after the last sign of life, not daily; a calendar event has no timezone, so the date is computed in
-the app's timezone (`BSENTINEL_DEFAULT_TIMEZONE`) on the assumption that PBS and Sentinel share it (a few hours
-off at most against a 7-day margin). A run shows as `prunejob` with the store as worker id; Sentinel attributes
-it through the job configuration and announces it (`conductor_emergency_ran`).
+store and namespace; a further generation when a foreign job holds the id), comment `backup-sentinel emergency
+prune — do not edit`. Its keep is built from the observer's own per-group resolution: per option the most
+generous value over every group of the namespace and its default; a namespace where any group gets no retention
+for a lasting reason (do not prune, no retention row, a guest without target, conflicting claims) gets NO job,
+and readiness lists it ("Kein Notfall-Prune für …"). Accepted limitations: without Sentinel it fires ONCE, 7 days
+after the last sign of life, not daily. A calendar event has no timezone: PBS reads it in its own zone, which
+Sentinel reads once a day (`GET /nodes/localhost/time` → `timezone`, schema; not seen live yet) and computes the
+date in - then the job never fires earlier than 7 days after the last push. When the zone cannot be read, the
+app's zone (`BSENTINEL_DEFAULT_TIMEZONE`) is used and the error is at most the offset between the two zones. A
+datastore whose hand-back did not complete keeps its emergency job pushed until it does. A job not pushed for 2
+days raises `conductor_emergency_stale` and a ✗ row. A run shows as `prunejob` with the store as worker id;
+Sentinel attributes it through the job configuration and announces it (`conductor_emergency_ran`).
 
 **(e) Privileges, one line each** (ACL path `/datastore/{store}` unless said):
 GC start `Datastore.Modify`; GC status `Datastore.Audit`; verify

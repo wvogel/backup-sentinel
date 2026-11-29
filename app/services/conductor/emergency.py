@@ -9,31 +9,45 @@ after 7 days so the datastore does not fill up.
 Accepted limitations:
 - the job fires ONCE, 7 days after the last sign of life, not daily (A5: no single calendar expression
   says "from a date, then daily", and a later push needs Sentinel);
-- a PBS calendar event has no timezone (it is the PBS's local time): the date is computed in the app's
-  timezone (`DEFAULT_TIMEZONE`), assuming PBS and Sentinel share it. Off by a few hours at most, and the
-  margin is 7 days.
+- a PBS calendar event carries no timezone: PBS reads it in its own zone. Sentinel asks the PBS for it once a
+  day (`GET /nodes/localhost/time`) and computes date and 03:00 in that zone: then the job never fires earlier
+  than 7 days after the last push. When the zone cannot be read the app's zone (`DEFAULT_TIMEZONE`) is used;
+  the error is then at most the offset between the two zones.
 
-What the job keeps (`keep_for`): never harder than Sentinel itself, never in a namespace set to "do not
-prune". Where the retention of a namespace cannot be told with certainty (the observer's fail-closed
-cases), no job is created that round, and an existing one keeps its keep values but its schedule is still
-pushed (it never deletes more, and it never fires early).
+What the job keeps is built from the OBSERVER's own per-group resolution (`observer._retention`, the same
+inputs): every group listed in the namespace, every guest's group and offsite copy there, and one stand-in for
+groups that do not exist yet (the namespace's default). If any of them gets NO retention for a lasting reason
+(do not prune, no retention row on an active datastore, a guest that cannot be placed, conflicting claims, an
+invalid retention) the namespace gets NO job - a namespace-wide job would prune exactly the groups Sentinel
+deliberately never prunes - and an existing one is deleted. Otherwise keep = per option the maximum over those
+retentions (`keep_for`). Only a passing read failure (the inputs unreadable this round: a cluster's guests,
+the database) keeps an existing job with its old keep, and its schedule is still pushed. `uncovered` lists the
+namespaces without a job and why (readiness shows them).
 
-`push(now)` runs at the start of every conductor tick (`app.web.sync.conductor_tick`, before the engine,
-in its own try). It decides from what is known without asking the PBS - the in-memory record of its own
-writes and the stored job configurations of the hourly sync - and reads the PBS's prune jobs only for a
-datastore where something is to be written. At most one schedule write per job per day; a keep change
-is written when it differs. Under the GLOBAL STOP switch nothing is pushed (the emergency jobs take over);
-under pause and PBS maintenance pushing goes on. Errors are logged once per job per day (WARNING); a
-datastore whose PBS failed is retried after `RETRY_AFTER`. A PBS refusing because its configuration
-digest changed is not retried in the same tick (the next one reads again).
+`push(now)` runs at the start of every conductor tick (`app.web.sync.conductor_tick`, before the engine, in
+its own try), under the engine's advisory lock. It decides from what is known without asking the PBS - the
+in-memory record of its own writes and the stored job configurations of the hourly sync (a stored row that
+changed since Sentinel's write is newer and wins) - and reads the PBS's prune jobs only for a datastore where
+something is to be written. At most one schedule write per job per day; a keep change is written when it
+differs. Pushed are the active datastores and every datastore with OPEN emergency rows (a hand-back that did
+not complete, a failed removal, a takeover that stopped after creating jobs): there the existing jobs are kept
+current by the same rules, nothing new is created. Under the GLOBAL STOP switch nothing is pushed (the
+emergency jobs take over); under pause and PBS maintenance pushing goes on. Errors are logged once per job per
+day (WARNING); a datastore whose PBS failed is retried after `RETRY_AFTER`; a refusal because the PBS's
+configuration digest changed is not retried in the same tick. A job whose last push lies more than 2 days back
+(`stale`) raises one notification per job and day and a ✗ row in readiness.
+
+A job is Sentinel's only when its id is one of `job_ids(store, ns)`, its comment starts with the mark AND its
+`store` and `ns` are the ones its id stands for; anything else is foreign (never written, never deleted;
+readiness lists it as a foreign duty) and a job with the next id of the namespace is created instead.
 
 The takeover calls `ensure` once the datastore's own prune jobs are disabled; the hand-back calls `remove`.
-Which jobs Sentinel created is remembered in `conductor_takeover` (kind `emergency_prune`).
+Both wait for the engine's lock (`LOCK_WAIT`) so that a push cannot recreate a job just removed. Which jobs
+Sentinel created is remembered in `conductor_takeover` (kind `emergency_prune`).
 
-Return from an emergency (`fired_since`, `notify_runs`): a prune JOB run on an active datastore whose
-enabled prune jobs are all Sentinel's emergency jobs means Sentinel was away - one notification per run.
-The writes are `pbs_write.create_prune_job`, `set_job_schedule`, `set_own_prune_retention` and
-`delete_own_job`, nothing else.
+Return from an emergency (`fired_since`, `notify_runs`): a prune JOB run on a pushed datastore whose enabled
+prune jobs are all Sentinel's emergency jobs - one notification per run. The writes are
+`pbs_write.create_prune_job`, `set_job_schedule`, `set_own_prune_retention` and `delete_own_job`, nothing else.
 """
 
 from __future__ import annotations
@@ -52,10 +66,10 @@ from app.config import DEFAULT_TIMEZONE
 from app.services import job_view, notifications
 from app.services.api_client import APIError
 from app.services.conductor import app_defaults, executor, job_retention, observer, pbs_write, proposal_store
-from app.services.conductor import settings as chain
+from app.services.conductor.engine import CONDUCTOR_LOCK_ID
 from app.services.conductor.prefill import KEEP_KEYS
 from app.services.conductor.settings import MARK
-from app.services.pbs import _pbs_get_payload
+from app.services.pbs import _pbs_get_payload, fetch_pbs_timezone
 
 logger = logging.getLogger(__name__)
 
@@ -64,11 +78,17 @@ COMMENT = f"{MARK} emergency prune — do not edit"
 KIND = "emergency_prune"  # conductor_takeover.kind of a job Sentinel created
 AFTER = timedelta(days=7)  # the job fires this long after the last sign of life
 FIRE_AT = time(3, 0)
+STALE_AFTER = timedelta(days=2)  # a job not pushed for this long is reported
 RETRY_AFTER = timedelta(minutes=15)  # a datastore whose PBS failed is asked again after this long
+TZ_KEEP = timedelta(days=1)  # the PBS's timezone is asked once a day
+TZ_RETRY = timedelta(hours=1)  # ... and again after this long when it could not be read
 NOTIFY_DAYS = 28  # emergency runs looked at (the notification's own dedup keeps 30 days)
 READ_TIMEOUT = 10.0
-LOCK_ID = 0x4253454D  # pg advisory lock "BSEM": one push at a time across processes
+LOCK_WAIT = 30.0  # seconds `ensure` and `remove` wait for the engine's lock
+GENERATIONS = 4  # ids per namespace: the next is used when a foreign job holds one
+_FUTURE = "host/ (future group)"  # a stand-in for groups the namespace does not have yet (no valid group id)
 _DIGEST_CHANGED = "modified configuration"
+REASONS = ("no_prune", "no_retention", "unplaced", "unresolved", "unreadable")
 
 Place = tuple[str, str, str]  # (pbs_host, store, ns)
 
@@ -76,10 +96,16 @@ Place = tuple[str, str, str]  # (pbs_host, store, ns)
 # --- pure parts -------------------------------------------------------------------------------
 
 
-def job_id(store: str, ns: str) -> str:
-    """The id of the emergency prune job of (store, ns): `bs-emg-` and 24 hex digits of a hash of the pair -
-    stable, 31 characters, unique per (store, ns), a valid PBS job id."""
-    return JOB_PREFIX + hashlib.sha256(f"{store}\0{ns}".encode()).hexdigest()[:24]
+def job_id(store: str, ns: str, generation: int = 0) -> str:
+    """The id of the emergency prune job of (store, ns): `bs-emg-` and 24 hex digits of a hash of the pair
+    (and the generation, when above 0) - stable, 31 characters, unique per (store, ns), a valid PBS job id."""
+    text = f"{store}\0{ns}" + (f"\0{generation}" if generation else "")
+    return JOB_PREFIX + hashlib.sha256(text.encode()).hexdigest()[:24]
+
+
+def job_ids(store: str, ns: str) -> list[str]:
+    """Every id the emergency job of (store, ns) may have, first choice first."""
+    return [job_id(store, ns, g) for g in range(GENERATIONS)]
 
 
 def schedule(last_alive: datetime, tz: ZoneInfo) -> str:
@@ -92,16 +118,23 @@ def schedule(last_alive: datetime, tz: ZoneInfo) -> str:
     return f"{day.isoformat()} {FIRE_AT:%H:%M}"
 
 
+def fires_at(text: str, tz: ZoneInfo) -> datetime | None:
+    """When a schedule of the form `schedule` writes fires (None: another form)."""
+    try:
+        return datetime.strptime(text.strip(), "%Y-%m-%d %H:%M").replace(tzinfo=tz)
+    except ValueError:
+        return None
+
+
 def keep_for(namespace_rows: Iterable[Mapping[str, int]], guests: Iterable[Mapping[str, int]]) -> dict[str, int]:
     """The emergency job's retention of a namespace: for each keep option the MAXIMUM over all sources - the
-    namespace's resolved rows (daily, weekly, offsite as applicable) and the resolved retention of every guest
-    writing into it (its override, else its cadence's row). A source lacking an option contributes nothing
-    to it.
+    namespace's default (for groups it does not have yet) and the retention the observer resolves for each of
+    its groups (guests' overrides and rows, offsite copies). A source lacking an option contributes nothing.
 
-    Why the maximum: PBS keeps the UNION of what each option selects, so raising an option or adding one
-    only keeps more. The maximum per option therefore keeps a superset of what every single source keeps:
-    for every source and every option it uses, the job's value is >= the source's. The job never prunes
-    harder than Sentinel would for any group of the namespace."""
+    Why the maximum: PBS keeps the UNION of what each option selects, so raising an option or adding one only
+    keeps more. The maximum per option therefore keeps a superset of what every single source keeps: for every
+    source and every option it uses, the job's value is >= the source's. The job never prunes harder than
+    Sentinel would for any group of the namespace."""
     most: dict[str, int] = {}
     for keep in (*namespace_rows, *guests):
         for key, value in keep.items():
@@ -113,8 +146,7 @@ def keep_for(namespace_rows: Iterable[Mapping[str, int]], guests: Iterable[Mappi
 def fired_since(history: Iterable[Mapping[str, Any]], last_alive: datetime) -> list[dict[str, Any]]:
     """The finished prune JOB runs (kind prune, no group: a `prunejob` names the store only) that started at
     or after `last_alive`, oldest first: {host, store, started, ended, ok, upid}. The caller passes the rows of
-    datastores whose enabled prune jobs are all Sentinel's emergency jobs; while Sentinel is alive such a job
-    never fires, so each run is emergency operation."""
+    datastores whose enabled prune jobs are all Sentinel's emergency jobs."""
     runs = [
         {k: row.get(k) for k in ("host", "store", "started", "ended", "ok", "upid")}
         for row in history
@@ -127,14 +159,23 @@ def fired_since(history: Iterable[Mapping[str, Any]], last_alive: datetime) -> l
     return sorted(runs, key=lambda r: r["started"])
 
 
+def _ns_of(job: Mapping[str, Any]) -> str:
+    return str(job.get("ns") or "").strip("/")
+
+
+def _consistent(jid: str, job: Mapping[str, Any], store: str) -> bool:
+    """Sentinel's own emergency job: the mark, and the store and namespace its id stands for."""
+    return (
+        str(job.get("comment") or "").startswith(MARK)
+        and str(job.get("store") or "") == store
+        and jid in job_ids(store, _ns_of(job))
+    )
+
+
 def is_emergency_job(job: Mapping[str, Any]) -> bool:
     """A prune job of Sentinel's emergency kind: its id starts with `bs-emg-` and its comment with the mark."""
     job_name = str(job.get("id") or job.get("job_id") or "")
     return job_name.startswith(JOB_PREFIX) and str(job.get("comment") or "").startswith(MARK)
-
-
-def _ours(job: Mapping[str, Any]) -> bool:
-    return str(job.get("comment") or "").startswith(MARK)
 
 
 def _keep_of(job: Mapping[str, Any]) -> dict[str, int]:
@@ -160,17 +201,41 @@ def _depth_of(job: Mapping[str, Any]) -> int | None:
 class _Job:
     """What Sentinel knows of one of its emergency jobs on the PBS."""
 
+    jid: str
     schedule: str
-    keep: Mapping[str, int]
+    keep: tuple[tuple[str, int], ...]
     depth: int | None
-    foreign: bool = False  # the id is ours but the comment no longer carries the mark: never touched
 
     @classmethod
-    def of(cls, job: Mapping[str, Any]) -> _Job:
-        return cls(str(job.get("schedule") or ""), _keep_of(job), _depth_of(job), not _ours(job))
+    def of(cls, jid: str, job: Mapping[str, Any]) -> _Job:
+        return cls(jid, str(job.get("schedule") or ""), tuple(sorted(_keep_of(job).items())), _depth_of(job))
+
+    @classmethod
+    def made(cls, jid: str, sched: str, keep: Mapping[str, int]) -> _Job:
+        return cls(jid, sched, tuple(sorted(keep.items())), 0)
 
 
-_GONE = None  # known: no such job
+def _match(
+    place: Place, jobs: Mapping[str, Mapping[str, Any]]
+) -> tuple[tuple[str, Mapping[str, Any]] | None, list[str], str | None]:
+    """(Sentinel's job of `place` as (id, config) or None, the foreign ids among its ids, the first free id)."""
+    _host, store, ns = place
+    mine, foreign, free = None, [], None
+    for jid in job_ids(store, ns):
+        job = jobs.get(jid)
+        if job is None:
+            free = free or jid
+        elif mine is None and _consistent(jid, job, store) and _ns_of(job) == ns:
+            mine = (jid, job)
+        else:
+            foreign.append(jid)
+    return mine, foreign, free
+
+
+@dataclass
+class _Memo:
+    job: _Job | None  # what Sentinel wrote or read last (None: no job)
+    seen: _Job | None  # what the stored configuration said then
 
 
 # --- what Sentinel wants per namespace ----------------------------------------------------------
@@ -178,19 +243,19 @@ _GONE = None  # known: no such job
 
 @dataclass
 class _Inputs:
-    """What the retention of the namespaces is resolved from (as the observer resolves it)."""
+    """What the retention of the namespaces is resolved from (exactly the observer's inputs)."""
 
     found: observer._RetentionGuests
     roots: set[Place]
     ns_rows: Mapping[Place, Mapping[str, Any]]
     pbs_rows: Mapping[str, Mapping[str, Any]]
     app: Mapping[str, Any]
+    active: set[tuple[str, str]]
     groups: dict[tuple[str, str], dict[str, set[str]]] = field(default_factory=dict)  # ds -> ns -> groups
 
 
 def _inputs(hosts: Mapping[int, str]) -> _Inputs | None:
-    """The retention inputs; None when they cannot be read (then nothing is created and existing jobs only
-    get their schedule pushed)."""
+    """The retention inputs; None when they cannot be read this round (a passing failure)."""
     try:
         clusters = {c["id"]: c for c in db.list_clusters()}
         settings = {s["cluster_id"]: s for s in db.list_conductor_clusters() if s["cluster_id"] in clusters}
@@ -198,7 +263,8 @@ def _inputs(hosts: Mapping[int, str]) -> _Inputs | None:
         found = observer._retention_guests(clusters, settings, hosts, route_rows)
         roots = proposal_store.pull_targets(route_rows, db.list_pbs_sync_jobs(), hosts)
         ns_rows = {(n["pbs_host"], n["store"], n["ns"]): n for n in db.list_conductor_namespaces()}
-        inputs = _Inputs(found, roots, ns_rows, db.list_conductor_pbs(), app_defaults.load())
+        active = {(d["pbs_host"], d["store"]) for d in db.list_conductor_datastores() if d.get("mode") == "active"}
+        inputs = _Inputs(found, roots, ns_rows, db.list_conductor_pbs(), app_defaults.load(), active)
         for row in db.list_snapshot_groups(list(hosts)):
             host = hosts.get(row["pbs_id"])
             if host:
@@ -206,90 +272,98 @@ def _inputs(hosts: Mapping[int, str]) -> _Inputs | None:
                 by_ns.setdefault(row["ns"] or "", set()).add(f"{row['backup_type']}/{row['backup_id']}")
         return inputs
     except Exception as exc:
-        _warn(("inputs",), f"emergency prune: the retention cannot be resolved ({exc}); no job is created")
+        _warn(("inputs",), f"emergency prune: the retention cannot be read this round ({exc})")
         return None
 
 
-def _wanted(place: Place, inp: _Inputs | None) -> dict[str, int] | None:
-    """The keep of the emergency job of `place`: a retention; `{}` = no job (do not prune, or a source
-    resolves to "do not prune"); None = not certain this round (no new job, an existing one keeps its keep)."""
-    if inp is None:
-        return None
+Wanted = tuple[dict[str, int] | None, str]  # (keep, reason): keep {} = no job; None = keep what is there
+
+
+def _reason(place: Place, missing: list[tuple], inp: _Inputs) -> str:
+    """Why a namespace gets no job (REASONS), for the readiness row."""
     host, store, ns = place
-    found = inp.found
-    if found.blind or (host, store) in found.blocked:
-        return None
-    row = inp.ns_rows.get(place)
-    if row and row.get("no_prune"):
-        return {}
-    here = inp.groups.get((host, store), {}).get(ns, set())
-    if any(ds == (host, store) and group in here for ds, group in found.unplaced):
-        return None
-
-    def resolve(at: Place, override: Any, cadence: str | None, pull: bool) -> Any:
-        return chain.resolve_retention(
-            override, cadence, inp.ns_rows.get(at), inp.pbs_rows.get(at[0]), inp.app, pull_target=pull
-        )
-
-    # As the observer (task 9): a namespace below a pull root that no guest backs up into follows the root's
-    # offsite retention for every group; on an active datastore (all the emergency jobs are on one) a
-    # namespace - or for a follower its root - without a retention row of its own is not pruned: no job.
-    roots_here = [r[2] for r in inp.roots if r[:2] == place[:2]]
-    direct = [g.target[2] for g in found.guests if g.target is not None and g.target[:2] == place[:2]]
+    row = inp.ns_rows.get(place) or {}
+    if row.get("no_prune"):
+        return "no_prune"
+    if any(((k[0], k[1]), k[3]) in inp.found.unplaced for k in missing):
+        return "unplaced"
+    roots_here = [r[2] for r in inp.roots if r[:2] == (host, store)]
+    direct = [g.target[2] for g in inp.found.guests if g.target is not None and g.target[:2] == (host, store)]
     follow = job_retention.follows(ns, roots_here, direct)
     source = (host, store, follow) if follow is not None else place
-    if not job_retention.has_own(inp.ns_rows.get(source)):
-        return {}
-    pull = place in inp.roots
-    if follow is not None:
-        rows = [resolve(source, None, None, True)]  # every group here follows the root's offsite retention
-    else:
-        rows = [resolve(place, None, "daily", pull)]  # any group of no known guest: the namespace's default
-    guests = []
-    for g in found.guests:
-        if g.target is not None and g.target[:3] == place:
-            guests.append(resolve(place, g.override, g.cadence, pull))
-        if g.offsite is not None and g.offsite[:3] == place:
-            above = [r for r in inp.roots if r[:2] == place[:2] and observer._under(ns, r[2])]
-            if not above:
-                return None  # the observer gives such a copy no retention: Sentinel would not prune it
-            root = max(above, key=lambda r: len(r[2]))
-            if not job_retention.has_own(inp.ns_rows.get(root)):
-                return {}
-            rows.append(resolve(root, None, None, True))
-    sources = [*rows, *guests]
-    if any(isinstance(s, Mapping) and not s for s in sources):
-        return {}
-    if any(observer._valid_keep(s) is None for s in sources):
-        return None
-    return keep_for(rows, guests)
+    if (host, store) in inp.active and not job_retention.has_own(inp.ns_rows.get(source)):
+        return "no_retention"
+    return "unresolved"
+
+
+def _assess(host: str, store: str, namespaces: Iterable[str], inp: _Inputs | None) -> dict[str, Wanted]:
+    """ns -> (keep, reason) by the observer's own per-group resolution (see the module docstring)."""
+    namespaces = sorted(set(namespaces))
+    if inp is None or inp.found.blind or (host, store) in inp.found.blocked:
+        return {ns: (None, "unreadable") for ns in namespaces}
+    keys: dict[str, set[tuple]] = {}
+    listed = inp.groups.get((host, store), {})
+    for ns in namespaces:
+        keys[ns] = {(host, store, ns, g) for g in listed.get(ns, set())} | {(host, store, ns, _FUTURE)}
+    for g in inp.found.guests:
+        for key in (g.target, g.offsite):
+            if key is not None and key[:2] == (host, store) and key[2] in keys:
+                keys[key[2]].add(key)
+    try:
+        resolved = observer._retention(
+            set().union(*keys.values()) if keys else set(),
+            inp.found.guests,
+            inp.roots,
+            inp.ns_rows,
+            inp.pbs_rows,
+            inp.app,
+            inp.found.unplaced,
+            active=inp.active,
+        )
+    except Exception as exc:
+        _warn(("resolve", host, store), f"emergency prune on {host}/{store}: resolving failed ({exc})")
+        return {ns: (None, "unreadable") for ns in namespaces}
+    out: dict[str, Wanted] = {}
+    for ns, group_keys in keys.items():
+        missing = [k for k in group_keys if k not in resolved]
+        if missing:
+            out[ns] = ({}, _reason((host, store, ns), missing, inp))
+        else:
+            out[ns] = (keep_for([], [resolved[k] for k in group_keys]), "")
+    return out
 
 
 # --- state --------------------------------------------------------------------------------------
 
 _lock = threading.Lock()
-_known: dict[Place, _Job | None] = {}  # what Sentinel itself wrote or read last (None: no job)
+_known: dict[Place, _Memo] = {}
 _hold: dict[tuple[str, str], datetime] = {}  # datastore -> not asked again before
+_zones: dict[str, tuple[ZoneInfo, datetime]] = {}  # PBS host -> (its timezone, ask again after)
 _warned: set[tuple] = set()
 _warned_day: date | None = None
 _stop_logged = False
 
 
 def reset() -> None:
-    """Forget what was pushed, held and logged (tests)."""
+    """Forget what was pushed, held, read and logged (tests)."""
     global _warned_day, _stop_logged
     with _lock:
         _known.clear()
         _hold.clear()
+        _zones.clear()
         _warned.clear()
         _warned_day = None
         _stop_logged = False
 
 
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
 def _warn(key: tuple, message: str, now: datetime | None = None) -> None:
     """Log a problem once per key and day (WARNING)."""
     global _warned_day
-    today = (now or datetime.now(UTC)).date()
+    today = (now or _now()).date()
     if _warned_day != today:
         _warned.clear()
         _warned_day = today
@@ -303,6 +377,31 @@ def _digest_changed(exc: BaseException) -> bool:
     return isinstance(exc, APIError) and exc.status == 400 and _DIGEST_CHANGED in str(exc)
 
 
+def _app_zone() -> ZoneInfo:
+    return ZoneInfo(DEFAULT_TIMEZONE)
+
+
+def _zone(host: str, conn: Mapping[str, Any] | None, now: datetime) -> ZoneInfo:
+    """The PBS's timezone, asked once a day (a GET); the app's when it cannot be read."""
+    cached = _zones.get(host)
+    if cached is not None and cached[1] > now:
+        return cached[0]
+    if conn is None:
+        return cached[0] if cached else _app_zone()
+    try:
+        name = fetch_pbs_timezone(dict(conn), timeout=READ_TIMEOUT)
+        zone = ZoneInfo(name) if name else None
+    except Exception as exc:
+        _warn(("tz", host), f"emergency prune on {host}: the PBS's timezone could not be read "
+              f"({executor.short(exc)}); using {DEFAULT_TIMEZONE}", now)  # fmt: skip
+        zone = None
+    if zone is None:
+        _zones[host] = (_app_zone(), now + TZ_RETRY)
+    else:
+        _zones[host] = (zone, now + TZ_KEEP)
+    return _zones[host][0]
+
+
 def _live_jobs(conn: Mapping[str, Any], store: str) -> dict[str, dict[str, Any]]:
     """The PBS's prune jobs of `store` (id -> configuration), read now."""
     rows = _pbs_get_payload(dict(conn), "/api2/json/config/prune", retries=0, timeout=READ_TIMEOUT).get("data")
@@ -311,21 +410,24 @@ def _live_jobs(conn: Mapping[str, Any], store: str) -> dict[str, dict[str, Any]]
     return {str(r["id"]): dict(r) for r in rows if isinstance(r, dict) and r.get("id") and r.get("store") == store}
 
 
-def _stored_jobs(hosts: Mapping[int, str]) -> dict[tuple[str, str], dict[str, Any]]:
-    """(host, job id) -> the stored configuration of each emergency job (hourly job-config sync)."""
-    found = {}
+def _stored_jobs(hosts: Mapping[int, str]) -> dict[tuple[str, str], dict[str, dict[str, Any]]]:
+    """(host, store) -> id -> the stored configuration of each emergency-id job (hourly job-config sync)."""
+    found: dict[tuple[str, str], dict[str, dict[str, Any]]] = {}
     for row in db.list_pbs_jobs("prune"):
         host = hosts.get(row["owner_id"])
         if host and str(row["job_id"]).startswith(JOB_PREFIX):
-            found[(host, str(row["job_id"]))] = {"id": row["job_id"], **dict(row.get("raw") or {})}
+            job = {"id": row["job_id"], "store": row["store"], "comment": row["comment"], **dict(row.get("raw") or {})}
+            found.setdefault((host, str(row["store"])), {})[str(row["job_id"])] = job
     return found
 
 
-def _namespaces(host: str, store: str, inp: _Inputs | None, stored: Mapping, remembered: list[dict]) -> set[str]:
+def _namespaces(
+    host: str, store: str, inp: _Inputs | None, stored: Mapping[str, Mapping[str, Any]], remembered: list[dict]
+) -> set[str]:
     """The namespaces of the datastore that get a job: those with groups, those guests write into, and those
     that have an emergency job already."""
     found = {str((r.get("original") or {}).get("ns") or "") for r in remembered}
-    found |= {str(job.get("ns") or "") for (h, _id), job in stored.items() if h == host and job.get("store") == store}
+    found |= {_ns_of(job) for jid, job in stored.items() if _consistent(jid, job, store)}
     found |= {place[2] for place in _known if place[:2] == (host, store)}
     if inp is not None:
         found |= set(inp.groups.get((host, store), {}))
@@ -334,19 +436,34 @@ def _namespaces(host: str, store: str, inp: _Inputs | None, stored: Mapping, rem
     return found
 
 
-def _needs_write(want: dict[str, int] | None, known: _Job | None, wanted_schedule: str) -> bool:
-    if known is not None and known.foreign:
-        return False
+def _known_state(place: Place, stored: Mapping[str, Mapping[str, Any]]) -> tuple[_Job | None, _Job | None]:
+    """(what is known of the job, what the stored configuration says). The memory of the last own write wins
+    unless the stored row changed since it (then the stored row is newer)."""
+    mine, _foreign, _free = _match(place, stored)
+    from_store = _Job.of(*mine) if mine else None
+    memo = _known.get(place)
+    if memo is None:
+        return from_store, from_store
+    if from_store != memo.seen and from_store != memo.job:
+        _known[place] = _Memo(from_store, from_store)
+        return from_store, from_store
+    return memo.job, from_store
+
+
+def _needs_write(want: dict[str, int] | None, known: _Job | None, sched: str, create: bool) -> bool:
     if want == {}:
         return known is not None
     if want is None:
-        return known is not None and known.schedule != wanted_schedule
-    return known is None or known.schedule != wanted_schedule or dict(known.keep) != want or known.depth != 0
+        return known is not None and known.schedule != sched
+    if known is None:
+        return create
+    return known.schedule != sched or dict(known.keep) != want or known.depth != 0
 
 
-def _close_rows(host: str, store: str, jid: str, now: datetime) -> None:
+def _close_rows(host: str, store: str, ids: Iterable[str], now: datetime) -> None:
+    ids = set(ids)
     for row in db.list_takeover(host, store):
-        if row["kind"] == KIND and row["job_id"] == jid:
+        if row["kind"] == KIND and row["job_id"] in ids:
             db.mark_restored(row["id"], now)
 
 
@@ -354,77 +471,77 @@ def _apply(
     conn: Mapping[str, Any],
     place: Place,
     want: dict[str, int] | None,
-    job: Mapping[str, Any] | None,
-    wanted_schedule: str,
+    live: Mapping[str, Mapping[str, Any]],
+    sched: str,
+    seen: _Job | None,
     now: datetime,
+    create: bool,
 ) -> None:
-    """Bring one emergency job to what is wanted, from its live configuration. Raises APIError/ValueError."""
+    """Bring one emergency job to what is wanted, from the live configuration. Raises APIError/ValueError."""
     host, store, ns = place
-    jid = job_id(store, ns)
-    if job is not None and not _ours(job):
-        _known[place] = _Job.of(job)
-        _warn(("foreign", *place), f"prune job {jid} on {host}/{store} no longer carries the mark; left alone", now)
-        return
+    mine, foreign, free = _match(place, live)
+    for jid in foreign:
+        _warn(("foreign", host, store, jid), f"prune job {jid} on {host}/{store} is not Sentinel's emergency job "
+              f"of namespace {ns or '/'} (edited or not marked); left alone", now)  # fmt: skip
     if want == {}:
-        if job is not None:
-            pbs_write.delete_own_job(conn, "prune", jid)
-        _close_rows(host, store, jid, now)
-        _known[place] = _GONE
+        if mine is not None:
+            pbs_write.delete_own_job(conn, "prune", mine[0])
+        _close_rows(host, store, [mine[0]] if mine else job_ids(store, ns), now)
+        _known[place] = _Memo(None, seen)
         return
-    if job is None:
-        if want is None:
-            _known[place] = _GONE
+    if mine is None:
+        if want is None or not create:
+            _known[place] = _Memo(None, seen)
             return
-        if not any(r["kind"] == KIND and r["job_id"] == jid for r in db.list_takeover(host, store)):
-            db.remember_takeover(host, store, KIND, jid, {"ns": ns}, now)  # before the write, like the takeover
-        pbs_write.create_prune_job(conn, jid, store, ns, wanted_schedule, want, COMMENT, max_depth=0)
-        _known[place] = _Job(wanted_schedule, dict(want), 0)
+        if free is None:
+            _warn(("no_id", *place), f"emergency prune on {host}/{store}: no free job id for {ns or '/'}", now)
+            return
+        if not any(r["kind"] == KIND and r["job_id"] == free for r in db.list_takeover(host, store)):
+            db.remember_takeover(host, store, KIND, free, {"ns": ns}, now)  # before the write, like the takeover
+        pbs_write.create_prune_job(conn, free, store, ns, sched, want, COMMENT, max_depth=0)
+        _known[place] = _Memo(_Job.made(free, sched, want), seen)
         return
-    current = _Job.of(job)
-    if current.schedule != wanted_schedule:
-        pbs_write.set_job_schedule(conn, "prune", jid, wanted_schedule)
-        current = _Job(wanted_schedule, current.keep, current.depth)
-        _known[place] = current
+    jid, job = mine
+    current = _Job.of(jid, job)
+    if current.schedule != sched:
+        pbs_write.set_job_schedule(conn, "prune", jid, sched)
+        current = _Job(jid, sched, current.keep, current.depth)
+        _known[place] = _Memo(current, seen)
     if want is not None and (dict(current.keep) != want or current.depth != 0):
         pbs_write.set_own_prune_retention(conn, jid, want, max_depth=0)
-        current = _Job(wanted_schedule, dict(want), 0)
-    _known[place] = current
+        current = _Job.made(jid, sched, want)
+    _known[place] = _Memo(current, seen)
 
 
 def _datastore(
     host: str,
     store: str,
     now: datetime,
-    tz: ZoneInfo,
     inp: _Inputs | None,
-    stored: Mapping[tuple[str, str], Mapping[str, Any]],
+    stored: Mapping[tuple[str, str], Mapping[str, Mapping[str, Any]]],
     *,
+    create: bool = True,
     held: bool = True,
 ) -> None:
-    """Push (or create, change, delete) the emergency jobs of one datastore."""
-    wanted_schedule = schedule(now, tz)
+    """Push (or create, change, delete) the emergency jobs of one datastore. `create`: new jobs may be made
+    (an active datastore; not one that is only still being handed back)."""
+    conn = executor.connection_for(host)
+    sched = schedule(now, _zone(host, conn, now))
+    here = stored.get((host, store), {})
     remembered = [r for r in db.list_takeover(host, store) if r["kind"] == KIND]
-    todo: list[tuple[Place, dict[str, int] | None]] = []
-    for ns in sorted(_namespaces(host, store, inp, stored, remembered)):
+    names = _namespaces(host, store, inp, here, remembered)
+    wanted = _assess(host, store, names, inp)
+    todo: list[tuple[Place, dict[str, int] | None, _Job | None]] = []
+    for ns in sorted(names):
         place = (host, store, ns)
-        want = _wanted(place, inp)
-        if place in _known:
-            known = _known[place]
-        else:
-            row = stored.get((host, job_id(store, ns)))
-            known = _Job.of(row) if row is not None else _GONE
-        if known is not None and known.foreign:
-            _warn(
-                ("foreign", *place), f"prune job {job_id(store, ns)} on {host}/{store} is not marked; left alone", now
-            )
-            continue
-        if _needs_write(want, known, wanted_schedule):
-            todo.append((place, want))
+        want, _reason_key = wanted[ns]
+        known, seen = _known_state(place, here)
+        if _needs_write(want, known, sched, create):
+            todo.append((place, want, seen))
     if not todo:
         return
     if held and _hold.get((host, store), now) > now:
         return
-    conn = executor.connection_for(host)
     if conn is None:
         _warn(("conn", host, store), f"emergency prune on {host}/{store}: no PBS connection with a token", now)
         return
@@ -435,15 +552,15 @@ def _datastore(
         _warn(("read", host, store), f"emergency prune on {host}/{store}: reading the prune jobs failed: "
               f"{executor.short(exc)}", now)  # fmt: skip
         return
-    for place, want in todo:
-        jid = job_id(store, place[2])
+    for place, want, seen in todo:
         try:
-            _apply(conn, place, want, live.get(jid), wanted_schedule, now)
+            _apply(conn, place, want, live, sched, seen, now, create)
         except (APIError, ValueError) as exc:
-            _known.pop(place, None)  # read again next time
+            # What is known stays (the next tick still sees the write as due and reads the PBS again first).
             if not _digest_changed(exc):
                 _hold[(host, store)] = now + RETRY_AFTER
-            _warn(("write", *place), f"emergency prune job {jid} on {host}/{store}: {executor.short(exc)}", now)
+            _warn(("write", *place), f"emergency prune job of {place[2] or '/'} on {host}/{store}: "
+                  f"{executor.short(exc)}", now)  # fmt: skip
             if not _digest_changed(exc) and isinstance(exc, APIError) and exc.status is None:
                 return  # the PBS does not answer: the other jobs of it wait as well
 
@@ -452,8 +569,20 @@ def _hosts() -> dict[int, str]:
     return {c["id"]: job_view.pbs_host(c["api_url"]) for c in db.list_pbs_connections()}
 
 
-def _active() -> list[dict[str, Any]]:
-    return [d for d in db.list_conductor_datastores() if d.get("mode") == "active"]
+def _pushed() -> list[tuple[str, str, bool, datetime | None]]:
+    """(host, store, active, watched since) of every datastore whose emergency jobs are pushed: the active ones
+    and those with open emergency rows."""
+    found: dict[tuple[str, str], tuple[bool, datetime | None]] = {}
+    for d in db.list_conductor_datastores():
+        if d.get("mode") == "active":
+            found[(d["pbs_host"], d["store"])] = (True, d.get("active_since"))
+    for row in db.list_open_takeovers():
+        key = (row["pbs_host"], row["store"])
+        if row["kind"] == KIND and key not in found:
+            found[key] = (False, row["taken_at"])
+        elif row["kind"] == KIND and not found[key][0]:
+            found[key] = (False, min(found[key][1] or row["taken_at"], row["taken_at"]))
+    return [(h, s, active, since) for (h, s), (active, since) in sorted(found.items())]
 
 
 def _stopped(now: datetime) -> bool:
@@ -464,19 +593,19 @@ def _stopped(now: datetime) -> bool:
 
 
 def push(now: datetime) -> None:
-    """Keep every active datastore's emergency jobs 7 days ahead (see the module docstring). Never raises
-    for a PBS or a datastore; one push at a time (in-process lock and a pg advisory lock)."""
+    """Keep the emergency jobs 7 days ahead (see the module docstring). Never raises for a PBS or a datastore;
+    one push at a time, under the engine's advisory lock (a tick busy elsewhere: skipped this time)."""
     global _stop_logged
     with _lock:
-        active = _active()
-        if not active:
+        targets = _pushed()
+        if not targets:
             return
-        with db.advisory_lock(LOCK_ID) as lock:
+        with db.advisory_lock(CONDUCTOR_LOCK_ID) as lock:
             if not lock.acquired:
                 return
             hosts = _hosts()
             try:
-                notify_runs(active, hosts, now)
+                notify_runs(targets, hosts, now)
             except Exception:
                 logger.exception("Conductor: looking for emergency prune runs failed")
             if _stopped(now):
@@ -485,93 +614,149 @@ def push(now: datetime) -> None:
                     _stop_logged = True
                 return
             _stop_logged = False
-            tz = ZoneInfo(DEFAULT_TIMEZONE)
             inp = _inputs(hosts)
             stored = _stored_jobs(hosts)
-            for row in active:
-                host, store = row["pbs_host"], row["store"]
+            for host, store, active, _since in targets:
                 try:
-                    _datastore(host, store, now, tz, inp, stored)
+                    _datastore(host, store, now, inp, stored, create=active)
                 except Exception as exc:
                     _warn(("datastore", host, store), f"emergency prune on {host}/{store} failed: {exc}", now)
+            try:
+                _notify_stale([(h, s) for h, s, active, _since in targets if active], now)
+            except Exception:
+                logger.exception("Conductor: looking for stale emergency prune jobs failed")
 
 
-def ensure(pbs_host: str, store: str, now: datetime) -> None:
+def ensure(pbs_host: str, store: str, now: datetime) -> bool:
     """Create Sentinel's emergency prune jobs of the datastore (the takeover, before the switch to active).
-    Never raises: a job that could not be created now is created by the next push."""
+    Waits for the engine's lock (`LOCK_WAIT`). Never raises; False = not done now (the next push does it)."""
     try:
-        with _lock, db.advisory_lock(LOCK_ID) as lock:
+        with _lock, db.advisory_lock(CONDUCTOR_LOCK_ID, wait=LOCK_WAIT) as lock:
             if not lock.acquired:
-                logger.info("Conductor: emergency prune of %s/%s left to the next push (busy)", pbs_host, store)
-                return
+                logger.warning("Conductor: emergency prune of %s/%s left to the next push (the tick lock is busy)",
+                               pbs_host, store)  # fmt: skip
+                return False
             hosts = _hosts()
-            _datastore(pbs_host, store, now, ZoneInfo(DEFAULT_TIMEZONE), _inputs(hosts), _stored_jobs(hosts),
-                       held=False)  # fmt: skip
+            _datastore(pbs_host, store, now, _inputs(hosts), _stored_jobs(hosts), held=False)
+            return True
     except Exception:
         logger.exception("Conductor: creating the emergency prune jobs of %s/%s failed", pbs_host, store)
+        return False
 
 
-def remove(pbs_host: str, store: str) -> None:
-    """Delete Sentinel's emergency prune jobs of the datastore (the hand-back): every job it remembers and
-    every job on the PBS with the emergency id AND the mark. A job without the mark is never deleted (the
-    writer refuses it as well). A job that could not be deleted stays remembered (a later hand-back tries
-    again). Never raises."""
-    now = datetime.now(UTC)
+def remove(pbs_host: str, store: str) -> bool:
+    """Delete Sentinel's emergency prune jobs of the datastore (the hand-back): every remembered job and every
+    job on the PBS that is Sentinel's by id, mark, store and namespace. Anything else is never deleted. Waits for
+    the engine's lock (`LOCK_WAIT`) so a push cannot recreate a job just removed. Never raises; True = nothing
+    of Sentinel's is left (a job that could not be deleted stays remembered and keeps being pushed)."""
+    now = _now()
     try:
-        with _lock:
-            for place in [p for p in _known if p[:2] == (pbs_host, store)]:
-                del _known[place]
-            rows = [r for r in db.list_takeover(pbs_host, store) if r["kind"] == KIND]
-            conn = executor.connection_for(pbs_host)
-            if conn is None:
-                if rows:
-                    logger.warning("Conductor: emergency prune jobs of %s/%s not removed: no connection",
-                                   pbs_host, store)  # fmt: skip
-                return
-            try:
-                live: dict[str, dict[str, Any]] | None = _live_jobs(conn, store)
-            except Exception as exc:
-                logger.warning("Conductor: reading the prune jobs of %s/%s failed: %s", pbs_host, store,
-                               executor.short(exc))  # fmt: skip
-                live = None
-            ids = {str(r["job_id"]) for r in rows}
-            if live is not None:
-                ids |= {jid for jid, job in live.items() if is_emergency_job(job)}
-            for jid in sorted(ids):
-                job = None if live is None else live.get(jid)
-                if live is not None and (job is None or not _ours(job)):
-                    if job is not None:
-                        logger.warning("Conductor: prune job %s on %s/%s no longer carries the mark; left alone",
-                                       jid, pbs_host, store)  # fmt: skip
-                    _close_rows(pbs_host, store, jid, now)
-                    continue
-                try:
-                    pbs_write.delete_own_job(conn, "prune", jid)
-                except (APIError, ValueError) as exc:
-                    logger.warning("Conductor: emergency prune job %s on %s/%s not deleted: %s", jid, pbs_host,
-                                   store, executor.short(exc))  # fmt: skip
-                    continue
-                _close_rows(pbs_host, store, jid, now)
+        with _lock, db.advisory_lock(CONDUCTOR_LOCK_ID, wait=LOCK_WAIT) as lock:
+            if not lock.acquired:
+                logger.warning("Conductor: emergency prune jobs of %s/%s not removed: the tick lock is busy",
+                               pbs_host, store)  # fmt: skip
+                return False
+            return _remove(pbs_host, store, now)
     except Exception:
         logger.exception("Conductor: removing the emergency prune jobs of %s/%s failed", pbs_host, store)
+        return False
 
 
-def notify_runs(active: list[Mapping[str, Any]], hosts: Mapping[int, str], now: datetime) -> None:
-    """One notification per emergency prune run (`fired_since`) on an active datastore whose enabled prune
-    jobs (stored configuration) are all Sentinel's emergency jobs, looked for since the datastore became
-    active (at most `NOTIFY_DAYS` back; the notification is deduplicated per run in the database)."""
+def _remove(pbs_host: str, store: str, now: datetime) -> bool:
+    for place in [p for p in _known if p[:2] == (pbs_host, store)]:
+        del _known[place]
+    rows = [r for r in db.list_takeover(pbs_host, store) if r["kind"] == KIND]
+    conn = executor.connection_for(pbs_host)
+    if conn is None:
+        if rows:
+            logger.warning("Conductor: emergency prune jobs of %s/%s not removed: no connection", pbs_host, store)
+        return not rows
+    try:
+        live = _live_jobs(conn, store)
+    except Exception as exc:
+        logger.warning("Conductor: reading the prune jobs of %s/%s failed: %s", pbs_host, store, executor.short(exc))
+        return False
+    ids = {str(r["job_id"]) for r in rows} | {jid for jid, job in live.items() if _consistent(jid, job, store)}
+    complete = True
+    for jid in sorted(ids):
+        job = live.get(jid)
+        if job is None or not _consistent(jid, job, store):
+            if job is not None:
+                logger.warning("Conductor: prune job %s on %s/%s is not Sentinel's emergency job (edited or not "
+                               "marked); left alone", jid, pbs_host, store)  # fmt: skip
+            _close_rows(pbs_host, store, [jid], now)
+            continue
+        try:
+            pbs_write.delete_own_job(conn, "prune", jid)
+        except (APIError, ValueError) as exc:
+            logger.warning("Conductor: emergency prune job %s on %s/%s not deleted: %s", jid, pbs_host, store,
+                           executor.short(exc))  # fmt: skip
+            complete = False
+            continue
+        _close_rows(pbs_host, store, [jid], now)
+    return complete
+
+
+def uncovered(pbs_host: str, store: str) -> list[tuple[str, str]]:
+    """The namespaces of the datastore WITHOUT an emergency job, each with its reason (REASONS): if Sentinel
+    dies, nothing prunes there. "unreadable": the inputs cannot be read this round (an existing job stays,
+    nothing is created). Computed fresh from the database (no PBS call)."""
+    hosts = _hosts()
+    inp = _inputs(hosts)
+    stored = _stored_jobs(hosts).get((pbs_host, store), {})
+    remembered = [r for r in db.list_takeover(pbs_host, store) if r["kind"] == KIND]
+    names = _namespaces(pbs_host, store, inp, stored, remembered)
+    out = []
+    for ns, (want, reason) in sorted(_assess(pbs_host, store, names, inp).items()):
+        if not want:  # {}: no job; None: cannot be told this round (an existing job stays as it is)
+            out.append((ns, reason))
+    return out
+
+
+def stale(pbs_host: str, store: str, now: datetime) -> list[tuple[str, str]]:
+    """(ns, schedule) of each emergency job of the datastore whose last push lies more than `STALE_AFTER` back:
+    its schedule fires less than 7 days - 2 days ahead (or is of another form). From what is known (no PBS
+    call); the PBS's timezone as last read."""
+    hosts = _hosts()
+    stored = _stored_jobs(hosts).get((pbs_host, store), {})
+    zone = _zones.get(pbs_host, (_app_zone(), now))[0]
+    places = {p for p in _known if p[:2] == (pbs_host, store)}
+    places |= {(pbs_host, store, _ns_of(j)) for jid, j in stored.items() if _consistent(jid, j, store)}
+    out = []
+    for place in sorted(places):
+        known, _seen = _known_state(place, stored)
+        if known is None:
+            continue
+        fire = fires_at(known.schedule, zone)
+        if fire is None or fire < now + AFTER - STALE_AFTER:
+            out.append((place[2], known.schedule))
+    return out
+
+
+def _notify_stale(active: list[tuple[str, str]], now: datetime) -> None:
+    for host, store in active:
+        for ns, sched in stale(host, store, now):
+            subject = f"{host}/{store}" + (f"/{ns}" if ns else "")
+            try:
+                notifications.notify_conductor("emergency_stale", subject, sched)
+            except Exception:
+                logger.exception("Conductor: notification emergency_stale for %s failed", subject)
+
+
+def notify_runs(targets: list[tuple[str, str, bool, datetime | None]], hosts: Mapping[int, str], now: datetime) -> None:
+    """One notification per prune-job run (`fired_since`) on a pushed datastore whose enabled prune jobs
+    (stored configuration) are all Sentinel's emergency jobs, looked for since the datastore became active (or
+    its oldest open emergency row; at most `NOTIFY_DAYS` back; deduplicated per run in the database)."""
     enabled: dict[tuple[str, str], list[Mapping[str, Any]]] = {}
     for row in db.list_pbs_jobs("prune"):
         host = hosts.get(row["owner_id"])
         if host and row["enabled"] and str(row["schedule"] or "").strip():
             enabled.setdefault((host, row["store"]), []).append({"id": row["job_id"], "comment": row["comment"]})
     watched = {}
-    for row in active:
-        key = (row["pbs_host"], row["store"])
-        jobs = enabled.get(key, [])
+    for host, store, _active, since in targets:
+        jobs = enabled.get((host, store), [])
         if jobs and all(is_emergency_job(j) for j in jobs):
-            since = max(row.get("active_since") or now, now - timedelta(days=NOTIFY_DAYS))
-            watched[key] = since
+            watched[(host, store)] = max(since or now, now - timedelta(days=NOTIFY_DAYS))
     if not watched:
         return
     ids = [pid for pid, host in hosts.items() if host in {k[0] for k in watched}]

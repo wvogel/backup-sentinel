@@ -60,6 +60,7 @@ ACTIVE = (
     "foreign_jobs",
     "foreign_duties",
     "unset_retention",
+    "emergency",
 )
 # Notes that belong to the dry-run group but are no check (not counted): PBS not registered in Sentinel.
 INFO = ("pbs_unregistered",)
@@ -721,6 +722,44 @@ def _unset_retention(ctx: Context, rd: _Reader) -> list[Check]:
     return rows or [Check("unset_retention", True, title, t("readiness.unset_retention_ok"), "")]
 
 
+def _emergency(ctx: Context, rd: _Reader | None) -> list[Check]:
+    """Per active datastore: the namespaces WITHOUT an emergency prune job (info: if Sentinel dies nothing
+    prunes there) and each emergency job not pushed for more than 2 days (missing). From the database only."""
+    from app.services.conductor import emergency  # (it reaches the executor, which imports this module)
+
+    title = t("readiness.emergency_title")
+    active = sorted(k for k, m in ctx.ds_modes.items() if m == "active")
+    if not active:
+        return [Check("emergency", None, title, t("readiness.emergency_none_active"), "", info=True)]
+    now = emergency._now()
+    rows: list[Check] = []
+    for host, store in active:
+        key = f"emergency:{host}/{store}"
+        for ns, reason in emergency.uncovered(host, store):
+            rows.append(
+                Check(
+                    f"{key}/{ns}",
+                    False,
+                    t("readiness.emergency_uncovered", ns=_ns_label(ns), store=_label(ctx, host, store),
+                      reason=t(f"readiness.emergency_reason_{reason}")),
+                    t("readiness.emergency_uncovered_detail"),
+                    "",
+                    info=True,
+                )
+            )  # fmt: skip
+        for ns, sched in emergency.stale(host, store, now):
+            rows.append(
+                Check(
+                    f"{key}/{ns}:stale",
+                    False,
+                    t("readiness.emergency_stale", ns=_ns_label(ns), store=_label(ctx, host, store)),
+                    t("readiness.emergency_stale_detail", schedule=sched),
+                    t("readiness.fix_emergency_stale"),
+                )
+            )
+    return rows or [Check("emergency", True, title, t("readiness.emergency_ok"), "")]
+
+
 _CHECKS: dict[str, Callable[[Context, _Reader], list[Check]]] = {
     "pbs_reachable": _pbs_reachable,
     "pbs_tasks": _pbs_tasks,
@@ -736,6 +775,7 @@ _CHECKS: dict[str, Callable[[Context, _Reader], list[Check]]] = {
     "foreign_jobs": _foreign_jobs,
     "foreign_duties": _foreign_duties,
     "unset_retention": _unset_retention,
+    "emergency": _emergency,
 }
 
 

@@ -1718,15 +1718,17 @@ def _route(r: Mapping[str, Any], now: datetime, tz: ZoneInfo, app: Mapping[str, 
     )
 
 
-def enabled_prune_jobs(hosts: Mapping[int, str]) -> dict[DsKey, list[Mapping[str, Any]]]:
+def enabled_prune_jobs(hosts: Mapping[int, str]) -> dict[DsKey, list[Mapping[str, Any] | None]]:
     """Datastore -> the configurations of its enabled prune jobs (a schedule, no `disable`), as the hourly
-    job-config sync stored them; one PBS registered twice lists each job once."""
-    found: dict[DsKey, dict[str, Mapping[str, Any]]] = {}
+    job-config sync stored them (None for a job stored without its configuration); one PBS registered twice
+    lists each job once."""
+    found: dict[DsKey, dict[str, Mapping[str, Any] | None]] = {}
     for row in db.list_pbs_jobs("prune"):
         host = hosts.get(row["owner_id"])
         if not host or not row["enabled"] or not str(row["schedule"] or "").strip():
             continue
-        found.setdefault((host, row["store"]), {})[row["job_id"]] = dict(row.get("raw") or {"ns": row["ns"]})
+        # Without its stored configuration a job's namespaces are unknown: None (its runs are not attributed).
+        found.setdefault((host, row["store"]), {})[row["job_id"]] = dict(row["raw"]) if row.get("raw") else None
     return {key: list(jobs.values()) for key, jobs in found.items()}
 
 
@@ -1749,7 +1751,7 @@ def prune_job_covers(job: Mapping[str, Any], ns: str) -> bool:
 def _group_history(
     rows: list[Mapping[str, Any]],
     snaps: Mapping[GroupKey, tuple[Snap, ...]],
-    prune_jobs: Mapping[DsKey, list[Mapping[str, Any]]] | None = None,
+    prune_jobs: Mapping[DsKey, list[Mapping[str, Any] | None]] | None = None,
 ) -> tuple[dict[GroupKey, datetime], dict[tuple[str, GroupKey], datetime], dict[GroupKey, int]]:
     """From the prune and verify rows (the history with own tasks merged in):
     last_prune (start of the last successful prune: what is written during
@@ -1759,7 +1761,8 @@ def _group_history(
     A prune JOB run (`prunejob`) names no group and no job: its worker id is the store only (seen live). It
     is attributed through the job configuration (A5): when the store has exactly ONE enabled prune job
     (`prune_jobs`, the stored configuration), the run marks as pruned the groups of the namespaces that job
-    covers (`prune_job_covers`: its `ns` and `max-depth`); with none or several it marks nothing.
+    covers (`prune_job_covers`: its `ns` and `max-depth`); with none or several, or one whose configuration
+    is not stored, it marks nothing.
     Accepted approximation: the configuration is the current one, not the one at the time of the run."""
     groups_of_store: dict[DsKey, list[GroupKey]] = {}
     for key in snaps:
@@ -1775,7 +1778,7 @@ def _group_history(
             jobs = prune_jobs.get((row["host"], row["store"]), [])
             keys = (
                 [k for k in groups_of_store.get((row["host"], row["store"]), []) if prune_job_covers(jobs[0], k[2])]
-                if len(jobs) == 1
+                if len(jobs) == 1 and jobs[0] is not None
                 else []
             )
         else:  # a verification job: names no group

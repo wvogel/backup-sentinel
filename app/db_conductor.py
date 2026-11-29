@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time as _time
 from collections.abc import Collection, Iterator
 from contextlib import contextmanager
 from datetime import datetime
@@ -535,14 +536,20 @@ class AdvisoryLock:
 
 
 @contextmanager
-def advisory_lock(lock_id: int) -> Iterator[AdvisoryLock]:
+def advisory_lock(lock_id: int, wait: float = 0.0) -> Iterator[AdvisoryLock]:
     """Try a session-level advisory lock and hold it for the block; the
     yielded lock tells whether it was acquired and whether it is still held.
+    With `wait` (seconds) it is tried again every 0.2 s until then.
     It lives on a connection of its own, outside the pool: closing that
     connection on the way out releases the lock even when the unlock fails,
     so a pooled connection can never keep it held."""
     with psycopg.connect(DATABASE_URL, autocommit=True, connect_timeout=10) as conn:
-        acquired = bool(conn.execute("SELECT pg_try_advisory_lock(%s)", (lock_id,)).fetchone()[0])
+        deadline = _time.monotonic() + max(0.0, wait)
+        while True:
+            acquired = bool(conn.execute("SELECT pg_try_advisory_lock(%s)", (lock_id,)).fetchone()[0])
+            if acquired or _time.monotonic() >= deadline:
+                break
+            _time.sleep(0.2)
         try:
             yield AdvisoryLock(conn, acquired)
         finally:
