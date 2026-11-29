@@ -298,10 +298,84 @@ def notify_state(obs: Observation, now: datetime) -> None:
                     not g.gone and planner_night_due(g, obs.state.snaps.get(g.target), c):  # fmt: skip
                 _notify("backup_missed", f"{names.get(c.id, c.id)}/{g.vmid}", f"{c.day_start:%Y-%m-%d}")
     _notify_hourly_missed(obs, now, names)
+    _notify_emergency_runs(obs, now, names)
+    _notify_foreign_jobs(obs, now, names)
+    _notify_unreachable_targets(obs, now, names)
     for c in obs.state.clusters:
         if c.mode == MODE:
             for jid in emergency_backup.stale(c.id, now):
                 _notify("emergency_backup_stale", f"{names.get(c.id, c.id)}/{jid}")
+
+
+def _notify_emergency_runs(obs: Observation, now: datetime, names: Mapping[int, str]) -> None:
+    """L2: a finished run of one of Sentinel's emergency backup jobs on an active cluster's node (the scheduled
+    run, id "" and user root@pam, `emergency_backup.is_emergency_run`) - once per run. From the finished runs the
+    observer reads anyway (cached, `observer._recent_runs`)."""
+    from zoneinfo import ZoneInfo
+
+    from app.config import DEFAULT_TIMEZONE
+    from app.services.conductor import emergency_backup
+
+    tz = ZoneInfo(DEFAULT_TIMEZONE)
+    rows = None
+    for c in obs.state.clusters:
+        if c.mode != MODE:
+            continue
+        rows = rows if rows is not None else _clusters()
+        row = rows.get(c.id)
+        if row is None:
+            continue
+        for n in obs.state.nodes:
+            if n.cluster_id != c.id or not n.online:
+                continue
+            for run in observer._recent_runs(row, n.name, now):
+                if str(run.get("id") or "") or run.get("user") != "root@pam" or not run.get("endtime"):
+                    continue
+                started = _time(run.get("starttime"), now)
+                if not emergency_backup.is_emergency_run(c.id, started):
+                    continue
+                ended = _time(run["endtime"], now)
+                detail = f"{started.astimezone(tz):%Y-%m-%d %H:%M} – {ended.astimezone(tz):%H:%M}"
+                _notify("emergency_backup_ran", f"{names.get(c.id, c.id)}/{n.name}", detail,
+                        status=str(run.get("status") or ""))  # fmt: skip
+
+
+def _notify_foreign_jobs(obs: Observation, now: datetime, names: Mapping[int, str]) -> None:
+    """L2: an enabled PVE backup job that is not Sentinel's on an active cluster (the takeover switched them all
+    off: someone switched one on or made a new one) - from the stored job inventory, once per job and day."""
+    from app.services.conductor import emergency_backup
+
+    rows = None
+    for c in obs.state.clusters:
+        if c.mode != MODE:
+            continue
+        rows = rows if rows is not None else _clusters()
+        synced = (rows.get(c.id) or {}).get("last_pve_sync_success_at")
+        since = db.get_conductor_cluster(c.id).get("active_since")
+        if synced is None or (since is not None and synced <= since):  # the inventory is from before the takeover
+            continue
+        for job in db.list_scheduled_jobs(c.id):
+            if job.get("owner_kind") != "cluster" or job.get("kind") != "backup" or not job.get("enabled"):
+                continue
+            if str(job.get("job_id") or "").startswith(emergency_backup.JOB_PREFIX):  # (the sync stores none)
+                continue
+            _notify("foreign_backup_job", f"{names.get(c.id, c.id)}/{job['job_id']}", f"{now:%Y-%m-%d}",
+                    storage=str(job.get("storage") or ""))  # fmt: skip
+
+
+def _notify_unreachable_targets(obs: Observation, now: datetime, names: Mapping[int, str]) -> None:
+    """L2: in an active cluster's night a target datastore of its guests that is not reachable (not observed this
+    tick: its PBS does not answer, or the datastore is in maintenance) - once per target and night."""
+    known = {d.key: d.known for d in obs.state.datastores}
+    for c in obs.state.clusters:
+        if c.mode != MODE or not (c.day_start <= now and (c.night_end is None or now < c.night_end)):
+            continue
+        targets = {(g.target[0], g.target[1]) for g in obs.state.guests
+                   if g.cluster_id == c.id and g.plan.backup and g.target is not None and not g.gone}  # fmt: skip
+        for host, store in sorted(targets):
+            if not known.get((host, store), False):
+                _notify("backup_target_unreachable", f"{names.get(c.id, c.id)}/{host}/{store}",
+                        f"{c.day_start:%Y-%m-%d}")  # fmt: skip
 
 
 def _notify_hourly_missed(obs: Observation, now: datetime, names: Mapping[int, str]) -> None:

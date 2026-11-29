@@ -1959,5 +1959,14 @@
   "conductor_backup.attention_ack": "Seen",
   "conductor_backup.attention_failed_twice": "Sentinel's backup failed twice in the night of {day}.",
   "conductor_backup.attention_refused": "PVE refused the start tonight: {reason}",
+  "conductor_backup.notify_emergency_backup_ran_title": "Emergency backup job ran: {subject}",
+  "conductor_backup.notify_emergency_backup_ran_message": "One of Sentinel's emergency backup jobs backed up on {subject} (status: {status}) – Sentinel started no backups itself in that time. Check that Sentinel is running.",
+  "conductor_backup.type_conductor_emergency_backup_ran": "Emergency backup job ran",
+  "conductor_backup.notify_foreign_backup_job_title": "Foreign backup job enabled: {subject}",
+  "conductor_backup.notify_foreign_backup_job_message": "On the active cluster the PVE backup job {subject} (target {storage}) is enabled and is not Sentinel's. It backs up in addition to Sentinel – switch it off or hand the cluster back.",
+  "conductor_backup.type_conductor_foreign_backup_job": "Foreign backup job",
+  "conductor_backup.notify_backup_target_unreachable_title": "Backup target unreachable: {subject}",
+  "conductor_backup.notify_backup_target_unreachable_message": "The backup target {subject} is not reachable tonight (its PBS does not answer or the datastore is in maintenance mode); its guests are not backed up until it is reachable again.",
+  "conductor_backup.type_conductor_backup_target_unreachable": "Backup target unreachable",
   "readiness.foreign_duties_clean": "No foreign prune/verify jobs or GC schedules."
 }

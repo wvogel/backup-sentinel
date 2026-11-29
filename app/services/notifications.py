@@ -481,13 +481,17 @@ CONDUCTOR_KINDS = {
     "backup_guest_locked": 7,
     "emergency_backup_firing": 8,
     "hourly_missed": 7,  # D1: no hourly run of a guest succeeded in the whole daytime window
+    "emergency_backup_ran": 7,  # one of Sentinel's emergency backup jobs fired (once per run)
+    "foreign_backup_job": 6,  # an enabled PVE backup job not Sentinel's on an active cluster (once a day)
+    "backup_target_unreachable": 6,  # a target PBS of an active cluster not reachable at night (once a night)
     # --- end stage 3 ---
 }
 # A corrupt snapshot is announced once per snapshot (its time is the detail, part of the key), an emergency
 # prune run once per run (its period is the detail): kept 30 days.
 _CONDUCTOR_PER_DETAIL = {
     "verify_corrupt", "emergency_ran", "backup_failed", "backup_unknown", "backup_failed_twice", "backup_missed",
-    "backup_refused", "backup_guest_locked", "emergency_backup_firing", "hourly_missed",
+    "backup_refused", "backup_guest_locked", "emergency_backup_firing", "hourly_missed", "emergency_backup_ran",
+    "foreign_backup_job", "backup_target_unreachable",
 }  # fmt: skip
 _CONDUCTOR_BACKUP = {
     "backup_failed",
@@ -499,6 +503,9 @@ _CONDUCTOR_BACKUP = {
     "backup_guest_locked",
     "emergency_backup_firing",
     "hourly_missed",
+    "emergency_backup_ran",
+    "foreign_backup_job",
+    "backup_target_unreachable",
 }  # stage 3
 _CONDUCTOR_ONCE_S = 30 * 86400
 # Snapshots protected at the source without an offsite copy are announced once per offsite group and newest
