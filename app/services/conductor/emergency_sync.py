@@ -44,11 +44,14 @@ KIND = "emergency_sync"
 
 _warned: dict[tuple, str] = {}
 _mem = threading.Lock()
+DRIFT_EVERY = timedelta(hours=1)  # the drift guard of an active route runs this often (from the push)
+_drift_at: dict[int, datetime] = {}
 
 
 def reset() -> None:
     with _mem:
         _warned.clear()
+        _drift_at.clear()
 
 
 def _warn(key: tuple, message: str) -> None:
@@ -271,10 +274,28 @@ def _push_all(now: datetime) -> None:
             _warn(("push", route["id"]), f"emergency sync job of route {route['id']} not pushed: {exc}")
         if stale(route["id"], now):
             _notify("offsite_emergency_stale", _subject(route))
+    for route in routes:
+        if route.get("mode") == "active":
+            _guard(route, now)
     try:
         _notify_runs(routes, now)
     except Exception:
         logger.exception("Conductor: looking for emergency sync runs failed")
+
+
+def _guard(route: Mapping[str, Any], now: datetime) -> None:
+    """The drift guard of an active route (`route_readiness.drift`: a job scheduled again by hand, an own job
+    with a schedule, the emergency job missing, stale or with other filters), hourly; it notifies (dedup 24 h)."""
+    last = _drift_at.get(route["id"])
+    if last is not None and now - last < DRIFT_EVERY:
+        return
+    _drift_at[route["id"]] = now
+    from app.services.conductor import route_readiness  # it imports this module
+
+    try:
+        route_readiness.drift(route, route_readiness.route_jobs_live(route), now)
+    except Exception as exc:
+        _warn(("drift", route["id"]), f"drift guard of route {route['id']} failed: {exc}")
 
 
 def _subject(route: Mapping[str, Any]) -> str:

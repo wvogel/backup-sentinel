@@ -263,3 +263,25 @@ def test_hand_back_leaves_a_job_that_copies_another_place_off_and_keeps_its_row(
     result = route_takeover.hand_back(w.route_id, "admin", NOW + timedelta(minutes=1))
     assert not result.ok and "schedule" not in w.dst.jobs["sync"][OLD_JOB]
     assert [r["job_id"] for r in db.list_route_jobs(w.route_id, kind="sync_job")] == [OLD_JOB]
+
+
+# --- review I5: the drift guard runs for an active route ---
+
+
+def test_the_push_runs_the_drift_guard_hourly_and_notifies(w, monkeypatch) -> None:
+    from app.services import notifications
+    from app.services.conductor import emergency_sync
+
+    sent = []
+    monkeypatch.setattr(notifications, "notify_conductor",
+                        lambda kind, subject, detail="", **kw: sent.append((kind, detail)))  # fmt: skip
+    emergency_sync.reset()
+    assert route_takeover.take(w.route_id, "admin", NOW, confirmed=True).ok
+    w.dst.jobs["sync"][OLD_JOB]["schedule"] = "sat 1:00"  # a human switched the old job on again
+    emergency_sync.push(NOW + timedelta(minutes=1))
+    assert [d for k, d in sent if k == "offsite_foreign_job"] and OLD_JOB in sent[-1][1]
+    sent.clear()
+    emergency_sync.push(NOW + timedelta(minutes=2))  # not again within the hour
+    assert not [k for k, _d in sent if k == "offsite_foreign_job"]
+    emergency_sync.push(NOW + timedelta(hours=1, minutes=2))
+    assert [k for k, _d in sent if k == "offsite_foreign_job"]
