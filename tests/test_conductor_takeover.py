@@ -759,7 +759,7 @@ class TakeoverTestCase(unittest.TestCase):
 
         same = preview("keep-daily=7")
         self.assertEqual((same["pve_adopt"], same["pve_differs"]), ({"keep-daily": 7}, False))
-        self.assertTrue(same["pve_said"][0].startswith("Bei täglichen Sicherungen behält PVE allein 7"))
+        self.assertTrue(same["pve_said"][0].startswith("Bei täglichen Sicherungen (Schätzung) behält PVE allein 7"))
         other = preview("keep-last=2")
         self.assertEqual((other["pve_adopt"], other["pve_differs"]), (None, True))
 

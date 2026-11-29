@@ -225,11 +225,12 @@ class PvePruneCase(unittest.TestCase):
         (ns,) = item["namespaces"]
         self.assertEqual(
             ns["sentence"],
-            "Bei täglichen Sicherungen behält PVE allein 3 (bis 2 Tage zurück) · der PBS-Job allein 10 (bis 9 Tage"
+            "Bei täglichen Sicherungen (Schätzung) behält PVE allein 3 (bis 2 Tage zurück) · der PBS-Job allein 10 (bis 9 Tage"
             " zurück) · zusammen bleiben 3 → PVE ist die ausschlaggebende Regel.",
         )
         self.assertEqual(
-            ns["note"], "Berechnet für eine Sicherung pro Tag; bei unregelmäßigen Sicherungen kann es abweichen."
+            ns["note"],
+            "Schätzung für eine Sicherung pro Tag, jede Regel einmal täglich in fester Reihenfolge; bei unregelmäßigen Sicherungen, anderer Reihenfolge oder seltenerem Prune kann es abweichen.",
         )
         self.assertEqual(pve_prune.counts(), {self.cid: 1})
 
