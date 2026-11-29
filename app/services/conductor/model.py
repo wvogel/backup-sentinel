@@ -38,6 +38,10 @@ class Task:
     ours: bool
     cluster_id: int | None = None
     upid: str = ""
+    # --- stage 4: offsite ---
+    # A sync JOB run (`syncjob`): the job's id, read from the task row's worker id (never from the UPID).
+    job_id: str = ""
+    # --- end stage 4 ---
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,6 +152,11 @@ class Route:
     window_end: datetime | None  # None with window_open: open, end unknown
     cycle_start: datetime
     longest_window_s: int | None = None  # longest window of the route; None = unknown
+    # --- stage 4: offsite ---
+    # The route's own switch: off | dry_run | active. The observer always sets the stored one; the default
+    # keeps the pure tests and the simulator in stage-1 behaviour (pulls planned as a dry run).
+    mode: str = "dry_run"
+    # --- end stage 4 ---
 
 
 @dataclass(frozen=True, slots=True)
@@ -210,7 +219,7 @@ class Action:
     upid: str = ""  # for abort
     reason: str = ""  # i18n key suffix, e.g. "due_daily"
     src: DsKey | None = None  # start_sync: the datastore pulled from; protect/unprotect: the source's
-    src_ns: str = ""  # protect / unprotect: the source namespace (provenance of the protection)
+    src_ns: str = ""  # protect / unprotect: the source namespace (provenance); start_sync: the one pulled from
     # start_verify: the snapshot times to verify (empty: the whole group);
     # protect / unprotect: the one snapshot whose flag is set. For a verify:
     # whether PBS may skip what carries a verification (`ignore-verified`),

@@ -453,6 +453,15 @@ CONDUCTOR_KINDS = {
     "backup_guest_locked": 7,
     "emergency_backup_firing": 8,
     # --- end stage 3 ---
+    # --- stage 4: offsite ---
+    "offsite_pull_failed": 6,
+    "offsite_overdue": 6,
+    "offsite_emergency_ran": 7,
+    "offsite_emergency_stale": 7,
+    "offsite_foreign_job": 6,
+    "offsite_hand_back_incomplete": 7,
+    "offsite_pull_not_aborted": 6,
+    # --- end stage 4 ---
     "restore_held": 5,  # stage 5: a scheduled restore test held by the conductor for 24 h (detail = run id)
 }
 # A corrupt snapshot is announced once per snapshot (its time is the detail, part of the key), an emergency
@@ -460,6 +469,7 @@ CONDUCTOR_KINDS = {
 _CONDUCTOR_PER_DETAIL = {
     "verify_corrupt", "emergency_ran", "backup_failed", "backup_unknown", "backup_failed_twice", "backup_missed",
     "backup_refused", "backup_guest_locked", "emergency_backup_firing",
+    "offsite_emergency_ran",  # stage 4: offsite
 }  # fmt: skip
 _CONDUCTOR_BACKUP = {
     "backup_failed",

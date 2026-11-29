@@ -123,6 +123,7 @@
       </div>
       <div class="conductor-dialog-foot"><button type="submit" class="button-primary">{{ t('conductor.save') }}</button></div>
     </form>
+    {# stage 4 #}{% if route.switch %}{% include "_conductor_route_switch.html" %}{% endif %}{# end stage 4 #}
     {% endfor %}
   </div>
 </dialog>

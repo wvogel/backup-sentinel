@@ -112,6 +112,15 @@ _JOB_DELETABLE = {
         "remote-ns",
         "max-depth",
         "transfer-last",
+        "rate-in",
+        "rate-out",
+        "burst-in",
+        "burst-out",
+        "encrypted-only",
+        "verified-only",
+        "run-on-mount",
+        "unmount-on-done",
+        "resync-corrupt",
     },
 }
 _JOB_REQUIRED = {
@@ -150,7 +159,24 @@ _DS_DELETABLE = {
     "counter-reset-schedule",
     "max-snapshot-time-skew",
 }
-_BOOL_KEYS = {"disable", "ignore-verified", "dry-run", "use-task", "verify-new", "gc-on-unmount", "remove-vanished"}
+_BOOL_KEYS = {
+    "disable",
+    "ignore-verified",
+    "dry-run",
+    "use-task",
+    "verify-new",
+    "gc-on-unmount",
+    "remove-vanished",
+    "verified-only",
+    "encrypted-only",
+    "resync-corrupt",
+    "run-on-mount",
+    "unmount-on-done",
+}
+# A sync job's group filter (schema `group-filter`): `[exclude:]type:<t>`, `[exclude:]group:<t>/<id>` or
+# `[exclude:]regex:<re>`; the property is an array and comes as repeated form keys.
+_GROUP_FILTER = re.compile(r"^(exclude:)?(type:(vm|ct|host)|group:(vm|ct|host)/[A-Za-z0-9_][A-Za-z0-9._\-]*|regex:.+)$")
+_ROOT_OWNER = "root@pam"  # a sync job without `owner` writes as root@pam (source: SyncJobConfig.owner default)
 _INT_KEYS = {
     "max-depth",
     "outdated-after",
@@ -273,6 +299,10 @@ class FakePbs:
         self._seq = 0
         self._answer_digest: str | None = None  # the top-level `digest` of the last config answer
         self._routes: list[tuple[re.Pattern[str], str, Callable[..., Any]]] = []
+        # Remotes of this PBS (`GET /config/remote`): name -> (the source fake, its host).
+        self.remotes: dict[str, tuple[FakePbs, str]] = {}
+        # What `POST /admin/sync/{id}/run` answers: the UPID, or null (the schema says `returns: null`; LF 7/13).
+        self.run_answer: str = "upid"
         self._route("GET", r"/version", self._version)
         self._route("GET", r"/nodes/(?P<node>[^/]+)/time", self._time)
         self._route("GET", r"/access/permissions", self._permissions)
@@ -297,8 +327,10 @@ class FakePbs:
             self._route("POST", rf"/config/(?P<kind>{kind})", self._job_create)
             self._route("GET", rf"/config/(?P<kind>{kind})/(?P<job>[^/]+)", self._job_get)
             self._route("PUT", rf"/config/(?P<kind>{kind})/(?P<job>[^/]+)", self._job_put)
-        for kind in ("prune", "verify"):
+        for kind in ("prune", "verify", "sync"):
             self._route("DELETE", rf"/config/(?P<kind>{kind})/(?P<job>[^/]+)", self._job_delete)
+        self._route("GET", r"/config/remote", self._remote_list)
+        self._route("POST", r"/admin/sync/(?P<job>[^/]+)/run", self._sync_run)
 
     # ----- set-up helpers for tests ---------------------------------------------------
 
@@ -321,10 +353,17 @@ class FakePbs:
         verified_at: datetime | None = None,
         verified_upid: str = "",
         owner: str | None = None,
+        encrypted: bool = False,
     ) -> int:
         stamp = int(when.timestamp()) if isinstance(when, datetime) else int(when)
         entry = self.datastores[store]
         entry["groups"].setdefault((ns, backup_type, backup_id), {"owner": owner or self.authid})
+        files: list[dict[str, Any]] = [{"filename": "index.json.blob", "size": 400}]
+        if encrypted:  # seen live: every data file of an encrypted snapshot says `crypt-mode: encrypt`
+            files = [
+                {"filename": "index.json.blob", "crypt-mode": "encrypt", "size": 400},
+                {"filename": "drive-scsi0.img.fidx", "crypt-mode": "encrypt", "size": 1 << 30},
+            ]
         snapshot: dict[str, Any] = {
             "ns": ns,
             "backup-type": backup_type,
@@ -332,7 +371,7 @@ class FakePbs:
             "backup-time": stamp,
             "protected": protected,
             "size": 1 << 30,
-            "files": [{"filename": "index.json.blob", "size": 400}],
+            "files": files,
             "owner": owner or self.authid,
         }
         if verified:
@@ -360,6 +399,10 @@ class FakePbs:
         entry["groups"].setdefault((ns, backup_type, backup_id), {"owner": self.authid})
         entry["snapshots"].append({**snap, "ns": ns, "protected": False, "owner": self.authid})
         return stamp
+
+    def add_remote(self, name: str, source: FakePbs, *, host: str) -> None:
+        """A remote of this PBS (`/config/remote`): a sync job naming it pulls from `source`."""
+        self.remotes[name] = (source, host)
 
     def add_namespace(self, store: str, ns: str) -> None:
         """An (empty) namespace; namespaces holding snapshots are listed anyway."""
@@ -454,8 +497,14 @@ class FakePbs:
         if method == "GET":
             params = {k: str(v) for k, v in {**query, **(data or {})}.items()}
         else:
-            # api_send form-encodes without doseq: a list becomes its repr, which PBS refuses.
-            params = {**query, **dict(parse.parse_qsl(parse.urlencode(data or {}), keep_blank_values=True))}
+            # api_send form-encodes without doseq: a list VALUE becomes its repr, which PBS refuses; a body given
+            # as a list of pairs repeats a key, and an array property (`group-filter`) keeps every value.
+            pairs = parse.parse_qsl(parse.urlencode(data or {}), keep_blank_values=True)
+            params = {**query, **dict(pairs)}
+            if any(k == "group-filter" for k, _v in pairs):
+                params["group-filter"] = [v for k, v in pairs if k == "group-filter"]
+            if sum(1 for k, _v in pairs if k == "delete") > 1:  # `delete` is an array too (repeated keys)
+                params["delete"] = [v for k, v in pairs if k == "delete"]
         self.calls.append((method, norm, dict(params)))
         if len([part for part in params.get("ns", "").split("/") if part]) > _MAX_NS_DEPTH:
             raise _error(400, method, API_PREFIX + norm, "parameter verification errors: ns: namespace too deep")
@@ -706,7 +755,8 @@ class FakePbs:
             raise self._fail(403, "permission check failed.")
         if "endtime" not in task:
             task["endtime"] = int(self.now.timestamp())
-            task["status"] = "Error: aborted"
+            # seen live: an aborted sync job run ends with "sync aborted"; other kinds: a guess
+            task["status"] = "sync aborted" if task["worker_type"] == "syncjob" else "Error: aborted"
             task.pop("_effect", None)  # an aborted task applies nothing
         return None
 
@@ -938,6 +988,9 @@ class FakePbs:
         entry = self._store(store)
         self._check(params, {"ns"})
         ns = params.get("ns", "")
+        known = {""} | set(entry.get("namespaces", set())) | {n for n, _t, _i in entry["groups"]}
+        if ns not in known and not any(k.startswith(ns + "/") for k in known):
+            raise self._fail(400, f"namespace '{ns}' does not exist")  # guess of the text; 400 as a lookup error
         out = []
         for (g_ns, btype, bid), info in sorted(entry["groups"].items()):
             snaps = [s for s in entry["snapshots"] if (s["ns"], s["backup-type"], s["backup-id"]) == (g_ns, btype, bid)]
@@ -1020,12 +1073,21 @@ class FakePbs:
     def _deletions(self, params: dict[str, str], allowed: set[str]) -> list[str]:
         if "delete" not in params:
             return []
-        value = params["delete"]
-        if value not in allowed:
-            raise self._fail(400, f"parameter verification errors: delete: '{value}' is not a deletable property")
-        return [value]
+        values = params["delete"] if isinstance(params["delete"], list) else [params["delete"]]
+        for value in values:
+            if value not in allowed:
+                raise self._fail(400, f"parameter verification errors: delete: '{value}' is not a deletable property")
+        return list(values)
 
-    def _typed(self, key: str, value: str) -> Any:
+    def _typed(self, key: str, value: Any) -> Any:
+        if key == "group-filter":
+            values = value if isinstance(value, list) else [value]
+            for item in values:
+                if not isinstance(item, str) or not _GROUP_FILTER.match(item):
+                    raise self._fail(400, f"parameter verification errors: group-filter: invalid filter {item!r}")
+            return list(values)
+        if key == "owner" and not re.fullmatch(r"[^\s:!@]+@[^\s:!]+(![A-Za-z0-9_.-]+)?", str(value)):
+            raise self._fail(400, "parameter verification errors: owner: value does not match the regex pattern")
         if key in _BOOL_KEYS:
             return _bool(key, value)
         if key in _INT_KEYS:
@@ -1038,9 +1100,15 @@ class FakePbs:
         return value
 
     def _job_list(self, params: dict[str, str], kind: str) -> Any:
-        self._check(params, set())
+        self._check(params, {"sync-direction"} if kind == "sync" else set())
         self._answer_digest = self.digest(kind)
-        return [dict(job) for job in self.jobs[kind].values()]
+        jobs = [dict(job) for job in self.jobs[kind].values()]
+        if kind == "sync":  # schema: `sync-direction` (pull | push | all), default pull
+            wanted = params.get("sync-direction", "pull")
+            if wanted not in ("pull", "push", "all"):
+                raise self._fail(400, "parameter verification errors: sync-direction: value is not one of the enum")
+            jobs = [j for j in jobs if wanted == "all" or str(j.get("sync-direction") or "pull") == wanted]
+        return jobs
 
     def _job_create(self, params: dict[str, str], kind: str) -> Any:
         self._check(params, _JOB_PARAMS[kind], _JOB_REQUIRED[kind])
@@ -1080,3 +1148,103 @@ class FakePbs:
         self._expect_digest(kind, params)
         del self.jobs[kind][job]
         return None
+
+    # -- remotes and sync job runs (stage 4)
+
+    def _remote_list(self, params: dict[str, str]) -> Any:
+        self._check(params, set())
+        return [{"name": name, "host": host, "auth-id": "sync@pbs"} for name, (_src, host) in self.remotes.items()]
+
+    def _sync_run(self, params: dict[str, str], job: str) -> Any:
+        """`POST /admin/sync/{id}/run`: a running `syncjob` task, worker id `remote:remote-store:store:ns:job-id`
+        (source server/sync.rs `do_sync_job`), started as the CALLER (`authid`). The pull happens at `finish`."""
+        self._check(params, set())
+        config = self._job("sync", job)
+        if any(t["worker_type"] == "syncjob" and t["worker_id"].endswith(f":{job}") and "endtime" not in t
+               for t in self.tasks):  # fmt: skip
+            raise self._fail(400, f"unable to start job - job 'syncjob/{job}' is already running")
+        worker_id = (
+            f"{config.get('remote') or '-'}:{config['remote-store']}:{config['store']}:{config.get('ns') or ''}:{job}"
+        )
+        snapshot = dict(config)  # the job as it was when the run started
+        task = self._new_task("syncjob", worker_id, lambda task, ok: self._pull(task, snapshot) if ok else None)
+        return task["upid"] if self.run_answer == "upid" else None
+
+    @staticmethod
+    def _filters_allow(filters: list[str] | None, btype: str, bid: str) -> bool:
+        """PBS's `apply_filters` (pbs-api-types): no include filter = every group; an exclude always wins."""
+        if not filters:
+            return True
+
+        def hit(rule: str) -> bool:
+            kind, _, value = rule.partition(":")
+            if kind == "type":
+                return value == btype
+            if kind == "group":
+                return value == f"{btype}/{bid}"
+            return re.search(value, f"{btype}/{bid}") is not None  # regex
+
+        includes = [f for f in filters if not f.startswith("exclude:")]
+        excludes = [f.removeprefix("exclude:") for f in filters if f.startswith("exclude:")]
+        if any(hit(f) for f in excludes):
+            return False
+        return not includes or any(hit(f) for f in includes)
+
+    def _pull(self, task: dict[str, Any], config: dict[str, Any]) -> None:
+        """What a pull job run does (source server/pull.rs, PBS 4.1): per source group in `remote-ns` (and below,
+        down to `max-depth`; absent = full depth) that the group filters let through: the local group must be
+        owned by EXACTLY the job's owner (absent = root@pam), else "owner check failed" and the run ends with
+        errors; a new group gets the job's owner. Of the group's snapshots, first `verified-only` and
+        `encrypted-only` filter, then `transfer-last` keeps the newest N; nothing older than the newest local
+        snapshot is copied (that one is re-synced). A copy carries the source's verification, never `protected`."""
+        source, _host = self.remotes[config["remote"]]
+        src = source.datastores[config["remote-store"]]
+        dst = self.datastores[config["store"]]
+        remote_ns, ns = str(config.get("remote-ns") or ""), str(config.get("ns") or "")
+        depth = int(config["max-depth"]) if "max-depth" in config else 7
+        owner = str(config.get("owner") or _ROOT_OWNER)
+        errors = False
+        groups = sorted({(s["ns"], s["backup-type"], s["backup-id"]) for s in src["snapshots"]})
+        for g_ns, btype, bid in groups:
+            if g_ns != remote_ns and not (remote_ns == "" or g_ns.startswith(remote_ns + "/")):
+                continue
+            rest = g_ns[len(remote_ns) :].strip("/")
+            if len(rest.split("/") if rest else []) > depth:
+                continue
+            if not self._filters_allow(config.get("group-filter"), btype, bid):
+                continue
+            target_ns = "/".join(p for p in (ns, rest) if p)
+            key = (target_ns, btype, bid)
+            existing = dst["groups"].get(key)
+            if existing is not None and any(
+                (s["ns"], s["backup-type"], s["backup-id"]) == key for s in dst["snapshots"]
+            ):
+                if existing["owner"] != owner:
+                    errors = True  # "sync group … failed - owner check failed (A != B)"
+                    continue
+            else:
+                dst["groups"][key] = {"owner": owner}
+            rows = sorted(
+                (s for s in src["snapshots"] if (s["ns"], s["backup-type"], s["backup-id"]) == (g_ns, btype, bid)),
+                key=lambda s: s["backup-time"],
+            )
+            if config.get("verified-only"):
+                rows = [s for s in rows if (s.get("verification") or {}).get("state") == "ok"]
+            if config.get("encrypted-only"):
+                rows = [s for s in rows if any(f.get("crypt-mode") == "encrypt" for f in s["files"])]
+            local = [s["backup-time"] for s in dst["snapshots"] if (s["ns"], s["backup-type"], s["backup-id"]) == key]
+            last = max(local, default=None)
+            cutoff = max(0, len(rows) - int(config["transfer-last"])) if config.get("transfer-last") else 0
+            for pos, snap in enumerate(rows):
+                stamp = snap["backup-time"]
+                if last is not None and last > stamp:
+                    continue
+                if pos < cutoff and last != stamp:
+                    continue
+                if stamp in local:
+                    continue  # re-synced: nothing changes in the fake
+                copy = {k: v for k, v in snap.items() if not k.startswith("_")}
+                copy.update({"ns": target_ns, "protected": False, "owner": owner})
+                dst["snapshots"].append(copy)
+        if errors and task["status"] == "OK":
+            task["status"] = "sync failed with some errors."

@@ -1,5 +1,5 @@
 """The readiness checklist of the Run tab: what is ready, and what is missing,
-before a cluster may be switched from dry run to active (a later stage) — and
+before a cluster may be switched from dry run to active (stage 3) — and
 what the dry run itself needs today.
 
 Read-only by construction: only GET helpers are used (the AST scan of
@@ -604,7 +604,7 @@ def _offsite_route(ctx: Context, rd: _Reader, route: dict[str, Any]) -> Check:
     where = f"{group['backup-type']}/{group['backup-id']}"
     if owner == token:
         return Check(key, True, title, t("readiness.offsite_owner_ok", group=where, owner=owner), "")
-    # A fact for the stage that pulls (how a pull works when Sentinel is not the owner), not a defect.
+    # A fact, not a defect: stage 4's own pulls run as each group's owner (the route's checklist checks them).
     detail = t("readiness.offsite_owner_differs", group=where, owner=owner, token=token)
     return Check(key, None, title, detail, "", info=True)  # a fact, nothing unknown
 

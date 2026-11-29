@@ -15,6 +15,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Restore tests and Sentinel's own backups (stage 3):** on a slow datastore a scheduled test waits while a backup writes there, on a normal one it starts beside them; the night window bounds the wait. A running restore test never holds back a backup. The reports count Sentinel's own backups (a failure is cancelled only by a success of the same guest within 24 hours), count a backup waiting for its node, a slot, its last result, the night window or PVE's lock as held, and list each cluster's takeover and hand-back with the PVE backup jobs switched off/on and the emergency backup jobs created/removed, and each cluster's pause and stop; a refused takeover is not listed.
 - Under the hood: migration 38 (the conductor's decisions per day, kept for the monthly report beyond the 14 days of the decision rows), additive.
 
+## [v3.44.0] - 2026-11-29
+
+### Offsite — to be released as v3.44.0
+
+**Sentinel can pull an offsite route itself, for the routes you choose.** Each offsite route gets a switch of its own (*off → Dry-Run → active*). On a route switched to *active* Sentinel pulls each guest's group onto the offsite PBS once per cycle, inside the route's windows, collision-free and restart-safe – after a checked takeover of the route's PBS sync jobs, with an emergency sync job as dead-man's switch. Opt-in per route and off by default; experimental until it has run on a pilot. This release is not "v4": v4.0 is reserved for full conduct.
+
+#### Added
+- **A route's own switch** in the datastore window (box *Sentinel pulls this route*): the form sets *Off* or *Dry-Run* only; *Switch to active …* (from Dry-Run, no minimum time) opens a checklist (offsite PBS ≥ 4.1 and all tasks readable, the token's rights including `Remote.Read` on `/remote/<remote>/<store>`, the owners of the offsite groups per group, the remote, the source datastore, the sync jobs, and whether Sentinel would copy less than today – then only with an explicit, audited confirmation); *Hand back …* restores every remembered schedule exactly and reports a job a human changed since. Audited old → new.
+- **Pulls through own sync jobs without schedule** (`bs-pull-…`, one per slot): prepared right before each run for exactly one group, run as exactly the group's current owner (owners are mixed within a namespace; a group's owner is never changed), `transfer-last=1`, `remove-vanished=0`, `verified-only`/`encrypted-only` as the taken-over job. Never two pulls of one group, never beside a sync into the namespace, at most *pulls per direction*, slow datastores respected; own pulls are aborted at window end and on stop, never someone else's; a pull of unknown outcome is not repeated blindly.
+- **Emergency sync job per active route** (`bs-esync-…`): fires once at the next cycle start + 2 h that lies at least 2 h ahead, pushed forward while Sentinel runs; a run and a job not pushed for 2 days are notified.
+- **"Offsite läuft" and the timeline** follow Sentinel's own pulls from their first minute (solid bars with *S* on the offsite lane).
+- **`pbs-bootstrap.sh --conductor-remote REMOTE/STORE …`**: `RemoteSyncOperator` on exactly `/remote/REMOTE/STORE` for the user and the token (`--revoke`, `--dry-run`).
+- Notifications: an own pull failed, an offsite copy overdue, the emergency sync ran or was not pushed, a route changed by hand since the takeover.
+- Under the hood: migrations 35 and 36 (route switch, route jobs, pull slots, own pulls and job ids in the task history); the read-only scan allows exactly the new writers `sync_exec`, `emergency_sync`, `route_takeover`.
+
+#### Changed
+- **Pulls beside the backups of v3.43.0:** a cluster's pause holds its guests' pulls (read again right before each write), a cluster's stop aborts Sentinel's own pulls of its guests' groups; the night window gates only backups, pulls follow their route's windows; a running pull never holds a backup (two backup writers also on a slow datastore), a backup or verify on a slow end holds a pull.
+- **An own pull that ended but is not settled yet** (as v3.43.7/9 for verify, GC and backups) holds its group, so the plan made right after its end never pulls it again. Its line and ends are free at once: PBS no longer runs it and the executor reads them fresh. The executor also refuses a group Sentinel pulled OK this cycle (read after the settle: *offsite_pulled_this_cycle*). A pull that found nothing to copy ends OK and raises no alarm. A guest gone from PVE gets its last snapshot pulled once (it stays an offsite copy) and is never "copied less than today".
+- Texts that said Sentinel starts no syncs yet now name the route's switch (the *Run* box, the timeline, the user and admin guides, ADR-0006); the readiness row on an offsite group owned by someone other than Sentinel's token says how pulls handle it (as the group's owner, never changed).
+
 ## [v3.43.11] - 2026-11-29
 
 ### Added

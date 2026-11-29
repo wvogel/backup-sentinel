@@ -447,7 +447,61 @@ MIGRATIONS: list[tuple[int, str, list[str]]] = [
             "ALTER TABLE vm_policies ADD COLUMN IF NOT EXISTS c_attention_ack_at TIMESTAMPTZ",
         ],
     ),
-    # --- stage 5 (restore tests, reports): 38; 33-37 belong to stages 3/4 ---
+    # --- stage 4: offsite ---
+    (
+        35,
+        "Conductor offsite: route switch, route jobs, pull slots",
+        # A route's own switch (off / dry run / active), the sync jobs a route takeover changed (remembered before
+        # the write, restored at hand-back) and the route's pull slot jobs (the group each was last prepared for:
+        # written BEFORE the PBS write, so a crash between run and record still names the group). Additive;
+        # running it again changes nothing.
+        [
+            "ALTER TABLE conductor_route ADD COLUMN IF NOT EXISTS mode TEXT NOT NULL DEFAULT 'off'",
+            "ALTER TABLE conductor_route DROP CONSTRAINT IF EXISTS conductor_route_mode_check",
+            "ALTER TABLE conductor_route ADD CONSTRAINT conductor_route_mode_check"
+            " CHECK (mode IN ('off', 'dry_run', 'active'))",
+            "ALTER TABLE conductor_route ADD COLUMN IF NOT EXISTS dry_run_since TIMESTAMPTZ",
+            "ALTER TABLE conductor_route ADD COLUMN IF NOT EXISTS active_since TIMESTAMPTZ",
+            """CREATE TABLE IF NOT EXISTS conductor_route_jobs (
+    id BIGSERIAL PRIMARY KEY,
+    route_id BIGINT NOT NULL,
+    pbs_host TEXT NOT NULL,
+    job_id TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('sync_job', 'emergency_sync')),
+    original JSONB NOT NULL DEFAULT '{}'::jsonb,
+    taken_at TIMESTAMPTZ NOT NULL,
+    restored_at TIMESTAMPTZ
+)""",
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_conductor_route_jobs_open ON conductor_route_jobs (pbs_host, job_id)"
+            " WHERE restored_at IS NULL",
+            """CREATE TABLE IF NOT EXISTS conductor_pull_slots (
+    job_id TEXT PRIMARY KEY,
+    route_id BIGINT NOT NULL,
+    pbs_host TEXT NOT NULL,
+    store TEXT NOT NULL,
+    slot INT NOT NULL,
+    ns TEXT NOT NULL DEFAULT '',
+    remote_ns TEXT NOT NULL DEFAULT '',
+    grp TEXT NOT NULL DEFAULT '',
+    owner TEXT NOT NULL DEFAULT '',
+    prepared_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL
+)""",
+        ],
+    ),
+    (
+        36,
+        "Conductor offsite: own pulls and job ids in the task history",
+        # An own pull names its route and slot job; a stored PBS task names the sync job a `syncjob` ran.
+        # Additive; running it again changes nothing.
+        [
+            "ALTER TABLE conductor_tasks ADD COLUMN IF NOT EXISTS route_id BIGINT",
+            "ALTER TABLE conductor_tasks ADD COLUMN IF NOT EXISTS job_id TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE pbs_task_history ADD COLUMN IF NOT EXISTS job_id TEXT NOT NULL DEFAULT ''",
+        ],
+    ),
+    # --- end stage 4 ---
+    # --- stage 5 (restore tests, reports): 38 (33, 34, 37 unused) ---
     (
         38,
         "Conductor: decisions per day for the reports",

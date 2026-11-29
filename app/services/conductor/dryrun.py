@@ -173,11 +173,21 @@ def overlay(
     )
 
 
-def _in_dry_run(action: Action, state: State) -> bool:
+def _in_dry_run(action: Action, state: State, route_modes: Mapping[int, str] | None = None) -> bool:
     """Whether the switch that gates the action is in dry run (an abort ends
     one of the dry run's own virtual tasks, so it always is)."""
     if action.kind == "abort":
         return action.upid.startswith(VIRTUAL_PREFIX)
+    # --- stage 4: offsite --- a pull: its route's own switch (`route_modes`: the stored ones, before `record`
+    # let routes left `off` follow their cluster); a route left off follows its cluster's dry run (stage 1)
+    if action.kind == "start_sync" and action.route_id is not None:
+        modes = route_modes if route_modes is not None else {r.id: r.mode for r in state.routes}
+        mode = modes.get(action.route_id)
+        if mode == "dry_run":
+            return True
+        if mode == "active":
+            return False
+    # --- end stage 4 ---
     if action.kind in _CLUSTER_KINDS:
         return any(c.id == action.cluster_id and c.mode == "dry_run" for c in state.clusters)
     return any(d.key == action.ds and d.mode == "dry_run" for d in state.datastores)
@@ -252,11 +262,17 @@ def record(obs: observer.Observation, now: datetime) -> None:
     with _lock:
         rows = db.list_conductor_decisions(now - timedelta(days=EFFECT_DAYS), mode=MODE)
         rows += [r for r in db.latest_protection_decisions(MODE) if r["id"] not in {x["id"] for x in rows}]
-        state = overlay(obs.state, rows, obs.verify_failed)
+        # --- stage 4: offsite --- a route left `off` follows its cluster's dry run (stage 1), so it plans as dry run
+        route_modes = {r.id: r.mode for r in obs.state.routes}
+        observed = replace(
+            obs.state, routes=tuple(replace(r, mode="dry_run") if r.mode == "off" else r for r in obs.state.routes)
+        )
+        # --- end stage 4 ---
+        state = overlay(observed, rows, obs.verify_failed)
         running = [r for r in rows if r["aborted_at"] is None and r["virtual_end"] > now and r["kind"] in TASK_KIND]
         new: list[dict[str, Any]] = []
         for action in plan(state):
-            if not _in_dry_run(action, state):
+            if not _in_dry_run(action, state, route_modes):
                 continue
             if action.kind == "abort":
                 db.abort_conductor_decision(int(action.upid.removeprefix(VIRTUAL_PREFIX)), now)

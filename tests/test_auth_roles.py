@@ -91,6 +91,12 @@ def test_admin_wins_over_operator():
         ("POST", "/clusters/main/conductor/continue", "admin"),
         ("POST", "/clusters/main/conductor/guest/100/confirm-target", "admin"),
         ("POST", "/clusters/main/conductor/takeover-item", "admin"),
+        # --- stage 4: offsite ---
+        ("POST", "/conductor/route/3/mode", "admin"),
+        ("GET", "/conductor/route/3/activate-preview", "admin"),  # asks the PBS: admins only
+        ("POST", "/conductor/route/3/activate", "admin"),
+        ("POST", "/conductor/route/3/hand-back", "admin"),
+        # --- end stage 4 ---
         ("POST", "/restore/vm/7/policy", "admin"),
         ("POST", "/settings/restore-server", "admin"),
         ("POST", "/api/clusters", "admin"),

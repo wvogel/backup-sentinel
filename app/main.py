@@ -20,6 +20,7 @@ from app.web.routes_bootstrap import router as bootstrap_router
 from app.web.routes_clusters import router as clusters_router
 from app.web.routes_conductor import router as conductor_router
 from app.web.routes_conductor_backup import router as conductor_backup_router  # stage 3
+from app.web.routes_conductor_offsite import router as conductor_offsite_router  # stage 4: offsite
 from app.web.routes_dashboard import router as dashboard_router
 from app.web.routes_metrics import router as metrics_router
 from app.web.routes_notifications import router as notifications_router
@@ -173,6 +174,7 @@ app.include_router(settings_router)
 app.include_router(clusters_router)
 app.include_router(conductor_router)
 app.include_router(conductor_backup_router)  # stage 3
+app.include_router(conductor_offsite_router)  # stage 4: offsite
 app.include_router(reports_router)
 app.include_router(restore_router)
 app.include_router(notifications_router)

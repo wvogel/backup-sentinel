@@ -22,7 +22,15 @@ from app.i18n import ts
 from app.services import conductor_report, email_assets, pbs_space, topology_store, weekly_report
 from app.services.backup_location import CachedLookups, assign_pbs_servers, match_pbs_connection
 from app.services.backup_status import assess_slow_backup
-from app.services.conductor import cluster_takeover, emergency, emergency_backup, engine, executor, proposal_store
+from app.services.conductor import (
+    cluster_takeover,
+    emergency,
+    emergency_backup,
+    emergency_sync,
+    engine,
+    executor,
+    proposal_store,
+)
 from app.services.conductor.settings import HISTORY_DAYS
 from app.services.job_inventory import normalise_pve_jobs
 from app.services.notifications import (
@@ -897,6 +905,12 @@ def conductor_tick() -> None:
     else:
         _emergency_backup_failure = None
     # --- end stage 3 ---
+    # --- stage 4: offsite --- the routes' emergency sync jobs (a try of its own; push never raises for a PBS)
+    try:
+        emergency_sync.push(now)
+    except Exception:
+        logger.exception("Conductor: pushing the emergency sync jobs failed")
+    # --- end stage 4 ---
     try:
         engine.tick(now, act=executor.act)
     except Exception as exc:

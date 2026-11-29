@@ -21,7 +21,14 @@ from app.config import DEFAULT_TIMEZONE
 from app.i18n import t
 from app.services import job_view, pbs_topology, topology_store
 from app.services.backup_status import format_duration
-from app.services.conductor import backup_exec, dryrun, executor, observer, restore_timeline
+from app.services.conductor import (
+    backup_exec,
+    dryrun,
+    executor,
+    observer,
+    restore_timeline,
+    sync_exec,  # stage 4: offsite
+)
 
 BACK = timedelta(hours=24)
 AHEAD = timedelta(hours=12)
@@ -55,6 +62,9 @@ HELD_REASONS = (frozenset(executor.REASONS) - set(EXECUTED_REASONS)) | backup_ex
 BACKUP_KINDS = ("backup", "start_backup", "abort")  # rows whose reasons may be backup_exec's
 # The backup reasons whose row names PVE's refusal (from the refused start's own task).
 _REFUSAL_REASONS = (backup_exec.PERMISSION_HELD, backup_exec.START_REFUSED)
+# --- stage 4: offsite --- the pull executor's reasons hold a start too
+HELD_REASONS |= frozenset(sync_exec.REASONS)
+# --- end stage 4 ---
 STARTS = ("backup", "sync", "verify", "gc")  # held "not started"; the others (prune, protect, abort) "not carried out"
 OWN_DAYS = dryrun.OWN_DAYS  # the box is offered while Sentinel has own tasks this recent
 

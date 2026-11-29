@@ -33,6 +33,17 @@ def connect() -> ConnectionPool.Connection:  # type: ignore[name-defined]
     return _get_pool().connection()
 
 
+# --- stage 4: offsite ---
+def _stage4_offsite_schema() -> list[str]:
+    """The statements of migrations 35 and 36 (one source: app.db_migrations)."""
+    from app.db_migrations import MIGRATIONS
+
+    return [stmt for version, _d, stmts in MIGRATIONS if version in (35, 36) for stmt in stmts]
+
+
+# --- end stage 4 ---
+
+
 def init_db() -> None:
     REPORT_DIR.mkdir(parents=True, exist_ok=True, mode=0o750)
     with connect() as conn:
@@ -760,6 +771,10 @@ def init_db() -> None:
             # When a claim expires ('infinity': never); filled for older rows by migration 28.
             cur.execute("ALTER TABLE notification_dedup ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ")
 
+            # --- stage 4: offsite --- (migrations 35, 36: the route switch, route jobs, pull slots, own pulls)
+            for stmt in _stage4_offsite_schema():
+                cur.execute(stmt)
+            # --- end stage 4 ---
             cur.execute("UPDATE clusters SET api_url = RTRIM(api_url, '/') WHERE api_url LIKE '%/'")
             cur.execute("UPDATE pbs_connections SET api_url = RTRIM(api_url, '/') WHERE api_url LIKE '%/'")
         conn.commit()

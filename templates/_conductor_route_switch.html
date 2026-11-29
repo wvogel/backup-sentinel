@@ -1,0 +1,66 @@
+{#- stage 4: a route's own switch (off / Dry-Run / active) inside the datastore dialog. `route.switch` is
+    app/services/conductor/route_view.py route_switch. Active only through the checked takeover. -#}
+{%- set sw = route.switch %}
+{%- set rdom = dom_id ~ '-r' ~ sw.id %}
+<fieldset class="dash-section conductor-route-switch is-{{ sw.mode }}">
+  <legend>{{ t('conductor_offsite.switch_title') }}</legend>
+  <p class="conductor-route-state"><span class="conductor-route-mode is-{{ sw.mode }}" aria-label="{{ t('conductor_offsite.mode_label', mode=sw.mode_text) }}">{{ sw.mode_text }}</span>{% if sw.since_text %} <span class="muted">{{ sw.since_text }}</span>{% endif %}</p>
+  {%- if sw.can_set_dry_run %}
+  <form action="/conductor/route/{{ sw.id }}/mode" method="post" class="conductor-route-mode-form">
+    <input type="hidden" name="next" value="/clusters/{{ cluster.slug }}#overview">
+    <label><span>{{ t('conductor_offsite.mode_select') }}</span>
+      <select class="conductor-route-mode-select" name="mode">
+        <option value="off"{% if sw.mode == 'off' %} selected{% endif %}>{{ t('conductor_offsite.mode.off') }}</option>
+        <option value="dry_run"{% if sw.mode == 'dry_run' %} selected{% endif %}>{{ t('conductor_offsite.mode.dry_run') }}</option>
+      </select>
+    </label>
+    <button type="submit" class="button-secondary">{{ t('conductor.save') }}</button>
+  </form>
+  {%- endif %}
+  {%- if sw.still_off %}
+  <p class="conductor-takeover-warn">{{ t('conductor_offsite.still_off', jobs=sw.still_off|join(', ')) }}</p>
+  {%- endif %}
+  {%- if sw.mode == 'active' %}
+  <p class="muted conductor-hint">{{ t('conductor_offsite.active_hint', n=sw.own_running) }}</p>
+  {%- if sw.emergency_text %}<p class="muted conductor-hint">{{ sw.emergency_text }}</p>{% endif %}
+  {%- endif %}
+  <div class="conductor-takeover-actions">
+    {%- if sw.take_ready %}
+    <p class="muted conductor-hint">{{ t('conductor_offsite.take_advice', hours=sw.dry_run_hours) }}</p>
+    <button type="button" class="button-primary" data-takeover-open="conductor-route-take-{{ rdom }}" data-takeover-url="{{ sw.preview_url }}?{{ {'next': '/clusters/' ~ cluster.slug ~ '#overview'}|urlencode }}">{{ t('conductor_offsite.take_button') }}</button>
+    {%- endif %}
+    {%- if sw.can_hand_back %}
+    <button type="button" class="button-secondary" data-open-dialog="conductor-route-back-{{ rdom }}">{{ t('conductor_offsite.hand_back_button') }}</button>
+    {%- endif %}
+  </div>
+</fieldset>
+{%- if sw.take_ready %}
+<dialog class="log-dialog conductor-dialog conductor-take-dialog" id="conductor-route-take-{{ rdom }}" aria-labelledby="conductor-route-take-title-{{ rdom }}">
+  <div class="log-dialog-head">
+    <h3 id="conductor-route-take-title-{{ rdom }}">{{ t('conductor_offsite.take_title', route=route.label) }}</h3>
+    <button type="button" class="log-dialog-btn" data-close-dialog title="{{ t('common.close') }}" aria-label="{{ t('common.close') }}">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+    </button>
+  </div>
+  <div class="conductor-dialog-body js-takeover-body" aria-live="polite"><p class="muted">{{ t('takeover.loading') }}</p></div>
+  <template class="js-takeover-failed"><p class="conductor-takeover-warn">{{ t('takeover.load_failed') }}</p></template>
+</dialog>
+{%- endif %}
+{%- if sw.can_hand_back %}
+<dialog class="log-dialog conductor-dialog conductor-take-dialog" id="conductor-route-back-{{ rdom }}" aria-labelledby="conductor-route-back-title-{{ rdom }}">
+  <div class="log-dialog-head">
+    <h3 id="conductor-route-back-title-{{ rdom }}">{{ t('conductor_offsite.hand_back_title', route=route.label) }}</h3>
+    <button type="button" class="log-dialog-btn" data-close-dialog title="{{ t('common.close') }}" aria-label="{{ t('common.close') }}">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+    </button>
+  </div>
+  <form action="/conductor/route/{{ sw.id }}/hand-back" method="post" class="conductor-dialog-form">
+    <input type="hidden" name="next" value="/clusters/{{ cluster.slug }}#overview">
+    <div class="conductor-dialog-body"><p>{{ t('conductor_offsite.hand_back_intro') }}</p></div>
+    <div class="conductor-dialog-foot">
+      <button type="button" class="button-secondary" data-close-dialog>{{ t('conductor.cancel') }}</button>
+      <button type="submit" class="button-primary">{{ t('takeover.hand_back_submit') }}</button>
+    </div>
+  </form>
+</dialog>
+{%- endif %}

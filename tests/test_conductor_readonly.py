@@ -10,7 +10,18 @@ import unittest
 from pathlib import Path
 
 PACKAGE = Path(__file__).resolve().parent.parent / "app" / "services" / "conductor"
-PURE = {"model.py", "planner.py", "settings.py", "prefill.py", "simulator.py", "validate.py", "job_retention.py"}
+PURE = {
+    "model.py",
+    "planner.py",
+    "settings.py",
+    "prefill.py",
+    "simulator.py",
+    "validate.py",
+    "job_retention.py",
+    # --- stage 4: offsite ---
+    "offsite_ids.py",
+    # --- end stage 4 ---
+}
 WRITE_NAMES = {"api_send", "api_upload"}
 # The TWO conductor modules that write may use `api_send` (imported from the API client, nothing else of the
 # write names): pbs_write.py (to a PBS) and pve_write.py (task 9d: PVE's own retention, two calls, one
@@ -335,6 +346,11 @@ PBS_WRITE_USERS = {
     PACKAGE / "executor.py",  # stage 2, task 8: starts, prunes, aborts own verifies
     PACKAGE / "takeover.py",  # stage 2, task 9: disables and restores the jobs it takes over
     PACKAGE / "emergency.py",  # stage 2, task 10: creates, pushes and deletes its own emergency prune jobs
+    # --- stage 4: offsite ---
+    PACKAGE / "sync_exec.py",  # prepares, runs and aborts Sentinel's own pulls; deletes idle own slot jobs
+    PACKAGE / "emergency_sync.py",  # creates, pushes and deletes a route's emergency sync job
+    PACKAGE / "route_takeover.py",  # removes and restores the schedule of a route's sync jobs; slot 0
+    # --- end stage 4 ---
 }
 
 
@@ -512,3 +528,28 @@ class PveWriterUsers(unittest.TestCase):
         self.assertEqual(pbs_write_refs(pve), [])
         self.assertEqual(pve_write_refs(pbs), [])
         self.assertNotIn(PACKAGE / PVE_WRITER_MODULE, PBS_WRITE_USERS)
+
+
+class BothStagesWriters(unittest.TestCase):
+    """After the merge of stage 3 (backups on PVE) and stage 4 (pulls on PBS): the two allow-lists hold exactly
+    both stages' writers - each listed file exists and really uses its writer (no stale allowance), and the
+    stage-3 modules never reach the PBS writer nor the stage-4 modules the PVE writer."""
+
+    STAGE3 = frozenset({"backup_exec.py", "cluster_takeover.py", "emergency_backup.py"})
+    STAGE4 = frozenset({"sync_exec.py", "emergency_sync.py", "route_takeover.py"})
+
+    def test_the_allow_lists_are_exactly_both_stages_writers(self):
+        self.assertEqual(
+            {p.name for p in PBS_WRITE_USERS}, {"executor.py", "takeover.py", "emergency.py", *self.STAGE4}
+        )
+        self.assertEqual({p.name for p in PVE_WRITE_USERS}, {"pve_retention.py", *self.STAGE3})
+        self.assertFalse({p.name for p in PBS_WRITE_USERS} & self.STAGE3)
+        self.assertFalse({p.name for p in PVE_WRITE_USERS} & self.STAGE4)
+
+    def test_every_allowed_writer_exists_and_uses_its_writer(self):
+        for path in PBS_WRITE_USERS:
+            with self.subTest(path=path.name):
+                self.assertTrue(pbs_write_refs(path.read_text(encoding="utf-8"), str(path)))
+        for path in PVE_WRITE_USERS:
+            with self.subTest(path=path.name):
+                self.assertTrue(pve_write_refs(path.read_text(encoding="utf-8"), str(path)))

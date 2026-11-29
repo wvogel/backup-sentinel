@@ -31,7 +31,16 @@ from app.config import DEFAULT_TIMEZONE
 from app.services import job_view, pve_tasks
 from app.services.api_client import APIError, quiet_reads
 from app.services.backup_location import connection_location
-from app.services.conductor import app_defaults, job_retention, page, planner, proposal_store, restore_gate
+from app.services.conductor import (
+    app_defaults,
+    job_retention,
+    offsite_ids,
+    offsite_observe,
+    page,
+    planner,
+    proposal_store,
+    restore_gate,
+)
 from app.services.conductor import settings as chain
 from app.services.conductor.model import (
     Cluster,
@@ -945,6 +954,7 @@ def _pbs_task(t: Mapping[str, Any], host: str, routes: list[Mapping[str, Any]]) 
         started=t["started"],
         ours=False,
         upid=t["upid"],
+        job_id=t.get("job_id") or "",  # stage 4: the sync job a `syncjob` runs
     )
 
 
@@ -1081,6 +1091,10 @@ def _unsettled_own(
 
     The same for an own BACKUP (stage 3, seen live v3.43.8): open in conductor_tasks, no longer running on PVE.
     Without it the plan right after its end plans the guest again and the executor holds it as `own_open`.
+
+    An own PULL (stage 4) is not laid in here: once it ended, its line and both ends are free (the executor reads
+    them fresh); what the settle still owes is the group's `last_sync` and copy, so offsite_observe holds the
+    GROUP of every open own pull (and sync_exec refuses one pulled this cycle, read after the settle).
 
     Bounded: the FULL occupancy (the node and a backup slot of its target; the verify/GC slot) lasts at most
     UNSETTLED_HOLD from the first tick it was found so, a backup's only while its node was read this tick and no
@@ -2165,6 +2179,15 @@ def _observe(now: datetime) -> Observation:
         open_backup_groups=open_backup_groups,
         restore_queue=_restore_queue(),  # stage 5: the queued restore tests the gate was asked about
     )
+    # --- stage 4: offsite --- Sentinel's own pulls: their groups, last pulls, back-off and estimates
+    state = offsite_observe.apply(
+        state,
+        own_rows,
+        db.list_pull_slots(),
+        frozenset(str(c.get("api_token_id") or "") for c in connections),
+        now,
+    )
+    # --- end stage 4 ---
     _log_ambiguous(state)
     global _not_ready, _observed
     _not_ready = frozenset(not_ready)
@@ -2225,6 +2248,7 @@ def _route(r: Mapping[str, Any], now: datetime, tz: ZoneInfo, app: Mapping[str, 
         window_end=end,
         cycle_start=cycle_start(now, tz, chain.resolve_route_value("cycle_start", r, app).value),
         longest_window_s=longest_window_s(windows),
+        mode=r.get("mode") or "off",  # stage 4: the route's own switch
     )
 
 
@@ -2318,6 +2342,11 @@ def _sync_history(history: _History, guests: list[Guest]) -> tuple[dict[GroupKey
         for row in history.sync_by_store.get((key[0], key[1]), ()):
             if not _under(key[2], row["ns"]):
                 continue
+            # --- stage 4: offsite --- a run of an own pull slot job pulled ONE group: counted per group
+            # through the own task (offsite_observe), never for the whole namespace
+            if offsite_ids.is_own_pull_job(row.get("job_id") or ""):
+                continue
+            # --- end stage 4 ---
             runs.setdefault(key, []).append((row["started"], row["ended"], row["ok"]))
             if row["ok"] and row["ended"] is not None:
                 last[key] = max(last.get(key, row["ended"]), row["ended"])

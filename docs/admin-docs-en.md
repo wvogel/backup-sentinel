@@ -196,7 +196,7 @@ The lists hold e-mail addresses, user names or groups, comma-separated and case-
 
 ### Backup conductor settings
 
-The cluster page lets admins configure the backup conductor (box *Run*, a column and selection bar in the guest table, a gear at each datastore of a registered PBS in the diagram). A cluster's `mode` only knows `off` and `dry_run` (Sentinel starts no backups or syncs yet); a datastore becomes `active` only through the takeover described in *Active operation per datastore* below. Saving the settings needs no extra rights on PVE or PBS (nothing is written there by it; the storage config the sync reads anyway is now kept in full) and are stored in the database: `pve_storages` (every storage of the cluster: type, content, node restriction, shared, disabled; replaced at each successful read, kept when the read fails), `conductor_cluster`, `conductor_node`, the `c_*` columns of `vm_policies`, `conductor_datastore`, `conductor_namespace`, `conductor_route` and `conductor_pbs`. Datastores, namespaces and routes are keyed by the PBS host name (`pbs_host`: the lower-cased host of the API URL), so one PBS registered by several clusters has one set of settings.
+The cluster page lets admins configure the backup conductor (box *Run*, a column and selection bar in the guest table, a gear at each datastore of a registered PBS in the diagram). A cluster's `mode` is `off`, `dry_run` or `active`; a cluster becomes `active` only through its takeover (*Active operation per cluster (backups)* below), a datastore only through the takeover described in *Active operation per datastore* below, an offsite route by its own switch (*Pulling offsite routes itself* below). Saving the settings needs no extra rights on PVE or PBS (nothing is written there by it; the storage config the sync reads anyway is now kept in full) and are stored in the database: `pve_storages` (every storage of the cluster: type, content, node restriction, shared, disabled; replaced at each successful read, kept when the read fails), `conductor_cluster`, `conductor_node`, the `c_*` columns of `vm_policies`, `conductor_datastore`, `conductor_namespace`, `conductor_route` and `conductor_pbs`. Datastores, namespaces and routes are keyed by the PBS host name (`pbs_host`: the lower-cased host of the API URL), so one PBS registered by several clusters has one set of settings.
 
 All routes are state-changing, hence admin-only (viewer and operator get 403): `POST /clusters/<slug>/conductor/{cluster,guests,apply-proposal}`, `POST /conductor/datastore`, `POST /conductor/route/<id>`. Values are validated (targets must be PBS storages of the cluster, times `HH:MM`, GC interval 1 to 30 days (the observer reads 35 days of task history; a stored larger value resolves to 30), verify re-check 1 to 365 days, retention only `keep-*` from 0 to 999, rate limit a PBS byte size such as `50MiB`; anything else is a 400), and every change is written to the audit log as `conductor.cluster`, `conductor.guests`, `conductor.apply_proposal`, `conductor.datastore` or `conductor.route`. The redirect target of the datastore and route forms (`next`) must be a path on this server; its fragment is kept only if it names a tab of the cluster page (`#overview`, `#run`), and the cluster routes redirect to the tab they belong to (`cluster` and `apply-proposal` to `#run`, `guests` to `#overview`).
 
@@ -337,6 +337,41 @@ On a datastore a sync writes into (an offsite target), the pulled copy's manifes
 #### Notifications
 
 Through the existing notification channels (each deduplicated): a failed GC started by Sentinel; a corrupt snapshot an own verify found (once per snapshot); a verify task that ended with an error; a verify without effect (provenance mismatch); a GC overdue (more than twice its interval ago); an emergency prune job that ran; an emergency prune job not pushed for more than 2 days; protected source snapshots without an offsite copy (once per offsite group and newest snapshot). A permission error (HTTP 403) holds that kind of task on that datastore for an hour and resets the readiness cache.
+
+### Pulling offsite routes itself (experimental)
+
+An offsite route (source datastore/namespace → offsite datastore/namespace) has a switch of its own, **Off → Dry-Run → Active**, in the datastore's window (gear in the diagram) under each route, box *Sentinel pulls this route*. The form knows only *Off* and *Dry-Run*; *Active* is reached only through the checked takeover *Switch to active …* (from Dry-Run; there is no minimum time – looking at the Dry-Run first is advisable) and left only through *Hand back …*. Every change is in the audit log (old → new).
+
+#### What an active route does
+
+- Sentinel pulls each guest group of the route **once per cycle** (the route's weekly cycle setting, however often the guest is backed up) inside the windows: the newest verified and encrypted snapshot. If it is offsite already, nothing is pulled.
+- Every pull is a run of a sync job of Sentinel's own **without schedule** (`bs-pull-…`, comment with Sentinel's mark, one per slot), set to exactly that group right before: `group-filter=group:<group>`, namespaces, bandwidth, `transfer-last=1`, `max-depth=0`, `remove-vanished=0`, `verified-only`/`encrypted-only` as the taken-over job had them. `POST /pull` is not used (it would make the caller the owner and cannot be attributed).
+- **Owners stay as they are.** The job runs as exactly the owner the group has offsite (read fresh per group – owners are mixed within one namespace); a new group gets the taken-over job's owner (none given: `root@pam`). Sentinel never changes a group's owner.
+- Never two pulls of one group, never a pull beside a sync into the same namespace (or above it) – also not beside a manual "Run now"; at most *pulls per direction* into and out of a PBS; on a slow datastore not beside a backup or verify.
+- At window end and on *Stop* (global or the cluster's) Sentinel aborts its **own** pulls; *Pause* lets them finish. A pull Sentinel did not start is never aborted.
+- A pull whose outcome Sentinel does not learn (timeout) is recorded as *outcome unknown* and not repeated blindly; the next tick recognises the running task. A failed pull waits with a growing delay (back-off) and is notified once; a guest whose newest pullable snapshot has not been offsite for more than a cycle is notified as overdue.
+
+#### The takeover and the checklist
+
+The checklist reads fresh: the offsite PBS (reachable, **PBS 4.1 or newer** – only there `verified-only`/`encrypted-only` apply before `transfer-last` –, all tasks readable), the token's rights (`Datastore.Backup`, `Datastore.Modify`, `Datastore.Audit` on the offsite datastore, `Remote.Read` on `/remote/<remote>/<source store>`), the owners of the offsite groups (✗ where a pull would fail PBS's owner check; groups whose owner differs from today's job are named – they fail today too), the remote, the source datastore, the Dry-Run (no minimum time), the sync jobs (✗ for a job that overlaps the route and belongs to no route; jobs of another route into the same namespace stay as they are) and the **coverage**: if Sentinel would copy less than today's jobs (groups of no known guest – also in namespaces below, down to the job's depth –, of a cluster switched off, with another or no offsite route, unencrypted, or a job with `transfer-last` other than 1 or without `encrypted-only`/`verified-only`; without a recent observation the row is *Unknown*), the takeover is blocked until an admin confirms it explicitly (in the audit log). A guest today's job excludes with `exclude:` is pulled by Sentinel only if its route setting says so; the preview names that difference.
+
+On takeover Sentinel remembers each matching sync job completely (owner and schedule included) **before** it loses its schedule (sync jobs have no `disable`); nothing is deleted.
+
+#### The emergency sync job
+
+For each active route Sentinel keeps a sync job of its own, `bs-esync-…`, that fires **once**: at the next cycle start plus 2 hours that lies at least 2 hours ahead (date form `YYYY-MM-DD HH:MM`, the PBS's time zone). While Sentinel runs it pushes it forward (in practice one change a week). It copies like the old job (`transfer-last=1`, `encrypted-only`, without `verified-only`, the old job's filters) and excludes the known guests with another or no offsite route. On *Stop* it is not pushed. A run is notified, and so is a job not pushed for 2 days.
+
+#### Hand back
+
+*Hand back …* first puts the route back to Dry-Run (no new pull), lets own running pulls finish, and gives each remembered job exactly its schedule back – except one that was deleted, scheduled again or changed otherwise since: that one stays as it is and is reported. The emergency sync job and idle slot jobs are deleted (busy ones once their pull ended).
+
+#### Rights
+
+On the **offsite PBS** (the one that pulls): `pbs-bootstrap.sh --conductor <offsite store> --conductor-remote <remote>/<source store> … --cluster-slug <slug>` gives user and token `DatastoreAdmin` on the offsite datastore and `RemoteSyncOperator` (`Remote.Audit` + `Remote.Read`) on exactly `/remote/<remote>/<source store>` – one line per source datastore, never the whole remote. `DatastoreAdmin` could also delete snapshots and groups; Sentinel has no call that does and never sends `remove-vanished`. `--revoke` and `--dry-run` as before.
+
+#### Protected snapshots
+
+A sync does not carry PBS's `protected` flag. A pull skips everything older than the newest copy offsite: an older protected snapshot cannot be fetched any more once a newer copy is offsite; it is reported. Sentinel protects the offsite copy while the offsite datastore itself is active.
 
 ## Cluster Onboarding
 

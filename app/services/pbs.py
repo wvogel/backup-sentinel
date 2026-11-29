@@ -741,6 +741,15 @@ _JOB_CONFIGS = (
 )
 
 
+def _own_sync_job(row: Mapping[str, Any]) -> bool:
+    """A sync job of Sentinel's own (stage 4): id `bs-pull-…` / `bs-esync-…` AND a comment with the mark."""
+    from app.services.conductor.settings import MARK
+
+    return str(row.get("id") or "").startswith(("bs-pull-", "bs-esync-")) and str(row.get("comment") or "").startswith(
+        MARK
+    )
+
+
 def fetch_pbs_job_configs(conn: dict[str, Any], failed: dict[str, str] | None = None) -> list[dict[str, Any]]:
     """Scheduled jobs on this PBS: prune, verify and sync jobs, and one
     pseudo-job ("gc:<store>") per datastore with a gc-schedule. Each is
@@ -768,6 +777,8 @@ def fetch_pbs_job_configs(conn: dict[str, Any], failed: dict[str, str] | None = 
             else:
                 if not row.get("id"):
                     continue
+                if kind == "sync" and _own_sync_job(row):
+                    continue  # stage 4: Sentinel's own pull slot / emergency sync jobs are not inventoried
                 job_id, store, ns = str(row["id"]), str(row.get("store") or ""), str(row.get("ns") or "")
                 schedule = str(row.get("schedule") or "")
             jobs.append(
@@ -827,6 +838,14 @@ def _task_target(worker_type: str, worker_id: str) -> tuple[str, str, str]:
     return store, "", ""
 
 
+def _sync_job_id(worker_type: str, worker_id: str) -> str:
+    """The job id of a sync JOB run (`syncjob`: the last part of `remote:remote-store:store:ns:job-id`), else ""."""
+    if worker_type != "syncjob":
+        return ""
+    parts = worker_id.split(":")
+    return parts[4] if len(parts) == 5 else ""
+
+
 def fetch_pbs_task_history(conn: dict[str, Any], since: datetime) -> list[dict[str, Any]]:
     """Finished and running tasks since `since` (paged): {"upid", "kind"
     (backup/sync/verify/gc/prune), "store", "ns", "group" ("vm/100" or ""),
@@ -866,6 +885,7 @@ def fetch_pbs_task_history(conn: dict[str, Any], since: datetime) -> list[dict[s
                     "ended": ended,
                     "ok": (status == "OK" or status.startswith("WARNINGS")) if ended else None,
                     "user": str(row.get("user") or ""),
+                    "job_id": _sync_job_id(worker_type, str(row.get("worker_id") or "")),
                 }
             )
         if len(rows) < TASK_PAGE:
@@ -918,6 +938,8 @@ def fetch_running_tasks(conn: dict[str, Any], timeout: float = MAINTENANCE_TIMEO
                 "started": started,
                 "remote": remote,
                 "remote_store": remote_store,
+                "job_id": _sync_job_id(worker_type, worker_id),
+                "user": str(row.get("user") or ""),
             }
         )
     return tasks
@@ -941,7 +963,8 @@ def fetch_pbs_timezone(conn: dict[str, Any], timeout: float = MAINTENANCE_TIMEOU
     calendar events are read in. None when the answer names none. One call, no retries."""
     data = _pbs_get_payload(conn, "/api2/json/nodes/localhost/time", retries=0, timeout=timeout).get("data")
     zone = data.get("timezone") if isinstance(data, dict) else None
-    return str(zone) if isinstance(zone, str) and zone.strip() else None
+    # seen live: the zone comes with a trailing newline ("Europe/Berlin\n")
+    return zone.strip() if isinstance(zone, str) and zone.strip() else None
 
 
 def fetch_datastore_maintenance(conn: dict[str, Any], timeout: float = MAINTENANCE_TIMEOUT) -> dict[str, str]:
@@ -1049,3 +1072,58 @@ def fetch_group_snapshots(
             }
         )
     return out
+
+
+def fetch_group_owner(
+    conn: dict[str, Any], store: str, ns: str, group: str, timeout: float = MAINTENANCE_TIMEOUT
+) -> str | None:
+    """The owner of one backup group right now (`GET /admin/datastore/{store}/groups`, its `owner`); None when
+    the namespace holds no such group. One call, no retries; an answer without an owner for the group raises
+    PBSSyncError (never taken for "no such group"). Owners are mixed within one namespace (seen live), so a
+    pull is prepared with exactly this group's owner."""
+    backup_type, _, backup_id = group.partition("/")
+    query = {"ns": ns} if ns else {}
+    try:
+        payload = _pbs_get_payload(
+            conn,
+            f"/api2/json/admin/datastore/{parse.quote(store, safe='')}/groups",
+            query=query,
+            retries=0,
+            timeout=timeout,
+        )
+    except PBSSyncError as exc:
+        # the offsite namespace does not exist yet: the group is new (PBS creates the namespace on the pull)
+        text = str(exc).lower()
+        if ns and exc.status == 400 and "namespace" in text and ("not exist" in text or "not found" in text):
+            return None
+        raise
+    rows = payload.get("data")
+    if not isinstance(rows, list):
+        raise PBSSyncError(f"groups of {store}/{ns} unreadable")
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        if (str(row.get("backup-type") or ""), str(row.get("backup-id") or "")) != (backup_type, backup_id):
+            continue
+        owner = row.get("owner")
+        if not isinstance(owner, str) or not owner.strip():
+            raise PBSSyncError(f"owner of {store}/{ns}/{group} unreadable")
+        return owner.strip()
+    return None
+
+
+def fetch_sync_job_configs(conn: dict[str, Any], timeout: float = MAINTENANCE_TIMEOUT) -> list[dict[str, Any]]:
+    """Every sync job's configuration as PBS stores it, pull and push (`GET /config/sync?sync-direction=all`: `id`, `store`, `ns`, `remote`,
+    `remote-store`, `remote-ns`, `owner`, `schedule`, `group-filter` (a list), `comment`, …). One call, no
+    retries (stage 4: whether a pull slot job exists, the takeover's preview and the drift guard)."""
+    try:  # PBS lists only pull jobs without `sync-direction`; push jobs (PBS 3.3+) only on request
+        payload = _pbs_get_payload(conn, "/api2/json/config/sync", query={"sync-direction": "all"}, retries=0,
+                                   timeout=timeout)  # fmt: skip
+    except PBSSyncError as exc:
+        if exc.status != 400:  # an older PBS without the parameter: pull jobs are all it has
+            raise
+        payload = _pbs_get_payload(conn, "/api2/json/config/sync", retries=0, timeout=timeout)
+    rows = payload.get("data")
+    if not isinstance(rows, list):
+        raise PBSSyncError("sync job configuration unreadable")
+    return [dict(row) for row in rows if isinstance(row, dict) and row.get("id")]

@@ -290,6 +290,18 @@ class RouteTests(unittest.TestCase):
         result = self.run_propose([sync_job()], vms=vms, targets=[target("st-a"), target("st-b", datastore="store-b")])
         self.assertEqual(result.cluster_default_route, 0)  # only guest 100 counts
 
+    # --- stage 4: offsite ---
+    def test_sentinels_own_sync_jobs_are_no_route(self) -> None:
+        own = sync_job("bs-esync-0123456789abcdef", comment="backup-sentinel emergency sync")
+        self.assertEqual(self.run_propose([own]).routes, [])
+        self.assertTrue(self.run_propose([sync_job("bs-esync-x", comment="a human's")]).routes)
+        from app.services.conductor import prefill
+        from app.services.conductor.settings import MARK
+
+        self.assertEqual(prefill.OWN_MARK, MARK)
+
+    # --- end stage 4 ---
+
     def test_no_guests_no_route(self) -> None:
         self.assertIsNone(propose([], [], [], [], {}).cluster_default_route)
 
