@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -427,6 +427,14 @@ def dedupe_nodes(nodes: list[dict[str, str]]) -> list[dict[str, str]]:
 # ── Backup schedule classification ──────────────────────────────────────────
 
 
+def sentinel_own_job(job: Mapping[str, Any]) -> bool:
+    """One of Backup Sentinel's own emergency backup jobs (id prefix AND comment mark): it stands in for the
+    conductor only while Sentinel is gone, so it says nothing about a guest's expected backups."""
+    return str(job.get("id") or "").startswith("bs-emg-") and str(job.get("comment") or "").startswith(
+        "backup-sentinel"
+    )
+
+
 def infer_backup_kind_by_vmid(vms: list[dict[str, Any]], jobs: list[dict[str, Any]]) -> dict[int, str]:
     """Classify each VMID as 'daily', 'weekly', or leave unset (→ 'none').
 
@@ -441,7 +449,7 @@ def infer_backup_kind_by_vmid(vms: list[dict[str, Any]], jobs: list[dict[str, An
     specific: set[int] = set()
 
     for job in jobs:
-        if not isinstance(job, dict):
+        if not isinstance(job, dict) or sentinel_own_job(job):
             continue
         if str(job.get("enabled", 1)) in {"0", "false", "False"}:
             logger.debug("Skipping disabled backup job: %s", job.get("id"))
@@ -489,7 +497,7 @@ def job_storages_by_vmid(vms: list[dict[str, Any]], jobs: list[dict[str, Any]]) 
     result: dict[int, set[str]] = {}
     all_vmids = {vm["vmid"] for vm in vms}
     for job in jobs:
-        if not isinstance(job, dict) or not job.get("storage"):
+        if not isinstance(job, dict) or not job.get("storage") or sentinel_own_job(job):
             continue
         if str(job.get("enabled", 1)) in {"0", "false", "False"}:
             continue

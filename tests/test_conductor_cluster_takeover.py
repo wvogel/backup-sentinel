@@ -372,3 +372,25 @@ class TakeEdges(TakeCase):
         self.assertTrue(self.take().done)
         (emg,) = [j for jid, j in self.fake.jobs.items() if jid.startswith("bs-emg-")]
         self.assertEqual((emg["notes-template"], emg["performance"]), ("{{guestname}}", "max-workers=4"))
+
+
+class Monitoring(TakeCase):
+    def test_an_active_clusters_daily_guest_stays_daily(self) -> None:
+        from app.services.proxmox import infer_backup_kind_by_vmid, job_storages_by_vmid
+        from app.services.schedule import classify_schedule
+
+        self.assertEqual(classify_schedule("2026-12-07..31 20:30"), "daily")
+        self.assertEqual(classify_schedule("fri 2026-12-04..31 20:30"), "weekly")
+        own = {"id": "bs-emg-d-0123456789", "comment": emergency_backup.COMMENT, "schedule": "fri 2026-12-04..31 20:30",
+               "all": 1, "storage": "pbs-a", "enabled": 1}  # fmt: skip
+        vms = [{"vmid": v, "node_name": "pve-node-1", "is_template": False} for v in (100, 101, 102)]
+        self.assertEqual(infer_backup_kind_by_vmid(vms, [own]), {})  # Sentinel's own job says nothing
+        self.assertEqual(job_storages_by_vmid(vms, [own]), {})
+        self.assertFalse(ct.expected_from_conductor(self.cid, vms))  # dry run: as the jobs say
+        db.set_conductor_cluster(self.cid, mode="active")
+        vm_ids = {r["vmid"]: r["id"] for r in db.list_cluster_guests(self.cid)}
+        db.upsert_guest_conductor(vm_ids[101], c_cadence="weekly")
+        db.upsert_guest_conductor(vm_ids[102], c_backup="none")
+        self.assertTrue(ct.expected_from_conductor(self.cid, vms))
+        self.assertEqual({v["vmid"]: (v["backup_kind"], v["backup_storages"]) for v in vms},
+                         {100: ("daily", ["pbs-a"]), 101: ("weekly", ["pbs-a"]), 102: ("none", [])})  # fmt: skip

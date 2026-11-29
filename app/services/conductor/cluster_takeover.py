@@ -536,3 +536,24 @@ def page_view(cluster_id: int, now: datetime) -> dict[str, Any]:
         "refused": last_outcome(cluster_id) if mode != "active" else None,
         "held": _backups_held(cluster_id, now) if mode == "active" else None,
     }
+
+
+# --- monitoring of an active cluster (the hourly sync) ---------------------------------------------
+
+
+def expected_from_conductor(cluster_id: int, vms: list[dict[str, Any]]) -> bool:
+    """For a cluster in `active` the guests' expected backup kind and storages come from the CONDUCTOR (its jobs
+    are switched off, only Sentinel's emergency jobs are left): `backup_kind` daily/weekly (hourly counts as
+    daily) or none, `backup_storages` the one target. Returns whether it applied (other clusters: untouched)."""
+    if db.get_conductor_cluster(cluster_id).get("mode") != "active":
+        return False
+    rows = [{"vmid": v["vmid"], "is_template": v.get("is_template"), "node_name": v.get("node_name")} for v in vms]
+    plans, _targets = page.load_plans(cluster_id, rows)
+    for vm in vms:
+        plan = plans.get(vm["vmid"])
+        if plan is None or not plan.backup or plan.problem or not plan.storage:
+            vm["backup_kind"], vm["backup_storages"] = "none", []
+        else:
+            vm["backup_kind"] = "weekly" if plan.cadence == "weekly" else "daily"
+            vm["backup_storages"] = [plan.storage]
+    return True
