@@ -1060,6 +1060,19 @@ class VmDiskTests(DbTestCase):
         self.assertEqual([d["dev"] for d in row["disks"]], ["scsi0", "scsi1"])
         self.assertEqual(row["disks"][0]["storage"], "fast-ssd")
 
+    def test_a_disk_left_out_of_backups_is_remembered_as_such(self) -> None:
+        vm = {
+            "node_name": "pve1", "vmid": 100, "name": "a", "backup_kind": "daily", "last_backup_at": None,
+            "disk_bytes": 3,
+            "disks": [
+                {"dev": "scsi0", "storage": "s", "size_bytes": 1},
+                {"dev": "scsi1", "storage": "s", "size_bytes": 2, "backup": False},
+            ],
+        }  # fmt: skip
+        db.sync_cluster_inventory(self.cid, [{"name": "pve1", "status": "online"}], [vm])
+        row = {r["vmid"]: r for r in db.vm_governance_rows(self.cid)}[100]
+        self.assertEqual([d["in_backup"] for d in row["disks"]], [True, False])
+
     def test_resync_without_config_keeps_known_disks(self) -> None:
         # A sync whose per-VM config fetch failed carries no disks; it must not
         # wipe the breakdown or total recorded by an earlier successful sync.

@@ -1,0 +1,11 @@
+{#- The marker of a guest whose snapshot is being synced offsite right now (read-only; the data is
+    app/web/offsite_view.py info()). Rendered hidden for every guest so static/js/offsite-sync.js can
+    show and hide it on each poll. Blue like the sync bars of the dry run, an arrow that flows into the
+    target, and always a text: colour and motion are never the only signal. -#}
+{% macro icon() -%}
+<svg class="offsite-sync-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path class="offsite-flow" d="M3 12h9"/><path d="M9 8l4 4-4 4"/><circle cx="18" cy="12" r="3.5"/></svg>
+{%- endmacro %}
+
+{% macro line(osync) -%}
+<span class="conductor-line offsite-sync-line"{% if not osync %} hidden{% else %} role="img" aria-label="{{ osync.tip }}" data-tooltip="{{ osync.tip }}"{% endif %}>{{ icon() }}<span class="offsite-sync-text">{{ t('offsite.label') }}</span></span>
+{%- endmacro %}

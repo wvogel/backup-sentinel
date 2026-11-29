@@ -390,6 +390,54 @@ def _task_log_tail(conn: dict[str, Any], upid: str, lines: int, **kwargs: Any) -
     return texts, finished
 
 
+# Asked from an open page's poll, no retries: a PBS that does not answer holds nothing up.
+SYNC_LOG_TIMEOUT = 5.0
+
+
+def fetch_running_sync_jobs(conn: dict[str, Any], timeout: float = SYNC_LOG_TIMEOUT) -> list[dict[str, Any]]:
+    """The sync jobs running on this PBS now: {"upid", "job_id", "started"}. The job id is the
+    last part of the task's worker id ("<remote>:<remote-store>:<store>:<ns>:<job-id>"); the
+    job's remote, stores and namespaces come from its stored config, not from this id."""
+    payload = _pbs_get_payload(
+        conn, "/api2/json/nodes/localhost/tasks", query={"running": "1", "limit": "0"}, retries=0, timeout=timeout
+    )
+    rows = payload.get("data")
+    jobs = []
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict) or row.get("endtime") or str(row.get("worker_type") or "") != "syncjob":
+            continue
+        upid = str(row.get("upid") or "")
+        job_id = str(row.get("worker_id") or "").rsplit(":", 1)[-1]
+        if upid and job_id:
+            jobs.append(
+                {"upid": upid, "job_id": job_id, "started": _timestamp(row.get("starttime")) or _upid_start(upid)}
+            )
+    return jobs
+
+
+def task_log_window(
+    conn: dict[str, Any], upid: str, *, before: int | None, lines: int, timeout: float = SYNC_LOG_TIMEOUT
+) -> tuple[list[str], int, bool]:
+    """(texts, index of the first text, finished) of the `lines` log lines of a task that end
+    before line `before` (None: the end of the log). Reads only that window; read-only GETs, no retries."""
+    path = f"/api2/json/nodes/localhost/tasks/{parse.quote(upid, safe='')}/log"
+    finished = False
+    if before is None:
+        head = _pbs_get_payload(
+            conn, path, query={"start": "0", "limit": "1", "test-status": "1"}, retries=0, timeout=timeout
+        )
+        total = head.get("total")
+        active = head.get("active")
+        finished = active is False if isinstance(active, bool) else False
+        before = total if isinstance(total, int) else 0
+    start = max(0, before - lines)
+    rows = _pbs_get_payload(
+        conn, path, query={"start": str(start), "limit": str(max(1, before - start))}, retries=0, timeout=timeout
+    ).get("data")
+    texts = [str(row.get("t") or "") for row in rows] if isinstance(rows, list) else []
+    return texts, start, finished
+
+
 def sync_task_state(conn: dict[str, Any], upid: str) -> tuple[float | None, bool]:
     """(percent done, finished) of a sync task, from the end of its task log
     ("percentage done: 45.31% (9/20 groups, …)")."""

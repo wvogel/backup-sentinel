@@ -145,13 +145,14 @@
   }
 
   async function poll() {
-    let running = table.querySelector("tr.is-running") !== null;
+    let running = table.querySelector("tr.is-running, tr.is-offsite-sync") !== null;
     try {
       const resp = await fetch(`/api/clusters/${encodeURIComponent(slug)}/sync-status?since=999999`);
       if (resp.ok) {
         const data = await resp.json();
         applyProgress(data.backup_progress || {}, data.backup_progress_complete === true);
-        running = table.querySelector("tr.is-running") !== null;
+        if (window.BSOffsite) window.BSOffsite.apply(data.offsite_sync || {});
+        running = table.querySelector("tr.is-running, tr.is-offsite-sync") !== null;
       }
     } catch { /* keep the last state */ }
     setTimeout(() => whenVisible(poll), running ? POLL_RUNNING_MS : POLL_IDLE_MS);
@@ -178,6 +179,6 @@
   new ResizeObserver(layoutRows).observe(table);
   layoutRows();
   // Rendered without live data (nothing cached yet): fetch it right away.
-  const first = banner.dataset.pending ? 1500 : table.querySelector("tr.is-running") ? POLL_RUNNING_MS : POLL_IDLE_MS;
+  const first = banner.dataset.pending ? 1500 : table.querySelector("tr.is-running, tr.is-offsite-sync") ? POLL_RUNNING_MS : POLL_IDLE_MS;
   setTimeout(() => whenVisible(poll), first);
 })();

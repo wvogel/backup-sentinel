@@ -150,6 +150,8 @@ def init_db() -> None:
                 );
                 """
             )
+            # Whether vzdump takes the volume along (backup=0 leaves it out).
+            cur.execute("ALTER TABLE vm_disks ADD COLUMN IF NOT EXISTS in_backup BOOLEAN NOT NULL DEFAULT TRUE")
             cur.execute(
                 """
                 CREATE TABLE IF NOT EXISTS monthly_reports (

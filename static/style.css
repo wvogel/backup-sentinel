@@ -4873,6 +4873,60 @@ button.topo-gear svg { width: 13px; height: 13px; }
 .conductor-mini .conductor-warn { position: absolute; top: -4px; right: -3px; margin: 0; }
 .conductor-mini .conductor-warn svg { width: 12px; height: 12px; }
 
+/* — Offsite sync running (static/js/offsite-sync.js; read-only) —
+   Not the colour of a running backup (teal, row fill) but the blue of the sync bars of the dry run, on
+   the offsite arrow: its shaft flows into the target. Always with a text, a tooltip and an aria-label. */
+.offsite-sync-line,
+.offsite-sync-tag { color: var(--accent-fill); font-weight: 600; }
+.offsite-sync-line { display: flex; align-items: center; gap: 4px; }
+.offsite-sync-line[hidden],
+.offsite-sync-tag[hidden] { display: none; }
+.offsite-sync-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.offsite-sync-tag { display: inline-flex; align-items: center; gap: 3px; margin-left: 4px; font-size: 0.72rem; vertical-align: middle; }
+.offsite-sync-icon { flex: none; width: 14px; height: 14px; }
+.is-offsite-sync .offsite-flow,
+.offsite-sync-line .offsite-flow,
+.offsite-sync-tag .offsite-flow { stroke-dasharray: 2.5 2.5; animation: offsite-flow 1s linear infinite; }
+@keyframes offsite-flow { to { stroke-dashoffset: -5; } }
+@media (prefers-reduced-motion: reduce) {
+  .is-offsite-sync .offsite-flow,
+  .offsite-sync-line .offsite-flow,
+  .offsite-sync-tag .offsite-flow { animation: none; stroke-dasharray: none; }
+}
+@media (min-width: 641px) {
+  /* The label never widens the plan column: the table's auto-sizer (tables.js) sizes it by the plan
+     lines alone, so a sync that starts or ends does not push the 30-day trend over a threshold. */
+  .offsite-sync-line { contain: inline-size; }
+}
+.conductor-mini.is-offsite-sync { color: var(--accent-fill); opacity: 1; }
+.conductor-mini.is-offsite-sync svg.conductor-icon { width: 18px; height: 18px; }
+
+/* The expanded row: the state of each volume under the "Volumes" heading. */
+.offsite-vols { margin-top: 10px; }
+.offsite-vols-since,
+.offsite-vols-note { margin: 0 0 6px; font-size: 0.8rem; }
+.offsite-vol-list { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 6px 0 0; padding: 0; list-style: none; font-size: 0.8rem; }
+.offsite-vol { display: inline-flex; align-items: center; gap: 6px; }
+.offsite-vol-name { font-weight: 600; }
+.offsite-vol.is-extra .offsite-vol-name { font-weight: 400; font-family: var(--font-mono, monospace); font-size: 0.76rem; }
+.offsite-state { padding: 0 7px; border: 1px solid var(--line); border-radius: var(--radius-tag); color: var(--muted); white-space: nowrap; }
+.offsite-state.is-done { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 45%, transparent); }
+.offsite-state.is-running { color: var(--accent-fill); border-color: color-mix(in srgb, var(--accent-fill) 55%, transparent); font-weight: 600; }
+.offsite-state.is-running::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: offsite-pulse 1.4s ease-in-out infinite;
+}
+@keyframes offsite-pulse { 50% { opacity: 0.25; } }
+@media (prefers-reduced-motion: reduce) {
+  .offsite-state.is-running::before { animation: none; }
+}
+
 /* — Backup conductor: the dry run (Run tab) —
    One lane per node and datastore, two rows each: "Jobs heute" filled, "Sentinel"
    hatched, in the colour of the kind. x is time, linear; positions are SVG

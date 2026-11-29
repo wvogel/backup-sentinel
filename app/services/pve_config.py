@@ -38,9 +38,20 @@ def _ordinal(dev: str) -> tuple[int, int]:
     return (len(_BUS_ORDER), 0)
 
 
+def _in_backup(key: str, value: str) -> bool:
+    """Whether vzdump takes the volume along: every volume unless `backup=0`; a
+    container's extra mount point (mpN) only with `backup=1`."""
+    options = {part.split("=", 1)[0]: part.split("=", 1)[1] for part in value.split(",")[1:] if "=" in part}
+    flag = options.get("backup")
+    if key.startswith("mp"):
+        return flag in ("1", "yes", "on", "true")
+    return flag not in ("0", "no", "off", "false")
+
+
 def parse_disks(config: dict[str, Any] | None) -> list[dict[str, Any]]:
     """Return the guest's data disks as ``[{dev, storage, size_bytes}, ...]``,
-    ordered the way they should be shown. Entries without a storage-backed
+    ordered the way they should be shown (a volume left out of backups has
+    ``backup: False``; the key is absent otherwise). Entries without a storage-backed
     volume or without a parseable size (CD-ROMs, ``none``) are dropped."""
     disks: list[dict[str, Any]] = []
     for key, raw in (config or {}).items():
@@ -61,7 +72,10 @@ def parse_disks(config: dict[str, Any] | None) -> list[dict[str, Any]]:
         size_bytes = int(float(match.group(1)) * _UNIT.get(match.group(2).upper(), 1))
         if size_bytes <= 0:
             continue
-        disks.append({"dev": key, "storage": storage, "size_bytes": size_bytes})
+        disk = {"dev": key, "storage": storage, "size_bytes": size_bytes}
+        if not _in_backup(key, value):
+            disk["backup"] = False  # only set for a volume vzdump leaves out
+        disks.append(disk)
     disks.sort(key=lambda d: _ordinal(d["dev"]))
     return disks
 

@@ -1326,5 +1326,15 @@
   "light.free": "Nichts läuft und nichts steht in der nächsten Stunde an: ein Neustart kostet nichts.",
   "light.unread": "Nicht lesbar im letzten Zyklus: {stores}. Ob dort etwas läuft, ist unbekannt.",
   "light.free_from": "Voraussichtlich frei ab {time} (Schätzung nach dem letzten Lauf)",
-  "light.as_of": "Stand des letzten Zyklus: {time}"
+  "light.as_of": "Stand des letzten Zyklus: {time}",
+  "offsite.label": "Offsite-Sync läuft",
+  "offsite.tip_snapshot": "Snapshot {snapshot}",
+  "offsite.tip_volume": "Volume {k} von {n}",
+  "offsite.tip_job": "Job {percent} %",
+  "offsite.since": "Offsite-Sync läuft seit {time}: Snapshot vom {snapshot} nach {target}",
+  "offsite.ambiguous": "Dieselbe Gruppe sichert auch ein anderer Cluster in diesen Namespace – die Volumes zeigen nur, was das Log des Syncs sagt.",
+  "offsite.vol_done": "offsite ✓",
+  "offsite.vol_running": "offsite läuft",
+  "offsite.vol_pending": "offsite ausstehend",
+  "offsite.vol_done_tip": "Offsite kopiert: {detail}"
 }

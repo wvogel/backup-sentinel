@@ -62,7 +62,9 @@ def vm_governance_rows(cluster_id: int | None = None) -> list[dict[str, Any]]:
             (
                 SELECT COALESCE(
                     jsonb_agg(
-                        jsonb_build_object('dev', d.dev, 'storage', d.storage, 'size_bytes', d.size_bytes)
+                        jsonb_build_object(
+                            'dev', d.dev, 'storage', d.storage, 'size_bytes', d.size_bytes, 'in_backup', d.in_backup
+                        )
                         ORDER BY d.ordinal
                     ),
                     '[]'::jsonb

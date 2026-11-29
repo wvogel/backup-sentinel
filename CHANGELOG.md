@@ -5,6 +5,11 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Added
+- **The guest list shows which guest is being synced offsite right now.** While a sync job of the pulling PBS copies a guest's snapshot, the *Backup → Offsite* column marks the row in blue (flowing arrow and the text *Offsite sync running*; icon only in the compact form), clearly apart from a running backup; the expanded row shows per volume *offsite ✓*, *offsite running* or *offsite pending*. Read from the sync task's log (read-only GETs, at most every 20 s per job), updated by the existing poll, visible to every role. For this the guest's disks now remember whether vzdump leaves them out (`backup=0`; filled by the next sync).
+
 ## [v3.40.0] - 2026-11-29
 
 ### Added

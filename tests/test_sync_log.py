@@ -70,7 +70,9 @@ class Parse(unittest.TestCase):
     def test_all_three_volumes_done_before_the_snapshot_closes(self):
         cut = lines().index("[vm/103]: 2026-11-20T19:15:01Z: sync done")
         now = parse(lines()[:cut])
-        self.assertEqual(sorted(now.archives_done), ["drive-scsi0.img.fidx", "drive-scsi3.img.fidx", "drive-scsi4.img.fidx"])
+        self.assertEqual(
+            sorted(now.archives_done), ["drive-scsi0.img.fidx", "drive-scsi3.img.fidx", "drive-scsi4.img.fidx"]
+        )
         self.assertIsNone(now.archive_running)
         self.assertEqual(now.archives_done["drive-scsi0.img.fidx"], ("22.419 GiB", "53.319 MiB/s"))
 
@@ -83,7 +85,17 @@ class Parse(unittest.TestCase):
         self.assertIsNone(parse([]))
 
     def test_garbage_is_ignored_never_an_error(self):
-        junk = ["", "   ", "[", "[]: x", "[vm/9]: ", "[vm/9]: 20x: start sync", "percentage done: nope", "\x00\xff", "[vm/9]"]
+        junk = [
+            "",
+            "   ",
+            "[",
+            "[]: x",
+            "[vm/9]: ",
+            "[vm/9]: 20x: start sync",
+            "percentage done: nope",
+            "\x00\xff",
+            "[vm/9]",
+        ]
         self.assertIsNone(parse(junk))
         now = parse(junk + lines()[-2:] + junk)
         self.assertEqual(now.group, "vm/112")
@@ -97,7 +109,7 @@ class Parse(unittest.TestCase):
         now = parse(tail)
         self.assertEqual((now.group, now.complete), ("ct/200", False))
         self.assertEqual(now.archives_done, {"root.pxar.didx": ("1.5 GiB", "40 MiB/s")})
-        self.assertEqual(now.archive_running, "catalog.pcat1.didx")
+        self.assertIsNone(now.archive_running)  # the catalog is no volume
 
     def test_container_and_host_groups(self):
         text = [

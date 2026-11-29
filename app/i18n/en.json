@@ -1326,5 +1326,15 @@
   "light.free": "Nothing runs and nothing is due within the next hour: a restart costs nothing.",
   "light.unread": "Not readable in the last cycle: {stores}. Whether anything runs there is unknown.",
   "light.free_from": "Probably free from {time} (estimated from the last run)",
-  "light.as_of": "State of the last cycle: {time}"
+  "light.as_of": "State of the last cycle: {time}",
+  "offsite.label": "Offsite sync running",
+  "offsite.tip_snapshot": "snapshot {snapshot}",
+  "offsite.tip_volume": "volume {k} of {n}",
+  "offsite.tip_job": "job {percent} %",
+  "offsite.since": "Offsite sync running since {time}: snapshot of {snapshot} to {target}",
+  "offsite.ambiguous": "Another cluster backs up the same group into this namespace – the volumes show only what the sync's log says.",
+  "offsite.vol_done": "offsite ✓",
+  "offsite.vol_running": "offsite running",
+  "offsite.vol_pending": "offsite pending",
+  "offsite.vol_done_tip": "Copied offsite: {detail}"
 }

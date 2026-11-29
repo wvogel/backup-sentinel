@@ -21,7 +21,7 @@ class OptionalColumns(unittest.TestCase):
         for needle in ("conductor-th-full", "conductor-th-mini", "conductor-full", "conductor-mini"):
             self.assertIn(f'class="{needle}', template)
         # The compact form says the whole plan in its tooltip and keeps the warning marker.
-        self.assertIn('data-tooltip="{{ plan_tip }}"><svg class="conductor-icon"', template)
+        self.assertIn('data-tooltip="{{ plan_tip }}{% if osync %}&#10;{{ osync.tip }}{% endif %}"><svg class="conductor-icon"', template)
         # No backup, an offsite copy and the plain plan look different at a glance.
         self.assertIn("{%- if not plan.backup %}<circle", template)
         self.assertIn("{%- elif plan.offsite %}", template)

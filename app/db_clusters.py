@@ -231,8 +231,16 @@ def sync_cluster_inventory(cluster_id: int, nodes: list[dict[str, str]], vms: li
                 cur.execute("DELETE FROM vm_disks WHERE vm_id = %s", (vm_id,))
                 for ordinal, disk in enumerate(disks):
                     cur.execute(
-                        "INSERT INTO vm_disks (vm_id, ordinal, dev, storage, size_bytes) VALUES (%s, %s, %s, %s, %s)",
-                        (vm_id, ordinal, disk["dev"], disk["storage"], int(disk["size_bytes"])),
+                        "INSERT INTO vm_disks (vm_id, ordinal, dev, storage, size_bytes, in_backup)"
+                        " VALUES (%s, %s, %s, %s, %s, %s)",
+                        (
+                            vm_id,
+                            ordinal,
+                            disk["dev"],
+                            disk["storage"],
+                            int(disk["size_bytes"]),
+                            disk.get("backup") is not False,
+                        ),
                     )
             else:
                 # Config not read this time: disk_bytes fell back to PVE's
@@ -725,6 +733,25 @@ def job_storages_by_vmid(cluster_id: int) -> dict[int, list[str]]:
             (cluster_id,),
         )
         return {row["vmid"]: list(row["backup_storages"]) for row in cur.fetchall()}
+
+
+def guests_backing_up_to_pbs(vmids: list[int], exclude_cluster_id: int) -> list[dict[str, Any]]:
+    """Guests of the other clusters with one of these vmids, one row per PBS storage their backup
+    jobs write to: {cluster_id, vmid, guest_type, storage_id, server, datastore, namespace, pbs_id}."""
+    if not vmids:
+        return []
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT v.cluster_id, v.vmid, v.guest_type, t.storage_id, t.server, t.datastore, t.namespace, t.pbs_id
+            FROM vms v
+            CROSS JOIN LATERAL unnest(v.backup_storages) AS s(storage_id)
+            JOIN pve_pbs_targets t ON t.cluster_id = v.cluster_id AND t.storage_id = s.storage_id
+            WHERE v.vmid = ANY(%s) AND v.cluster_id <> %s AND v.missing_since IS NULL
+            """,
+            (vmids, exclude_cluster_id),
+        )
+        return [dict(row) for row in cur.fetchall()]
 
 
 def update_cluster_qdevice(cluster_id: int, qdevice: dict[str, str]) -> None:
