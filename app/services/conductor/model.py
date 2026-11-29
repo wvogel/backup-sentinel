@@ -87,6 +87,10 @@ class Datastore:
     verify_recheck_days: int
     last_gc_end: datetime | None
     known: bool  # reachable and observed this cycle
+    # Namespaces of this datastore a sync writes into (the observer's one
+    # definition, `observer.pull_namespaces`). There a snapshot's verification
+    # may be the source's, so a verify must not rely on PBS's ignore-verified.
+    pull_namespaces: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)
@@ -141,8 +145,13 @@ class State:
     # "sync" (key = the OFFSITE group), "verify" or "prune". The observer writes
     # it after a failure with a growing delay; the planner skips such a
     # candidate while the entry lies in the future (an entry <= now has no
-    # effect), so the next candidate takes the line or slot.
+    # effect), so the next candidate takes the line or slot. "gc" uses the key
+    # (pbs_host, store, "", ""). A failed verification of a snapshot holds its
+    # group's verify for VERIFY_FAILED_RETRY_DAYS (observer) through "verify".
     not_before: Mapping[tuple[str, GroupKey], datetime] = field(default_factory=dict)
+    # group -> its resolved retention (keep-* -> count), from the settings
+    # chain (`settings.resolve_retention`). A group without one is not pruned.
+    retention: Mapping[GroupKey, Mapping[str, int]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -157,3 +166,14 @@ class Action:
     upid: str = ""  # for abort
     reason: str = ""  # i18n key suffix, e.g. "due_daily"
     src: DsKey | None = None  # start_sync: the datastore pulled from
+    # start_verify: the snapshot times to verify (empty: the whole group),
+    # whether PBS may skip what carries a verification (`ignore-verified`),
+    # re-verify after that many days (`outdated-after`) and read threads
+    # (None: PBS's default).
+    snapshots: tuple[datetime, ...] = ()
+    ignore_verified: bool = True
+    outdated_after_days: int | None = None
+    read_threads: int | None = None
+    # prune: the retention to prune with (keep-* -> count). Left out of the
+    # hash (a mapping is not hashable); equality still compares it.
+    keep: Mapping[str, int] | None = field(default=None, hash=False)

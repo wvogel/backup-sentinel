@@ -21,8 +21,16 @@ A group being written (a backup into it, or a pull into it, running or
 chosen) is not verified. A snapshot with `ended None` is in progress and
 counts for nothing: not as a backup of the day, not for verify, prune or a pull.
 
-Back-off: a sync, verify or prune candidate whose `State.not_before` entry lies
-in the future is skipped, so a failing task does not block the line or slot.
+Back-off: a sync, verify, prune or GC candidate whose `State.not_before` entry
+lies in the future is skipped, so a failing task does not block the line or
+slot (a failed verification holds its group the same way, see the observer).
+
+What the executor needs travels in the action: a verify names its snapshots
+(or none: the whole group), whether PBS's `ignore-verified` filter may be used
+(never on a namespace a sync writes into: PBS applies it at every scope and the
+pulled manifest carries the source's verification), `outdated-after` and the
+read threads; a prune carries its resolved retention (`State.retention`) — a
+group without one is not pruned, no default is invented here.
 
 Aborts are emitted only for tasks Sentinel started (`ours`): a sync whose route
 window closed (or whose guest's route no longer exists), and a verify on a slow datastore where a backup starts in the
@@ -544,9 +552,38 @@ def _verify_may_start(ctx: _Ctx, d: Datastore) -> bool:
     the GC; while other heavy work blocks the GC anyway, verifying goes on."""
     if ctx.occ.count(d.key, "verify") or ctx.occ.count(d.key, "gc"):
         return False
-    if _gc_due(d, ctx.state.now) and not ctx.occ.heavy(d.key):
+    if _gc_due(ctx, d) and not ctx.occ.heavy(d.key):
         return False
     return not d.slow or not ctx.occ.heavy(d.key)
+
+
+def _verify_action(ctx: _Ctx, d: Datastore, key: GroupKey) -> Action:
+    """All open snapshots of the group in one task (PBS reads a chunk once per
+    task). On a backup namespace PBS's filter picks them (`ignore-verified` +
+    `outdated-after`). On a namespace a sync writes into the filter cannot be
+    trusted, so it is off: exactly one open snapshot is named, two or more make
+    one group task that re-verifies the group (never one task per snapshot)."""
+    read_threads = 1 if d.slow else None
+    if key[2] not in d.pull_namespaces:
+        return Action(
+            kind="start_verify",
+            ds=d.key,
+            ns=key[2],
+            group=key[3],
+            ignore_verified=True,
+            outdated_after_days=d.verify_recheck_days,
+            read_threads=read_threads,
+        )
+    open_ = sorted(s.time for s in finished(ctx.state.snaps.get(key)) if _needs_verify(s, d, ctx.state.now))
+    return Action(
+        kind="start_verify",
+        ds=d.key,
+        ns=key[2],
+        group=key[3],
+        snapshots=tuple(open_) if len(open_) == 1 else (),
+        ignore_verified=False,
+        read_threads=read_threads,
+    )
 
 
 def _plan_verifies(ctx: _Ctx) -> None:
@@ -555,8 +592,7 @@ def _plan_verifies(ctx: _Ctx) -> None:
             continue
         order = _verify_order(ctx, d)
         if order:
-            key = order[0]
-            ctx.emit(Action(kind="start_verify", ds=d.key, ns=key[2], group=key[3]))
+            ctx.emit(_verify_action(ctx, d, order[0]))
 
 
 # --- prune ---
@@ -592,15 +628,21 @@ def _plan_prunes(ctx: _Ctx) -> None:
             and _prune_due(ctx, k)
             and not _group_busy(ctx, k)
             and not _held_back(ctx, "prune", k)
+            and ctx.state.retention.get(k)  # no resolved retention: not pruned
         ]
         for key in sorted(due, key=lambda k: _prune_order(ctx, k))[:MAX_PRUNES_PER_DATASTORE]:
-            ctx.emit(Action(kind="prune", ds=d.key, ns=key[2], group=key[3]))
+            keep = dict(ctx.state.retention[key])
+            ctx.emit(Action(kind="prune", ds=d.key, ns=key[2], group=key[3], keep=keep))
 
 
 # --- garbage collection ---
 
 
-def _gc_due(d: Datastore, now: datetime) -> bool:
+def _gc_due(ctx: _Ctx, d: Datastore) -> bool:
+    """Due after its interval, unless a failed GC holds it back (`not_before`)."""
+    if _held_back(ctx, "gc", (*d.key, "", "")):
+        return False
+    now = ctx.state.now
     return d.last_gc_end is None or now - d.last_gc_end >= timedelta(days=d.gc_interval_days)
 
 
@@ -611,5 +653,5 @@ def _plan_gcs(ctx: _Ctx) -> None:
     it does not block). Never aborted."""
     for d in ctx.maintained():
         idle = not ctx.occ.heavy(d.key) and not ctx.occ.count(d.key, "prune")
-        if _gc_due(d, ctx.state.now) and idle and not ctx.occ.chosen("prune", d.key):
+        if _gc_due(ctx, d) and idle and not ctx.occ.chosen("prune", d.key):
             ctx.emit(Action(kind="start_gc", ds=d.key))

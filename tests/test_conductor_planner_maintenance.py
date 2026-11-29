@@ -1,12 +1,14 @@
 """Datastore duties of the conductor planner: prune, GC, verify (pure)."""
 
 import copy
+from dataclasses import replace
 from datetime import timedelta
 
 from conductor_factories import (
     DAY_START,
     DS_A,
     DS_B,
+    KEEP,
     NOW,
     backup_task,
     cluster,
@@ -161,10 +163,9 @@ def test_prune_after_new_snapshot_whoever_wrote_it():
     k = key(777, ns="tenant")  # a group of no known guest
     newest = NOW - timedelta(hours=2)
     snaps = {k: (vsnap(NOW - timedelta(days=3)), vsnap(newest))}
-    assert plan(maint(snaps)) == [Action(kind="prune", ds=DS_A, ns="tenant", group="vm/777")]  # never pruned
-    assert plan(maint(snaps, last_prune={k: newest - timedelta(seconds=1)})) == [
-        Action(kind="prune", ds=DS_A, ns="tenant", group="vm/777")
-    ]
+    pruned = [Action(kind="prune", ds=DS_A, ns="tenant", group="vm/777", keep=KEEP)]
+    assert plan(maint(snaps)) == pruned  # never pruned
+    assert plan(maint(snaps, last_prune={k: newest - timedelta(seconds=1)})) == pruned
     assert plan(maint(snaps, last_prune={k: newest})) == []
     assert plan(maint({k: ()})) == []  # a group without snapshots
 
@@ -232,7 +233,7 @@ def test_offsite_guests_newest_snapshot_first():
         key(200): (unverified(NOW - timedelta(days=40)),),  # the oldest unverified snapshot overall
     }
     actions = plan(maint(snaps, guests=[off], last_prune=pruned_now(snaps)))
-    assert actions == [Action(kind="start_verify", ds=DS_A, ns="", group="vm/100")]
+    assert actions == [Action(kind="start_verify", ds=DS_A, ns="", group="vm/100", outdated_after_days=30)]
 
 
 def test_offsite_guests_ordered_by_newest_snapshot():
@@ -492,7 +493,7 @@ def test_verify_aborted_on_slow_store_is_planned_again_when_idle():
     assert plan(maint(snaps, datastores=slow, last_prune=lp, tasks=[backup])) == []
     # Cycle 3: idle again: the same group's verify is planned again.
     assert plan(maint(snaps, datastores=slow, last_prune=lp)) == [
-        Action(kind="start_verify", ds=DS_A, ns="", group="vm/200")
+        Action(kind="start_verify", ds=DS_A, ns="", group="vm/200", outdated_after_days=30, read_threads=1)
     ]
 
 
@@ -505,7 +506,7 @@ def test_due_gc_holds_verify_only_while_datastore_is_free():
     due_gc = [ds(last_gc_end=None)]
     foreign = backup_task(900, "pve-node-9", ours=False, cluster_id=None)
     busy = plan(maint(snaps, datastores=due_gc, last_prune=lp, tasks=[foreign]))
-    assert busy == [Action(kind="start_verify", ds=DS_A, ns="", group="vm/200")]
+    assert busy == [Action(kind="start_verify", ds=DS_A, ns="", group="vm/200", outdated_after_days=30)]
     assert plan(maint(snaps, datastores=due_gc, last_prune=lp)) == [Action(kind="start_gc", ds=DS_A)]
     sync = task("sync", 300, ds_key=DS_B, src=DS_A)
     dss = [ds(last_gc_end=None), ds(DS_B, last_gc_end=RECENT_GC)]
@@ -566,3 +567,117 @@ def test_unfinished_snapshot_counts_for_nothing():
     assert [a.kind for a in plan(maint(newer, last_prune=last_prune))] == ["start_verify"]
     held = {("verify", key(100)): NOW + timedelta(hours=1)}
     assert [a.kind for a in plan(maint(newer, last_prune=last_prune, not_before=held))] == ["prune"]
+
+
+# --- what the executor needs (stage 2) ---
+
+PULL_NS = "offsite"
+
+
+def pull_store(**kw):
+    """DS_B as a datastore a sync writes into (namespace "offsite")."""
+    return [ds(last_gc_end=RECENT_GC), ds(DS_B, last_gc_end=RECENT_GC, pull_namespaces=(PULL_NS,), **kw)]
+
+
+def copy_key(vmid):
+    return key(vmid, DS_B, PULL_NS)
+
+
+def verifies(actions):
+    return kinds(actions, "start_verify")
+
+
+def test_verify_on_a_pull_namespace_with_one_open_snapshot_names_it():
+    old, new = NOW - timedelta(days=9), NOW - timedelta(days=2)
+    snaps = {copy_key(100): (vsnap(old, verified=NOW - timedelta(days=1)), unverified(new))}
+    (action,) = verifies(plan(maint(snaps, datastores=pull_store(), last_prune=pruned_now(snaps))))
+    assert (action.ds, action.ns, action.group) == (DS_B, PULL_NS, "vm/100")
+    assert action.snapshots == (new,)
+    assert action.ignore_verified is False  # PBS would skip even a named snapshot carrying the copied mark
+    assert action.outdated_after_days is None
+
+
+def test_verify_on_a_pull_namespace_with_several_open_snapshots_is_one_group_task_not_ignoring_verified():
+    times = [NOW - timedelta(days=d) for d in (9, 5, 2)]
+    snaps = {copy_key(100): tuple(unverified(t) for t in times)}
+    actions = verifies(plan(maint(snaps, datastores=pull_store(), last_prune=pruned_now(snaps))))
+    assert actions == [
+        Action(kind="start_verify", ds=DS_B, ns=PULL_NS, group="vm/100", snapshots=(), ignore_verified=False)
+    ]  # one task for the group: every chunk read once, never one task per snapshot
+    # An outdated snapshot counts as open too.
+    outdated = {copy_key(100): (vsnap(times[0], verified=NOW - timedelta(days=31)), unverified(times[2]))}
+    (action,) = verifies(plan(maint(outdated, datastores=pull_store(), last_prune=pruned_now(outdated))))
+    assert (action.snapshots, action.ignore_verified) == ((), False)
+
+
+def test_verify_on_a_backup_namespace_uses_outdated_after():
+    times = [NOW - timedelta(days=d) for d in (9, 5)]
+    snaps = {key(100): tuple(unverified(t) for t in times)}
+    dss = [ds(last_gc_end=RECENT_GC, recheck_days=21, pull_namespaces=("elsewhere",))]
+    (action,) = verifies(plan(maint(snaps, datastores=dss, last_prune=pruned_now(snaps))))
+    assert (action.snapshots, action.ignore_verified, action.outdated_after_days) == ((), True, 21)
+    assert action.read_threads is None
+    # One open snapshot on a backup namespace: still the whole group (PBS skips what is fresh).
+    one = {key(100): (unverified(times[0]), vsnap(times[1]))}
+    (action,) = verifies(plan(maint(one, datastores=dss, last_prune=pruned_now(one))))
+    assert (action.snapshots, action.ignore_verified, action.outdated_after_days) == ((), True, 21)
+
+
+def test_verify_on_a_slow_datastore_reads_with_one_thread():
+    snaps = {key(100): (unverified(NOW - timedelta(days=2)),)}
+    slow = [ds(slow=True, last_gc_end=RECENT_GC)]
+    (action,) = verifies(plan(maint(snaps, datastores=slow, last_prune=pruned_now(snaps))))
+    assert action.read_threads == 1
+    copies = {copy_key(100): (unverified(NOW - timedelta(days=2)),)}
+    (action,) = verifies(plan(maint(copies, datastores=pull_store(slow=True), last_prune=pruned_now(copies))))
+    assert (action.read_threads, action.ignore_verified) == (1, False)
+
+
+def test_prune_carries_the_groups_retention():
+    snaps = {key(100): (vsnap(NOW - timedelta(hours=1)),), key(101): (vsnap(NOW - timedelta(hours=1)),)}
+    retention = {key(100): {"keep-daily": 30, "keep-monthly": 6}, key(101): {"keep-last": 4}}
+    prunes = kinds(plan(maint(snaps, retention=retention)), "prune")
+    assert {a.group: a.keep for a in prunes} == {"vm/100": retention[key(100)], "vm/101": retention[key(101)]}
+
+
+def test_a_group_without_retention_is_not_pruned():
+    snaps = {key(100): (vsnap(NOW - timedelta(hours=1)),), key(101): (vsnap(NOW - timedelta(hours=1)),)}
+    prunes = kinds(plan(maint(snaps, retention={key(101): {"keep-last": 4}})), "prune")
+    assert [a.group for a in prunes] == ["vm/101"]  # no default invented for vm/100
+    assert plan(maint(snaps, retention={})) == []
+
+
+def test_gc_respects_its_back_off():
+    due = [ds(last_gc_end=None)]
+    held = {("gc", (*DS_A, "", "")): NOW + timedelta(minutes=30)}
+    assert plan(maint(datastores=due, not_before=held)) == []
+    passed = {("gc", (*DS_A, "", "")): NOW}
+    assert plan(maint(datastores=due, not_before=passed)) == [Action(kind="start_gc", ds=DS_A)]
+    # A GC held back does not hold verifying back either.
+    snaps = {key(200): (unverified(NOW - timedelta(days=2)),)}
+    actions = plan(maint(snaps, datastores=due, last_prune=pruned_now(snaps), not_before=held))
+    assert [a.kind for a in actions] == ["start_verify"]
+
+
+def test_a_failed_verification_waits_seven_days():
+    from app.services.conductor.observer import VERIFY_FAILED_RETRY_DAYS, verify_failed_holds
+
+    assert VERIFY_FAILED_RETRY_DAYS == 7
+    bad = NOW - timedelta(days=3)
+    failed_at = NOW - timedelta(days=2)
+    snaps = {key(100): (vsnap(NOW - timedelta(days=9)), unverified(bad))}
+    dss = [ds(last_gc_end=RECENT_GC)]
+
+    def at(now):
+        holds = verify_failed_holds(snaps, {key(100): {bad: failed_at}}, {DS_A: 30}, now)
+        st = maint(
+            snaps, datastores=dss, last_prune=pruned_now(snaps), not_before={("verify", k): u for k, u in holds.items()}
+        )
+        return verifies(plan(replace(st, now=now)))
+
+    assert at(NOW) == [], "the known-bad snapshot is not verified again the next day"
+    assert at(failed_at + timedelta(days=7) - timedelta(minutes=1)) == []
+    assert [a.group for a in at(failed_at + timedelta(days=7))] == ["vm/100"]
+    # Another open snapshot of the group is not held back by the bad one.
+    snaps[key(100)] += (unverified(NOW - timedelta(days=1)),)
+    assert [a.group for a in at(NOW)] == ["vm/100"]

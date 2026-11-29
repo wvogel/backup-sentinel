@@ -11,6 +11,7 @@ WEEK_START = datetime(2026, 11, 27, 17, 30, tzinfo=UTC)  # Friday evening
 CYCLE_START = datetime(2026, 11, 27, 17, 0, tzinfo=UTC)  # route cycle: Friday 18:00 local
 DS_A = ("pbs-a", "store-a")
 DS_B = ("pbs-b", "store-b")
+KEEP = {"keep-last": 3}  # the retention `state()` gives every group unless told otherwise
 
 
 def guest(
@@ -54,7 +55,17 @@ def guest(
     )
 
 
-def ds(key=DS_A, *, slow=False, known=True, mode="active", gc_interval_days=7, recheck_days=30, last_gc_end=None):
+def ds(
+    key=DS_A,
+    *,
+    slow=False,
+    known=True,
+    mode="active",
+    gc_interval_days=7,
+    recheck_days=30,
+    last_gc_end=None,
+    pull_namespaces=(),
+):
     return Datastore(
         key=key,
         mode=mode,
@@ -63,6 +74,7 @@ def ds(key=DS_A, *, slow=False, known=True, mode="active", gc_interval_days=7, r
         verify_recheck_days=recheck_days,
         last_gc_end=last_gc_end,
         known=known,
+        pull_namespaces=frozenset(pull_namespaces),
     )
 
 
@@ -136,7 +148,10 @@ def vsnap(time, *, verified=NOW - timedelta(days=1), encrypted=True):
     return Snap(time=time, ended=time + timedelta(minutes=10), verified=verified, encrypted=encrypted)
 
 
-def state(guests, *, nodes=None, datastores=None, clusters=None, tasks=(), snaps=None, **kw):
+def state(guests, *, nodes=None, datastores=None, clusters=None, tasks=(), snaps=None, retention=None, **kw):
+    """`retention` defaults to KEEP for every group in `snaps`."""
+    if retention is None:
+        retention = {k: dict(KEEP) for k in snaps or {}}
     if nodes is None:
         nodes = tuple({(g.cluster_id, g.node): node(g.node, cluster_id=g.cluster_id) for g in guests}.values())
     return State(
@@ -147,6 +162,7 @@ def state(guests, *, nodes=None, datastores=None, clusters=None, tasks=(), snaps
         datastores=tuple(datastores or (ds(),)),
         snaps=snaps or {},
         tasks=tuple(tasks),
+        retention=retention,
         **kw,
     )
 

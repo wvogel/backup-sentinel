@@ -224,7 +224,10 @@ class DryRunTestCase(unittest.TestCase):
         db.set_conductor_datastore(*DS, mode="dry_run")
         key = (*DS, "", "vm/100")
         snaps = {key: (Snap(NOW - timedelta(hours=5), NOW - timedelta(hours=4), NOW - timedelta(hours=3), True),)}
-        state = make_state(NOW, self.cid, [], ds_mode="dry_run", snaps=snaps, last_gc_end=NOW - timedelta(days=8))
+        state = make_state(
+            NOW, self.cid, [], ds_mode="dry_run", snaps=snaps, last_gc_end=NOW - timedelta(days=8),
+            retention={key: {"keep-last": 4}},
+        )  # fmt: skip
         self.feed(replace(state, clusters=()))
         for minute in range(4):
             self.tick(NOW + timedelta(minutes=minute))

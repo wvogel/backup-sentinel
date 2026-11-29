@@ -17,9 +17,12 @@ verification that ran on the snapshot's own PBS. A pull copies the source's
 verify state, as PBS does, so a copy carries the source's mark internally
 (`SimSnap.verified_on`) but appears unverified until it is verified there.
 
-Executor contract it plays: a verify of a group covers the snapshots not
-verified on this PBS or outdated (PBS's own `ignore-verified` would also skip a
-copy whose copied mark is fresh, so the executor must not rely on it there).
+Executor contract it plays: a verify takes the action's parameters as PBS
+does. With `ignore_verified` PBS skips every snapshot that carries a
+verification of any origin (a pulled copy's mark included) unless it is older
+than `outdated_after_days`; without it every snapshot named (or, with none
+named, every finished snapshot of the group) is verified. A prune keeps the
+newest `keep["keep-last"]` finished snapshots and is refused without `keep`.
 A stop aborts what Sentinel started, never a GC.
 """
 
@@ -115,7 +118,7 @@ class SimDatastore:
     known: bool = True
     gc_s: int = 2 * 3600
     verify_snap_s: int = 300  # verifying one snapshot
-    keep: int = 10  # simple retention: keep the newest N snapshots of a group
+    keep: int = 10  # simple retention: keep the newest N snapshots of a group (State.retention keep-last)
 
 
 @dataclass
@@ -417,6 +420,7 @@ class World:
                 verify_recheck_days=d.verify_recheck_days,
                 last_gc_end=d.last_gc_end,
                 known=d.known,
+                pull_namespaces=self.pull_namespaces(d.key),
             )
             for d in self.datastores.values()
         )
@@ -455,13 +459,15 @@ class World:
             )
             for t in self.tasks
         )
+        snaps = self.observed_snaps()
+        retention = {k: {"keep-last": self.datastores[k[:2]].keep} for k in snaps if k[:2] in self.datastores}
         return State(
             now=now,
             clusters=clusters,
             nodes=nodes,
             guests=tuple(guests),
             datastores=datastores,
-            snaps=self.observed_snaps(),
+            snaps=snaps,
             last_prune=dict(self.last_prune),
             routes=tuple(routes),
             tasks=tasks,
@@ -472,7 +478,12 @@ class World:
             global_stopped=self.global_stopped,
             last_sync=dict(self.last_sync),
             not_before=dict(self.not_before),
+            retention=retention,
         )
+
+    def pull_namespaces(self, key: DsKey) -> frozenset[str]:
+        """The namespaces of a datastore a route pulls into."""
+        return frozenset(r.dst[2] for r in self.routes.values() if r.dst[:2] == key)
 
     # --- acting ---
 
@@ -548,18 +559,25 @@ class World:
         pull = max(source, key=lambda s: s.time)
         self._start(a, "sync", g.sync_s, vmid=g.vmid, pull_snap=pull, fail=self._take_failure("sync", g.vmid))
 
-    def _needs_verify(self, s: SimSnap, key: GroupKey, d: SimDatastore) -> bool:
+    def _passes_filter(self, s: SimSnap, a: Action) -> bool:
+        """PBS's verify filter, at every scope: with ignore-verified a snapshot
+        with any stored verification (wherever it was set) is skipped unless
+        older than outdated-after."""
         if s.ended is None:  # unfinished: nothing to verify
             return False
-        if s.verified is None or s.verified_on != key[0]:
+        if not a.ignore_verified or s.verified is None:
             return True
-        return self.now - s.verified >= timedelta(days=d.verify_recheck_days)
+        return a.outdated_after_days is not None and self.now - s.verified >= timedelta(days=a.outdated_after_days)
 
     def _do_start_verify(self, a: Action) -> None:
         d = self.datastores[a.ds]
         key = (a.ds[0], a.ds[1], a.ns, a.group)
-        # ignore-verified + outdated-after; PBS walks a group newest first.
-        scope = tuple(sorted((s.time for s in self.snaps.get(key, ()) if self._needs_verify(s, key, d)), reverse=True))
+        named = set(a.snapshots)
+        if named - {s.time for s in self.snaps.get(key, ())}:
+            return self._reject(a, "no such snapshot")
+        candidates = [s for s in self.snaps.get(key, ()) if not named or s.time in named]
+        # PBS walks a group newest first.
+        scope = tuple(sorted((s.time for s in candidates if self._passes_filter(s, a)), reverse=True))
         g = self._guest_by(None, "target", key) or self._guest_by(None, "offsite", key)
         vmid = g.vmid if g else None
         self._start(
@@ -579,7 +597,9 @@ class World:
         """Synchronous: stamps the prune and keeps the newest N finished
         snapshots (never the newest); an unfinished one is left alone."""
         key = (a.ds[0], a.ds[1], a.ns, a.group)
-        keep = max(1, self.datastores[a.ds].keep)
+        if not a.keep or not a.keep.get("keep-last"):
+            return self._reject(a, "prune without a retention")
+        keep = max(1, int(a.keep["keep-last"]))
         snaps = sorted(self.snaps.get(key, ()), key=lambda s: s.time)
         done = [s for s in snaps if s.ended is not None]
         self.snaps[key] = sorted([s for s in snaps if s.ended is None] + done[-keep:], key=lambda s: s.time)

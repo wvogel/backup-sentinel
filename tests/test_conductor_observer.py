@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 
 from app.i18n import t
 from app.services.conductor import observer
+from app.services.conductor import settings as chain
 from app.services.conductor.planner import plan
 
 BERLIN = ZoneInfo("Europe/Berlin")
@@ -1180,9 +1181,10 @@ class ObserverTestCase(unittest.TestCase):
 
     def test_an_own_verify_without_effect_marks_nothing_and_holds_the_group(self) -> None:
         key = self.verify_setup()
-        ok_at, failed_at = NOW - timedelta(days=5), NOW - timedelta(days=4)
+        ok_at, failed_at = NOW - timedelta(days=11), NOW - timedelta(days=10)
         old_ok = self.upid("pbsa", "verify_group", NOW - timedelta(days=3))
-        old_failed = self.upid("pbsa", "verify_group", NOW - timedelta(days=2))
+        # Failed more than VERIFY_FAILED_RETRY_DAYS ago: only the mismatch holds the group.
+        old_failed = self.upid("pbsa", "verify_group", NOW - timedelta(days=8))
         self.snapshot(self.pbs_a, "store-a", "vm/100", ok_at, verify_state="ok", verify_upid=old_ok)
         self.snapshot(self.pbs_a, "store-a", "vm/100", failed_at, verify_state="failed", verify_upid=old_failed)
         mine = self.own_verify(NOW - timedelta(hours=2), 60)  # ended OK an hour ago, PBS skipped everything
@@ -1330,6 +1332,150 @@ class ObserverTestCase(unittest.TestCase):
         self.assertEqual(self.guest(state, 100).offsite, offsite)
         self.assertEqual(state.last_sync[offsite], NOW - timedelta(hours=5) + timedelta(minutes=30))
         self.assertEqual(state.not_before[("sync", offsite)], NOW - timedelta(hours=2) + timedelta(minutes=30, hours=1))
+
+    # --- stage 2, task 4: what the planner's actions need ---
+
+    B = ("pbs-b.example.de", "store-b")
+
+    def own_b(self, started: datetime, minutes: int, node: str = "pbsb", ok: bool = True) -> str:
+        """A finished own verify of vm/100's copy on pbs-b; returns its UPID."""
+        mine = self.upid(node, "verify_group", started, "store-b:/vm/100")
+        db.record_own_task(pbs_host=self.B[0], store=self.B[1], kind="verify", grp="vm/100", upid=mine,
+                           started_at=started, ended_at=started + timedelta(minutes=minutes), ok=ok)  # fmt: skip
+        return mine
+
+    def test_pull_namespaces_reach_the_datastores(self) -> None:
+        self.offsite_setup()
+        self.snapshot(self.pbs_b, "store-b", "vm/100", NOW - timedelta(days=1), ns="sub/deep")
+        state = observer.observe(NOW)
+        by_key = {d.key: d.pull_namespaces for d in state.datastores}
+        self.assertEqual(by_key[self.B], frozenset({"", "sub/deep"}))  # the route's target and below it
+        self.assertEqual(by_key[self.A], frozenset())
+
+    def test_pull_namespaces_one_definition(self) -> None:
+        roots = {("h", "s", "off")}
+        found = {("h", "s", "off/berlin"), ("h", "s", "offline"), ("h", "s", "off/direct"), ("x", "s", "off/a")}
+        self.assertEqual(
+            observer.pull_namespaces(roots, found, {("h", "s", "off/direct")}),
+            {("h", "s", "off"), ("h", "s", "off/berlin")},
+        )
+
+    def test_retention_per_group_through_the_settings_chain(self) -> None:
+        offsite, primary = self.offsite_setup()
+        at = NOW - timedelta(days=1)
+        self.snapshot(self.pbs_a, "store-a", "vm/100", at)
+        self.snapshot(self.pbs_a, "store-a", "vm/555", at)  # no guest Sentinel knows
+        self.snapshot(self.pbs_b, "store-b", "vm/100", at)
+        self.snapshot(self.pbs_b, "store-b", "vm/777", at)  # someone else's copy in the pull namespace
+        unknown, foreign_copy = (*self.A, "", "vm/555"), (*self.B, "", "vm/777")
+        state = observer.observe(NOW)
+        self.assertEqual(state.retention[primary], chain.DAILY_DEFAULT)
+        self.assertEqual(state.retention[unknown], chain.DAILY_DEFAULT)
+        self.assertEqual(state.retention[offsite], chain.OFFSITE_DEFAULT)
+        self.assertEqual(state.retention[foreign_copy], chain.OFFSITE_DEFAULT)
+        self.assertEqual(state.retention[(*self.A, "", "ct/101")], chain.DAILY_DEFAULT)  # a guest without snapshots yet
+        # The namespace's own rows, the guest's cadence and its override.
+        db.set_conductor_namespace(*self.A, "", {"keep-daily": 9}, {"keep-weekly": 3})
+        db.set_conductor_namespace(*self.B, "", {"keep-last": 2}, None)
+        vm_id = next(g["id"] for g in db.list_cluster_guests(self.cid) if g["vmid"] == 100)
+        db.upsert_guest_conductor(vm_id, c_cadence="weekly")
+        state = observer.observe(NOW)
+        self.assertEqual(
+            (state.retention[primary], state.retention[unknown], state.retention[offsite]),
+            ({"keep-weekly": 3}, {"keep-daily": 9}, {"keep-last": 2}),
+        )
+        db.upsert_guest_conductor(vm_id, c_retention={"keep-last": 12})
+        state = observer.observe(NOW)
+        self.assertEqual((state.retention[primary], state.retention[offsite]), ({"keep-last": 12}, {"keep-last": 2}))
+        prunes = {(a.ds, a.group): a.keep for a in plan(state) if a.kind == "prune"}
+        self.assertEqual(prunes, {(self.B, "vm/777"): {"keep-last": 2}})  # the others are being written or verified
+
+    def test_a_failed_verification_holds_the_group_seven_days(self) -> None:
+        key = self.verify_setup()
+        at = NOW - timedelta(days=3)
+        failed = self.upid("pbsa", "verify_group", NOW - timedelta(days=2))
+        self.snapshot(self.pbs_a, "store-a", "vm/100", at, verify_state="failed", verify_upid=failed)
+        until = NOW - timedelta(days=2) + timedelta(days=observer.VERIFY_FAILED_RETRY_DAYS)
+        obs = observer.observe_full(NOW)
+        self.assertEqual(obs.state.not_before[("verify", key)], until)
+        self.assertNotIn("start_verify", [a.kind for a in plan(obs.state)])
+        self.assertIn("start_verify", [a.kind for a in plan(observer.observe(until))])
+        # A new snapshot of the group is not held back by the bad one.
+        self.snapshot(self.pbs_a, "store-a", "vm/100", NOW - timedelta(days=1))
+        observer.invalidate()
+        self.assertNotIn(("verify", key), observer.observe(NOW).not_before)
+
+    def test_an_unreadable_answer_leaves_the_stored_state_and_backs_off(self) -> None:
+        key = self.verify_setup()
+        at = NOW - timedelta(days=2)
+        self.snapshot(self.pbs_a, "store-a", "vm/100", at)
+        self.own_verify(NOW - timedelta(minutes=30), 20)
+        self.fresh[(*self.A, "", "vm/100")] = ValueError("Expecting value: line 1 column 1 (char 0)")
+        obs = observer.observe_full(NOW)  # the tick goes on
+        self.assertIsNone(obs.state.snaps[key][0].verified)
+        self.assertTrue(self.datastore_of(obs.state).known)
+        reads = [c for c in self.calls if c.startswith("snapshots:")]
+        self.assertEqual(len(reads), 2)  # both registrations of the PBS
+        observer.observe_full(NOW + timedelta(minutes=1))
+        self.assertEqual([c for c in self.calls if c.startswith("snapshots:")], reads)  # backed off
+
+    def test_the_read_back_off_is_per_pbs_host(self) -> None:
+        self.verify_setup()
+        at = NOW - timedelta(days=2)
+        for group in ("vm/100", "ct/101"):
+            self.snapshot(self.pbs_a, "store-a", group, at)
+            started = NOW - timedelta(minutes=30)
+            upid = self.upid("pbsa", "verify_group", started, f"store-a:/{group}")
+            self.own("verify", started, 20, ns="", grp=group, upid=upid)
+            self.fresh[(*self.A, "", group)] = TimeoutError("timed out")
+        observer.observe_full(NOW)
+        # The first group timed out through both registrations; the second was not asked.
+        self.assertEqual([c for c in self.calls if c.startswith("snapshots:")], ["snapshots:store-a::vm/100"] * 2)
+        self.calls.clear()
+        observer.observe_full(NOW + timedelta(minutes=4))
+        self.assertEqual([c for c in self.calls if c.startswith("snapshots:")], [])
+        with mock.patch.object(observer._time, "monotonic", return_value=observer._time.monotonic() + 301):
+            observer.observe_full(NOW + timedelta(minutes=6))
+        self.assertEqual([c for c in self.calls if c.startswith("snapshots:")], ["snapshots:store-a::vm/100"] * 2)
+
+    def test_a_foreign_node_verify_on_a_pull_target_is_not_verified_here(self) -> None:
+        offsite, _ = self.offsite_setup()
+        at = NOW - timedelta(days=2)
+        self.snapshot(self.pbs_b, "store-b", "vm/100", at)
+        self.own_b(NOW - timedelta(minutes=30), 20)
+        source = self.upid("pbsa", "verify_group", NOW - timedelta(days=1), "store-a:/vm/100")
+        self.fresh[(*self.B, "", "vm/100")] = [self.answer(at, "ok", source)]  # the pulled manifest's mark
+        (snap,) = observer.observe_full(NOW).state.snaps[offsite]
+        self.assertIsNone(snap.verified)
+
+    def test_same_node_name_on_both_ends_the_stored_judgement_stands(self) -> None:
+        self.node_names = {self.pbs_a: "pbs", self.pbs_b: "pbs"}
+        offsite, _ = self.offsite_setup()
+        unverified_at, verified_at = NOW - timedelta(days=3), NOW - timedelta(days=2)
+        self.snapshot(self.pbs_b, "store-b", "vm/100", unverified_at)
+        self.snapshot(self.pbs_b, "store-b", "vm/100", verified_at, verify_state="ok",
+                      verify_upid=self.upid("pbs", "verify_group", verified_at + timedelta(hours=4)))  # fmt: skip
+        self.history(self.pbs_b, "verify", "store-b", "vm/100", verified_at + timedelta(hours=4), 15, True)
+        stored = {s.time: s.verified for s in observer.observe_full(NOW).state.snaps[offsite]}
+        self.assertEqual(stored, {unverified_at: None, verified_at: verified_at + timedelta(hours=4, minutes=15)})
+        self.own_b(NOW - timedelta(minutes=30), 20, node="pbs")
+        other = self.upid("pbs", "verify_group", NOW - timedelta(days=1), "store-a:/vm/100")  # where? cannot tell
+        self.fresh[(*self.B, "", "vm/100")] = [self.answer(unverified_at, "ok", other),
+                                               self.answer(verified_at, "ok", other)]  # fmt: skip
+        after = {s.time: s.verified for s in observer.observe_full(NOW).state.snaps[offsite]}
+        self.assertEqual(after, stored)
+
+    def test_a_snapshot_pulled_in_before_the_verifys_start_but_reported_unverified_stays_unverified(self) -> None:
+        offsite, _ = self.offsite_setup()
+        verified_one, pulled = NOW - timedelta(days=3), NOW - timedelta(days=2)  # both older than the verify
+        self.snapshot(self.pbs_b, "store-b", "vm/100", verified_one)
+        self.snapshot(self.pbs_b, "store-b", "vm/100", pulled)
+        mine = self.own_b(NOW - timedelta(minutes=30), 20)
+        self.fresh[(*self.B, "", "vm/100")] = [self.answer(verified_one, "ok", mine), self.answer(pulled)]
+        obs = observer.observe_full(NOW)
+        verified = {s.time: s.verified for s in obs.state.snaps[offsite]}
+        self.assertEqual(verified, {verified_one: NOW - timedelta(minutes=10), pulled: None})
+        self.assertEqual(obs.verify_mismatch, frozenset())
 
 
 class PullTargetTests(unittest.TestCase):

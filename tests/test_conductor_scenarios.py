@@ -13,6 +13,7 @@ from itertools import pairwise
 from zoneinfo import ZoneInfo
 
 from app.services.conductor import planner as planner_module
+from app.services.conductor.model import Action
 from app.services.conductor.simulator import World
 
 SAT = datetime(2026, 11, 28, 17, 30, tzinfo=UTC)  # Saturday 18:30 Berlin: a backup day starts
@@ -124,6 +125,12 @@ def assert_invariants(world, *, coverage=True, exempt=()):
         for b in iv:
             if b.kind == "backup" and b.ds == v.ds and _overlap_s(world, v, b) > step.total_seconds():
                 problems.append(f"verify {v.group} overlapped backup {b.group} on slow {v.ds}")
+
+    for t, a in world.log:
+        if a.kind == "prune" and not a.keep:
+            problems.append(f"prune of {a.group} at {t} without a retention")
+        if a.kind == "start_verify" and a.ignore_verified and a.ns in world.pull_namespaces(a.ds):
+            problems.append(f"verify of {a.group} on pull namespace {a.ds}/{a.ns} at {t} relies on ignore-verified")
 
     problems += held_starts(world)
     problems += repeated_backups(world)
@@ -824,6 +831,45 @@ class Scenarios(unittest.TestCase):
         self.assertFalse([a for t, a in pulls if a.cluster_id == 1 and t < until], "the paused cluster pulls nothing")
         self.assertEqual(sorted(a.group for t, a in pulls if a.cluster_id == 2 and t < until), ["vm/901", "vm/902"])
         self.assertEqual(sorted(a.group for t, a in pulls if a.cluster_id == 1 and t >= until), ["vm/101", "vm/102"])
+
+
+class SimulatedVerifyFilter(unittest.TestCase):
+    """The World plays PBS's verify filter, so the scenarios can tell a verify that does nothing."""
+
+    def world(self):
+        w = world_at(SAT)
+        w.add_guest(101, "pve-node-1", DS_A, inc_s=H, full_s=H, backup=False)
+        key = w.guest(101).target
+        self.fresh, self.old, self.copied = SAT - timedelta(days=3), SAT - timedelta(days=40), SAT - timedelta(days=2)
+        w.add_snapshot(key, self.fresh, self.fresh + timedelta(minutes=10), verified=SAT - timedelta(days=1))
+        w.add_snapshot(key, self.old, self.old + timedelta(minutes=10), verified=SAT - timedelta(days=35))
+        # A pulled copy's mark, set on another PBS: a stored verification all the same.
+        w.add_snapshot(key, self.copied, self.copied + timedelta(minutes=10), verified=SAT, verified_on="pbs-x")
+        return w, key
+
+    def scope(self, w, **kw):
+        w.apply([Action(kind="start_verify", ds=DS_A, ns="", group="vm/101", **kw)])
+        return set(w.tasks[-1].verify_scope)
+
+    def test_ignore_verified_skips_any_stored_verification_inside_the_age(self):
+        w, _ = self.world()
+        self.assertEqual(self.scope(w, ignore_verified=True, outdated_after_days=30), {self.old})
+        w, _ = self.world()
+        self.assertEqual(self.scope(w, ignore_verified=True), set(), "without outdated-after nothing at all")
+
+    def test_without_ignore_verified_the_group_or_the_named_snapshot_is_verified(self):
+        w, _ = self.world()
+        self.assertEqual(self.scope(w, ignore_verified=False), {self.fresh, self.old, self.copied})
+        w, _ = self.world()
+        self.assertEqual(self.scope(w, ignore_verified=False, snapshots=(self.copied,)), {self.copied})
+        w, _ = self.world()
+        self.assertEqual(self.scope(w, ignore_verified=True, snapshots=(self.copied,)), set(), "named, still skipped")
+
+    def test_a_prune_without_retention_is_refused(self):
+        w, key = self.world()
+        w.apply([Action(kind="prune", ds=DS_A, ns="", group="vm/101")])
+        self.assertEqual([why for _, _, why in w.rejected], ["prune without a retention"])
+        self.assertEqual(len(w.snaps[key]), 3)
 
 
 def random_world(seed):
