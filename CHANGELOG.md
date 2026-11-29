@@ -5,7 +5,9 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## [v4.0.0] - 2026-11-29
+
+**Backup Sentinel conducts the backups completely.** With this release every part of the conductor is in place: for clusters, datastores and offsite routes an admin switches to active, Sentinel starts each guest's backup itself (nightly, weekly, or every N hours in a daytime window), prunes, verifies and garbage-collects, pulls the offsite copies, and orders its own restore tests around all of it - each part opt-in, with a dry run, a takeover that remembers what it switches off, a hand back, and emergency jobs on PVE and PBS for the case that Sentinel disappears.
 
 ### Added
 - **Cadence "every N hours" within a daytime window:** a guest of an active cluster can be backed up every N hours (1–12) from the cluster's window start (*Stündlich ab* / *Stündlich bis* in the box *Ablauf*, default 07:00–19:00), with its nightly daily backup kept (box *zusätzlich nachts sichern*, on by default) or not. The hourly run is the one exception to the night window; one backup per node and the datastore slots still apply, a guest whose run is still open is not started twice, a missed slot is not caught up (the next counts). The retention must keep hourly snapshots: the form refuses *stündlich* without keep-hourly, and the readiness row *Aufbewahrung der stündlich gesicherten Gäste* is ✗ otherwise. Offsite copies are not hourly; emergency jobs and monitoring treat these guests as daily. Dry run and timeline show the hourly runs; the takeover preview lists *täglich → stündlich* as a cadence change. Migration 33.
