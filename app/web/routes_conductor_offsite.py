@@ -116,7 +116,11 @@ async def hand_back_route(request: Request, route_id: int) -> RedirectResponse:
         result = route_takeover.hand_back(route_id, settings_actor(request), datetime.now(UTC))
         if result.busy:
             raise HTTPException(status_code=409, detail=t("takeover.busy"))
-        outcome = "hand_back_partial" if not result.ok else ("handed_back_skipped" if result.skipped else "handed_back")
+        outcome = (
+            "hand_back_partial"
+            if not result.ok
+            else ("handed_back_skipped" if result.skipped or result.changed else "handed_back")
+        )
         return _redirect(_with_query(back, route_takeover=outcome, route=str(route_id)))
 
     return await _run(handle)

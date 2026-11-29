@@ -66,6 +66,7 @@ class RouteHandBackResult:
     emergency_left: bool = False
     busy: bool = False
     failed: list[str] = field(default_factory=list)
+    changed: list[str] = field(default_factory=list)  # restored, but other keys differ from the remembered job
 
 
 def _audit(by: str, event: str, target: str, details: str) -> None:
@@ -162,10 +163,18 @@ def _prepare_slot0(route: dict[str, Any], conn: Any, now: datetime) -> None:
 # --- hand back ---
 
 
-def _same(job: dict[str, Any], original: dict[str, Any]) -> bool:
-    return {k: v for k, v in job.items() if k not in _IGNORED} == {
-        k: v for k, v in original.items() if k not in _IGNORED
-    }
+_IDENTITY = ("store", "ns", "remote", "remote-store", "remote-ns")
+
+
+def _same_place(job: dict[str, Any], original: dict[str, Any]) -> bool:
+    """The job still copies the same thing: store, ns, remote, remote-store, remote-ns as remembered."""
+    return all(str(job.get(k) or "") == str(original.get(k) or "") for k in _IDENTITY)
+
+
+def _differences(job: dict[str, Any], original: dict[str, Any]) -> list[str]:
+    """Keys (other than the schedule) whose value differs from what was remembered: reported, not blocking."""
+    keys = (set(job) | set(original)) - _IGNORED - set(_IDENTITY)
+    return sorted(k for k in keys if job.get(k) != original.get(k))
 
 
 def hand_back(route_id: int, by: str, now: datetime) -> RouteHandBackResult:
@@ -191,6 +200,8 @@ def _hand_back(route_id: int, by: str, now: datetime) -> RouteHandBackResult:
                f" {', '.join(result.skipped) or '-'}")  # fmt: skip
     if result.failed:
         details += "; not done: " + "; ".join(result.failed)
+    if result.changed:
+        details += "; changed since the takeover (schedule restored): " + "; ".join(result.changed)
     if result.emergency_left:
         details += "; emergency sync job left to remove"
     if not result.ok:
@@ -226,13 +237,19 @@ def _restore_all(route: dict[str, Any], result: RouteHandBackResult, now: dateti
                 result.skipped.append(job_id)
                 db.mark_route_job_restored(row["id"], now)
                 continue
-            if not _same(job, original):
-                # still without a schedule but changed: left off, the row stays open (the next hand back sees it)
-                logger.warning("Conductor: hand-back of route %s: sync job %s changed since the takeover; left off",
-                               route_id, job_id)  # fmt: skip
+            if not _same_place(job, original):
+                # it copies something else now: left off, the row stays open (the next hand back sees it)
+                logger.warning("Conductor: hand-back of route %s: sync job %s copies another place since the"
+                               " takeover; left off", route_id, job_id)  # fmt: skip
                 result.skipped.append(job_id)
-                result.failed.append(f"{job_id}: changed since the takeover, still without a schedule")
+                result.failed.append(f"{job_id}: store/namespace/remote changed since the takeover, still without"
+                                     " a schedule")  # fmt: skip
                 continue
+            changed = _differences(job, original)
+            if changed:  # a comment edit, a re-serialised value, a key a PBS upgrade added: restored and reported
+                result.changed.append(f"{job_id}: {', '.join(changed)}")
+                logger.info("Conductor: hand-back of route %s: sync job %s changed (%s) since the takeover; its"
+                            " schedule is restored", route_id, job_id, ", ".join(changed))  # fmt: skip
             if remembered:
                 try:
                     pbs_write.set_job_disabled(conn, "sync", job_id, False, schedule=remembered)

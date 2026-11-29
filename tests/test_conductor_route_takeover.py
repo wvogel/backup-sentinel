@@ -129,15 +129,16 @@ def test_hand_back_reports_a_changed_job_and_keeps_own_pulls_running(w) -> None:
     assert db.list_pull_slots()
 
 
-def test_hand_back_skips_an_edited_and_a_deleted_job(w) -> None:
+def test_hand_back_restores_an_edited_and_skips_a_deleted_job(w) -> None:
     w.dst.add_job("sync", "s-1234abcd-0002", store="nas-off", remote="berlin", owner="root@pam", schedule="sun 2:00",
                   **{"remote-store": "nas-a", "transfer-last": 1, "encrypted-only": True})  # fmt: skip
     assert route_takeover.take(w.route_id, "admin", NOW, confirmed=True).ok
     w.dst.jobs["sync"][OLD_JOB]["owner"] = "backup@pbs"  # edited
     del w.dst.jobs["sync"]["s-1234abcd-0002"]  # deleted
     result = route_takeover.hand_back(w.route_id, "admin", NOW + timedelta(minutes=5))
-    assert sorted(result.skipped) == sorted([OLD_JOB, "s-1234abcd-0002"]) and result.restored == []
-    assert "schedule" not in w.dst.jobs["sync"][OLD_JOB]
+    # review I7: an edit that keeps the place (here the owner) is restored and reported; a deleted job is skipped
+    assert result.skipped == ["s-1234abcd-0002"] and result.restored == [OLD_JOB]
+    assert w.dst.jobs["sync"][OLD_JOB]["schedule"] == "sat 18:15" and "owner" in result.changed[0]
 
 
 # --- review C1: a half-way take or an incomplete hand back is never a dead end ---
@@ -242,3 +243,23 @@ def test_the_push_waits_for_nobody_and_skips_while_the_engine_lock_is_held(w) ->
     assert len(w.writes()) == before
     emergency_sync.push(NOW + timedelta(days=7))
     assert len(w.writes()) == before + 1
+
+
+# --- review I7: a harmless edit does not leave a job without its schedule ---
+
+
+def test_hand_back_restores_a_job_whose_comment_or_keys_changed_and_reports_it(w) -> None:
+    assert route_takeover.take(w.route_id, "admin", NOW, confirmed=True).ok
+    w.dst.jobs["sync"][OLD_JOB]["comment"] = "edited by a human"
+    w.dst.jobs["sync"][OLD_JOB]["resync-corrupt"] = False  # a key a PBS upgrade added
+    result = route_takeover.hand_back(w.route_id, "admin", NOW + timedelta(minutes=1))
+    assert result.ok and result.restored == [OLD_JOB] and w.dst.jobs["sync"][OLD_JOB]["schedule"] == "sat 18:15"
+    assert result.changed and "comment" in result.changed[0] and "resync-corrupt" in result.changed[0]
+
+
+def test_hand_back_leaves_a_job_that_copies_another_place_off_and_keeps_its_row(w) -> None:
+    assert route_takeover.take(w.route_id, "admin", NOW, confirmed=True).ok
+    w.dst.jobs["sync"][OLD_JOB]["remote-store"] = "nas-b"
+    result = route_takeover.hand_back(w.route_id, "admin", NOW + timedelta(minutes=1))
+    assert not result.ok and "schedule" not in w.dst.jobs["sync"][OLD_JOB]
+    assert [r["job_id"] for r in db.list_route_jobs(w.route_id, kind="sync_job")] == [OLD_JOB]
