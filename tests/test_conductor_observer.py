@@ -4,6 +4,7 @@ read-only API calls (gated: TRUNCATEs tables; every API fetcher is patched)."""
 import os
 import unittest
 from datetime import UTC, datetime, time, timedelta
+from typing import ClassVar
 from unittest import mock
 from zoneinfo import ZoneInfo
 
@@ -80,6 +81,76 @@ class BackoffTests(unittest.TestCase):
         self.assertIsNone(observer.backoff_until([]))
 
 
+class PbsReaderTests(unittest.TestCase):
+    """The PBS reads the observer adds in stage 2, against the fake PBS (docs/conductor-pbs-api.md)."""
+
+    HOST = "pbs-frankfurt.example.com"
+    CONN: ClassVar[dict[str, str]] = {
+        "api_url": f"https://{HOST}:8007",
+        "api_token_id": "sentinel@pbs!conductor",
+        "api_token_secret": "x",
+    }
+
+    def setUp(self) -> None:
+        import pytest
+        from fake_pbs import FakePbs
+
+        self.fake = FakePbs(self.HOST)
+        self.fake.add_datastore("nas-a", **{"gc-schedule": "sat 03:00"})
+        self.fake.add_datastore("nas-b")
+        patcher = pytest.MonkeyPatch()
+        self.addCleanup(patcher.undo)
+        self.fake.patch(patcher)
+
+    def test_a_group_prune_task_names_its_group_and_a_prune_job_does_not(self) -> None:
+        from app.services import pbs
+
+        self.assertEqual(pbs._task_target("prune", "nas-a::vm/100"), ("nas-a", "", "vm/100"))
+        self.assertEqual(pbs._task_target("prune", "nas-a:berlin/web:ct/7"), ("nas-a", "berlin/web", "ct/7"))
+        self.assertEqual(pbs._task_target("prunejob", "nas-a:daily"), ("nas-a", "", ""))
+        # The synchronous prune of the fake (worker id as PBS writes it) reaches the history with its group.
+        self.fake.add_snapshot("nas-a", "vm", "100", self.fake.now - timedelta(days=1), ns="berlin")
+        self.fake.request(
+            "POST",
+            "/api2/json/admin/datastore/nas-a/prune",
+            {"backup-type": "vm", "backup-id": "100", "ns": "berlin", "keep-last": "1"},
+        )
+        (row,) = pbs.fetch_pbs_task_history(self.CONN, self.fake.now - timedelta(days=1))
+        self.assertEqual((row["kind"], row["store"], row["ns"], row["group"]), ("prune", "nas-a", "berlin", "vm/100"))
+
+    def test_gc_status_gives_the_end_of_the_last_successful_run(self) -> None:
+        from app.services import pbs
+
+        self.assertIsNone(pbs.fetch_gc_status(self.CONN, "nas-a"))  # never ran
+        upid = self.fake.request("POST", "/api2/json/admin/datastore/nas-a/gc")
+        self.fake.advance(minutes=30)
+        self.fake.finish(upid)
+        self.assertEqual(pbs.fetch_gc_status(self.CONN, "nas-a"), self.fake.now)
+        upid = self.fake.request("POST", "/api2/json/admin/datastore/nas-a/gc")
+        self.fake.finish(upid, ok=False)
+        self.assertIsNone(pbs.fetch_gc_status(self.CONN, "nas-a"))  # the last run failed
+
+    def test_datastore_maintenance_mode(self) -> None:
+        from app.services import pbs
+
+        self.assertEqual(pbs.fetch_datastore_maintenance(self.CONN), {})
+        self.fake.request("PUT", "/api2/json/config/datastore/nas-b", {"maintenance-mode": "offline,message=disk"})
+        self.assertEqual(pbs.fetch_datastore_maintenance(self.CONN), {"nas-b": "offline,message=disk"})
+
+    def test_a_verify_or_sync_job_without_a_schedule_is_off(self) -> None:
+        from app.services import pbs
+
+        self.fake.add_job("verify", "v-on", store="nas-a", schedule="sat 01:00")
+        self.fake.add_job("verify", "v-off", store="nas-a")
+        self.fake.add_job("prune", "p-on", store="nas-a", schedule="daily", **{"keep-last": 3})
+        self.fake.add_job("sync", "s-on", store="nas-a", schedule="hourly", **{"remote-store": "x"})
+        self.fake.add_job("sync", "s-off", store="nas-a", **{"remote-store": "x"})
+        jobs = {j["job_id"]: j["enabled"] for j in pbs.fetch_pbs_job_configs(self.CONN)}
+        self.assertEqual(
+            jobs, {"v-on": True, "v-off": False, "p-on": True, "s-on": True, "s-off": False, "gc:nas-a": True}
+        )
+
+
 if os.environ.get("BSENTINEL_DB_TESTS") != "1":
     raise unittest.SkipTest("set BSENTINEL_DB_TESTS=1 to run database tests (they truncate all tables)")
 
@@ -105,7 +176,7 @@ class ObserverTestCase(unittest.TestCase):
         with db.connect() as conn, conn.cursor() as cur:
             cur.execute(
                 "TRUNCATE clusters, scheduled_jobs, conductor_route, conductor_datastore, conductor_namespace,"
-                " conductor_pbs RESTART IDENTITY CASCADE"
+                " conductor_pbs, conductor_tasks, conductor_switches RESTART IDENTITY CASCADE"
             )
             conn.commit()
         db.create_cluster("pve-berlin", "pve-berlin", "https://pve-berlin.example.de:8006", "secret")
@@ -157,9 +228,13 @@ class ObserverTestCase(unittest.TestCase):
         self.asked_nodes: list[list[str]] = []
         self.power: PowerTasks | Exception = PowerTasks({}, NOW - timedelta(days=30))
         self.calls: list[str] = []
+        self.maintenance: dict[str, dict[str, str]] = {}  # host -> store -> maintenance-mode
+        self.gc_status: dict[tuple[str, str], datetime] = {}  # (host, store) -> last successful GC end
         patches = [
             mock.patch.object(observer, "fetch_running_tasks", side_effect=self.fake_running),
             mock.patch.object(observer, "may_list_all_tasks", side_effect=self.fake_audit),
+            mock.patch.object(observer, "fetch_datastore_maintenance", side_effect=self.fake_maintenance),
+            mock.patch.object(observer, "fetch_gc_status", side_effect=self.fake_gc_status),
             mock.patch.object(observer, "running_backups", side_effect=self.fake_vzdump),
             mock.patch.object(observer, "fetch_guest_power_tasks", side_effect=self.fake_power),
         ]
@@ -196,6 +271,16 @@ class ObserverTestCase(unittest.TestCase):
         if self.host(conn) in self.unreachable:
             raise observer.APIError("connection refused")
         return self.host(conn) not in self.no_audit
+
+    def fake_maintenance(self, conn: dict, **_kw) -> dict[str, str]:
+        self.calls.append(f"maintenance:{conn['id']}")
+        if self.host(conn) in self.unreachable:
+            raise observer.APIError("connection refused")
+        return dict(self.maintenance.get(self.host(conn), {}))
+
+    def fake_gc_status(self, conn: dict, store: str, **_kw) -> datetime | None:
+        self.calls.append(f"gc_status:{conn['id']}:{store}")
+        return self.gc_status.get((self.host(conn), store))
 
     def fake_vzdump(self, cluster: dict, nodes: list[str]) -> tuple[dict, set[str]]:
         self.calls.append(f"vzdump:{cluster['id']}")
@@ -969,6 +1054,186 @@ class ObserverTestCase(unittest.TestCase):
         self.assertEqual(
             obs.verify_failed[("pbs-a.example.de", "store-a", "", "vm/100")], {at: at + timedelta(hours=1)}
         )
+
+    # --- stage 2: what Sentinel did itself, the switches, the datastore's maintenance mode ---
+
+    A = ("pbs-a.example.de", "store-a")
+
+    def own(self, kind: str, started: datetime, minutes: int | None, ok: bool | None = True, **kw) -> int:
+        return db.record_own_task(
+            pbs_host=self.A[0],
+            store=self.A[1],
+            kind=kind,
+            started_at=started,
+            ended_at=started + timedelta(minutes=minutes) if minutes is not None else None,
+            ok=ok if minutes is not None else None,
+            **kw,
+        )
+
+    def test_a_running_task_with_an_own_upid_is_ours(self) -> None:
+        db.set_conductor_datastore(*self.A, mode="dry_run")
+        mine = self.upid("pbsa", "verify_group", NOW - timedelta(minutes=5), "store-a:/vm/100")
+        self.own("verify", NOW - timedelta(minutes=5), None, ns="", grp="vm/100", upid=mine)
+        self.running["pbs-a.example.de"] = [
+            self.task("verify", "store-a", "vm/100", started=NOW - timedelta(minutes=5), upid=mine),
+            self.task("gc", "store-a", upid=self.upid("pbsa", "garbage_collection", NOW, "store-a")),
+        ]
+        ours = {t.kind: t.ours for t in observer.observe(NOW).tasks}
+        self.assertEqual(ours, {"verify": True, "gc": False})
+
+    def test_an_own_gc_that_just_ended_moves_last_gc_end(self) -> None:
+        db.set_conductor_datastore(*self.A, mode="dry_run")
+        self.assertIsNone(self.datastore_of(observer.observe(NOW)).last_gc_end)
+        self.own("gc", NOW - timedelta(minutes=65), 60, upid=self.upid("pbsa", "garbage_collection", NOW, "store-a"))
+        # Own tasks are read every tick, not with the stored part (no sync stored anything).
+        obs = observer.observe_full(NOW + timedelta(minutes=1))
+        self.assertEqual(self.datastore_of(obs.state).last_gc_end, NOW - timedelta(minutes=5))
+        self.assertEqual(obs.gc_est_s[self.A], 3600)
+        self.assertNotIn("start_gc", [a.kind for a in plan(obs.state)])
+
+    def test_the_gc_status_fills_in_when_the_history_has_no_gc(self) -> None:
+        db.set_conductor_datastore(*self.A, mode="dry_run")
+        self.gc_status[self.A] = NOW - timedelta(days=2)
+        self.assertEqual(self.datastore_of(observer.observe(NOW)).last_gc_end, NOW - timedelta(days=2))
+        observer.observe(NOW + timedelta(minutes=1))
+        self.assertEqual(len([c for c in self.calls if c.startswith("gc_status:")]), 1)  # cached with the stored part
+        self.history(self.pbs_a, "gc", "store-a", "", NOW - timedelta(days=1), 10, True)
+        observer.invalidate()
+        self.calls.clear()
+        ds = self.datastore_of(observer.observe(NOW))
+        self.assertEqual(ds.last_gc_end, NOW - timedelta(days=1) + timedelta(minutes=10))
+        self.assertNotIn(f"gc_status:{self.pbs_a}:store-a", self.calls)  # the history has one: not asked
+
+    def test_an_own_prune_moves_last_prune(self) -> None:
+        db.set_conductor_datastore(*self.A, mode="dry_run")
+        key = (*self.A, "", "vm/100")
+        self.snapshot(self.pbs_a, "store-a", "vm/100", NOW - timedelta(days=1))
+        self.history(self.pbs_a, "prune", "store-a", "vm/100", NOW - timedelta(days=2), 1, True)
+        self.own("prune", NOW - timedelta(minutes=10), 0, ns="", grp="vm/100")  # synchronous: no UPID
+        self.assertEqual(observer.observe(NOW).last_prune[key], NOW - timedelta(minutes=10))
+
+    def test_a_failed_own_prune_the_history_shows_too_counts_once(self) -> None:
+        db.set_conductor_datastore(*self.A, mode="dry_run")
+        key = (*self.A, "", "vm/100")
+        self.snapshot(self.pbs_a, "store-a", "vm/100", NOW - timedelta(days=1))
+        start = NOW - timedelta(hours=2)
+        self.own("prune", start, 1, ok=False, ns="", grp="vm/100")
+        self.history(self.pbs_a, "prune", "store-a", "vm/100", start + timedelta(seconds=1), 1, False)
+        until = observer.observe(NOW).not_before[("prune", key)]
+        self.assertEqual(until, start + timedelta(minutes=1) + timedelta(hours=1))  # one failure, not two
+
+    def test_an_own_verify_marks_the_groups_snapshots_verified_here(self) -> None:
+        db.set_conductor_datastore(*self.A, mode="dry_run")
+        key = (*self.A, "", "vm/100")
+        older, newer, later = NOW - timedelta(days=2), NOW - timedelta(days=1), NOW - timedelta(minutes=20)
+        for at in (older, newer, later):
+            self.snapshot(self.pbs_a, "store-a", "vm/100", at)
+        mine = self.upid("pbsa", "verify_group", NOW - timedelta(minutes=30), "store-a:/vm/100")
+        self.own("verify", NOW - timedelta(minutes=30), 20, ns="", grp="vm/100", upid=mine)
+        obs = observer.observe_full(NOW)
+        verified = {s.time: s.verified for s in obs.state.snaps[key]}
+        end = NOW - timedelta(minutes=10)
+        # The snapshot written after the verify began was not part of it.
+        self.assertEqual(verified, {older: end, newer: end, later: None})
+        self.assertEqual(obs.verify_mismatch, frozenset())
+
+    def test_a_failed_own_gc_sets_a_gc_backoff(self) -> None:
+        db.set_conductor_datastore(*self.A, mode="dry_run")
+        self.own("gc", NOW - timedelta(hours=1), 30, ok=False, upid=self.upid("pbsa", "garbage_collection", NOW, "x"))
+        state = observer.observe(NOW)
+        self.assertEqual(state.not_before[("gc", (*self.A, "", ""))], NOW - timedelta(minutes=30) + timedelta(hours=1))
+
+    def test_switches_reach_the_state(self) -> None:
+        db.set_switch("global", "", "pause", NOW + timedelta(hours=1), "tester")
+        db.set_switch("pbs", "pbs-a.example.de", "maintenance", NOW + timedelta(hours=2), "tester")
+        db.set_switch("pbs", "pbs-b.example.de", "maintenance", NOW - timedelta(minutes=1), "tester")  # expired
+        db.set_switch("pbs", "pbs-c.example.de", "maintenance", None, "tester")  # until "continue"
+        state = observer.observe(NOW)
+        self.assertEqual((state.global_pause_until, state.global_stopped), (NOW + timedelta(hours=1), False))
+        self.assertEqual(set(state.pbs_maintenance), {"pbs-a.example.de", "pbs-c.example.de"})
+        self.assertEqual(state.pbs_maintenance["pbs-a.example.de"], NOW + timedelta(hours=2))
+        self.assertGreater(state.pbs_maintenance["pbs-c.example.de"], NOW + timedelta(days=3650))
+        db.set_switch("global", "", "stop", None, "tester")
+        state = observer.observe(NOW)
+        self.assertEqual((state.global_pause_until, state.global_stopped), (None, True))
+        db.set_switch("global", "", "pause", NOW - timedelta(seconds=1), "tester")  # expired: not set
+        state = observer.observe(NOW)
+        self.assertEqual((state.global_pause_until, state.global_stopped), (None, False))
+
+    def test_a_datastore_in_maintenance_mode_is_not_known(self) -> None:
+        db.set_conductor_datastore(*self.A, mode="dry_run")
+        self.maintenance["pbs-a.example.de"] = {"store-a": "offline,message=disk swap"}
+        with self.assertLogs(observer.logger, "INFO") as logs:
+            state = observer.observe(NOW)
+        self.assertFalse(self.datastore_of(state).known)
+        self.assertIn("offline", observer.unreadable()[("datastore", *self.A)])
+        self.assertEqual(len([line for line in logs.output if "maintenance mode" in line]), 1)
+        self.assertNotIn(f"gc_status:{self.pbs_a}:store-a", self.calls)  # an offline store answers no data call
+        self.assertNotIn("start_gc", [a.kind for a in plan(state)])
+        self.maintenance.clear()
+        self.assertTrue(self.datastore_of(observer.observe(NOW + timedelta(minutes=1))).known)
+        self.assertNotIn(("datastore", *self.A), observer.unreadable())
+
+    def test_groups_in_nested_namespaces_below_a_route_destination_are_offsite_groups(self) -> None:
+        db.replace_pve_pbs_targets(
+            self.cid,
+            [{"storage_id": "pbs-a", "server": "pbs-a.example.de", "fingerprint": "", "datastore": "store-a",
+              "namespace": "sub", "pbs_id": self.pbs_a}],
+        )  # fmt: skip
+        rid = db.upsert_conductor_route(
+            src_host="pbs-a.example.de", src_store="store-a", src_ns="", dst_host="pbs-b.example.de",
+            dst_store="store-b", dst_ns="off/site",
+        )  # fmt: skip
+        db.set_conductor_cluster(self.cid, default_offsite_route=rid)
+        offsite = ("pbs-b.example.de", "store-b", "off/site/sub", "vm/100")
+        self.history(self.pbs_b, "sync", "store-b", "", NOW - timedelta(hours=5), 30, True, ns="off/site")
+        self.history(self.pbs_b, "sync", "store-b", "", NOW - timedelta(hours=2), 30, False, ns="off/site")
+        self.history(self.pbs_b, "sync", "store-b", "", NOW - timedelta(hours=1), 30, True, ns="off/other")
+        state = observer.observe(NOW)
+        self.assertEqual(self.guest(state, 100).offsite, offsite)
+        self.assertEqual(state.last_sync[offsite], NOW - timedelta(hours=5) + timedelta(minutes=30))
+        self.assertEqual(state.not_before[("sync", offsite)], NOW - timedelta(hours=2) + timedelta(minutes=30, hours=1))
+
+    def listed(self, pbs_id: int, at: datetime) -> None:
+        """The hourly sync of this registration finished at `at` (it relisted the snapshots)."""
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute("UPDATE pbs_connections SET last_sync_at = %s, last_sync_ok = TRUE WHERE id = %s", (at, pbs_id))
+            conn.commit()
+
+    def test_verify_that_never_shows_up_is_a_provenance_mismatch(self) -> None:
+        db.set_conductor_cluster(self.cid, mode="off")  # datastore duties only
+        db.set_conductor_datastore(*self.A, mode="dry_run")
+        self.history(self.pbs_a, "gc", "store-a", "", NOW - timedelta(days=1), 10, True)  # no GC due to outrank it
+        key = (*self.A, "", "vm/100")
+        at = NOW - timedelta(days=2)
+        self.snapshot(self.pbs_a, "store-a", "vm/100", at)
+        mine = self.upid("pbsa", "verify_group", NOW - timedelta(hours=4), "store-a:/vm/100")
+        self.own("verify", NOW - timedelta(hours=4), 60, ns="", grp="vm/100", upid=mine)  # ended 3 h ago
+        # Not relisted since it ended: the own record counts.
+        self.listed(self.pbs_a, NOW - timedelta(hours=3, minutes=30))
+        obs = observer.observe_full(NOW)
+        self.assertEqual(obs.state.snaps[key][0].verified, NOW - timedelta(hours=3))
+        self.assertEqual(obs.verify_mismatch, frozenset())
+        # Relisted since, and still not verified there: the listing wins, no verify for a day, one line.
+        self.listed(self.pbs_a, NOW - timedelta(hours=1))
+        with self.assertLogs(observer.logger, "WARNING") as logs:
+            obs = observer.observe_full(NOW)
+        self.assertEqual(obs.verify_mismatch, frozenset({key}))
+        self.assertIsNone(obs.state.snaps[key][0].verified)
+        self.assertEqual(obs.state.not_before[("verify", key)], NOW + timedelta(hours=24))
+        self.assertNotIn("start_verify", [a.kind for a in plan(obs.state)])
+        self.assertEqual(
+            [line for line in logs.output if "provenance" in line],
+            ["WARNING:app.services.conductor.observer:conductor: verify provenance mismatch "
+             "pbs-a.example.de/store-a/vm/100"],
+        )  # fmt: skip
+        # A minute later: the same day of waiting (not moved on), no new line.
+        with self.assertNoLogs(observer.logger, "WARNING"):
+            obs = observer.observe_full(NOW + timedelta(minutes=1))
+        self.assertEqual(obs.state.not_before[("verify", key)], NOW + timedelta(hours=24))
+        # After the day the group may be verified again.
+        obs = observer.observe_full(NOW + timedelta(hours=25))
+        self.assertIn("start_verify", [a.kind for a in plan(obs.state)])
 
 
 class PullTargetTests(unittest.TestCase):

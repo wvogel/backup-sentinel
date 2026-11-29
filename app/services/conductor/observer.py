@@ -1,10 +1,12 @@
 """The conductor's observer: the complete `State` the planner gets every cycle.
 
-Everything comes from the database (what the hourly sync stored) except what
-runs right now: one read of the running tasks per physical PBS, and per
-cluster in a conductor mode its running vzdump tasks (the cached read the
-cluster page shares) and its recent task list (guest starts and stops, for the
-dirty bitmap). Only GET requests: nothing here changes anything on PVE or PBS.
+Everything comes from the database (what the hourly sync stored, what
+Sentinel started itself, the operator's switches) except what runs right now:
+one read of the running tasks and of the datastores' maintenance mode per
+physical PBS, and per cluster in a conductor mode its running vzdump tasks
+(the cached read the cluster page shares) and its recent task list (guest
+starts and stops, for the dirty bitmap). Only GET requests: nothing here
+changes anything on PVE or PBS.
 
 Best effort, isolated: a server that cannot be read makes what it holds
 unknown (a PBS's datastores `known=False`, a cluster's nodes offline) and is
@@ -43,7 +45,7 @@ from app.services.conductor.model import (
     Task,
 )
 from app.services.conductor.settings import in_window
-from app.services.pbs import fetch_running_tasks, may_list_all_tasks
+from app.services.pbs import fetch_datastore_maintenance, fetch_gc_status, fetch_running_tasks, may_list_all_tasks
 from app.services.proxmox import PowerTasks, fetch_guest_power_tasks
 from app.services.proxmox_progress import running_backups
 
@@ -72,6 +74,16 @@ FAILURE_DAYS = 8
 # A datastore whose snapshots were not listed with their verification yet: no verify for now.
 NOT_READY_HOLD = timedelta(hours=1)
 _NEVER = datetime.min.replace(tzinfo=UTC)
+# A switch without a limit holds until someone says "continue".
+_FOREVER = datetime.max.replace(tzinfo=UTC)
+# Provenance mismatch: an own verify that ended OK this long ago, with the
+# snapshot listing refreshed after it (the refreshing sync finished at least
+# LISTING_SLACK after the verify ended: the sync lists before it finishes),
+# whose snapshots still do not count as verified here: no verify of the group
+# for MISMATCH_HOLD from its first detection.
+MISMATCH_AFTER = timedelta(hours=2)
+LISTING_SLACK = timedelta(minutes=30)
+MISMATCH_HOLD = timedelta(hours=24)
 
 
 @dataclass(frozen=True)
@@ -86,6 +98,8 @@ class Observation:
     # Datastores with groups whose verification was not listed yet (after the
     # upgrade, until the next sync of that registration): no verify for those groups.
     verify_not_ready: frozenset[DsKey] = frozenset()
+    # Groups an own verify ended OK for that the refreshed listing still does not show verified here.
+    verify_mismatch: frozenset[GroupKey] = frozenset()
 
 
 # The clusters a finished round has observed (empty after a restart: `_not_ready` is not to be trusted then).
@@ -209,12 +223,21 @@ class _Health:
 _health = _Health()
 # The datastores whose verification state was not listed yet, as of the last observation.
 _not_ready: frozenset[DsKey] = frozenset()
+# Datastores the last observation left unknown although their PBS answered
+# (maintenance mode, configuration unreadable) -> why; and when each provenance
+# mismatch (group, own task) was first seen. Both written under `_state_lock`.
+_state_lock = threading.Lock()
+_ds_down: dict[DsKey, str] = {}
+_mismatch_seen: dict[tuple[GroupKey, Any], datetime] = {}
 
 
 def unreadable() -> dict[Any, str]:
     """What the last observations could not read, for the cluster page (no API
-    call): ("pbs", host) / ("pve", cluster id) / ("node", cluster id, name) → why."""
-    return _health.down_now()
+    call): ("pbs", host) / ("pve", cluster id) / ("node", cluster id, name) /
+    ("datastore", host, store) → why."""
+    with _state_lock:
+        stores = {("datastore", *key): why for key, why in _ds_down.items()}
+    return {**_health.down_now(), **stores}
 
 
 def observed_clusters() -> frozenset[int]:
@@ -299,6 +322,8 @@ class _Stored:
     events: list[dict[str, Any]]
     durations: dict[int, list[dict[str, Any]]]
     failures: list[dict[str, Any]]
+    # The PBS's GC status of datastores the history shows no GC for (filled on first use, under _stored_lock).
+    gc_status: dict[DsKey, datetime | None] = field(default_factory=dict)
 
 
 _stored_lock = threading.Lock()
@@ -319,6 +344,9 @@ def reset() -> None:
     _once.reset()
     _not_ready = frozenset()
     _observed = frozenset()
+    with _state_lock:
+        _ds_down.clear()
+        _mismatch_seen.clear()
     invalidate()
 
 
@@ -401,6 +429,35 @@ def _read_pbs(host: str, conns: list[Mapping[str, Any]]) -> list[dict[str, Any]]
         return tasks
     _health.down(key, f"PBS {host}", "; ".join(reasons) or "no registration")
     return None
+
+
+def _read_maintenance(conns: list[Mapping[str, Any]]) -> dict[str, str] | None:
+    """The datastores of a PBS in maintenance mode (store -> mode) through the
+    first registration that answers; None when none does."""
+    for conn in conns:
+        try:
+            return fetch_datastore_maintenance(dict(conn))
+        except APIError as exc:
+            logger.debug("Datastore configuration of %s unreadable: %s", conn["name"], exc)
+    return None
+
+
+def _gc_status(stored: _Stored, key: DsKey, conns: list[Mapping[str, Any]]) -> datetime | None:
+    """End of the datastore's last successful GC as the PBS reports it, cached
+    with the stored part (asked once per refresh of it; a failed read counts as none)."""
+    with _stored_lock:
+        if key in stored.gc_status:
+            return stored.gc_status[key]
+    value = None
+    for conn in conns:
+        try:
+            value = fetch_gc_status(dict(conn), key[1])
+            break
+        except APIError as exc:
+            logger.debug("GC status of %s on %s unreadable: %s", key[1], conn["name"], exc)
+    with _stored_lock:
+        stored.gc_status[key] = value
+    return value
 
 
 @dataclass
@@ -868,6 +925,160 @@ def _merge_backups(pve: list[Task], pbs: list[Task], guests: list[Guest]) -> lis
     return merged + rest
 
 
+# --- what Sentinel did itself and the operator's switches ---
+
+_OWN_KINDS = ("gc", "prune", "verify")
+
+
+def _own_row(task: Mapping[str, Any]) -> dict[str, Any]:
+    """An own task (conductor_tasks) in the shape of a stored history row."""
+    return {
+        "id": task["id"],
+        "host": task["pbs_host"],
+        "store": task["store"],
+        "ns": task["ns"] or "",
+        "group": task["grp"] or "",
+        "kind": task["kind"],
+        "upid": task["upid"] or "",
+        "started": task["started_at"],
+        "ended": task["ended_at"],
+        "ok": task["ok"],
+        "snapshot_time": task.get("snapshot_time"),
+    }
+
+
+def _with_own(history: _History, own: list[dict[str, Any]]) -> dict[str, list[Mapping[str, Any]]]:
+    """GC, prune and verify rows of the stored history with Sentinel's own tasks
+    merged in, one row per task. An own task is the history's row with the same
+    UPID; one without a UPID (a synchronous prune) is the history's row of the
+    same kind and group that started within _SNAP_TASK_SLACK of it. A finished
+    own row replaces the history's row (the history may still show it running);
+    an unfinished one leaves it."""
+    rows = {kind: list(history.of(kind)) for kind in _OWN_KINDS}
+    for kind, kind_rows in rows.items():
+        by_upid = {(r["host"], r["upid"]): i for i, r in enumerate(kind_rows) if r["upid"]}
+        by_group: dict[tuple, list[int]] = {}
+        for i, r in enumerate(kind_rows):
+            by_group.setdefault((r["host"], r["store"], r["ns"], r["group"]), []).append(i)
+        for row in (r for r in own if r["kind"] == kind):
+            if row["upid"]:
+                same = by_upid.get((row["host"], row["upid"]))
+            else:
+                near = [
+                    i
+                    for i in by_group.get((row["host"], row["store"], row["ns"], row["group"]), ())
+                    if abs(kind_rows[i]["started"] - row["started"]) <= _SNAP_TASK_SLACK
+                ]
+                same = near[0] if near else None
+            if same is None:
+                kind_rows.append(row)
+            elif row["ended"] is not None:
+                kind_rows[same] = row
+    return rows
+
+
+def _covers(verify: Mapping[str, Any], snap: Snap) -> bool:
+    """Whether an own verify checked the snapshot: the one it names, else every
+    snapshot of the group that was complete when it started."""
+    if snap.ended is None:
+        return False
+    if verify.get("snapshot_time"):
+        return snap.time == verify["snapshot_time"]
+    return snap.ended <= verify["started"]
+
+
+@dataclass
+class _Overlay:
+    snaps: dict[GroupKey, tuple[Snap, ...]]
+    verify_failed: dict[GroupKey, dict[datetime, datetime]]
+    mismatch: dict[GroupKey, Mapping[str, Any]]  # group -> the own verify the listing does not show
+
+
+def _own_verifies(
+    snaps: Mapping[GroupKey, tuple[Snap, ...]],
+    failed: Mapping[GroupKey, Mapping[datetime, datetime]],
+    own: list[dict[str, Any]],
+    listed: Mapping[str, datetime],
+    now: datetime,
+) -> _Overlay:
+    """The snapshots an own verify ended OK for count as verified on this PBS
+    from its end (the listing shows it only after the next sync), and a failure
+    it superseded is gone. Unless the listing contradicts it: the latest own
+    verify of the group ended more than MISMATCH_AFTER ago, the PBS's snapshots
+    were listed since (`listed`: host -> end of its last successful sync, at
+    least LISTING_SLACK after the verify's end) and a snapshot it covered still
+    is not verified there (and did not fail a later verify) — then the listing
+    stands and the group is a mismatch."""
+    done = [r for r in own if r["kind"] == "verify" and r["ok"] and r["ended"] is not None and r["group"]]
+    latest: dict[GroupKey, dict[str, Any]] = {}
+    for r in done:
+        key = (r["host"], r["store"], r["ns"], r["group"])
+        if key not in latest or r["ended"] > latest[key]["ended"]:
+            latest[key] = r
+    mismatch: dict[GroupKey, Mapping[str, Any]] = {}
+    for key, r in latest.items():
+        since = listed.get(key[0])
+        if now - r["ended"] <= MISMATCH_AFTER or since is None or since < r["ended"] + LISTING_SLACK:
+            continue
+        fails = failed.get(key, {})
+        if any(
+            s.verified is None and not (s.time in fails and fails[s.time] >= r["started"])
+            for s in snaps.get(key, ())
+            if _covers(r, s)
+        ):
+            mismatch[key] = r
+    out = dict(snaps)
+    out_failed = {k: dict(v) for k, v in failed.items()}
+    for r in sorted(done, key=lambda r: r["ended"]):
+        key = (r["host"], r["store"], r["ns"], r["group"])
+        if key in mismatch or key not in out:
+            continue
+        covered = {s.time for s in out[key] if _covers(r, s)}
+        out[key] = tuple(
+            replace(s, verified=r["ended"]) if s.time in covered and (s.verified or _NEVER) < r["ended"] else s
+            for s in out[key]
+        )
+        for at in covered:
+            if at in out_failed.get(key, {}) and out_failed[key][at] < r["started"]:
+                del out_failed[key][at]
+        if key in out_failed and not out_failed[key]:
+            del out_failed[key]
+    return _Overlay(out, out_failed, mismatch)
+
+
+def _mismatch_holds(mismatch: Mapping[GroupKey, Mapping[str, Any]], now: datetime) -> dict[GroupKey, datetime]:
+    """Group -> no verify before: MISMATCH_HOLD after the mismatch was first seen
+    (remembered here; a restart sees it anew). One log line per new mismatch."""
+    global _mismatch_seen
+    with _state_lock:
+        seen = {
+            (key, r["upid"] or r["id"]): _mismatch_seen.get((key, r["upid"] or r["id"]), now)
+            for key, r in mismatch.items()
+        }
+        new = [k for k in seen if k not in _mismatch_seen]
+        _mismatch_seen = seen
+    for key, _ident in sorted(new, key=repr):
+        logger.warning("conductor: verify provenance mismatch %s", "/".join(p for p in key if p))
+    return {key: first + MISMATCH_HOLD for (key, _ident), first in seen.items()}
+
+
+def _switches(now: datetime) -> tuple[datetime | None, bool, dict[str, datetime]]:
+    """(global pause until, global stop, PBS host -> maintenance until) from the
+    operator's switches; one whose limit has passed is not set, one without a limit holds."""
+    pause, stopped, maintenance = None, False, {}
+    for row in db.list_switches():
+        until = row["until"]
+        if until is not None and until <= now:
+            continue
+        if row["scope"] == "global" and row["state"] == "stop":
+            stopped = True
+        elif row["scope"] == "global" and row["state"] == "pause":
+            pause = until or _FOREVER
+        elif row["scope"] == "pbs" and row["state"] == "maintenance" and row["key"]:
+            maintenance[row["key"]] = until or _FOREVER
+    return pause, stopped, maintenance
+
+
 def observe(now: datetime) -> State:
     return observe_full(now).state
 
@@ -936,9 +1147,13 @@ def _observe(now: datetime) -> Observation:
         by_host.setdefault(hosts[conn["id"]], []).append(conn)
     readable: set[str] = set()
     pbs_tasks: list[Task] = []
+    # A datastore whose PBS answers but which is in maintenance mode (or whose configuration
+    # cannot be read) is unknown: nothing is started there.
+    ds_down: dict[DsKey, str] = {}
     for host in sorted({k[0] for k in relevant}):
         try:
             running = _read_pbs(host, by_host.get(host, []))
+            modes = _read_maintenance(by_host.get(host, [])) if running is not None else {}
         except Exception as exc:
             _once.failed(("pbs", host), f"reading PBS {host}", exc)
             continue
@@ -947,7 +1162,22 @@ def _observe(now: datetime) -> Observation:
             continue
         readable.add(host)
         pbs_tasks += [_pbs_task(t, host, route_rows) for t in running]
+        for key in (k for k in relevant if k[0] == host):
+            if modes is None:
+                ds_down[key] = "datastore configuration unreadable"
+            elif key[1] in modes:
+                ds_down[key] = f"maintenance mode {modes[key[1]]}"
+    for key in sorted(relevant):
+        _once.note(
+            ("datastore_down", key),
+            key in ds_down,
+            f"datastore {key[0]}/{key[1]}: {ds_down.get(key, '')}; not observed, nothing starts there",
+        )
     tasks = _merge_backups([t for p in parts for t in p.tasks], pbs_tasks, guests)
+    # What Sentinel started itself: read every tick (it changes between two syncs).
+    own = [_own_row(t) for t in db.list_own_tasks(now - timedelta(days=HISTORY_DAYS))]
+    mine = db.own_upids(now - timedelta(days=HISTORY_DAYS))
+    tasks = [replace(t, ours=True) if t.upid and t.upid in mine else t for t in tasks]
 
     relevant_hosts = {k[0] for k in relevant}
     observed = [c for c in connections if hosts[c["id"]] in relevant_hosts]
@@ -968,7 +1198,14 @@ def _observe(now: datetime) -> Observation:
         stored,
         _SnapContext(stores, hosts, observed, readable, tasks, _pull_sources(route_rows, hosts), pbs_nodes(upids)),
     )
-    snaps = found.snaps
+    # When each PBS's snapshots were listed last: the end of its last successful sync (any registration).
+    listed: dict[str, datetime] = {}
+    for conn in connections:
+        if conn.get("last_sync_ok") and conn.get("last_sync_at"):
+            host = hosts[conn["id"]]
+            listed[host] = max(listed.get(host, conn["last_sync_at"]), conn["last_sync_at"])
+    overlay = _own_verifies(found.snaps, found.verify_failed, own, listed, now)
+    snaps = overlay.snaps
 
     estimates = {cid: _estimates(rows) for cid, rows in stored.durations.items()}
     failures: dict[tuple[int, int], int] = {}
@@ -989,14 +1226,20 @@ def _observe(now: datetime) -> Observation:
         for g in guests
     ]
 
+    merged = _with_own(history, own)
     gc_rows: dict[DsKey, list[Mapping[str, Any]]] = {}
-    for row in history.of("gc"):
+    for row in merged["gc"]:
         gc_rows.setdefault((row["host"], row["store"]), []).append(row)
     gc_est = {k: _duration(r) for k, rows in gc_rows.items() if (r := _latest_ok(rows))}
     datastores = []
     for key in sorted(relevant):
         row = stored_ds.get(key) or db.datastore_defaults(*key)
+        known = key[0] in readable and key not in ds_down
         last_gc = _latest_ok(gc_rows.get(key, ()))
+        if last_gc is not None:
+            last_gc_end = last_gc["ended"]
+        else:  # the history (35 days) shows none: the PBS's own GC status may know an older one
+            last_gc_end = _gc_status(stored, key, by_host.get(key[0], [])) if known else None
         datastores.append(
             Datastore(
                 key=key,
@@ -1004,12 +1247,17 @@ def _observe(now: datetime) -> Observation:
                 slow=bool(row["slow"]),
                 gc_interval_days=int(chain.resolve_gc_interval(row, pbs_rows.get(key[0]), app).value),
                 verify_recheck_days=int(chain.resolve_verify_recheck(row, pbs_rows.get(key[0]), app).value),
-                last_gc_end=last_gc["ended"] if last_gc else None,
-                known=key[0] in readable,
+                last_gc_end=last_gc_end,
+                known=known,
             )
         )
 
-    last_prune, not_before, verify_est = _group_history(history, snaps)
+    last_prune, not_before, verify_est = _group_history(merged["prune"] + merged["verify"], snaps)
+    for key, rows in gc_rows.items():
+        if (until := backoff_until((r["started"], r["ended"], r["ok"]) for r in rows)) is not None:
+            not_before[("gc", (*key, "", ""))] = until
+    for key, until in _mismatch_holds(overlay.mismatch, now).items():
+        not_before[("verify", key)] = max(not_before.get(("verify", key), until), until)
     last_sync, sync_failures = _sync_history(history, guests)
     for key, until in sync_failures.items():
         not_before[("sync", key)] = until
@@ -1025,6 +1273,7 @@ def _observe(now: datetime) -> Observation:
     for key in found.held:
         not_before[("verify", key)] = max(not_before.get(("verify", key), now), now + NOT_READY_HOLD)
 
+    pause_until, stopped, pbs_maintenance = _switches(now)
     state = State(
         now=now,
         clusters=tuple(p.cluster for p in parts),
@@ -1046,11 +1295,17 @@ def _observe(now: datetime) -> Observation:
         sync_est_s={},
         last_sync=last_sync,
         not_before=not_before,
+        pbs_maintenance=pbs_maintenance,
+        global_pause_until=pause_until,
+        global_stopped=stopped,
     )
     global _not_ready, _observed
     _not_ready = frozenset(not_ready)
     _observed = frozenset(p.cluster.id for p in parts)
-    return Observation(state, verify_est, gc_est, found.verify_failed, _not_ready)
+    with _state_lock:
+        _ds_down.clear()
+        _ds_down.update(ds_down)
+    return Observation(state, verify_est, gc_est, overlay.verify_failed, _not_ready, frozenset(overlay.mismatch))
 
 
 def _route(r: Mapping[str, Any], now: datetime, tz: ZoneInfo, app: Mapping[str, Any]) -> Route:
@@ -1068,9 +1323,10 @@ def _route(r: Mapping[str, Any], now: datetime, tz: ZoneInfo, app: Mapping[str, 
 
 
 def _group_history(
-    history: _History, snaps: Mapping[GroupKey, tuple[Snap, ...]]
+    rows: list[Mapping[str, Any]], snaps: Mapping[GroupKey, tuple[Snap, ...]]
 ) -> tuple[dict[GroupKey, datetime], dict[tuple[str, GroupKey], datetime], dict[GroupKey, int]]:
-    """last_prune (start of the last successful prune: what is written during
+    """From the prune and verify rows (the history with own tasks merged in):
+    last_prune (start of the last successful prune: what is written during
     it is not covered), back-off after failed prunes and verifies, and the
     duration of each group's last successful verify.
 
@@ -1083,7 +1339,7 @@ def _group_history(
     last_prune: dict[GroupKey, datetime] = {}
     runs: dict[tuple[str, GroupKey], list[tuple[datetime, datetime | None, bool | None]]] = {}
     verify_est: dict[GroupKey, int] = {}
-    for row in sorted(history.of("prune") + history.of("verify"), key=lambda r: r["started"]):
+    for row in sorted(rows, key=lambda r: r["started"]):
         if row["group"]:
             keys = [(row["host"], row["store"], row["ns"], row["group"])]
         else:  # a job for the whole datastore (prune job, verification job)

@@ -711,6 +711,9 @@ def fetch_pbs_job_configs(conn: dict[str, Any], failed: dict[str, str] | None = 
                     continue
                 job_id, store, ns = str(row["id"]), str(row.get("store") or ""), str(row.get("ns") or "")
                 schedule = str(row.get("schedule") or "")
+            # A verify or sync job has no `disable`: it is switched off by removing its schedule
+            # (docs/conductor-pbs-api.md, decision a), and PBS never starts it then.
+            off = str(row.get("disable", 0)).lower() in {"1", "true"} or (kind in ("verify", "sync") and not schedule)
             jobs.append(
                 {
                     "kind": kind,
@@ -718,7 +721,7 @@ def fetch_pbs_job_configs(conn: dict[str, Any], failed: dict[str, str] | None = 
                     "store": store,
                     "ns": ns,
                     "schedule": schedule,
-                    "enabled": str(row.get("disable", 0)).lower() not in {"1", "true"},
+                    "enabled": not off,
                     "comment": str(row.get("comment") or ""),
                     "raw": row,
                 }
@@ -743,7 +746,9 @@ TASK_PAGE = 500
 
 def _task_target(worker_type: str, worker_id: str) -> tuple[str, str, str]:
     """(store, namespace, group) from a task's worker id: "store",
-    "store:vm/100", "store:ns1/ns2/ct/7[/time]"."""
+    "store:vm/100", "store:ns1/ns2/ct/7[/time]"; a group prune writes
+    "store:ns:type/id" ("nas-a::vm/100" in the root namespace). A prune JOB
+    ("prunejob") names no group: it is the datastore's."""
     if worker_type == "sync":
         return worker_id, "", ""  # a one-off pull: the local datastore only
     if worker_type == "syncjob":
@@ -752,6 +757,12 @@ def _task_target(worker_type: str, worker_id: str) -> tuple[str, str, str]:
         return (parts[2], parts[3], "") if len(parts) == 5 and parts[2] else ("", "", "")
     store, _, rest = worker_id.partition(":")
     if worker_type not in _GROUP_TASKS:
+        return store, "", ""
+    if worker_type == "prune" and ":" in rest:
+        ns, _, group = rest.partition(":")
+        kind, _, backup_id = group.partition("/")
+        if kind in _GROUP_TYPES and backup_id and "/" not in backup_id:
+            return store, ns.strip("/"), group
         return store, "", ""
     parts = [p for p in rest.split("/") if p]
     for i in range(len(parts) - 2, -1, -1):
@@ -867,3 +878,32 @@ def may_list_all_tasks(conn: dict[str, Any], timeout: float = MAINTENANCE_TIMEOU
     privileges = data.get("/system/tasks") if isinstance(data, dict) else None
     # The value is the propagate bit, not a grant flag: a privilege that is listed is granted.
     return isinstance(privileges, dict) and "Sys.Audit" in privileges
+
+
+def fetch_datastore_maintenance(conn: dict[str, Any], timeout: float = MAINTENANCE_TIMEOUT) -> dict[str, str]:
+    """Datastores of this PBS in a maintenance mode: name -> `maintenance-mode` as
+    configured ("offline", "read-only,message=..."). From the datastore
+    configuration, which an `offline` store still serves. One call, no retries."""
+    payload = _pbs_get_payload(conn, "/api2/json/config/datastore", retries=0, timeout=timeout)
+    rows = payload.get("data")
+    return {
+        str(row["name"]): str(row["maintenance-mode"])
+        for row in (rows if isinstance(rows, list) else [])
+        if isinstance(row, dict) and row.get("name") and row.get("maintenance-mode")
+    }
+
+
+def fetch_gc_status(conn: dict[str, Any], store: str, timeout: float = MAINTENANCE_TIMEOUT) -> datetime | None:
+    """When the datastore's last garbage collection ended, if it succeeded
+    (`GET /admin/datastore/{store}/gc`); None when it never ran, failed or the
+    answer does not say. One call, no retries."""
+    payload = _pbs_get_payload(
+        conn, f"/api2/json/admin/datastore/{parse.quote(store, safe='')}/gc", retries=0, timeout=timeout
+    )
+    data = payload.get("data")
+    if not isinstance(data, dict):
+        return None
+    state = str(data.get("last-run-state") or "")
+    if state.upper() != "OK" and not state.upper().startswith("WARNINGS"):
+        return None
+    return _timestamp(data.get("last-run-endtime"))

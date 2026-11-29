@@ -335,6 +335,8 @@ class NoWriteTests(unittest.TestCase):
             "/api2/json/nodes/localhost/tasks": {"data": []},
             "/api2/json/nodes/pve1/tasks": {"data": []},
             "/api2/json/cluster/tasks": {"data": []},
+            "/api2/json/config/datastore": {"data": [{"name": "store-a"}]},  # maintenance mode
+            "/api2/json/admin/datastore/store-a/gc": {"data": {"store": "store-a"}},  # no GC in the history
         }
         asked: list[str] = []
 
@@ -353,7 +355,7 @@ class NoWriteTests(unittest.TestCase):
         self.assertEqual(
             set(asked),
             {"/api2/json/access/permissions", "/api2/json/nodes/localhost/tasks", "/api2/json/nodes/pve1/tasks",
-             "/api2/json/cluster/tasks"},
+             "/api2/json/cluster/tasks", "/api2/json/config/datastore", "/api2/json/admin/datastore/store-a/gc"},
         )  # fmt: skip
         with db.connect() as conn, conn.cursor() as cur:
             cur.execute("SELECT kind, grp FROM conductor_decisions ORDER BY id")
