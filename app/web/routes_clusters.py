@@ -417,6 +417,12 @@ def cluster_detail(request: Request, cluster_slug: str) -> HTMLResponse:
         logger.exception("The PVE retention of cluster %s could not be read", cluster_slug)
         pve_box = None
     role = getattr(request.state, "role", "admin")
+    run_on = _dry_run_on(cluster, topology)
+    gone_box: list[dict] = []
+    if run_on:  # v3.43.11: the guests no longer in PVE (database only)
+        from app.services.conductor import timeline_view
+
+        gone_box = timeline_view.gone_box(cluster["id"])
     context = {
         "cluster": cluster,
         "pve_box": pve_box if role in ("admin", "operator") else None,
@@ -427,7 +433,8 @@ def cluster_detail(request: Request, cluster_slug: str) -> HTMLResponse:
         "cluster_active": cluster_active,  # stage 3
         "conducted": conducted,
         "maintenance": maintenance,
-        "run": _dry_run_on(cluster, topology),
+        "run": run_on,
+        "gone_box": gone_box,
         "nodes": nodes,
         "vm_rows": vm_rows,
         "running_backups": running_backups,

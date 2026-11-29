@@ -73,7 +73,6 @@ class Info:
     active_since: datetime | None = None  # the earliest switch to active among the shown datastores
     night: Mapping[str, int] | None = None  # an active cluster's night so far (`night_counts`)
     night_lists: list[dict[str, Any]] = field(default_factory=list)  # its open and failed guests (`night_lists`)
-    gone: list[dict[str, Any]] = field(default_factory=list)  # guests no longer in PVE (`load_gone`)
 
 
 def _pct(moment: datetime, since: datetime, until: datetime) -> float:
@@ -1164,7 +1163,6 @@ def build(
         "decisions_more": t("conductor.rt_more_not_shown", count=table_more) if table_more else "",
         "night": night_text(info.night) if info.night is not None and info.cluster_mode == "active" else "",
         "night_lists": info.night_lists if info.night is not None and info.cluster_mode == "active" else [],
-        "gone": info.gone,
         "has_bars": bool(used_kinds),
         "jobs": jobs,
         "jobs_more": t("conductor.rt_more_not_shown", count=jobs_more) if jobs_more else "",
@@ -1231,7 +1229,6 @@ def load(cluster: Mapping[str, Any], now: datetime | None = None) -> dict[str, A
         active_since=min(active_marks) if active_marks else None,
         night=night["counts"] if night else None,
         night_lists=night_lists(night),
-        gone=night["gone"] if night else _gone_or_none(cid),
     )
     return build(data, info, pbs_topology.display_names(connections))
 
@@ -1246,8 +1243,9 @@ def _night_or_none(cluster_id: int, settings: Mapping[str, Any], now: datetime) 
         return None
 
 
-def _gone_or_none(cluster_id: int) -> list[dict[str, Any]]:
-    """`load_gone` of a cluster that is not active (its guests gone from PVE are not planned in a dry run either)."""
+def gone_box(cluster_id: int) -> list[dict[str, Any]]:
+    """The Run tab's box of the guests no longer in PVE (`load_gone`; not planned in a dry run either); empty
+    when it cannot be read."""
     try:
         return load_gone(db.list_cluster_guests(cluster_id))
     except Exception:  # the list never takes the box down
