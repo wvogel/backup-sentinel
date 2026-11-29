@@ -280,3 +280,72 @@ out of the repo):
 9. `GET /admin/datastore/<store>/snapshots?backup-type=vm&backup-id=<id>`: the
    `verification` object of a verified snapshot, including whether a pulled
    snapshot already carries `upid` of the source.
+
+## Stage 4: pulls
+
+What Sentinel sends to the **pulling (offsite) PBS** for a route switched to *active*, and why. Every call
+lives in `app/services/conductor/pbs_write.py`, section `sync (stage 4)`.
+
+### The pull primitive: an own sync job per route slot, not `POST /pull`
+
+- `POST /pull` (source `src/api2/pull.rs`) makes the **caller** the owner of the groups it writes and has no
+  `owner` parameter. `server/pull.rs` (`pull_ns`) compares owners **exactly**: `params.owner != owner` ends
+  the group with `sync group … failed - owner check failed`. Offsite groups belong to the old jobs' owners
+  (`root@pam`, `backup@pbs`; owners are **mixed within one namespace**, seen live), so a one-off pull of an
+  existing group would fail unless Sentinel changed the group's owner - which it never does
+  (`change-owner` is never sent; a test scans the writer for it).
+- A one-off pull is worker type `sync` with the target **store** as its only id: neither namespace nor group
+  can be read back. A job run is `syncjob` with worker id `remote:remote-store:store:ns:job-id`
+  (`server/sync.rs`, `do_sync_job`), so the job id is readable from the task list (`job_id` in
+  `fetch_running_tasks` / `fetch_pbs_task_history` rows).
+- So every pull is a run of a Sentinel-owned sync job **without schedule** (`bs-pull-<route key>-<slot>`,
+  comment starting with `MARK`), one per slot (a job cannot run twice at once: PBS refuses
+  `job … is already running`). Right before each run one PUT (with the read's digest) sets
+  `group-filter=group:<group>`, `owner` = **the group's current owner** (read per group from
+  `GET /admin/datastore/{store}/groups`; a group not yet offsite: the route owner, i.e. the taken-over job's
+  `owner`), `ns` / `remote-ns`, `rate-in`, `transfer-last=1`, `max-depth=0`, `remove-vanished=0`, and
+  `verified-only` / `encrypted-only` as the taken-over job had them (live: true on every real job). Keys that
+  must go are removed one `delete=` PUT at a time, each after a fresh read. Then `POST /admin/sync/{id}/run`.
+- Cost: two writes per pull. Whatever state a crash leaves a slot job in, it never fires by itself.
+
+### Privileges (schema text of the run endpoint, `api2/config/sync.rs` `check_sync_job_modify_access`)
+
+- Run: `Datastore.Backup` on the target datastore/namespace, `Remote.Read` on `/remote/<remote>/<remote-store>`
+  (exactly that path); **an owner other than the caller needs `Datastore.Modify`** there. `DatastoreAdmin`
+  carries Audit, Modify, Read, Verify, Backup, Prune (live); `RemoteSyncOperator` carries Remote.Audit +
+  Remote.Read (live). The owner named must itself have `Datastore.Backup` (root@pam has).
+- Job config: `Datastore.Audit` + `Datastore.Backup` on the job's ACL path; `remove-vanished=1` would need
+  `Datastore.Prune` - never sent.
+- Abort (`DELETE /nodes/localhost/tasks/{upid}`): without `Sys.Modify` only the auth-id that started the task.
+  A run Sentinel starts carries its token's auth-id (the endpoint passes the caller to `do_sync_job`);
+  scheduled runs and GUI runs are `root@pam`'s (live) and are never aborted.
+
+### Filters and the order of filters (D3)
+
+- `apply_filters` (`pbs-api-types`): no include filter = every group; an `exclude:` filter always wins;
+  `type:`, `group:`, `regex:`.
+- PBS 4.0.11 and 4.1.0 apply `verified-only` / `encrypted-only` **before** `transfer-last`, so
+  `transfer-last=1` copies the newest verified + encrypted snapshot. PBS 3.4.0 cut by `transfer-last` first
+  (newest unverified → nothing copied). Real pulls therefore need the pulling PBS ≥ 4.1 (live: 4.2).
+- Nothing older than the group's newest local snapshot is copied (`last_sync_time > dir.time`); the newest
+  local one is re-synced. A copy carries the source's verification, never `protected` (live).
+
+### The emergency sync job (`bs-esync-<route key>`)
+
+Created at takeover, pushed weekly: `schedule` in the date form `YYYY-MM-DD HH:MM` (the PBS's own zone,
+`GET /nodes/localhost/time` → `timezone`, which comes **with a trailing newline**), `transfer-last=1`,
+`encrypted-only=1`, `verified-only=0`, `remove-vanished=0`, the taken-over job's `max-depth` and filters plus
+`exclude:group:<g>` for every known guest whose offsite route is another one. Each filter is sent as its own
+repeated `group-filter` form key (the property is an array).
+
+### Seen live (stage 4, 2026-11-29)
+
+`/admin/sync` rows carry `last-run-upid`; a RUNNING job has no `last-run-state` / `last-run-endtime`. Status
+texts of `syncjob` runs: `OK`, `sync aborted`, `sync failed with some errors.`, null while running. The log
+line `task triggered by schedule '…'` appears only on scheduled runs. Two source stores can feed one offsite
+namespace (two jobs, same `store` + `ns`, different `remote-store`).
+
+### Still open (see `.superpowers/sdd/2026-11-29-backup-conductor-stage4/live-facts-needed.md`)
+
+LF 7/13 (the answer of the run call: a UPID is expected; `null` is handled as "outcome unknown", adopted
+next tick), LF 11 (a date-form schedule as stored), LF 12 (repeated `group-filter` keys read back as a list).

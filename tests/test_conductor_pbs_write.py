@@ -295,7 +295,8 @@ def test_restoring_a_verify_job_without_a_remembered_schedule_is_refused(fake: F
 
 
 def test_disable_refuses_a_bad_kind_and_job_id(fake: FakePbs) -> None:
-    for kind, job in (("sync", "s-12345678-0001"), ("prune", "../x"), ("prune", "a/b"), ("prune", "x")):
+    # stage 4: "sync" is a job kind now (a taken-over sync job loses and regains its schedule)
+    for kind, job in (("gc", "s-12345678-0001"), ("prune", "../x"), ("prune", "a/b"), ("prune", "x")):
         with pytest.raises(ValueError):
             pbs_write.set_job_disabled(CONN, kind, job, True, schedule=None)  # type: ignore[arg-type]
     assert fake.calls == []

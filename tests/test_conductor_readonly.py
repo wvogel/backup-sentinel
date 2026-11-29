@@ -10,7 +10,18 @@ import unittest
 from pathlib import Path
 
 PACKAGE = Path(__file__).resolve().parent.parent / "app" / "services" / "conductor"
-PURE = {"model.py", "planner.py", "settings.py", "prefill.py", "simulator.py", "validate.py", "job_retention.py"}
+PURE = {
+    "model.py",
+    "planner.py",
+    "settings.py",
+    "prefill.py",
+    "simulator.py",
+    "validate.py",
+    "job_retention.py",
+    # --- stage 4: offsite ---
+    "offsite_ids.py",
+    # --- end stage 4 ---
+}
 WRITE_NAMES = {"api_send", "api_upload"}
 # The TWO conductor modules that write may use `api_send` (imported from the API client, nothing else of the
 # write names): pbs_write.py (to a PBS) and pve_write.py (task 9d: PVE's own retention, two calls, one

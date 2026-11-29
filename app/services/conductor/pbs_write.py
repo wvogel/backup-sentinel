@@ -30,12 +30,14 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any, Literal
 from urllib import parse
 
 from app.services.api_client import APIError, api_send
+from app.services.conductor import validate
+from app.services.conductor.offsite_ids import EMERGENCY_SYNC_PREFIX, PULL_JOB_PREFIX
 from app.services.conductor.prefill import KEEP_KEYS
 from app.services.conductor.settings import MARK
 from app.services.pbs import _pbs_get_payload, pbs_auth_header
@@ -56,7 +58,7 @@ _UPID = re.compile(
 # namespace, `verify_group`, `verify_snapshot`; source admin/datastore.rs). Everything else - a GC (a half
 # swept chunk store costs days), a backup, a sync, a prune, a verification JOB - is never aborted by Sentinel.
 _ABORTABLE = {"verify", "verify_group", "verify_snapshot"}
-_JOB_KINDS = ("prune", "verify")
+_JOB_KINDS = ("prune", "verify", "sync")
 OWN_JOB_PREFIX = "bs-"
 MAX_COMMENT = 128
 _NS_MAX_DEPTH = 7  # segments: PBS's MAX_NAMESPACE_DEPTH (pbs-api-types) - a namespace path has at most 7 levels
@@ -152,10 +154,16 @@ def _host(conn: Mapping[str, Any]) -> str:
 
 
 def _send(
-    conn: Mapping[str, Any], method: str, path: str, what: str, target: str, data: dict[str, str] | None = None
+    conn: Mapping[str, Any],
+    method: str,
+    path: str,
+    what: str,
+    target: str,
+    data: dict[str, str] | Sequence[tuple[str, str]] | None = None,
 ) -> Any:
-    # (A DELETE carries its digest in the path's query: PBS reads the query of every method.)
-    """One logged write. The log line carries the host and the target, never the token."""
+    """One logged write. The log line carries the host and the target, never the token. `data` may be a list
+    of pairs: an array property (a sync job's `group-filter`) is sent as one repeated form key per value.
+    (A DELETE carries its digest in the path's query: PBS reads the query of every method.)"""
     logger.info("conductor write: %s %s/%s", what, _host(conn), target)
     return api_send(
         method,
@@ -372,7 +380,7 @@ def set_protected(
 
 def set_job_disabled(
     conn: Mapping[str, Any],
-    kind: Literal["prune", "verify"],
+    kind: Literal["prune", "verify", "sync"],
     job_id: str,
     disabled: bool,
     *,
@@ -383,8 +391,8 @@ def set_job_disabled(
 
     prune: `disable=1`; restored by `delete=disable` (the exact state of a job that had no `disable` key). The
     caller must NOT restore a job that was already disabled before the takeover: restoring removes the flag.
-    verify: it has no `disable` flag; disabled by `delete=schedule`, restored by `schedule=<the remembered
-    expression>` (`schedule` is required then, ValueError without)."""
+    verify and sync (stage 4): they have no `disable` flag; disabled by `delete=schedule`, restored by
+    `schedule=<the remembered expression>` (`schedule` is required then, ValueError without)."""
     path = _job_path(kind, job_id)
     if not isinstance(disabled, bool):
         raise ValueError("disabled must be a bool")
@@ -394,7 +402,7 @@ def set_job_disabled(
         data = {"delete": "schedule"}
     else:
         if schedule is None:
-            raise ValueError("restoring a verify job needs the remembered schedule")
+            raise ValueError(f"restoring a {kind} job needs the remembered schedule")
         data = {"schedule": _schedule(schedule)}
     _, digest = _read_config(conn, path)
     _send(conn, "PUT", path, f"{'disable' if disabled else 'restore'} {kind} job", job_id, {**data, "digest": digest})
@@ -427,7 +435,9 @@ def create_prune_job(
     _send(conn, "POST", "/config/prune", "create prune job", f"{store}/{job_id}", data)
 
 
-def set_job_schedule(conn: Mapping[str, Any], kind: Literal["prune", "verify"], job_id: str, schedule: str) -> None:
+def set_job_schedule(
+    conn: Mapping[str, Any], kind: Literal["prune", "verify", "sync"], job_id: str, schedule: str
+) -> None:
     """Change the schedule of a job of Sentinel's own (refused for any other: id without `bs-` or a comment not
     starting with MARK). The digest of the read goes with the write."""
     path = _job_path(kind, job_id)
@@ -455,9 +465,247 @@ def set_own_prune_retention(conn: Mapping[str, Any], job_id: str, keep: Mapping[
             _send(conn, "PUT", path, f"remove {key} of own prune job", job_id, {"delete": key, "digest": digest})
 
 
-def delete_own_job(conn: Mapping[str, Any], kind: Literal["prune", "verify"], job_id: str) -> None:
+def delete_own_job(conn: Mapping[str, Any], kind: Literal["prune", "verify", "sync"], job_id: str) -> None:
     """Delete a job Sentinel created (refused unless id and comment say so). Never a foreign job. The digest of
     the read goes in the query of the DELETE."""
     path = _job_path(kind, job_id)
     _, digest = _own_job(conn, kind, job_id)
     _send(conn, "DELETE", f"{path}?{parse.urlencode({'digest': digest})}", f"delete own {kind} job", job_id)
+
+
+# ----- sync (stage 4) -------------------------------------------------------------------
+#
+# Sentinel pulls a guest's group onto the offsite PBS through a sync job of its OWN without a schedule, one
+# per route slot, prepared right before each run (group filter, namespaces, owner) and run on demand. Why not
+# `POST /pull`, and why the owner is set to the group's existing one: docs/conductor-pbs-api.md, "Stage 4:
+# pulls". `remove-vanished` is never sent as true; no call here changes a group's owner.
+
+_FILTER = re.compile(r"(exclude:)?group:(vm|ct|host)/[A-Za-z0-9_][A-Za-z0-9._\-]*")
+# A filter taken over from an existing job (the emergency sync job keeps today's job's filters): also types.
+_ANY_FILTER = re.compile(r"(exclude:)?(type:(vm|ct|host)|group:(vm|ct|host)/[A-Za-z0-9_][A-Za-z0-9._\-]*)")
+_OWNER = re.compile(r"[^\s:!@]+@[^\s:!]+(![A-Za-z0-9_.-]+)?")
+_PULL_KEYS_REMOVABLE = ("ns", "remote-ns", "rate-in")
+
+
+def _owner(owner: str) -> str:
+    if not isinstance(owner, str) or not _OWNER.fullmatch(owner):
+        raise ValueError(f"owner {owner!r} is not an auth id (user@realm or user@realm!token)")
+    return owner
+
+
+def _filters(filters: Sequence[str], *, own: bool = True) -> list[str]:
+    pattern = _FILTER if own else _ANY_FILTER
+    if isinstance(filters, str):
+        raise ValueError("group filters are a list, not one string")
+    out = []
+    for item in filters:
+        if not isinstance(item, str) or not pattern.fullmatch(item):
+            raise ValueError(f"group filter {item!r} is not of the form [exclude:]group:vm/100")
+        out.append(item)
+    return out
+
+
+def _rate(rate_in: str) -> str:
+    try:
+        return validate.rate_in(rate_in or "")
+    except validate.Invalid as exc:
+        raise ValueError(str(exc)) from None
+
+
+def _prefixed(job_id: str, prefix: str) -> str:
+    _name("job id", job_id)
+    if not job_id.startswith(prefix):
+        raise ValueError(f"the id of this job of Sentinel's own starts with {prefix!r}: {job_id!r}")
+    return job_id
+
+
+def _flag(name: str, value: object) -> str:
+    if not isinstance(value, bool):
+        raise ValueError(f"{name} must be a bool")
+    return "1" if value else "0"
+
+
+def create_pull_job(
+    conn: Mapping[str, Any],
+    job_id: str,
+    *,
+    store: str,
+    remote: str,
+    remote_store: str,
+    owner: str,
+    comment: str,
+    encrypted_only: bool = True,
+    verified_only: bool = True,
+) -> None:
+    """Create a pull slot job of Sentinel's own (`bs-pull-…`): NO schedule (whatever state a crash leaves it in,
+    it never fires by itself), `max-depth=0`, `transfer-last=1`, `remove-vanished=0`, `verified-only` and
+    `encrypted-only` as the taken-over job had them (live: both true on every real job; default true), the
+    comment with MARK. Group filter and namespaces come with `prepare_pull` before each run."""
+    _prefixed(job_id, PULL_JOB_PREFIX)
+    _name("datastore", store)
+    _name("remote", remote)
+    _name("remote datastore", remote_store)
+    data = {
+        "id": job_id,
+        "store": store,
+        "remote": remote,
+        "remote-store": remote_store,
+        "owner": _owner(owner),
+        "max-depth": "0",
+        "transfer-last": "1",
+        "verified-only": _flag("verified_only", verified_only),
+        "encrypted-only": _flag("encrypted_only", encrypted_only),
+        "remove-vanished": "0",
+        "comment": _comment(comment),
+    }
+    _send(conn, "POST", "/config/sync", "create own pull job", f"{store}/{job_id}", data)
+
+
+def _own_pull_job(conn: Mapping[str, Any], job_id: str, prefix: str = PULL_JOB_PREFIX) -> tuple[dict[str, Any], str]:
+    _prefixed(job_id, prefix)
+    return _own_job(conn, "sync", job_id)
+
+
+def prepare_pull(
+    conn: Mapping[str, Any],
+    job_id: str,
+    *,
+    ns: str,
+    remote_ns: str,
+    group: str,
+    owner: str,
+    rate_in: str,
+    encrypted_only: bool = True,
+    verified_only: bool = True,
+) -> None:
+    """Make an own pull slot job pull exactly ONE group: one PUT (digest of the read) with
+    `group-filter=group:<group>`, `owner` (the group's existing owner: PBS compares it exactly), `ns` /
+    `remote-ns` when not the root, `rate-in` when set, `transfer-last=1`, `max-depth=0`, `remove-vanished=0`;
+    then, each after a fresh read and with its digest, one PUT `delete=<key>` for `ns`, `remote-ns`, `rate-in`
+    the job has but must not have. Refuses (nothing sent but the read) a job that is not ours and an own job
+    that has a schedule (it could fire with this group by itself)."""
+    _ns(ns)
+    _ns(remote_ns)
+    backup_type, backup_id = _group(group)
+    who = _owner(owner)
+    rate = _rate(rate_in)
+    job, digest = _own_pull_job(conn, job_id)
+    if str(job.get("schedule") or "").strip():
+        raise ValueError(f"own pull job {job_id} has a schedule ({job['schedule']!r}); not prepared")
+    data: list[tuple[str, str]] = [
+        ("group-filter", f"group:{backup_type}/{backup_id}"),
+        ("owner", who),
+        ("transfer-last", "1"),
+        ("max-depth", "0"),
+        ("remove-vanished", "0"),
+        ("verified-only", _flag("verified_only", verified_only)),
+        ("encrypted-only", _flag("encrypted_only", encrypted_only)),
+    ]
+    if ns:
+        data.append(("ns", ns))
+    if remote_ns:
+        data.append(("remote-ns", remote_ns))
+    if rate:
+        data.append(("rate-in", rate))
+    data.append(("digest", digest))
+    path = _job_path("sync", job_id)
+    _send(conn, "PUT", path, f"prepare own pull of {group} as {who}", job_id, data)
+    wanted = {"ns": ns, "remote-ns": remote_ns, "rate-in": rate}
+    for key in _PULL_KEYS_REMOVABLE:
+        if key in job and str(job.get(key) or "") and not wanted[key]:
+            _, digest = _own_pull_job(conn, job_id)
+            _send(conn, "PUT", path, f"remove {key} of own pull job", job_id, {"delete": key, "digest": digest})
+
+
+def run_pull(conn: Mapping[str, Any], job_id: str) -> str | None:
+    """Run an own pull slot job now (`POST /admin/sync/{id}/run`); its UPID, or None when PBS answers without
+    one (the schema says `null`, LF 7/13). Refused for any job that is not ours or has a schedule.
+
+    An `APIError` without `.status` (timeout, connection lost) means "unknown": the PBS may have started it.
+    Observe the task list; do not run again."""
+    job, _digest = _own_pull_job(conn, job_id)
+    if str(job.get("schedule") or "").strip():
+        raise ValueError(f"own pull job {job_id} has a schedule; not run")
+    answer = _send(conn, "POST", f"/admin/sync/{parse.quote(job_id, safe='')}/run", "run own pull job", job_id)
+    if answer is None:
+        return None
+    return _upid(answer, "the pull job run")
+
+
+def abort_own_pull(conn: Mapping[str, Any], upid: str, *, auth_id: str) -> None:
+    """Abort a run of a sync JOB (worker type `syncjob`) that `auth_id` started (the connection that ran it).
+    Every other task and a run of another auth-id (a scheduled run is root@pam's, live) is refused (ValueError,
+    nothing sent)."""
+    wtype = _upid_type(upid)
+    if wtype != "syncjob":
+        raise ValueError(f"only a sync job run is aborted here, not a {wtype!r} task")
+    started_by = upid_auth_id(upid)
+    if not isinstance(auth_id, str) or started_by != auth_id:
+        raise ValueError(f"the pull was started by {started_by!r}, not by {auth_id!r}; not aborted")
+    _send(conn, "DELETE", f"/nodes/localhost/tasks/{parse.quote(upid, safe='')}", "abort own pull", upid)
+
+
+def create_emergency_sync_job(
+    conn: Mapping[str, Any],
+    job_id: str,
+    *,
+    store: str,
+    ns: str,
+    remote: str,
+    remote_store: str,
+    remote_ns: str,
+    max_depth: int | None,
+    owner: str,
+    filters: Sequence[str],
+    rate_in: str,
+    schedule: str,
+    comment: str,
+) -> None:
+    """Create a route's emergency sync job (`bs-esync-…`): it fires once at `schedule` (a date) if Sentinel has
+    gone silent. `transfer-last=1`, `encrypted-only=1`, `verified-only=0` (a fallback copies the newest encrypted
+    snapshot even when its verify is due), `remove-vanished=0`; every filter as its own repeated `group-filter`
+    key; `max-depth` as the taken-over job had it (None: not sent = full depth)."""
+    _prefixed(job_id, EMERGENCY_SYNC_PREFIX)
+    _name("datastore", store)
+    _name("remote", remote)
+    _name("remote datastore", remote_store)
+    data: list[tuple[str, str]] = [
+        ("id", job_id),
+        ("store", store),
+        ("remote", remote),
+        ("remote-store", remote_store),
+        ("owner", _owner(owner)),
+        ("schedule", _schedule(schedule)),
+        ("transfer-last", "1"),
+        ("encrypted-only", "1"),
+        ("verified-only", "0"),
+        ("remove-vanished", "0"),
+    ]
+    if _ns(ns):
+        data.append(("ns", ns))
+    if _ns(remote_ns):
+        data.append(("remote-ns", remote_ns))
+    if max_depth is not None:
+        data.append(("max-depth", str(_whole("max-depth", max_depth, 0, 7))))
+    data += [("group-filter", item) for item in _filters(filters, own=False)]
+    rate = _rate(rate_in)
+    if rate:
+        data.append(("rate-in", rate))
+    data.append(("comment", _comment(comment)))
+    _send(conn, "POST", "/config/sync", "create emergency sync job", f"{store}/{job_id}", data)
+
+
+def set_own_sync_filters(conn: Mapping[str, Any], job_id: str, filters: Sequence[str]) -> None:
+    """Make the group filters of an own sync job (pull slot or emergency) exactly `filters`; empty removes
+    them (`delete=group-filter`). The digest of the read goes with the write."""
+    if not (job_id.startswith(PULL_JOB_PREFIX) or job_id.startswith(EMERGENCY_SYNC_PREFIX)):
+        raise ValueError(f"sync job {job_id!r} is not one of Sentinel's own pull or emergency jobs")
+    wanted = _filters(filters, own=False)
+    _, digest = _own_job(conn, "sync", job_id)
+    path = _job_path("sync", job_id)
+    if not wanted:
+        _send(conn, "PUT", path, "remove group filters of own sync job", job_id,
+              {"delete": "group-filter", "digest": digest})  # fmt: skip
+        return
+    data = [("group-filter", item) for item in wanted] + [("digest", digest)]
+    _send(conn, "PUT", path, "set group filters of own sync job", job_id, data)

@@ -827,6 +827,14 @@ def _task_target(worker_type: str, worker_id: str) -> tuple[str, str, str]:
     return store, "", ""
 
 
+def _sync_job_id(worker_type: str, worker_id: str) -> str:
+    """The job id of a sync JOB run (`syncjob`: the last part of `remote:remote-store:store:ns:job-id`), else ""."""
+    if worker_type != "syncjob":
+        return ""
+    parts = worker_id.split(":")
+    return parts[4] if len(parts) == 5 else ""
+
+
 def fetch_pbs_task_history(conn: dict[str, Any], since: datetime) -> list[dict[str, Any]]:
     """Finished and running tasks since `since` (paged): {"upid", "kind"
     (backup/sync/verify/gc/prune), "store", "ns", "group" ("vm/100" or ""),
@@ -866,6 +874,7 @@ def fetch_pbs_task_history(conn: dict[str, Any], since: datetime) -> list[dict[s
                     "ended": ended,
                     "ok": (status == "OK" or status.startswith("WARNINGS")) if ended else None,
                     "user": str(row.get("user") or ""),
+                    "job_id": _sync_job_id(worker_type, str(row.get("worker_id") or "")),
                 }
             )
         if len(rows) < TASK_PAGE:
@@ -918,6 +927,8 @@ def fetch_running_tasks(conn: dict[str, Any], timeout: float = MAINTENANCE_TIMEO
                 "started": started,
                 "remote": remote,
                 "remote_store": remote_store,
+                "job_id": _sync_job_id(worker_type, worker_id),
+                "user": str(row.get("user") or ""),
             }
         )
     return tasks
@@ -941,7 +952,8 @@ def fetch_pbs_timezone(conn: dict[str, Any], timeout: float = MAINTENANCE_TIMEOU
     calendar events are read in. None when the answer names none. One call, no retries."""
     data = _pbs_get_payload(conn, "/api2/json/nodes/localhost/time", retries=0, timeout=timeout).get("data")
     zone = data.get("timezone") if isinstance(data, dict) else None
-    return str(zone) if isinstance(zone, str) and zone.strip() else None
+    # seen live: the zone comes with a trailing newline ("Europe/Berlin\n")
+    return zone.strip() if isinstance(zone, str) and zone.strip() else None
 
 
 def fetch_datastore_maintenance(conn: dict[str, Any], timeout: float = MAINTENANCE_TIMEOUT) -> dict[str, str]:
@@ -1049,3 +1061,34 @@ def fetch_group_snapshots(
             }
         )
     return out
+
+
+def fetch_group_owner(
+    conn: dict[str, Any], store: str, ns: str, group: str, timeout: float = MAINTENANCE_TIMEOUT
+) -> str | None:
+    """The owner of one backup group right now (`GET /admin/datastore/{store}/groups`, its `owner`); None when
+    the namespace holds no such group. One call, no retries; an answer without an owner for the group raises
+    PBSSyncError (never taken for "no such group"). Owners are mixed within one namespace (seen live), so a
+    pull is prepared with exactly this group's owner."""
+    backup_type, _, backup_id = group.partition("/")
+    query = {"ns": ns} if ns else {}
+    payload = _pbs_get_payload(
+        conn,
+        f"/api2/json/admin/datastore/{parse.quote(store, safe='')}/groups",
+        query=query,
+        retries=0,
+        timeout=timeout,
+    )
+    rows = payload.get("data")
+    if not isinstance(rows, list):
+        raise PBSSyncError(f"groups of {store}/{ns} unreadable")
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        if (str(row.get("backup-type") or ""), str(row.get("backup-id") or "")) != (backup_type, backup_id):
+            continue
+        owner = row.get("owner")
+        if not isinstance(owner, str) or not owner.strip():
+            raise PBSSyncError(f"owner of {store}/{ns}/{group} unreadable")
+        return owner.strip()
+    return None
