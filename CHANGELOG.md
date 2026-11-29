@@ -24,6 +24,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Pulls beside the backups of v3.43.0:** a cluster's pause holds its guests' pulls (read again right before each write), a cluster's stop aborts Sentinel's own pulls of its guests' groups; the night window gates only backups, pulls follow their route's windows; a running pull never holds a backup (two backup writers also on a slow datastore), a backup or verify on a slow end holds a pull.
 - Texts that said Sentinel starts no syncs yet now name the route's switch (the *Run* box, the timeline, the user and admin guides, ADR-0006); the readiness row on an offsite group owned by someone other than Sentinel's token says how pulls handle it (as the group's owner, never changed).
 
+## [v3.43.3] - 2026-11-29
+
+### Changed
+- The shield of a cluster switched to active wears the logo's colours (orange outline, steel check).
+
+## [v3.43.2] - 2026-11-29
+
+### Added
+- **A shield before the cluster's name on the start page** marks a cluster whose backups Sentinel conducts (switched to active); the tooltip says so.
+
 ## [v3.43.1] - 2026-11-29
 
 ### Fixed

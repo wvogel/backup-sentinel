@@ -130,6 +130,11 @@ def dashboard(request: Request) -> HTMLResponse:
     except Exception:
         logger.exception("The PVE retention of the clusters could not be read")
         pve_counts = {}
+    try:  # clusters whose backups Sentinel conducts (switched to active): a shield before the name
+        conducted = {row["cluster_id"] for row in db.list_conductor_clusters() if row.get("mode") == "active"}
+    except Exception:
+        logger.exception("The conductor modes of the clusters could not be read")
+        conducted = set()
     # Replications started since the last sync show from the next page load.
     refresh_sync_job_states_soon(list(id_by_slug.values()))
     for summary in clusters:
@@ -154,6 +159,7 @@ def dashboard(request: Request) -> HTMLResponse:
         summary["running_syncs"] = sync_progress.running_syncs(cid) if cid is not None else []
         summary["dry_run_line"] = dry_run_lines.get(cid, "")
         summary["pve_prune_count"] = pve_counts.get(cid, 0)
+        summary["conducted"] = cid in conducted
 
     context = {
         "clusters": clusters,
