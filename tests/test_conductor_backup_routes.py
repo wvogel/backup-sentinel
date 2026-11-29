@@ -120,3 +120,40 @@ class ClusterForm(RoutesCase):
         self.assertEqual(self.client.post(url, data={"mode": "active", "start_time": "19:00"}, headers=ADMIN).status_code,
                          303)  # the form posting the shown value changes the rest only  # fmt: skip
         self.assertEqual(db.get_conductor_cluster(self.cid)["mode"], "active")
+
+
+class PreviewRender(RoutesCase):
+    def test_the_preview_renders_targets_dropped_pairs_and_emergency_jobs(self) -> None:
+        from app.services.conductor import emergency_backup
+        from app.services.conductor.readiness import Check
+
+        cov = cluster_takeover.Coverage(
+            [cluster_takeover.GuestTarget(100, "web", "pbs-a", "pbs-frankfurt / nas-x1-volume1", "daily"),
+             cluster_takeover.GuestTarget(101, "tmpl", None, "", "daily")],
+            [cluster_takeover.Dropped(100, "web", "pbs-b", "backup-b", "second_target")],
+        )  # fmt: skip
+        pv = cluster_takeover.Preview(
+            [Check("pve_rights", True, "Rights", "ok", "")],
+            [{"id": "backup-a", "schedule": "21:00", "storage": "pbs-a"}],
+            cov,
+            [cluster_takeover.OwnerWarning("pbs-a", "pbs-a: owner cannot be checked.")],
+            [emergency_backup.WantedJob("bs-emg-d-0123456789", "pbs-a", "daily", True, (), (101,), "")],
+            None,
+        )
+        with mock.patch.object(cluster_takeover, "preview", return_value=pv):
+            response = self.client.get("/clusters/pve-berlin/conductor/activate-preview", headers=ADMIN)
+        self.assertEqual(response.status_code, 200, response.text[:500])
+        html = response.text
+        for needle in ('value="100@pbs-b"', "js-cluster-confirm-all", "backup-a", "bs-emg-d-0123456789",
+                       "owner cannot be checked", 'action="/clusters/pve-berlin/conductor/activate"', " disabled"):  # fmt: skip
+            self.assertIn(needle, html)
+
+    def test_the_cluster_page_shows_the_box(self) -> None:
+        from app.main import app
+
+        db.set_conductor_cluster(self.cid, mode="active")
+        client = TestClient(app)
+        html = client.get("/clusters/pve-berlin", headers=ADMIN).text
+        self.assertIn('id="cluster-active"', html)
+        self.assertIn("/clusters/pve-berlin/conductor/stop", html)
+        self.assertIn("conductor-cluster-handback", html)
