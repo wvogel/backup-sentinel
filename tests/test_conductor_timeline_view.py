@@ -921,9 +921,7 @@ class FixRoundTests(ViewTestCase):
         }
         from app.services.conductor import executor
 
-        self.assertEqual(
-            set(executor.REASONS) - set(pairs), set()
-        )  # every reason the executor writes has its pairs here
+        self.assertEqual(set(pairs), set(executor.REASONS))
         words = {
             "de": {
                 "gc": ("Garbage", "GC"),
@@ -943,8 +941,6 @@ class FixRoundTests(ViewTestCase):
         for lang in ("de", "en"):
             set_language(lang)
             for reason, kinds in pairs.items():
-                if reason not in executor.REASONS:
-                    continue
                 for kind in kinds:
                     text = tv.reason_text(kind, reason, active=True)
                     self.assertTrue(text and text != f"conductor.reason.{reason}", (lang, kind, reason))
