@@ -382,6 +382,13 @@ MIGRATIONS: list[tuple[int, str, list[str]]] = [
             "UPDATE notification_dedup SET expires_at = sent_at + interval '30 days' WHERE expires_at IS NULL",
         ],
     ),
+    (
+        29,
+        "PVE storages: their own retention",
+        # PVE prunes a guest's group on the PBS after each backup by the storage's retention (task 9c shows it):
+        # `prune-backups` as configured, or the legacy `maxfiles=N`; '' = none. Additive only.
+        ["ALTER TABLE pve_storages ADD COLUMN IF NOT EXISTS prune_backups TEXT NOT NULL DEFAULT ''"],
+    ),
 ]
 
 

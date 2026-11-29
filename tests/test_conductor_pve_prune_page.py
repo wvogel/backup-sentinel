@@ -1,0 +1,61 @@
+"""Task 9c on the pages: the warning box (admins and operators), the marker at the Run tab (every role) and the
+line in the cluster's card on the start page (gated: database tests truncate tables)."""
+
+import os
+import unittest
+from unittest import mock
+
+if os.environ.get("BSENTINEL_DB_TESTS") != "1":
+    raise unittest.SkipTest("set BSENTINEL_DB_TESTS=1 to run database tests (they truncate all tables)")
+
+from conductor_page_fixture import ADMIN, VIEWER, ClusterPageCase
+
+from app import db
+from app.services import proxmox
+from app.web import auth
+
+OPERATOR = {"x-forwarded-email": "carol@example.com", "x-forwarded-groups": "it-operations"}
+
+
+def setUpModule() -> None:
+    db.init_db()
+
+
+class PvePrunePage(ClusterPageCase):
+    def setUp(self) -> None:
+        super().setUp()
+        patch = mock.patch.object(auth, "OPERATORS", auth.parse_names("it-operations"))
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def prunes(self) -> None:
+        db.replace_pve_storages(
+            self.cid, proxmox.pve_storages([{"storage": "pbs-a", "type": "pbs", "prune-backups": "keep-last=3"}])
+        )
+
+    def test_admin_and_operator_see_the_box_viewers_the_marker_only(self) -> None:
+        self.prunes()
+        for headers in (ADMIN, OPERATOR):
+            html = self.page(headers)
+            self.assertIn('<fieldset class="dash-section pve-prune-box" id="pve-prune">', html)
+            self.assertIn("PVE prunes by itself", html)
+            self.assertIn("Storage pbs-a", html)
+            self.assertIn("keep-last=3", html)
+            self.assertIn("vm103 (103)", html)  # the guest of the job writing to pbs-a
+            self.assertIn("{% block", open("templates/_pve_prune.html").read())  # the place for task 9d's button
+        html = self.page(VIEWER)
+        self.assertNotIn("pve-prune-box", html)
+        self.assertIn('class="tab-marker tab-marker-pve"', html)
+
+    def test_nothing_without_a_pve_retention(self) -> None:
+        html = self.page(ADMIN)
+        self.assertNotIn("pve-prune-box", html)
+        self.assertNotIn("tab-marker-pve", html)
+
+    def test_the_start_page_card_has_one_line(self) -> None:
+        from app.web.routes_dashboard import router as dashboard
+
+        self.client.app.include_router(dashboard)
+        self.prunes()
+        response = self.client.get("/", headers=ADMIN)
+        self.assertIn("PVE prunes by itself: 1 storage/job", response.text)

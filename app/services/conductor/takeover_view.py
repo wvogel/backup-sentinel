@@ -24,6 +24,7 @@ NOTICES = (
     "handed_back_skipped",
     "hand_back_partial",
     "emergency_left",
+    "pve_adopted",
 )
 
 
@@ -54,6 +55,13 @@ def _after(plan: readiness.NsPlan, keep: Mapping[str, int]) -> Mapping[str, int]
     if plan.adopt == "no_prune":
         return {}
     return keep
+
+
+def pve_adopt(plan: readiness.NsPlan) -> dict[str, int] | None:
+    """PVE's keep values for the namespace when exactly one distinct PVE rule prunes there (else None: which of
+    several to take is the admin's call in the retention grid)."""
+    keeps = {tuple(sorted(keep.items())) for _label, keep in plan.pve}
+    return dict(next(iter(keeps))) if len(keeps) == 1 else None
 
 
 def _namespace(store: str, plan: readiness.NsPlan) -> dict[str, Any]:
@@ -87,6 +95,10 @@ def _namespace(store: str, plan: readiness.NsPlan) -> dict[str, Any]:
         ),
         "follow_keep": readiness.keep_text(plan.sentinel[0][1]) if plan.follows else "",
         "strict_guests": list(plan.strict_guests),
+        # PVE's own prunes here (task 9c): one line each, and its values to adopt when there is exactly one rule.
+        "ns_raw": plan.ns,
+        "pve": [f"{label}: {readiness.keep_text(keep)}" for label, keep in plan.pve],
+        "pve_adopt": pve_adopt(plan),
         "own": plan.own,
         "stricter": plan.stricter,
         "token": readiness.confirm_token(store, plan.ns),
@@ -200,7 +212,7 @@ def notice(request_query: Mapping[str, str]) -> dict[str, Any] | None:
         lines = [_still_off(r) for r in db.list_takeover(host, store) if (r.get("original") or {}).get("skipped")]
         msg = " ".join([msg, *lines])
     return {
-        "ok": outcome in ("ok", "ok_emergency_later", "handed_back"),
+        "ok": outcome in ("ok", "ok_emergency_later", "handed_back", "pve_adopted"),
         "title": t(f"takeover.notice_{outcome}_title"),
         "msg": msg,
     }

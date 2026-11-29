@@ -615,8 +615,8 @@ def replace_pve_storages(cluster_id: int, storages: list[dict[str, Any]]) -> Non
         cur.execute("DELETE FROM pve_storages WHERE cluster_id = %s", (cluster_id,))
         cur.executemany(
             """
-            INSERT INTO pve_storages (cluster_id, storage_id, type, content, nodes, shared, disabled)
-            VALUES (%s, %s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING
+            INSERT INTO pve_storages (cluster_id, storage_id, type, content, nodes, shared, disabled, prune_backups)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING
             """,
             [
                 (
@@ -627,6 +627,7 @@ def replace_pve_storages(cluster_id: int, storages: list[dict[str, Any]]) -> Non
                     list(s["nodes"]),
                     bool(s["shared"]),
                     bool(s["disabled"]),
+                    str(s.get("prune_backups") or ""),
                 )
                 for s in storages
             ],
@@ -637,7 +638,7 @@ def replace_pve_storages(cluster_id: int, storages: list[dict[str, Any]]) -> Non
 def list_pve_storages(cluster_id: int) -> list[dict[str, Any]]:
     with connect() as conn, conn.cursor() as cur:
         cur.execute(
-            "SELECT storage_id, type, content, nodes, shared, disabled FROM pve_storages"
+            "SELECT storage_id, type, content, nodes, shared, disabled, prune_backups FROM pve_storages"
             " WHERE cluster_id = %s ORDER BY storage_id",
             (cluster_id,),
         )

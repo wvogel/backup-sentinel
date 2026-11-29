@@ -66,9 +66,11 @@
 {#- The tabs: overview (where the backups go, the guests), run (conductor, scheduled
     jobs). Same markup and script as the settings page (static/js/tabs.js). -#}
 {%- set run_marker = conductor and conductor.run_attention %}
+{#- PVE prunes by itself (task 9c): a marker for every role, the box for admins and operators. -#}
+{%- set pve_marker = pve_count %}
 <div class="node-filter-bar settings-tabs" role="tablist" data-scroll-target aria-label="{{ t('cluster.tabs') }}">
   <button type="button" class="node-filter-button" role="tab" id="tab-overview" data-tab="overview" aria-controls="panel-overview">{{ t('cluster.tab_overview') }}</button>
-  <button type="button" class="node-filter-button" role="tab" id="tab-run" data-tab="run" aria-controls="panel-run">{{ t('cluster.tab_run') }}{% if run_marker %}<span class="tab-marker" role="img" aria-label="{{ t('cluster.tab_run_attention') }}" data-tooltip="{{ t('cluster.tab_run_attention') }}"></span>{% endif %}</button>
+  <button type="button" class="node-filter-button" role="tab" id="tab-run" data-tab="run" aria-controls="panel-run">{{ t('cluster.tab_run') }}{% if run_marker %}<span class="tab-marker" role="img" aria-label="{{ t('cluster.tab_run_attention') }}" data-tooltip="{{ t('cluster.tab_run_attention') }}"></span>{% endif %}{% if pve_marker %}<span class="tab-marker tab-marker-pve" role="img" aria-label="{{ t('pve_prune.marker') }}" data-tooltip="{{ t('pve_prune.marker') }}">!</span>{% endif %}</button>
 </div>
 
 <div class="settings-tab-panel" id="panel-overview" role="tabpanel" aria-labelledby="tab-overview">
@@ -361,6 +363,7 @@
 <div class="settings-tab-panel" id="panel-run" role="tabpanel" aria-labelledby="tab-run">
 {#- The operator's switch (every role sees the state, admins the buttons): not tied to the dry-run box below. -#}
 {% if switch %}{% from "_conductor_switch.html" import line as switch_line with context %}{{ switch_line(switch, '/clusters/' ~ cluster.slug ~ '#run') }}{% endif %}
+{% if pve_box %}{% include "_pve_prune.html" %}{% endif %}
 {% if conductor and conductor.admin %}{% include "_conductor_settings.html" %}
 {% elif conductor and conductor.settings.mode != 'off' %}<p class="muted conductor-mode-line">{{ t('conductor.mode_line', mode=t('conductor.mode_' ~ conductor.settings.mode)) }}</p>{% endif %}
 {#- The dry run (read-only, every role): refreshed by static/js/run-box.js while the tab is open. -#}

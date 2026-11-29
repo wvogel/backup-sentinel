@@ -18,7 +18,7 @@ from app.services import offsite_sync as offsite_sync_service
 from app.services.backup_status import RESTORE_CLASSES, assess_slow_backup, format_duration
 from app.services.bootstrap import slugify_cluster
 from app.services.conductor import page as conductor_page
-from app.services.conductor import proposal_store, readiness, switch_view, takeover_view, timeline_view
+from app.services.conductor import proposal_store, pve_prune, readiness, switch_view, takeover_view, timeline_view
 from app.services.human_format import format_rate, format_size, format_size_coarse
 from app.services.proxmox_progress import running_backup_progress_cached, running_backup_progress_peek
 from app.services.reporting import build_compliance_summary
@@ -388,8 +388,16 @@ def cluster_detail(request: Request, cluster_slug: str) -> HTMLResponse:
     except Exception:
         logger.exception("The conductor's switches for cluster %s could not be read", cluster_slug)
         switch = None
+    try:  # PVE prunes by itself (task 9c): from stored data; the box for admins and operators, a marker for all
+        pve_box = pve_prune.box(cluster)
+    except Exception:
+        logger.exception("The PVE retention of cluster %s could not be read", cluster_slug)
+        pve_box = None
+    role = getattr(request.state, "role", "admin")
     context = {
         "cluster": cluster,
+        "pve_box": pve_box if role in ("admin", "operator") else None,
+        "pve_count": pve_box["count"] if pve_box else 0,
         "lights": lights,
         "switch": switch,
         "run": _dry_run_on(cluster, topology),

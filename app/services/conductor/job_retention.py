@@ -132,3 +132,97 @@ def follows(ns: str, roots: Iterable[str], direct: Iterable[str]) -> str | None:
         return None
     above = [r for r in roots if (r == "" and ns != "") or ns.startswith(r + "/")]
     return max(above, key=len) if above else None
+
+
+# --- PVE's own retention (task 9c, A8/A9) ---------------------------------------------------------
+#
+# After each vzdump PVE prunes that guest's group on the PBS by the backup job's `prune-backups`, else the
+# storage's (`prune-backups`, legacy `maxfiles` = keep-last). Every rule that runs on a group prunes on its
+# own: a snapshot survives only if EVERY rule keeps it. Two rules can be ordered only when one provably keeps
+# a superset of the other: the same keep options, each value >= (PBS counts a period only once over the
+# options, so with different options no general order exists).
+
+
+def parse_pve(text: str | None) -> dict[str, int] | None:
+    """A PVE retention (`keep-daily=7,keep-last=3`, `keep-all=1`, `maxfiles=4`) as keep values; None = PVE
+    does not prune (empty, keep-all=1, maxfiles=0) or the text cannot be read (then nothing is claimed)."""
+    items: dict[str, str] = {}
+    for part in str(text or "").split(","):
+        key, sep, value = part.strip().partition("=")
+        if sep:
+            items[key.strip()] = value.strip()
+    if items.get("keep-all") in ("1", "true"):
+        return None
+    try:
+        if "maxfiles" in items and not any(k in items for k in KEEP_KEYS):
+            files = int(items["maxfiles"])
+            return {"keep-last": files} if files > 0 else None
+        keep = {k: int(items[k]) for k in KEEP_KEYS if k in items}
+    except ValueError:
+        return None
+    keep = {k: v for k, v in keep.items() if v >= 1}
+    return keep or None
+
+
+def relation(a: Mapping[str, int], b: Mapping[str, int]) -> str:
+    """How rule `a` stands to rule `b`: "equal", "stricter" (a keeps a provable subset of b), "laxer" (a
+    provable superset) or "incomparable" (different options, or some values higher and some lower)."""
+    if set(a) != set(b):
+        return "incomparable"
+    if all(a[k] == b[k] for k in a):
+        return "equal"
+    if all(a[k] <= b[k] for k in a):
+        return "stricter"
+    if all(a[k] >= b[k] for k in a):
+        return "laxer"
+    return "incomparable"
+
+
+@dataclass(frozen=True)
+class Rule:
+    label: str
+    keep: Mapping[str, int]  # {} = keeps everything (does not prune)
+
+
+@dataclass(frozen=True)
+class OptionRow:
+    option: str
+    values: tuple[tuple[str, int | None], ...]  # (rule label, value; None = the rule has no such option)
+    least: tuple[str, ...]  # the rules that keep least in this option
+
+
+@dataclass(frozen=True)
+class Comparison:
+    """`verdict`: "decisive" (PVE keeps provably least: its snapshots go first; `alone` when no other rule
+    prunes there), "laxer" (another rule keeps provably less than PVE: that one decides), "equal", or
+    "incomparable" (different options: all apply, only what every rule keeps survives)."""
+
+    verdict: str
+    alone: bool
+    options: tuple[OptionRow, ...]
+
+
+def decisive(pve: Rule, others: Iterable[Rule]) -> Comparison:
+    """Which rule decides in a namespace where PVE prunes, next to the other rules in force there (enabled PBS
+    prune jobs, Sentinel's resolved retention); rules that keep everything do not count."""
+    pruning = [r for r in others if r.keep]
+    rules = [pve, *pruning]
+    options = []
+    for key in KEEP_KEYS:
+        values = tuple((r.label, r.keep.get(key)) for r in rules)
+        present = [v for _label, v in values if v is not None]
+        if present:
+            low = min(present)
+            options.append(OptionRow(key, values, tuple(label for label, v in values if v == low)))
+    if not pruning:
+        return Comparison("decisive", True, tuple(options))
+    relations = [relation(pve.keep, r.keep) for r in pruning]
+    if "laxer" in relations:
+        verdict = "laxer"
+    elif all(r == "equal" for r in relations):
+        verdict = "equal"
+    elif all(r in ("equal", "stricter") for r in relations):
+        verdict = "decisive"
+    else:
+        verdict = "incomparable"
+    return Comparison(verdict, False, tuple(options))

@@ -5309,3 +5309,35 @@ button.topo-light:hover { transform: none; box-shadow: none; background: var(--p
 .light-maint-minutes { display: flex; flex-direction: column; gap: 4px; font-size: 0.8rem; font-weight: 600; }
 .light-maint-minutes input { width: 7rem; }
 .light-free { font-weight: 600; }
+
+/* — Task 9c: "PVE prunt selbst" (read-only warning on the Run tab, a marker at the tab, a line in the card) —
+   The "!" mark and the words carry the warning; the colour only underlines it. */
+.pve-prune-box { margin-bottom: var(--gap); border-color: var(--warn); }
+.pve-prune-mark {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 1.15em; height: 1.15em; border-radius: 50%;
+  background: var(--warn); color: #141450; font-weight: 700; font-size: 0.8em; line-height: 1;
+}
+.pve-prune-intro { margin: 0 0 4px; font-size: 0.85rem; }
+.pve-prune-asof { margin: 0 0 8px; font-size: 0.78rem; }
+.pve-prune-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 26rem), 1fr)); gap: 8px; }
+.pve-prune-item { min-width: 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius-box); }
+.pve-prune-head { overflow-wrap: anywhere; }
+.pve-prune-head code { font-size: 0.78rem; }
+.pve-prune-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 2px 10px; margin: 6px 0; font-size: 0.82rem; }
+.pve-prune-facts dt { color: var(--muted); }
+.pve-prune-facts dd { margin: 0; overflow-wrap: anywhere; }
+.pve-prune-ns { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line); font-size: 0.82rem; }
+.pve-prune-ns-head { overflow-wrap: anywhere; }
+.pve-prune-verdict { margin: 4px 0 2px; }
+.pve-prune-lines { margin: 0; padding-left: 18px; color: var(--muted); font-size: 0.78rem; }
+.pve-prune-fix { margin: 8px 0 0; font-size: 0.82rem; }
+.node-filter-button .tab-marker-pve {
+  width: auto; height: auto; min-width: 14px; padding: 0 3px; border-radius: 7px;
+  color: #141450; font-size: 0.65rem; font-weight: 700; line-height: 14px; text-align: center; vertical-align: 1px;
+}
+.cluster-pve-prune { display: flex; align-items: center; gap: 6px; margin: 4px 0 0; font-size: 0.82rem; color: var(--ink); }
+.conductor-take-adopt { margin-top: 6px; padding: 3px 12px; font-size: 0.8rem; }
+@media (max-width: 640px) {
+  .pve-prune-facts { grid-template-columns: minmax(0, 1fr); }
+}

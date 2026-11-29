@@ -63,6 +63,7 @@ ACTIVE = (
     "foreign_duties",
     "unset_retention",
     "emergency",
+    "pve_prunes",
 )
 # Notes that belong to the dry-run group but are no check (not counted): PBS not registered in Sentinel;
 # a snapshot protected at the source without an offsite copy (a pull cannot fetch it, stage 4).
@@ -119,6 +120,9 @@ class Context:
     ns_rows: Mapping[tuple[str, str, str], Mapping[str, Any]] = field(default_factory=dict)
     roots: frozenset[tuple[str, str, str]] = frozenset()
     direct: frozenset[tuple[str, str, str]] = frozenset()
+    # For "pve_prunes": the cluster's PVE storages/jobs that prune on a PBS (app.services.conductor.pve_prune):
+    # {host, store, ns, what, keep}.
+    pve: tuple[dict[str, str], ...] = ()
     # For "protected_copy", from the last tick's observation: per offsite group (guest label, number of
     # snapshots protected at the source without an offsite copy, the newest of them, the offsite datastore's
     # switch); offsite groups fed from more than one source; (guest label, copies protected by an own protect
@@ -690,6 +694,38 @@ def _foreign_duties(ctx: Context, rd: _Reader) -> list[Check]:
     return [Check("foreign_duties", True, title, t("readiness.foreign_duties_none"), "")]
 
 
+def _pve_prunes(ctx: Context, rd: _Reader) -> list[Check]:
+    """Drift guard (task 9c, A8): a PVE storage or backup job of this cluster that (still or again) carries a
+    retention for an ACTIVE datastore - PVE prunes there after every backup, past Sentinel. From stored data
+    (the cluster sync), no PVE call. A namespace set to "do not prune" is named: PVE prunes it anyway."""
+    title = t("readiness.pve_prunes_title")
+    active = {k for k, m in ctx.ds_modes.items() if m == "active"}
+    if not active:
+        return [Check("pve_prunes", None, title, t("readiness.pve_prunes_none_active"), "", info=True)]
+    rows = []
+    for item in ctx.pve:
+        if (item["host"], item["store"]) not in active:
+            continue
+        detail = t("readiness.pve_prunes_detail")
+        if (ctx.ns_rows.get((item["host"], item["store"], item["ns"])) or {}).get("no_prune"):
+            detail += " " + t("readiness.pve_prunes_no_prune", ns=_ns_label(item["ns"]))
+        rows.append(
+            Check(
+                f"pve_prunes:{item['host']}/{item['store']}/{item['ns']}:{item['what']}",
+                False,
+                t(
+                    "readiness.pve_prunes_row",
+                    store=_label(ctx, item["host"], item["store"]),
+                    what=item["what"],
+                    keep=item["keep"],
+                ),
+                detail,
+                t("pve_prune.fix"),
+            )
+        )
+    return rows or [Check("pve_prunes", True, title, t("readiness.pve_prunes_ok"), "")]
+
+
 def _unset_retention(ctx: Context, rd: _Reader) -> list[Check]:
     """On an ACTIVE datastore a namespace without a retention of its own is not pruned at all (the observer
     fails closed there; a namespace created after the takeover has none): one missing row per such namespace,
@@ -798,6 +834,7 @@ _CHECKS: dict[str, Callable[[Context, _Reader], list[Check]]] = {
     "foreign_duties": _foreign_duties,
     "unset_retention": _unset_retention,
     "emergency": _emergency,
+    "pve_prunes": _pve_prunes,
 }
 
 
@@ -983,6 +1020,7 @@ def _load(cluster_id: int) -> Context:
         observed=cluster_id in observer.observed_clusters(),
         ns_rows={(n["pbs_host"], n["store"], n["ns"]): n for n in db.list_conductor_namespaces()},
         roots=frozenset(proposal_store.pull_targets()),
+        pve=_pve_items(cluster_id),
         direct=frozenset(
             (host, store, ns)
             for (host, store), mode in ds_modes.items()
@@ -1132,6 +1170,7 @@ class NsPlan:
     # root's offsite retention, so `sentinel` is that one and the comparison is against it.
     follows: str = ""
     strict_guests: tuple[str, ...] = ()  # "guest: own retention instead of today's" (information)
+    pve: tuple[tuple[str, Mapping[str, int]], ...] = ()  # (PVE storage/job, its keep) pruning here too (task 9c)
 
 
 def confirm_token(store: str, ns: str) -> str:
@@ -1509,10 +1548,57 @@ def _inspect(host: str, store: str, now: datetime, conn: Mapping[str, Any] | Non
     pbs_row, app = db.get_conductor_pbs(host), app_defaults.load()
     plans = _plan_all(names, coverage, rows, roots, _guest_places(host, store), pbs_row, app)
     checks += [_ns_check(store, plan) for plan in plans]
+    plans, pve_checks = _pve_rows(host, store, plans)
+    checks += pve_checks
     return Inspection(
         host, store, checks, conn=conn, prune_jobs=tuple(prune), verify_jobs=tuple(verify), left_off=left_off,
         gc_schedule=gc_schedule, namespaces=plans, **base,
     )  # fmt: skip
+
+
+def _pve_items(cluster_id: int) -> tuple[dict[str, str], ...]:
+    from app.services.conductor import pve_prune
+
+    return tuple(
+        {
+            "host": e.place[0],
+            "store": e.place[1],
+            "ns": e.place[2],
+            "what": e.label,
+            "keep": pve_prune.keep_text(e.keep),
+        }
+        for e in pve_prune.entries(cluster_id)
+    )
+
+
+def _pve_rows(host: str, store: str, plans: tuple[NsPlan, ...]) -> tuple[tuple[NsPlan, ...], list[Check]]:
+    """Task 9c (A8): one ✗ row per (cluster, PVE storage or job) that prunes into the datastore - confirmable
+    per row ("PVE prunt weiter selbst") - and, per namespace, PVE's rules for the retention preview."""
+    from app.services.conductor import pve_prune
+
+    found = pve_prune.for_datastore(host, store)
+    rows = []
+    for entry in found:
+        verdict = pve_prune.verdict_text(pve_prune.compare(entry))
+        rows.append(
+            Check(
+                f"ds_pve:{entry.token}",
+                False,
+                t(
+                    "readiness.ds_pve_title",
+                    cluster=entry.cluster_name,
+                    what=entry.label,
+                    keep=pve_prune.keep_text(entry.keep),
+                ),
+                t("readiness.ds_pve_detail", ns=_ns_label(entry.place[2]), verdict=verdict),
+                t("pve_prune.fix"),
+                confirm=entry.token,
+            )
+        )
+    plans = tuple(
+        replace(plan, pve=tuple((e.label, dict(e.keep)) for e in found if e.place[2] == plan.ns)) for plan in plans
+    )
+    return plans, rows
 
 
 _ds_cache: dict[tuple[str, str, str], tuple[float, Inspection]] = {}
@@ -1552,6 +1638,8 @@ def datastore_rows(checks: Iterable[Check]) -> list[dict[str, Any]]:
                 "fix": check.fix,
                 "raw": check.raw,
                 "confirm": check.confirm,
+                # A PVE row is confirmed right in the checklist (a stricter retention in its namespace card).
+                "confirm_label": t("readiness.ds_pve_confirm") if check.key.startswith("ds_pve:") else "",
                 "blocking": check.ok is not True and not check.info and not check.confirm,
             }
         )

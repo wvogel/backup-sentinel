@@ -130,3 +130,51 @@ class ActiveWithoutRetention(unittest.TestCase):
         found = resolve({unknown}, rows={ROOT: OFFSITE_ROW}, active={(HOST, STORE)})
         self.assertEqual(found[unknown], {"keep-last": 3})
         self.assertEqual(resolve({unknown}, active={(HOST, STORE)}), {})  # root without a row: nothing
+
+
+class PveRules(unittest.TestCase):
+    """Task 9c: PVE's own retention (storage or backup job) and which rule decides (PBS semantics: every rule
+    prunes on its own, a snapshot survives only if EVERY rule that runs keeps it)."""
+
+    def test_parse_pve_retention(self) -> None:
+        self.assertEqual(jr.parse_pve("keep-daily=7,keep-last=3"), {"keep-last": 3, "keep-daily": 7})
+        self.assertIsNone(jr.parse_pve("keep-all=1"))  # PVE does not prune
+        self.assertIsNone(jr.parse_pve(""))
+        self.assertIsNone(jr.parse_pve(None))
+        self.assertEqual(jr.parse_pve("maxfiles=4"), {"keep-last": 4})  # legacy maxfiles = keep-last
+        self.assertIsNone(jr.parse_pve("maxfiles=0"))  # 0 = unlimited
+        self.assertEqual(jr.parse_pve("keep-all=0,keep-weekly=2"), {"keep-weekly": 2})
+        self.assertIsNone(jr.parse_pve("keep-daily=x"))  # unreadable: not claimed
+
+    def test_relation_needs_the_same_options(self) -> None:
+        self.assertEqual(jr.relation({"keep-daily": 7}, {"keep-daily": 7}), "equal")
+        self.assertEqual(jr.relation({"keep-daily": 3}, {"keep-daily": 7}), "stricter")
+        self.assertEqual(jr.relation({"keep-daily": 9, "keep-last": 3}, {"keep-daily": 7, "keep-last": 2}), "laxer")
+        self.assertEqual(
+            jr.relation({"keep-daily": 9, "keep-last": 1}, {"keep-daily": 7, "keep-last": 2}), "incomparable"
+        )
+        self.assertEqual(jr.relation({"keep-last": 3}, {"keep-daily": 7}), "incomparable")  # different options
+
+    def test_pve_decisive_laxer_equal_and_not_comparable(self) -> None:
+        pve = jr.Rule("PVE", {"keep-daily": 3})
+        self.assertEqual(jr.decisive(pve, [jr.Rule("job", {"keep-daily": 7})]).verdict, "decisive")
+        self.assertEqual(jr.decisive(pve, [jr.Rule("job", {"keep-daily": 2})]).verdict, "laxer")
+        self.assertEqual(jr.decisive(pve, [jr.Rule("job", {"keep-daily": 3})]).verdict, "equal")
+        found = jr.decisive(jr.Rule("PVE", {"keep-last": 3}), [jr.Rule("job", {"keep-daily": 7})])
+        self.assertEqual(found.verdict, "incomparable")
+        by_option = {o.option: o for o in found.options}
+        self.assertEqual(by_option["keep-last"].least, ("PVE",))
+        self.assertEqual(by_option["keep-daily"].least, ("job",))
+        self.assertEqual(dict(by_option["keep-daily"].values), {"PVE": None, "job": 7})
+
+    def test_a_rule_that_keeps_everything_does_not_count(self) -> None:
+        found = jr.decisive(jr.Rule("PVE", {"keep-last": 3}), [jr.Rule("job without keep", {})])
+        self.assertEqual((found.verdict, found.alone), ("decisive", True))
+        self.assertEqual(jr.decisive(jr.Rule("PVE", {"keep-last": 3}), []).alone, True)
+
+    def test_one_laxer_rule_among_several_makes_the_pbs_rule_decide(self) -> None:
+        pve = jr.Rule("PVE", {"keep-daily": 5})
+        others = [jr.Rule("job", {"keep-daily": 2}), jr.Rule("Sentinel", {"keep-last": 4})]
+        self.assertEqual(jr.decisive(pve, others).verdict, "laxer")
+        others = [jr.Rule("job", {"keep-daily": 9}), jr.Rule("Sentinel", {"keep-last": 4})]
+        self.assertEqual(jr.decisive(pve, others).verdict, "incomparable")

@@ -739,3 +739,35 @@ async def pbs_continue(request: Request) -> RedirectResponse:
         return _redirect(back)
 
     return await _run(handle)
+
+
+@router.post("/conductor/datastore/adopt-pve")
+async def adopt_pve_retention(request: Request) -> RedirectResponse:
+    """Adopt PVE's own retention for ONE namespace as Sentinel's (its daily and weekly rows), from the takeover
+    confirm box (task 9c): only when exactly one PVE rule prunes there. Writes Sentinel's namespace rows only -
+    nothing in PVE, nothing on the PBS. Audited."""
+    form = await request.form()
+
+    def handle() -> RedirectResponse:
+        from app.services.conductor import pve_prune
+
+        host, store = _datastore_of(_text(form, "pbs"), _text(form, "store"))
+        back = validate.relative_path(_text(form, "next"))
+        ns = validate.namespace(_text(form, "adopt_ns")) if _text(form, "adopt_ns") else ""
+        keeps = {tuple(sorted(e.keep.items())) for e in pve_prune.for_datastore(host, store) if e.place[2] == ns}
+        if len(keeps) != 1:
+            raise Invalid("adopt_ns: not exactly one PVE retention prunes in this namespace")
+        keep = dict(next(iter(keeps)))
+        keep = {k: keep[k] for k in KEEP_KEYS if k in keep}
+        old = db.get_conductor_namespace(host, store, ns) or {}
+        db.set_conductor_namespace(host, store, ns, keep, keep, no_prune=False)
+        _audit(
+            request,
+            "conductor.adopt_pve",
+            f"{host}/{store}" + (f"/{ns}" if ns else ""),
+            f"daily {old.get('retention_daily') or '-'} -> {keep}, weekly {old.get('retention_weekly') or '-'} -> {keep},"
+            f" no_prune {bool(old.get('no_prune'))} -> False (PVE's values; nothing changed in PVE)",
+        )
+        return _redirect(_with_query(back, takeover="pve_adopted", ds=f"{host}/{store}"))
+
+    return await _run(handle)

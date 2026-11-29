@@ -1645,5 +1645,6 @@
   "takeover.pve_hint": "Once PVE's retention is switched off only the adopted one applies – that may keep more than today when PVE's was the stricter.",
   "takeover.pve_adopt": "Adopt PVE's values for this namespace",
   "takeover.notice_pve_adopted_title": "PVE's values adopted",
-  "takeover.notice_pve_adopted": "{ds}: Sentinel's retention of the namespace now has PVE's values (nothing changed in PVE). Open “Switch to active …” again."
+  "takeover.notice_pve_adopted": "{ds}: Sentinel's retention of the namespace now has PVE's values (nothing changed in PVE). Open “Switch to active …” again.",
+  "pve_prune.guests_one": "1 guest: {names}"
 }

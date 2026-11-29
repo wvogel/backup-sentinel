@@ -1281,6 +1281,25 @@ class TakeoverRoutesTestCase(unittest.TestCase):
         self.assertEqual(db.list_takeover(self.HOST, self.STORE), [])
         self.assertIs(self.fake.jobs["prune"]["daily-prune"]["disable"], True)
 
+    def test_pves_values_are_adopted_for_one_namespace(self) -> None:
+        from app.services import proxmox
+
+        db.replace_pve_storages(
+            self.cid,
+            proxmox.pve_storages([{"storage": "pbs-a", "type": "pbs", "prune-backups": "keep-daily=7,keep-last=2"}]),
+        )
+        data = self.form(adopt_ns="")
+        for headers in (VIEWER, OPERATOR):
+            self.assertEqual(self.post("/conductor/datastore/adopt-pve", data, headers).status_code, 403)
+        response = self.post("/conductor/datastore/adopt-pve", data)
+        self.assertEqual(parse_qs(urlsplit(response.headers["location"]).query)["takeover"], ["pve_adopted"])
+        row = db.get_conductor_namespace(self.HOST, self.STORE, "")
+        keep = {"keep-last": 2, "keep-daily": 7}
+        self.assertEqual((row["retention_daily"], row["retention_weekly"]), (keep, keep))
+        self.assertEqual([c for c in self.fake.calls if c[0] != "GET"], [])  # nothing written anywhere but here
+        self.assertEqual(self.audit_rows("conductor.adopt_pve")[0]["actor"], "alice@example.com")
+        self.assertEqual(self.post("/conductor/datastore/adopt-pve", self.form(adopt_ns="other")).status_code, 400)
+
     def test_bad_requests(self) -> None:
         self.assertEqual(
             self.post("/conductor/datastore/activate", self.form(pbs="unknown.example.de")).status_code, 404

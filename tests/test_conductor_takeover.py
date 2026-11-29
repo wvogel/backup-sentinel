@@ -566,6 +566,47 @@ class TakeoverTestCase(unittest.TestCase):
         )
         self.assertEqual(state["undo"], [])  # the hand-back hint is not shown for them
 
+    # --- task 9c: PVE prunes by itself ---
+
+    def pve_storage(self, text: str = "keep-last=3") -> None:
+        from app.services import proxmox
+
+        db.replace_pve_storages(
+            self.cid, proxmox.pve_storages([{"storage": "pbs-x", "type": "pbs", "prune-backups": text}])
+        )
+        db.replace_pve_pbs_targets(
+            self.cid,
+            [{"storage_id": "pbs-x", "server": HOST, "fingerprint": "x", "datastore": STORE, "namespace": "",
+              "pbs_id": self.conn["id"]}],
+        )  # fmt: skip
+
+    def test_pve_pruning_into_the_datastore_refuses_unless_confirmed_per_row(self) -> None:
+        self.pve_storage()
+        result = self.take()
+        (row,) = [c for c in result.refused if c.key.startswith("ds_pve:")]
+        self.assertIn("PVE prunt hier selbst: pve-berlin · Storage pbs-x · letzte 3", row.title)
+        self.assertEqual(row.confirm, f"pve:{self.cid}:storage:pbs-x")
+        self.assertEqual(self.writes(), [])
+        result = self.take(confirmed=[row.confirm])
+        self.assertTrue(result.ok, result)
+        (audit,) = self.audits("conductor.activate")
+        self.assertIn(f"pve:{self.cid}:storage:pbs-x", audit["new_value"])
+
+    def test_the_preview_names_pves_rule_per_namespace(self) -> None:
+        from app.i18n import set_language
+        from app.services.conductor import takeover_view
+
+        set_language("de")
+        self.pve_storage("keep-daily=7")
+        view = takeover_view.preview_of(readiness.datastore_inspection(HOST, STORE, now=NOW), "x")
+        (root,) = [n for n in view["namespaces"] if n["ns"] == "(Wurzel)"]
+        self.assertEqual(root["pve"], ["Storage pbs-x: tägliche 7"])
+        self.assertEqual(root["pve_adopt"], {"keep-daily": 7})
+        (row,) = [r for r in view["rows"] if r["key"].startswith("ds_pve:")]
+        self.assertEqual(
+            row["confirm_label"], "PVE prunt weiter selbst – Sentinels Aufbewahrung gilt dort nur zusätzlich."
+        )
+
     def test_the_preview_says_a_sub_namespace_follows_its_root(self) -> None:
         from app.i18n import set_language
         from app.services.conductor import takeover_view

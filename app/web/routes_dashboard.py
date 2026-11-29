@@ -10,7 +10,7 @@ from app import db
 from app.config import SYNC_INTERVAL_MINUTES
 from app.services import pbs_activity, pbs_space, sync_progress
 from app.services.backup_status import pbs_sync_state, sync_freshness
-from app.services.conductor import switch_view, timeline_view
+from app.services.conductor import pve_prune, switch_view, timeline_view
 from app.services.human_format import format_size_coarse
 from app.services.proxmox_progress import cached_running_backups
 from app.services.reporting import build_compliance_summary
@@ -125,6 +125,11 @@ def dashboard(request: Request) -> HTMLResponse:
         pbs_by_cluster.setdefault(conn["cluster_id"], []).append(conn)
     now = datetime.now(UTC)
     dry_run_lines = _dry_run_lines(now)
+    try:  # PVE prunes by itself (task 9c): one line in the cluster's card
+        pve_counts = pve_prune.counts()
+    except Exception:
+        logger.exception("The PVE retention of the clusters could not be read")
+        pve_counts = {}
     # Replications started since the last sync show from the next page load.
     refresh_sync_job_states_soon(list(id_by_slug.values()))
     for summary in clusters:
@@ -148,6 +153,7 @@ def dashboard(request: Request) -> HTMLResponse:
         # from the precomputed diagram: one stored row per cluster, no PBS call.
         summary["running_syncs"] = sync_progress.running_syncs(cid) if cid is not None else []
         summary["dry_run_line"] = dry_run_lines.get(cid, "")
+        summary["pve_prune_count"] = pve_counts.get(cid, 0)
 
     context = {
         "clusters": clusters,

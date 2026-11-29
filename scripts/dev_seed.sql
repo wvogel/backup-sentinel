@@ -115,6 +115,12 @@ INSERT INTO scheduled_jobs (owner_kind, owner_id, kind, job_id, store, ns, stora
  ('pbs', 1, 'sync', 'sync-a', 'nas-x1-volume2', '', '', '', 'daily', true, '{}')
 ON CONFLICT DO NOTHING;
 
+-- PVE prunes by itself (task 9c's warning box): one PBS storage carries a retention, one backup job its own.
+UPDATE pve_storages SET prune_backups = 'keep-daily=14,keep-last=3'
+WHERE cluster_id = 1 AND storage_id = 'pbs-frankfurt.nas-x1-volume1';
+UPDATE scheduled_jobs SET raw = '{"prune-backups": "keep-weekly=4"}'::jsonb
+WHERE owner_kind = 'cluster' AND owner_id = 1 AND job_id = 'backup-b';
+
 -- One backup job with fleecing: the conductor box offers it as the default fleecing storage.
 UPDATE scheduled_jobs SET raw = '{"fleecing": "enabled=1,storage=local-zfs"}'::jsonb
 WHERE owner_kind = 'cluster' AND owner_id = 1 AND job_id = 'backup-a';

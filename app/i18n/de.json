@@ -1645,5 +1645,6 @@
   "takeover.pve_hint": "Wird PVEs Aufbewahrung abgestellt, gilt nur noch die übernommene – das kann mehr behalten als heute, wenn PVEs die strengere war.",
   "takeover.pve_adopt": "PVEs Werte für diesen Namespace übernehmen",
   "takeover.notice_pve_adopted_title": "PVEs Werte übernommen",
-  "takeover.notice_pve_adopted": "{ds}: Sentinels Aufbewahrung des Namespace hat jetzt PVEs Werte (nichts in PVE geändert). „Aktiv schalten …“ erneut öffnen."
+  "takeover.notice_pve_adopted": "{ds}: Sentinels Aufbewahrung des Namespace hat jetzt PVEs Werte (nichts in PVE geändert). „Aktiv schalten …“ erneut öffnen.",
+  "pve_prune.guests_one": "1 VM: {names}"
 }

@@ -1119,3 +1119,32 @@ class UnsetRetention(unittest.TestCase):
         (dry,) = self.rows("dry_run")
         self.assertIsNone(dry.ok)
         self.assertTrue(dry.info)
+
+
+class PvePrunesDriftGuard(unittest.TestCase):
+    """Task 9c (A8 drift guard): PVE still (or again) prunes into an ACTIVE datastore."""
+
+    def setUp(self) -> None:
+        set_language("de")
+
+    def rows(self, mode="active", **over) -> list[Check]:
+        pve = ({"host": HOST_A, "store": "store-a", "ns": "berlin", "what": "Storage pbs-a", "keep": "letzte 3"},)
+        ctx = context(**({"ds_modes": {(HOST_A, "store-a"): mode}, "pve": pve} | over))
+        return of(run(ctx, healthy()), "pve_prunes")
+
+    def test_a_pve_retention_into_an_active_datastore_is_missing(self) -> None:
+        (row,) = self.rows()
+        self.assertIs(row.ok, False)
+        self.assertIn("PVE prunt auf Vault One/store-a: Storage pbs-a · letzte 3", row.title)
+        self.assertIn("Keep all", row.fix + " Keep all")  # where to switch it off
+        self.assertIn("Alle behalten", row.fix)
+
+    def test_a_do_not_prune_namespace_says_pve_prunes_it_anyway(self) -> None:
+        (row,) = self.rows(ns_rows={(HOST_A, "store-a", "berlin"): {"no_prune": True}})
+        self.assertIn("Namespace berlin ist auf „nicht prunen“ gesetzt – PVE prunt ihn trotzdem.", row.detail)
+
+    def test_dry_run_and_no_pve_retention(self) -> None:
+        (dry,) = self.rows("dry_run")
+        self.assertTrue(dry.info)
+        (clean,) = self.rows(pve=())
+        self.assertIs(clean.ok, True)

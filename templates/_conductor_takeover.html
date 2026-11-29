@@ -11,6 +11,7 @@
       <strong class="rd-title">{{ row.title }}</strong>
       <span class="rd-detail"{% if row.raw %} title="{{ row.raw }}"{% endif %}>{{ row.detail }}</span>
       {% if row.fix %}<span class="rd-fix"><strong>{{ t('readiness.fix_label') }}</strong> {{ row.fix }}</span>{% endif %}
+      {% if row.confirm_label and row.state != 'ok' %}<label class="conductor-checkline conductor-take-confirm"><input type="checkbox" name="confirm_stricter" value="{{ row.confirm }}" class="js-takeover-confirm"><span>{{ row.confirm_label }}</span></label>{% endif %}
     </span>
   </li>
   {% endfor %}
@@ -59,7 +60,10 @@
         <dl class="conductor-take-cmp">
           <dt>{{ t('takeover.today') }}</dt><dd>{{ ns.today }}</dd>
           {% for s in ns.sentinel %}<dt>{{ t('takeover.sentinel', kind=s.label) }}</dt><dd>{{ s.keep }}</dd>{% endfor %}
+          {% if ns.pve %}<dt>{{ t('takeover.pve_line') }}</dt><dd>{{ ns.pve|join('; ') }}</dd>{% endif %}
         </dl>
+        {% if ns.pve %}<p class="muted conductor-hint">{{ t('takeover.pve_hint') }}</p>
+        {% if ns.pve_adopt %}<button type="submit" class="button-secondary conductor-take-adopt" formaction="/conductor/datastore/adopt-pve" formnovalidate name="adopt_ns" value="{{ ns.ns_raw }}">{{ t('takeover.pve_adopt') }}</button>{% endif %}{% endif %}
         {% if ns.follow_keep %}<p class="muted conductor-hint">{{ t('takeover.follows_hint', keep=ns.follow_keep) }}</p>{% endif %}
         {% if ns.overrides %}<p class="muted conductor-hint">{{ ns.overrides }}</p>{% endif %}
         {% if ns.strict_guests %}<ul class="conductor-take-list">{% for line in ns.strict_guests %}<li>{{ line }}</li>{% endfor %}</ul>{% endif %}

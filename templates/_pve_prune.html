@@ -1,0 +1,30 @@
+{#- "PVE prunt selbst" (task 9c, read-only): the PVE storages and backup jobs of this cluster that make PVE prune
+    on a PBS after each backup, each with its keep values, the guests it covers and, per namespace, which rule
+    decides there. `pve_box` is app/services/conductor/pve_prune.py box(); shown to admins and operators. -#}
+<fieldset class="dash-section pve-prune-box" id="pve-prune">
+  <legend><span class="pve-prune-mark" aria-hidden="true">!</span> {{ t('pve_prune.title') }}</legend>
+  <p class="pve-prune-intro">{{ t('pve_prune.intro') }}</p>
+  <p class="muted pve-prune-asof">{% if pve_box.as_of %}{{ t('pve_prune.as_of', time=pve_box.as_of|datetime_local) }}{% else %}{{ t('pve_prune.as_of_never') }}{% endif %}</p>
+  <div class="pve-prune-list">
+  {% for item in pve_box["items"] %}
+    <div class="pve-prune-item">
+      <div class="pve-prune-head"><strong>{{ item.title }}</strong> <code>{{ item.text }}</code></div>
+      <dl class="pve-prune-facts">
+        <dt>{{ t('pve_prune.keep_label') }}</dt><dd>{{ item.keep }}</dd>
+        <dt>{{ t('pve_prune.guests_label') }}</dt><dd>{{ item.guests }}</dd>
+      </dl>
+      {% for ns in item.namespaces %}
+      <div class="pve-prune-ns is-{{ ns.state }}">
+        <div class="pve-prune-ns-head"><span class="muted">{{ t('pve_prune.where_label') }}</span> <strong>{{ ns.place }}</strong></div>
+        <p class="pve-prune-verdict"><span class="rd-state is-{{ ns.state }}"><span class="rd-mark" aria-hidden="true">{{ '✗' if ns.state == 'missing' else 'i' }}</span></span> {{ ns.verdict }}</p>
+        {% if ns.lines %}<ul class="pve-prune-lines">{% for line in ns.lines %}<li>{{ line }}</li>{% endfor %}</ul>{% endif %}
+      </div>
+      {% endfor %}
+      {#- Task 9d puts the button "In PVE abstellen" (and "PVE-Aufbewahrung wiederherstellen") for this storage/job
+          here; until then the block stays empty. -#}
+      {% block pve_switch_off scoped %}{% endblock %}
+    </div>
+  {% endfor %}
+  </div>
+  <p class="pve-prune-fix"><strong>{{ t('readiness.fix_label') }}</strong> {{ t('pve_prune.fix') }}</p>
+</fieldset>

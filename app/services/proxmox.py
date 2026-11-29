@@ -351,9 +351,19 @@ def _csv(value: Any) -> list[str]:
     return [part.strip() for part in str(value or "").split(",") if part.strip()]
 
 
+def _storage_retention(storage: dict[str, Any]) -> str:
+    text = str(storage.get("prune-backups") or "").strip()
+    if text:
+        return text
+    files = str(storage.get("maxfiles") or "").strip()
+    return f"maxfiles={files}" if files and files != "0" else ""
+
+
 def pve_storages(storage_config: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Every storage of the config: {"storage_id", "type", "content" (list),
-    "nodes" (list, empty = all nodes), "shared", "disabled"}."""
+    "nodes" (list, empty = all nodes), "shared", "disabled", "prune_backups"} - the last is the storage's own
+    retention as configured (`prune-backups`, else the legacy `maxfiles=N`, else ''): PVE prunes by it after
+    each backup (the conductor shows it, task 9c)."""
     return [
         {
             "storage_id": str(s["storage"]),
@@ -362,6 +372,7 @@ def pve_storages(storage_config: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "nodes": _csv(s.get("nodes")),
             "shared": str(s.get("shared")).lower() in ("1", "true"),
             "disabled": str(s.get("disable")).lower() in ("1", "true"),
+            "prune_backups": _storage_retention(s),
         }
         for s in storage_config
         if isinstance(s, dict) and s.get("storage")

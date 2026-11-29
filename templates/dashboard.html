@@ -117,6 +117,7 @@
       </div>
       {#- While a dry run is on: what it would be doing, plain text in the card (the card is one link to the cluster). -#}
       {% if cluster.dry_run_line %}<p class="cluster-dryrun">{{ cluster.dry_run_line }}</p>{% endif %}
+      {% if cluster.pve_prune_count %}<p class="cluster-pve-prune"><span class="pve-prune-mark" aria-hidden="true">!</span> {{ t('pve_prune.card_line_one') if cluster.pve_prune_count == 1 else t('pve_prune.card_line_other', count=cluster.pve_prune_count) }}</p>{% endif %}
     </div>
     <div class="cluster-row-stats js-equal-stats">
       {{ tiles.nodes_tile(cluster.node_count, cluster.qdevice) }}
