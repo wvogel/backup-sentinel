@@ -1897,5 +1897,8 @@
   "conductor_backup.reason.guest_refused": "PVE refused this guest's start; it is left for tonight.",
   "conductor_backup.item_enable": "switch on anyway",
   "conductor_backup.item_dismiss": "mark as done",
+  "conductor_backup.notify_emergency_backup_firing_title": "Emergency backups fire: {subject}",
+  "conductor_backup.notify_emergency_backup_firing_message": "After handing {subject} back, PVE jobs are still off ({jobs}); Sentinel no longer pushes the emergency jobs {emergency}, so they back the guests up. Check and switch the PVE jobs on.",
+  "conductor_backup.type_conductor_emergency_backup_firing": "Emergency backups fire",
   "readiness.foreign_duties_clean": "No foreign prune/verify jobs or GC schedules."
 }

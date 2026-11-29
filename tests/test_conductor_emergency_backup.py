@@ -309,9 +309,22 @@ class PushTests(PushCase):
         result = eb.ensure(self.cid, DAY)
         self.assertEqual((len(result.created), result.failed), (3, []))
 
-    def test_a_hand_back_that_left_a_job_off_keeps_the_jobs(self) -> None:
-        eb.push(DAY)
+    def test_a_hand_back_that_left_a_job_off_lets_the_uncovered_emergency_jobs_fire(self) -> None:
+        sent = []
+        self.mp.setattr("app.services.notifications.notify_conductor", lambda k, s, d="", **p: sent.append(k))
+        eb.push(NIGHT)
         db.remember_cluster_takeover(self.cid, "pve_backup_job", "backup-1", {"enabled": 1}, DAY)  # left off
         db.set_conductor_cluster(self.cid, mode="dry_run")
-        eb.push(DAY + timedelta(minutes=1))
-        self.assertEqual(len(self.own_jobs()), 3)  # kept (pushed, nothing new created)
+        # pbs-b's guest (102) is covered by an enabled PVE job again; pbs-a's guests are not
+        self.fake.add_job("backup-2", storage="pbs-b", schedule="21:00", vmid="102")
+        before = {j: dict(v) for j, v in self.own_jobs().items()}
+        eb.push(NIGHT + timedelta(hours=2))
+        after = self.own_jobs()
+        self.assertEqual(len(after), 3)  # nothing removed, nothing created
+        self.assertEqual(
+            after[eb.job_id("pbs-a", "daily")]["schedule"], before[eb.job_id("pbs-a", "daily")]["schedule"]
+        )
+        self.assertNotEqual(
+            after[eb.job_id("pbs-b", "daily")]["schedule"], before[eb.job_id("pbs-b", "daily")]["schedule"]
+        )
+        self.assertEqual(sent, ["emergency_backup_firing"])

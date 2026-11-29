@@ -58,6 +58,11 @@ def covers(job: Mapping[str, Any], vmid: int, all_vmids: set[int]) -> bool:
     return vmid in chosen - _excluded(job)
 
 
+def covers_enabled(job: Mapping[str, Any]) -> bool:
+    """Whether a job is enabled (`enabled` 0/1 seen live; absent = enabled)."""
+    return str(job.get("enabled", 1)).strip().lower() not in ("0", "false", "no", "off")
+
+
 def job_cadence(job: Mapping[str, Any]) -> str:
     return classify_schedule(str(job.get("schedule") or ""))
 

@@ -510,6 +510,39 @@ def _sync(c: _Cluster, now: datetime, *, create: bool) -> EnsureResult:
     return result
 
 
+def _keep(c: _Cluster, now: datetime) -> None:
+    """R5: a hand-back left PVE jobs off. An emergency job whose guests are ALL covered by an enabled PVE job again
+    is kept from firing; any other is no longer pushed (it fires and backs its guests up: nobody else does) and
+    one notification a day names the jobs still off."""
+    from app.services import notifications
+
+    jobs = pve_tasks.backup_jobs(c.row)
+    live = {str(j.get("id")): j for j in jobs if pve_write.is_own_job(j)}
+    covering = [j for j in jobs if not pve_write.is_own_job(j) and job_options.covers_enabled(j)]
+    vmids = {g.vmid for g in guests_of(c.id, db.get_conductor_cluster(c.id))}
+    firing = []
+    for w in c.wanted:
+        if w.job_id not in live:
+            continue
+        guests = set(w.vmids) if not w.all else vmids - set(w.exclude)
+        if all(any(job_options.covers(j, v, vmids) for j in covering) for v in guests):
+            try:
+                _apply(c, w, live[w.job_id], now, EnsureResult())
+            except (APIError, ValueError) as exc:
+                _warn(("job", c.id, w.job_id), f"emergency backup job {w.job_id} of cluster {c.id}: {exc}", now)
+        else:
+            firing.append(w.job_id)
+    if firing:
+        off = sorted(r["job_id"] for r in db.list_cluster_takeover(c.id, kind="pve_backup_job"))
+        _warn(("firing", c.id), f"cluster {c.id}: PVE jobs still off ({', '.join(off)}); emergency jobs left to fire:"
+              f" {', '.join(firing)}", now)  # fmt: skip
+        try:
+            notifications.notify_conductor("emergency_backup_firing", f"{c.row.get('name') or c.id}", f"{now:%Y-%m-%d}",
+                                           jobs=", ".join(off), emergency=", ".join(firing))  # fmt: skip
+        except Exception:
+            logger.exception("Conductor: notification emergency_backup_firing failed")
+
+
 def _close(cid: int, ids: Iterable[str], now: datetime) -> None:
     ids = set(ids)
     for row in db.list_cluster_takeover(cid, kind=KIND):
@@ -590,7 +623,10 @@ def push(now: datetime) -> None:
                             ("cluster", cid), f"cluster {cid} has no connection; emergency backup jobs not pushed", now
                         )
                         continue
-                    _sync(c, now, create=what == "push")
+                    if what == "keep":
+                        _keep(c, now)
+                    else:
+                        _sync(c, now, create=True)
                 except Exception as exc:
                     _warn(("cluster", cid), f"emergency backup jobs of cluster {cid} failed: {exc}", now)
 

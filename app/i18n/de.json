@@ -1897,5 +1897,8 @@
   "conductor_backup.reason.guest_refused": "PVE hat den Start dieses Gasts abgelehnt; er bleibt für diese Nacht liegen.",
   "conductor_backup.item_enable": "trotzdem einschalten",
   "conductor_backup.item_dismiss": "als erledigt markieren",
+  "conductor_backup.notify_emergency_backup_firing_title": "Notfall-Backups feuern: {subject}",
+  "conductor_backup.notify_emergency_backup_firing_message": "Nach dem Zurückgeben von {subject} sind PVE-Jobs noch aus ({jobs}); Sentinel schiebt die Notfall-Jobs {emergency} nicht mehr vor, damit sie die Gäste sichern. Die PVE-Jobs prüfen und einschalten.",
+  "conductor_backup.type_conductor_emergency_backup_firing": "Notfall-Backups feuern",
   "readiness.foreign_duties_clean": "Keine fremden Prune-/Verify-Jobs oder GC-Zeitpläne."
 }
