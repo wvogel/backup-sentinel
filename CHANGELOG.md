@@ -5,6 +5,12 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v3.43.7] - 2026-11-29
+
+### Fixed
+- **No second verify right after the first.** When a verify (or GC) Sentinel had started ended, the next minute's plan was made before Sentinel had collected its result and started the same verify again; PBS then skipped every snapshot as recently verified, and Sentinel reported "Verify ohne Wirkung" and held the group back for 24 hours. A task that just ended now keeps its place until its result is in.
+- **"Verify ohne Wirkung" only for a real no-op.** A verify where PBS rightly skipped every snapshot as recently verified no longer holds the group back and no longer notifies; the hold and the notification stay for a verify that ended OK yet left a snapshot unverified that PBS had to verify. Groups held back by today's double starts are free again after the update.
+
 ## [v3.43.6] - 2026-11-29
 
 ### Added

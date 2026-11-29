@@ -20,7 +20,7 @@ import statistics
 import threading
 import time as _time
 import urllib.error
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
@@ -1053,6 +1053,34 @@ def _with_own(history: _History, own: list[dict[str, Any]]) -> dict[str, list[Ma
     return rows
 
 
+def _unsettled_own(own_rows: Iterable[Mapping[str, Any]], tasks: Iterable[Task], readable: set[str]) -> list[Task]:
+    """An own verify or GC still open in conductor_tasks that PBS no longer lists as running: it ENDED since
+    the last tick, but the executor settles it only after this tick's plan (engine: observe, plan, act). Its
+    effect is not known yet (the overlay of an own verify needs its end, `last_gc_end` the GC's end), so it
+    keeps occupying its slot for this one plan - otherwise the plan, made on the state before the task,
+    starts the same verify or GC again (seen live, v3.43.6: a second verify of a group a minute after the
+    first, which PBS skipped entirely as recently verified). Foreign-looking (`ours` False, no UPID): it is
+    never aborted, and the executor's settle does not take it for running."""
+    seen = {t.upid for t in tasks if t.upid}
+    return [
+        Task(
+            kind=row["kind"],
+            ds=(row["pbs_host"], row["store"]),
+            ns=row["ns"] or "",
+            group=(row["grp"] or "") if row["kind"] == "verify" else "",
+            node="",
+            src=None,
+            started=row["started_at"],
+            ours=False,
+        )
+        for row in own_rows
+        if row["kind"] in ("verify", "gc")
+        and row["ended_at"] is None
+        and row["pbs_host"] in readable
+        and (row["upid"] or "") not in seen
+    ]
+
+
 def _own_start(row: Mapping[str, Any]) -> datetime:
     """When an own task started, as PBS counts it (its UPID's start, whole seconds)."""
     return _upid_started(row["upid"]) or row["started"].replace(microsecond=0)
@@ -1082,6 +1110,7 @@ def _read_own_verifies(
     askable: set[DsKey],
     by_host: Mapping[str, list[Mapping[str, Any]]],
     now: datetime,
+    mismatch: Callable[[Mapping[str, Any], list[dict[str, Any]]], bool] | None = None,
 ) -> list[tuple[dict[str, Any], list[dict[str, Any]]]]:
     """(own verify, its group's snapshots as PBS listed them after it ended) for
     every finished own verify whose effect the stored listing cannot show yet
@@ -1134,7 +1163,7 @@ def _read_own_verifies(
             _fresh_retry.pop(("task", r["id"]), None)
             _fresh[r["id"]] = rows
         answers[r["id"]] = rows
-        if _no_effect(r, rows, now):
+        if (mismatch or (lambda v, rs: _no_effect(v, rs, now)))(r, rows):
             logger.warning("conductor: verify provenance mismatch %s", "/".join(p for p in _group_key(r) if p))
     return [(r, answers[r["id"]]) for r in sorted(pending, key=lambda r: r["ended"]) if r["id"] in answers]
 
@@ -1164,13 +1193,54 @@ def _warn_unreadable(host: str, exc: BaseException, what: str) -> None:
                type(exc).__name__, exc)  # fmt: skip
 
 
-def _no_effect(verify: Mapping[str, Any], rows: list[dict[str, Any]], now: datetime) -> bool:
-    """An own verify that ended OK (within MISMATCH_HOLD) yet no snapshot PBS lists names it."""
+def _expected(verify: Mapping[str, Any], rows: list[dict[str, Any]], recheck_days: int, pull_target: bool) -> bool:
+    """Whether PBS had to verify at least one snapshot it lists for this own verify - by PBS's own skip
+    rule, on the state as it was when the task started (`_own_start`):
+    in scope is every snapshot of the group that existed then (one named snapshot: only that one); the
+    filter was off (`planner._verify_action`) for a named snapshot, on a namespace a sync writes into and
+    when a failed snapshot was due again (VERIFY_FAILED_RETRY_DAYS): then every snapshot in scope was due.
+    With the filter on (`ignore-verified` + `outdated-after`), PBS skips a snapshot that carries any
+    verification (ok or failed) whose task started no more than `recheck_days` whole days before; a
+    verification whose start cannot be read is taken as skipped (no alarm on a guess)."""
+    start = _own_start(verify)
+    named = verify.get("snapshot_time")
+
+    def at(row: Mapping[str, Any]) -> datetime:
+        return datetime.fromtimestamp(int(row["backup_time"]), UTC)
+
+    def failed_long_ago(row: Mapping[str, Any]) -> bool:
+        last = _upid_started(row["verify_upid"])
+        return last is not None and start - last >= timedelta(days=planner.VERIFY_FAILED_RETRY_DAYS)
+
+    scope = [r for r in rows if at(r) <= start and (named is None or at(r) == named)]
+    retry_due = any(r["verify_state"] == "failed" and failed_long_ago(r) for r in scope)
+    if named is not None or pull_target or retry_due:
+        return bool(scope)
+    for r in scope:
+        if not r["verify_state"]:
+            return True
+        last = _upid_started(r["verify_upid"])
+        if last is not None and (start - last) // timedelta(days=1) > recheck_days:
+            return True
+    return False
+
+
+def _no_effect(
+    verify: Mapping[str, Any],
+    rows: list[dict[str, Any]],
+    now: datetime,
+    recheck_days: int = chain.VERIFY_RECHECK_DAYS,
+    pull_target: bool = False,
+) -> bool:
+    """An own verify that ended OK (within MISMATCH_HOLD), had at least one snapshot PBS was to verify
+    (`_expected`), yet no snapshot PBS lists names it. A verify PBS rightly skipped entirely ("recently
+    verified": nothing was due by PBS's rule) is no mismatch: no hold, no alarm."""
     return (
         bool(verify["ok"])
         and bool(rows)
         and now < verify["ended"] + MISMATCH_HOLD
         and not any(row["verify_upid"] == verify["upid"] for row in rows)
+        and _expected(verify, rows, recheck_days, pull_target)
     )
 
 
@@ -1189,6 +1259,7 @@ def _apply_own_verifies(
     own: list[dict[str, Any]],
     ctx: _SnapContext,
     now: datetime,
+    mismatch: Callable[[Mapping[str, Any], list[dict[str, Any]]], bool] | None = None,
 ) -> _Overlay:
     """PBS's fresh answer replaces the stored verify state of the group's
     snapshots (the newest answer per group wins), with the provenance rule of
@@ -1206,7 +1277,7 @@ def _apply_own_verifies(
     for verify, rows in answers:  # oldest end first: the newest answer wins
         key = _group_key(verify)
         newest[key] = rows
-        if _no_effect(verify, rows, now):
+        if (mismatch or (lambda v, rs: _no_effect(v, rs, now)))(verify, rows):
             holds[key] = max(holds.get(key, _NEVER), verify["ended"] + MISMATCH_HOLD)
     for key, rows in newest.items():
         if key not in out:
@@ -1838,6 +1909,7 @@ def _observe(now: datetime) -> Observation:
     # occupies its slot and is never aborted.
     mine = {t["upid"] for t in own_rows if t["upid"] and not lost_task(t)}
     tasks = [replace(t, ours=True) if t.upid and t.upid in mine else t for t in tasks]
+    tasks += _unsettled_own(own_rows, tasks, readable)
 
     relevant_hosts = {k[0] for k in relevant}
     observed = [c for c in connections if hosts[c["id"]] in relevant_hosts]
@@ -1867,8 +1939,20 @@ def _observe(now: datetime) -> Observation:
     found = _snapshots(stored, snap_ctx)
     # What an own verify did: asked from PBS once after it ended (the stored listing shows it only later).
     askable = {k for k in stores if k[0] in readable and k not in ds_down}
-    answers = _read_own_verifies(own, stored, hosts, askable, by_host, now)
-    overlay = _apply_own_verifies(found.snaps, found.verify_failed, answers, own, snap_ctx, now)
+    recheck = {
+        key: int(chain.resolve_verify_recheck(stored_ds.get(key) or db.datastore_defaults(*key),
+                                              pbs_rows.get(key[0]), app).value)
+        for key in stores
+    }  # fmt: skip
+
+    def mismatch(verify: Mapping[str, Any], rows: list[dict[str, Any]]) -> bool:
+        """`_no_effect` with the datastore's re-check age and filter (the planner's `_verify_action`)."""
+        ds = (verify["host"], verify["store"])
+        days = recheck.get(ds, chain.VERIFY_RECHECK_DAYS)
+        return _no_effect(verify, rows, now, days, (*ds, verify["ns"]) in snap_ctx.pulled_from)
+
+    answers = _read_own_verifies(own, stored, hosts, askable, by_host, now, mismatch)
+    overlay = _apply_own_verifies(found.snaps, found.verify_failed, answers, own, snap_ctx, now, mismatch)
     # What an own protect/unprotect did: laid over the listing until the next listing shows it.
     listed_at: dict[str, datetime] = {}
     for conn in observed:
