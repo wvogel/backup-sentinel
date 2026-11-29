@@ -19,6 +19,7 @@ if os.environ.get("BSENTINEL_DB_TESTS") != "1":
 from app import db, db_governance
 from app.services import sync_progress, topology_store
 from app.services.vzdump_log import VmBackupRun
+from app.web import activity  # noqa: F401  (registers the `pbs_activity` template global the cluster page uses)
 
 NOW = datetime.now(UTC).replace(second=0, microsecond=0)
 
