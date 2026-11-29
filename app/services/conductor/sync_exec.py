@@ -56,8 +56,10 @@ END_BUSY = "offsite_end_busy"
 OWNER_UNREADABLE = "offsite_owner_unreadable"
 SLOT_SCHEDULED = "offsite_slot_scheduled"
 BACKED_OFF = "offsite_backed_off"  # an own pull of the group failed just now (settled this tick, after the plan)
+CLUSTER_STOP = "offsite_cluster_stop"  # the guest's cluster was stopped: its own pulls are aborted
 REASONS = (
     ROUTE_NOT_ACTIVE, NO_FREE_SLOT, NAMESPACE_PULL_RUNNING, END_BUSY, OWNER_UNREADABLE, SLOT_SCHEDULED, BACKED_OFF,
+    CLUSTER_STOP,
 )  # fmt: skip
 ROOT_OWNER = "root@pam"  # a sync job without `owner` writes as root@pam (PBS source)
 OVERDUE_AFTER = timedelta(days=7)
@@ -367,6 +369,8 @@ def _start(run: Any, action: Action) -> None:
         run._guard(("pull", host), f"more pulls into {host} than allowed in one tick held back")
         run.row(action, reason=executor.GUARD_ONE_START)
         return
+    if _switches_hold(run, action):  # read again before the first write (a slot job may be created next)
+        return
     try:
         job_id, reason = _free_slot(run, action, route, conn, running)
     except (APIError, ValueError) as exc:
@@ -384,7 +388,7 @@ def _start(run: Any, action: Action) -> None:
         run.row(action, reason=OWNER_UNREADABLE)
         return
     owner = owner or route_owner(route["id"], str(conn["api_token_id"]))
-    if _switches_hold(run, action):
+    if _switches_hold(run, action):  # again right before the slot row and the PUT
         return
     encrypted, verified = route_flags(route["id"])
     try:
@@ -443,11 +447,15 @@ def _send_abort(run: Any, own: Mapping[str, Any], detail: str) -> bool:
         if upid not in executor._abort_logged:
             executor._abort_logged[upid] = run.now
             logger.warning("Conductor: abort of pull %s refused by the writer; it runs to its end: %s", upid, exc)
+            executor._notify("offsite_pull_not_aborted", _label(own["pbs_host"], own["store"], own["ns"], own["grp"]),
+                             f"{detail}: {exc}"[:400])  # fmt: skip
         return False
     except APIError as exc:
         if upid not in executor._abort_logged:
             executor._abort_logged[upid] = run.now
             logger.warning("Conductor: abort of pull %s failed: %s", upid, executor.short(exc))
+            executor._notify("offsite_pull_not_aborted", _label(own["pbs_host"], own["store"], own["ns"], own["grp"]),
+                             f"{detail}: {executor.short(exc)}"[:400])  # fmt: skip
         return False
     try:
         db.note_own_task(own["id"], detail)
@@ -513,7 +521,7 @@ def on_tick(run: Any) -> None:
         if stopped:
             keys = {g.offsite for g in state.guests if g.cluster_id in stopped and g.offsite}
             mine = [r for r in pulls if (r["pbs_host"], r["store"], r["ns"] or "", r["grp"] or "") in keys]
-            _abort_all(run, mine, CLUSTER_STOP_DETAIL, executor.GLOBAL_STOP)
+            _abort_all(run, mine, CLUSTER_STOP_DETAIL, CLUSTER_STOP)
     for key in overdue_groups(state):
         executor._notify("offsite_overdue", _label(*key))
     _delete_idle_slots(run)
@@ -542,6 +550,9 @@ def _delete_idle_slots(run: Any) -> None:
                 continue
             fresh = run.running(slot["pbs_host"], conn)
             if fresh is None or any(t.get("job_id") == slot["job_id"] for t in fresh):
+                continue
+            route = db.get_conductor_route(slot["route_id"])  # read again right before the delete
+            if route is not None and route.get("mode") == "active":
                 continue
             if slot["job_id"] in jobs:
                 pbs_write.delete_own_job(conn, "sync", slot["job_id"])

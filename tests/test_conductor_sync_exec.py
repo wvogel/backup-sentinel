@@ -268,6 +268,9 @@ def test_the_writer_refusal_of_another_auth_id_leaves_the_pull_running(w) -> Non
     other = {**own, "upid": own["upid"].replace(TOKEN, "root@pam")}
     assert sync_exec._send_abort(run, other, "aborted: test") is False
     assert not [c for c in w.writes() if c[0] == "DELETE"]
+    assert [n[0] for n in w.notified if n[0] == "offsite_pull_not_aborted"] == ["offsite_pull_not_aborted"]
+    assert sync_exec._send_abort(run, other, "aborted: test") is False  # notified once, not every tick
+    assert len([n for n in w.notified if n[0] == "offsite_pull_not_aborted"]) == 1
 
 
 NOW_F = NOW
@@ -286,3 +289,26 @@ def test_api_error_without_status_on_run_is_unknown_and_not_repeated(w, monkeypa
     w.tick(NOW + timedelta(minutes=1))
     w.tick(NOW + timedelta(minutes=2))
     assert len([r for r in syncs(w) if r["grp"] == "vm/100"]) == 1  # not run again blindly while unknown
+
+
+def test_a_cluster_stop_aborts_with_its_own_reason(w) -> None:
+    w.tick(NOW)
+    w.cluster_stopped = True
+    w.tick(NOW + timedelta(minutes=1))
+    (own,) = syncs(w)
+    assert own["detail"].startswith(sync_exec.CLUSTER_STOP_DETAIL)
+    assert [d["reason"] for d in w.decisions() if d["kind"] == "abort"] == [sync_exec.CLUSTER_STOP]
+
+
+def test_no_slot_job_is_created_once_the_route_was_switched_back(w, monkeypatch) -> None:
+    real = db.get_conductor_route
+    calls = {"n": 0}
+
+    def switched_back(route_id):
+        calls["n"] += 1
+        row = real(route_id)
+        return {**row, "mode": "dry_run"} if calls["n"] > 1 else row
+
+    monkeypatch.setattr(db, "get_conductor_route", switched_back)
+    w.tick(NOW)
+    assert not [c for c in w.writes() if c[1] == "/config/sync"]  # no slot job created

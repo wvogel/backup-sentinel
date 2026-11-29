@@ -1844,5 +1844,9 @@
   "notify.conductor_offsite_hand_back_incomplete_message": "At least one taken-over sync job of the route {subject} still has no schedule (below). Try “Hand back …” again; the emergency sync job stays until then.",
   "notifications.type_conductor_offsite_hand_back_incomplete": "Conductor: route not completely handed back",
   "conductor_offsite.detail.no_observation": "No recent observation yet (the route's Dry-Run is just starting): which guests the route has is unknown.",
-  "conductor_offsite.take_advice": "In Dry-Run for {hours} h – look at the Dry-Run before switching to active."
+  "conductor_offsite.take_advice": "In Dry-Run for {hours} h – look at the Dry-Run before switching to active.",
+  "conductor.reason.offsite_cluster_stop": "The guest's cluster was stopped: own pull aborted.",
+  "notify.conductor_offsite_pull_not_aborted_title": "Pull keeps running: {subject}",
+  "notify.conductor_offsite_pull_not_aborted_message": "Sentinel wanted to end its pull of {subject} (window end or stop) but could not abort it; it runs to its end (reason below).",
+  "notifications.type_conductor_offsite_pull_not_aborted": "Conductor: pull runs past its window"
 }

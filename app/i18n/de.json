@@ -1844,5 +1844,9 @@
   "notify.conductor_offsite_hand_back_incomplete_message": "Bei der Route {subject} hat mindestens ein übernommener Sync-Job noch keinen Zeitplan (unten). „Zurückgeben …“ erneut versuchen; der Notfall-Sync-Job bleibt so lange.",
   "notifications.type_conductor_offsite_hand_back_incomplete": "Dirigent: Route nicht vollständig zurückgegeben",
   "conductor_offsite.detail.no_observation": "Noch keine aktuelle Beobachtung (der Dry-Run der Route läuft erst an): welche Gäste die Route hat, ist unbekannt.",
-  "conductor_offsite.take_advice": "Seit {hours} h im Dry-Run – vor dem Aktivschalten den Dry-Run ansehen."
+  "conductor_offsite.take_advice": "Seit {hours} h im Dry-Run – vor dem Aktivschalten den Dry-Run ansehen.",
+  "conductor.reason.offsite_cluster_stop": "Der Cluster des Gasts wurde gestoppt: eigener Pull abgebrochen.",
+  "notify.conductor_offsite_pull_not_aborted_title": "Pull läuft weiter: {subject}",
+  "notify.conductor_offsite_pull_not_aborted_message": "Sentinel wollte seinen Pull von {subject} beenden (Fensterende oder Stopp), konnte ihn aber nicht abbrechen; er läuft bis zu seinem Ende weiter (Grund unten).",
+  "notifications.type_conductor_offsite_pull_not_aborted": "Dirigent: Pull läuft über das Fenster hinaus"
 }
