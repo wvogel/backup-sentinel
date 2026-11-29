@@ -443,6 +443,7 @@ CONDUCTOR_KINDS = {
     "emergency_ran": 7,
     "emergency_stale": 7,
     "protected_no_copy": 6,
+    "restore_held": 5,  # stage 5: a scheduled restore test held by the conductor for 24 h (detail = run id)
 }
 # A corrupt snapshot is announced once per snapshot (its time is the detail, part of the key), an emergency
 # prune run once per run (its period is the detail): kept 30 days.
@@ -450,7 +451,7 @@ _CONDUCTOR_PER_DETAIL = {"verify_corrupt", "emergency_ran"}
 _CONDUCTOR_ONCE_S = 30 * 86400
 # Snapshots protected at the source without an offsite copy are announced once per offsite group and newest
 # such snapshot (the detail), for good.
-_CONDUCTOR_FOREVER = {"protected_no_copy"}
+_CONDUCTOR_FOREVER = {"protected_no_copy", "restore_held"}
 
 
 def notify_conductor(kind: str, subject: str, detail: str = "", **params: Any) -> None:

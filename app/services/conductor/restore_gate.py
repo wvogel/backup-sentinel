@@ -49,6 +49,7 @@ UPID_PREFIX = "restore-run:"
 KIND = "restore_test"
 KIND_MANUAL = "restore_test_manual"
 RENEW = timedelta(hours=24)  # a reason lasting this long gets its row again
+NOTIFY_AFTER = timedelta(hours=24)  # a test held this long is notified (once per run)
 # A want the gate was not asked about for this long (a few cycles of the 45 s queue watchdog) no longer
 # reserves its datastore in the planner (the queue skips it before the gate, e.g. it does not fit the disk
 # now): it must not starve a GC.
@@ -75,6 +76,7 @@ _wants: dict[int, RestoreWant] = {}  # run id -> its want (runs the gate was ask
 _asked: dict[int, datetime] = {}  # run id -> when the gate was asked about it last
 _answers: dict[int, GateAnswer] = {}  # run id -> the last answer
 _held_logged: dict[int, str] = {}  # run id -> the held reason logged last
+_held_since: dict[int, datetime] = {}  # run id -> when its current hold began (in memory: a restart starts again)
 _unresolved_logged: set[str] = set()
 _errors_logged: set[str] = set()
 _dns_cache: dict[str, tuple[float, set[str]]] = {}
@@ -92,6 +94,7 @@ def reset() -> None:
         _asked.clear()
         _answers.clear()
         _held_logged.clear()
+        _held_since.clear()
         _unresolved_logged.clear()
         _errors_logged.clear()
         _dns_cache.clear()
@@ -215,11 +218,29 @@ def check(run: Mapping[str, Any], plan: Any, *, now: datetime | None = None) -> 
         logged = _held_logged.get(run_id)
         if answer.hold:
             _held_logged[run_id] = reason
+            since = _held_since.setdefault(run_id, now)
         else:
             _held_logged.pop(run_id, None)
+            _held_since.pop(run_id, None)
     if answer.hold and logged != reason:
         logger.info("restore run %s held by the conductor: %s", run_id, reason)
+    if answer.hold and now - since >= NOTIFY_AFTER:
+        _notify_held(run_id, group, reason)
     return answer
+
+
+def _notify_held(run_id: int, group: GroupKey, reason: str) -> None:
+    """One notification per run held for NOTIFY_AFTER (notify_conductor keeps it to one per run)."""
+    try:
+        from app.i18n import ts
+        from app.services import notifications
+        from app.services.conductor import restore_timeline
+
+        subject = "/".join(p for p in group if p)
+        words = restore_timeline.reason_words(reason, group[1], group[0], tr=ts)
+        notifications.notify_conductor("restore_held", subject, str(run_id), reason=words)
+    except Exception:
+        _log_once(_errors_logged, "notify", "Conductor: notifying a held restore test failed")
 
 
 def _reason(want: RestoreWant, mode: str, now: datetime) -> str:
@@ -276,6 +297,7 @@ def _forget(run_id: int) -> None:
 
 
 def _drop(run_id: int) -> None:  # under _lock
+    _held_since.pop(run_id, None)
     _wants.pop(run_id, None)
     _asked.pop(run_id, None)
     _answers.pop(run_id, None)

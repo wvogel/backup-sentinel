@@ -1820,5 +1820,8 @@
   "weekly.conductor_kind_prune": "prune",
   "weekly.conductor_kind_protect": "protection set",
   "weekly.conductor_kind_unprotect": "protection removed",
-  "weekly.conductor_kind_restore_test": "restore test released"
+  "weekly.conductor_kind_restore_test": "restore test released",
+  "notify.conductor_restore_held_title": "Restore test waiting for 24 hours: {subject}",
+  "notify.conductor_restore_held_message": "The conductor has held the scheduled restore test of {subject} for more than 24 hours: {reason}.",
+  "notifications.type_conductor_restore_held": "Conductor: restore test held"
 }

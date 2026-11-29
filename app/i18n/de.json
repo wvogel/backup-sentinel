@@ -1820,5 +1820,8 @@
   "weekly.conductor_kind_prune": "Prune",
   "weekly.conductor_kind_protect": "Schutz gesetzt",
   "weekly.conductor_kind_unprotect": "Schutz aufgehoben",
-  "weekly.conductor_kind_restore_test": "Restore-Test freigegeben"
+  "weekly.conductor_kind_restore_test": "Restore-Test freigegeben",
+  "notify.conductor_restore_held_title": "Restore-Test wartet seit 24 Stunden: {subject}",
+  "notify.conductor_restore_held_message": "Der Ablauf hält den geplanten Restore-Test von {subject} seit über 24 Stunden zurück: {reason}.",
+  "notifications.type_conductor_restore_held": "Ablauf: Restore-Test zurückgehalten"
 }

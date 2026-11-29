@@ -270,6 +270,39 @@ class GateTest(GateCase):
         stale = restore_gate.check(run, plan_for(), now=NOW + restore_gate.GATE_MAX_AGE + timedelta(seconds=1))
         self.assertEqual(stale.reason, "restore_wait_conductor_unknown")
 
+    def test_a_test_held_for_a_day_is_notified_once(self):
+        from app.services import notifications
+
+        self.mode("active")
+        run = self.queued()
+        with mock.patch.object(notifications, "notify_conductor") as notify:
+            for minutes in (0, 60, 23 * 60):
+                self.tick(tasks=self.gc_running(), at=NOW + timedelta(minutes=minutes))
+                restore_gate.check(run, plan_for(), now=NOW + timedelta(minutes=minutes))
+            notify.assert_not_called()
+            for minutes in (24 * 60, 25 * 60):
+                self.tick(tasks=self.gc_running(), at=NOW + timedelta(minutes=minutes))
+                restore_gate.check(run, plan_for(), now=NOW + timedelta(minutes=minutes))
+        self.assertEqual(notify.call_count, 2)  # notify_conductor dedups per run (kind restore_held, detail = run)
+        args, kwargs = notify.call_args
+        self.assertEqual(args[:3], ("restore_held", f"{HOST}/{STORE}/vm/100", str(run["id"])))
+        self.assertIn("store-a", kwargs["reason"])
+        self.assertIn("restore_held", notifications._CONDUCTOR_FOREVER)  # once per run, for good
+
+    def test_a_manual_or_dry_run_wait_is_never_notified(self):
+        from app.services import notifications
+
+        self.mode("dry_run")
+        run = self.queued()
+        with mock.patch.object(notifications, "notify_conductor") as notify:
+            for hours in (0, 25):
+                st_at = NOW + timedelta(hours=hours)
+                self.tick(
+                    tasks=self.gc_running(), datastores=[ds(DSK, mode="dry_run", last_gc_end=RECENT_GC)], at=st_at
+                )
+                restore_gate.check(run, plan_for(), now=st_at)
+        notify.assert_not_called()
+
     def test_gate_max_age_covers_two_ticks_of_the_loop(self):
         from app.web import sync
 

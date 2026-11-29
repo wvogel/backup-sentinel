@@ -12,7 +12,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime, timedelta, tzinfo
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -38,11 +38,11 @@ def is_wait(reason: str) -> bool:
     return bool(reason) and reason not in STARTS
 
 
-def reason_words(reason: str, store: str, pbs: str) -> str:
-    """What holds a restore test, as words ("GC läuft auf store-a")."""
+def reason_words(reason: str, store: str, pbs: str, tr: Callable[..., str] = t) -> str:
+    """What holds a restore test, as words ("GC läuft auf store-a"); `tr` = i18n.ts for server texts."""
     if not is_wait(reason):
-        return t("conductor.restore_gate.free", store=store)
-    return t(f"conductor.restore_gate.wait.{reason.removeprefix('restore_wait_')}", store=store, pbs=pbs)
+        return tr("conductor.restore_gate.free", store=store)
+    return tr(f"conductor.restore_gate.wait.{reason.removeprefix('restore_wait_')}", store=store, pbs=pbs)
 
 
 def decision_reason(reason: str, store: str, pbs: str) -> str:
