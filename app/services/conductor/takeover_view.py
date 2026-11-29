@@ -15,7 +15,7 @@ from app.services.conductor import job_retention, readiness
 from app.services.conductor.readiness import Inspection
 from app.services.proxmox_progress import APP_TIMEZONE
 
-NOTICES = ("ok", "refused", "stopped", "handed_back", "handed_back_skipped", "hand_back_partial")
+NOTICES = ("ok", "refused", "stopped", "handed_back", "handed_back_skipped", "hand_back_partial", "emergency_left")
 
 
 def _when(value: datetime | None) -> str:
@@ -134,12 +134,11 @@ def dialog_state(row: Mapping[str, Any], open_rows: list[Mapping[str, Any]]) -> 
     """The takeover part of a datastore dialog: its mode, since when it is active, and what a hand-back
     switches on again (the open takeover rows; also after a takeover stopped half-way)."""
     mode = row.get("mode") or "off"
-    undo = [_undo_line(r) for r in open_rows if r["kind"] in ("prune_job", "verify_job", "gc_schedule")]
-    still_off = [
-        {"id": r["id"], "text": _still_off(r)}
-        for r in open_rows
-        if (r.get("original") or {}).get("skipped") == "changed"
-    ]
+    duties = [r for r in open_rows if r["kind"] in ("prune_job", "verify_job", "gc_schedule")]
+    changed = [r for r in duties if (r.get("original") or {}).get("skipped") == "changed"]
+    # A hand-back switches on what is open and unchanged; a changed item gets the dismiss action instead.
+    undo = [_undo_line(r) for r in duties if r not in changed]
+    still_off = [{"id": r["id"], "text": _still_off(r)} for r in changed]
     return {
         "still_off": still_off,
         "mode": mode,
@@ -147,17 +146,30 @@ def dialog_state(row: Mapping[str, Any], open_rows: list[Mapping[str, Any]]) -> 
         "dry_run_since": _when(row.get("dry_run_since")) if mode == "dry_run" else "",
         "undo": undo,
         "can_take": mode == "dry_run",
-        "can_hand_back": mode == "active" or bool(undo),
+        "can_hand_back": mode == "active" or bool(undo) or bool(still_off),
         "min_hours": readiness.MIN_DRY_RUN_HOURS,
     }
 
 
 def _still_off(row: Mapping[str, Any]) -> str:
-    """A job a hand-back left off because it was changed on the PBS: to be switched on by hand."""
+    """An item a hand-back left alone because it was changed on the PBS: still off (switch it on by hand), or
+    switched on again with another schedule or configuration (check it)."""
+    original = row.get("original") or {}
+    seen = original.get("seen") or {}
     if row["kind"] == "gc_schedule":
         what = t("takeover.kind_gc")
+        if seen.get("on"):
+            return t("takeover.changed_gc", now=seen.get("now") or "?", was=original.get("gc-schedule") or "?")
     else:
-        what = t("takeover.kind_" + ("prune" if row["kind"] == "prune_job" else "verify"), id=row["job_id"])
+        kind = "prune" if row["kind"] == "prune_job" else "verify"
+        what = t("takeover.kind_" + kind, id=row["job_id"])
+        if seen.get("on") and kind == "verify":
+            return t(
+                "takeover.changed_verify", id=row["job_id"], now=seen.get("now") or "?",
+                was=original.get("schedule") or "?",
+            )  # fmt: skip
+        if seen.get("on"):
+            return t("takeover.changed_on", what=what)
     return t("takeover.still_off", what=what)
 
 

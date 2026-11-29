@@ -57,6 +57,9 @@ _DIGEST_CHANGED = "modified configuration"  # PBS: "detected modified configurat
 HAND_BACK_DETAIL = "aborted: hand back"
 _KIND = {"prune": "prune_job", "verify": "verify_job"}
 SKIPPED = "skipped"  # key in a takeover row's remembered JSON: left alone at a hand-back ("changed")
+SEEN = "seen"  # with it: what the item was on the PBS then ({"now": schedule or "", "on": switched on})
+_DUTIES = ("prune_job", "verify_job", "gc_schedule")
+_seen: dict[int, dict[str, Any]] = {}  # takeover row id -> what `_restore` found (read once by `_hand_back`)
 _LOCK = "bsentinel.takeover"
 
 
@@ -96,6 +99,7 @@ class HandBackResult:
     old_mode: str = ""
     new_mode: str = ""
     busy: bool = False  # another switch of this datastore is running: nothing done
+    emergency_left: bool = False  # the emergency prune job(s) should have gone but could not be removed
 
     @property
     def changed(self) -> list[Item]:
@@ -310,13 +314,14 @@ def _item(row: Mapping[str, Any]) -> Item:
 
 def _same(a: Mapping[str, Any], b: Mapping[str, Any], ignore: set[str]) -> bool:
     def norm(d: Mapping[str, Any]) -> dict[str, str]:
-        return {k: str(v) for k, v in d.items() if k not in ignore and k not in ("digest", SKIPPED)}
+        return {k: str(v) for k, v in d.items() if k not in ignore and k not in ("digest", SKIPPED, SEEN)}
 
     return norm(a) == norm(b)
 
 
 def _restore(conn: Mapping[str, Any], store: str, row: Mapping[str, Any]) -> str:
-    """Restore one remembered item; returns "restored", "gone" or "changed". Raises APIError/ValueError.
+    """Restore one remembered item; returns "restored", "gone" or "changed" (what it is now on the PBS is put
+    into `_seen` for the dialog's text). Raises APIError/ValueError.
     An item that is on the PBS exactly as remembered and switched on already (the operator did it by hand)
     counts as restored; nothing is sent then."""
     kind, original = row["kind"], dict(row.get("original") or {})
@@ -324,7 +329,10 @@ def _restore(conn: Mapping[str, Any], store: str, row: Mapping[str, Any]) -> str
         current = _gc_schedule(conn, store)
         if current is not None:
             # As remembered: restored already; anything else: someone set their own, it stays.
-            return "restored" if current == str(original.get("gc-schedule")) else "changed"
+            if current == str(original.get("gc-schedule")):
+                return "restored"
+            _seen[row["id"]] = {"now": current, "on": True}
+            return "changed"
         for attempt in (1, 2):
             try:
                 pbs_write.set_gc_schedule(conn, store, str(original["gc-schedule"]))
@@ -350,6 +358,11 @@ def _restore(conn: Mapping[str, Any], store: str, row: Mapping[str, Any]) -> str
                 return "restored"
             unchanged = not str(current.get("schedule") or "").strip() and _same(current, original, {"schedule"})
         if not unchanged:
+            if job_kind == "prune":
+                _seen[row["id"]] = {"now": "", "on": not readiness._disabled(current)}
+            else:
+                schedule = str(current.get("schedule") or "").strip()
+                _seen[row["id"]] = {"now": schedule, "on": bool(schedule)}
             return "changed"
         try:
             pbs_write.set_job_disabled(conn, job_kind, job_id, False, schedule=original.get("schedule"))
@@ -414,9 +427,10 @@ def _hand_back(pbs_host: str, store: str, by: str, now: datetime) -> HandBackRes
             logger.warning("Conductor hand-back of %s/%s: %s not restored: %s", pbs_host, store, item.text(), exc)
             continue
         if outcome == "changed":
-            # Changed on the PBS since: left as it is, and still off. The row stays open with the marker so the
-            # dialog keeps listing it ("noch abgeschaltet") until it is back as remembered.
-            db.update_takeover_original(row["id"], {**dict(row.get("original") or {}), SKIPPED: "changed"})
+            # Changed on the PBS since: left as it is. The row stays open with the marker (and what it is now)
+            # so the dialog keeps listing it until it is back as remembered or an admin marks it done.
+            seen = _seen.pop(row["id"], {})
+            db.update_takeover_original(row["id"], {**dict(row.get("original") or {}), SKIPPED: "changed", SEEN: seen})
         else:
             db.mark_restored(row["id"], now)
         if outcome == "restored":
@@ -424,9 +438,8 @@ def _hand_back(pbs_host: str, store: str, by: str, now: datetime) -> HandBackRes
         else:
             result.skipped.append((item, outcome))
     result.ok = not result.failed
-    # The emergency prune job goes only when everything is back: otherwise it is the datastore's only pruning.
-    if result.ok and not result.skipped:
-        emergency.remove(pbs_host, store)
+    # The emergency prune job goes only when nothing is left open: otherwise it is the datastore's only pruning.
+    result.emergency_left = _release_emergency(pbs_host, store)
     details = f"mode {result.old_mode} -> {result.new_mode}; restored: {_items(result.restored)}"
     if result.skipped:
         details += "; skipped: " + ", ".join(f"{i.text()} ({why})" for i, why in result.skipped)
@@ -434,30 +447,61 @@ def _hand_back(pbs_host: str, store: str, by: str, now: datetime) -> HandBackRes
         details += "; NOT restored: " + ", ".join(f"{i.text()} ({why})" for i, why in result.failed)
     if result.aborted:
         details += f"; aborted own verifies: {len(result.aborted)}"
+    if result.emergency_left:
+        details += "; emergency prune job NOT removed (it stays pushed; removed again at the next chance)"
     _audit(by, "conductor.hand_back", f"{pbs_host}/{store}", details)
     readiness.reset()
     return result
 
 
-def dismiss(pbs_host: str, store: str, takeover_id: int, by: str, now: datetime) -> bool:
-    """Close ONE open takeover row of the datastore without touching the PBS: the admin has checked the job on
-    the PBS and takes it from here (a job a hand-back left off because it was changed there). Sentinel does NOT
-    switch it on. Audited with the item's kind, job id and the remembered original. False: no such open row
-    of this datastore (or another switch of it is running)."""
+@dataclass
+class DismissResult:
+    ok: bool = False
+    reason: str = ""  # "busy" | "refused" when not ok
+    emergency_left: bool = False
+
+
+def _release_emergency(pbs_host: str, store: str) -> bool:
+    """Remove the datastore's emergency prune jobs when nothing needs them any more: the datastore is not
+    active and no prune/verify/GC takeover row is open (nothing a later hand-back or dismissal could still
+    resolve). True when they should have gone but an emergency row is still open (the removal failed)."""
+    if (db.get_conductor_datastore(pbs_host, store).get("mode") or "off") == "active":
+        return False
+    rows = db.list_takeover(pbs_host, store)
+    if any(r["kind"] in _DUTIES for r in rows):
+        return False
+    emergency.remove(pbs_host, store)  # also a marked job on the PBS that is not remembered
+    return any(r["kind"] == emergency.KIND for r in db.list_takeover(pbs_host, store))
+
+
+def dismiss(pbs_host: str, store: str, takeover_id: int, by: str, now: datetime) -> DismissResult:
+    """Close ONE open takeover row without touching the PBS: a job a hand-back left alone because it was
+    changed there (`skipped: "changed"`), on a datastore that is not active; the admin has checked it on the
+    PBS and takes it from here - Sentinel does NOT switch it on. Anything else is refused (nothing changed):
+    another datastore's row, an unchanged row, an emergency job's row, an active datastore. Audited with the
+    item's kind, job id and the remembered original. When it was the last open item, the emergency prune jobs
+    go (`_release_emergency`)."""
     with switching(pbs_host, store) as mine:
         if not mine:
-            return False
+            return DismissResult(reason="busy")
         row = next((r for r in db.list_takeover(pbs_host, store) if r["id"] == takeover_id), None)
-        if row is None or row["kind"] not in ("prune_job", "verify_job", "gc_schedule"):
-            return False
+        mode = db.get_conductor_datastore(pbs_host, store).get("mode") or "off"
+        if (
+            row is None
+            or row["kind"] not in _DUTIES
+            or (row.get("original") or {}).get(SKIPPED) != "changed"
+            or mode == "active"
+        ):
+            return DismissResult(reason="refused")
         db.mark_restored(row["id"], now)
         original = json.dumps(row.get("original") or {}, sort_keys=True, default=str)
-        _audit(
-            by,
-            "conductor.takeover_dismiss",
-            f"{pbs_host}/{store}",
+        result = DismissResult(ok=True, emergency_left=_release_emergency(pbs_host, store))
+        details = (
             f"{row['kind']} {row.get('job_id') or ''}: marked done by hand, NOT switched on by Sentinel; "
-            f"remembered original: {original}",
+            f"remembered original: {original}"
         )
+        if result.emergency_left:
+            details += "; emergency prune job NOT removed (it stays pushed; removed again at the next chance)"
+        _audit(by, "conductor.takeover_dismiss", f"{pbs_host}/{store}", details)
         readiness.reset()
-        return True
+        return result

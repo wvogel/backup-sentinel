@@ -96,7 +96,7 @@ class TakeoverDialog(ClusterPageCase):
         original = {"id": "daily-prune", "schedule": "0:30", "skipped": "changed"}
         db.remember_takeover(HOST, STORE, "prune_job", "daily-prune", original, NOW)
         part = self.dialog(self.page(ADMIN))
-        self.assertIn("Still switched off:", part)
+        self.assertIn("Still to check:", part)
         self.assertIn(
             "Prune job daily-prune was changed on the PBS and is still switched off – please switch it on by hand.",
             part,
@@ -116,3 +116,7 @@ class TakeoverDialog(ClusterPageCase):
         self.assertNotIn("Switch to active …", part)
         db.mark_restored(row_id, NOW)
         self.assertIn("Switch to active …", self.dialog(self.page(ADMIN)))
+
+    def test_an_emergency_job_left_behind_is_said(self) -> None:
+        html = self.page(ADMIN, f"?takeover=emergency_left&ds={HOST}/{STORE}")
+        self.assertIn('data-ok="0" data-title="Emergency prune job not removed"', html)

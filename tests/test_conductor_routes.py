@@ -1275,7 +1275,7 @@ class TakeoverRoutesTestCase(unittest.TestCase):
             self.post("/conductor/datastore/takeover-dismiss", self.form(takeover_id="x")).status_code, 400
         )
         self.assertEqual(
-            self.post("/conductor/datastore/takeover-dismiss", self.form(takeover_id="999")).status_code, 404
+            self.post("/conductor/datastore/takeover-dismiss", self.form(takeover_id="999")).status_code, 400
         )
         self.assertEqual(self.post("/conductor/datastore/takeover-dismiss", data).status_code, 303)
         self.assertEqual(db.list_takeover(self.HOST, self.STORE), [])

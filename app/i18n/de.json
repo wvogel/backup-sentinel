@@ -1457,7 +1457,7 @@
   "takeover.follows": "folgt {root}",
   "takeover.follows_hint": "Nach der Übernahme: {keep}.",
   "takeover.still_off": "{what} wurde am PBS geändert und ist noch abgeschaltet – bitte von Hand einschalten.",
-  "takeover.still_off_title": "Noch abgeschaltet:",
+  "takeover.still_off_title": "Noch zu prüfen:",
   "takeover.busy": "Dieser Datastore wird gerade umgeschaltet.",
   "takeover.notice_handed_back_skipped_title": "Zurückgegeben – nicht alles eingeschaltet",
   "takeover.notice_handed_back_skipped": "{ds} ist im Trockenlauf.",
@@ -1483,5 +1483,11 @@
   "readiness.unset_retention_detail": "Namespace {ns} auf {store} hat keine Aufbewahrung – wird nicht geprunt.",
   "readiness.fix_unset_retention": "Im Datastore-Dialog (Zahnrad am Datastore im Diagramm) oder im Ablauf-Tab unter „Aufbewahrung“ eine Aufbewahrung setzen – oder „nicht prunen“ ankreuzen.",
   "takeover.dismiss_button": "Als erledigt markieren",
-  "takeover.dismiss_confirm": "Ich habe den Job am PBS geprüft. Sentinel schaltet ihn NICHT ein."
+  "takeover.dismiss_confirm": "Ich habe den Job am PBS geprüft. Sentinel schaltet ihn NICHT ein.",
+  "takeover.dismiss_hint": "Diese Einträge schaltet „Zurückgeben“ nicht ein: am PBS prüfen und dann als erledigt markieren.",
+  "takeover.changed_gc": "GC-Zeitplan wurde am PBS geändert (jetzt: {now}, gemerkt: {was}) – bitte prüfen.",
+  "takeover.changed_verify": "Verify-Job {id}: Zeitplan wurde am PBS geändert (jetzt: {now}, gemerkt: {was}) – bitte prüfen.",
+  "takeover.changed_on": "{what} wurde am PBS geändert und ist eingeschaltet – bitte prüfen.",
+  "takeover.notice_emergency_left_title": "Notfall-Prune-Job nicht entfernt",
+  "takeover.notice_emergency_left": "{ds}: der Notfall-Prune-Job ließ sich nicht löschen. Er wird weiter verschoben (feuert also nicht) und beim nächsten Zurückgeben erneut entfernt; sonst bitte am PBS löschen."
 }

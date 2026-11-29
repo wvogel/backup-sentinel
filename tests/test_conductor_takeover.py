@@ -469,15 +469,102 @@ class TakeoverTestCase(unittest.TestCase):
         takeover.hand_back(HOST, STORE, BY, NOW)
         (row,) = db.list_takeover(HOST, STORE)
         self.fake.calls.clear()
-        self.assertFalse(takeover.dismiss(HOST, "nas-b", row["id"], BY, NOW))  # not this datastore's row
-        self.assertTrue(takeover.dismiss(HOST, STORE, row["id"], BY, NOW))
-        self.assertEqual(self.fake.calls, [])
+        self.assertFalse(takeover.dismiss(HOST, "nas-b", row["id"], BY, NOW).ok)  # not this datastore's row
+        self.assertTrue(takeover.dismiss(HOST, STORE, row["id"], BY, NOW).ok)
+        self.assertEqual(self.writes(), [])  # nothing switched on (the emergency removal only reads: no job here)
         self.assertEqual(db.list_takeover(HOST, STORE), [])
         self.assertIs(self.fake.jobs["prune"]["daily-prune"]["disable"], True)  # not switched on
         (audit,) = self.audits("conductor.takeover_dismiss")
         for text in ("prune_job", "daily-prune", "keep-daily"):
             self.assertIn(text, audit["new_value"])
-        self.assertFalse(takeover.dismiss(HOST, STORE, row["id"], BY, NOW))  # closed already
+        self.assertFalse(takeover.dismiss(HOST, STORE, row["id"], BY, NOW).ok)  # closed already
+
+    # --- fix round 2: the emergency job is not orphaned; dismiss only what is meant ---
+
+    def with_emergency(self) -> None:
+        """A group in the root namespace the hourly sync knows: the takeover creates an emergency job there."""
+        self.fake.add_snapshot(STORE, "vm", "100", NOW - timedelta(days=1))
+        db.replace_pbs_snapshots(
+            self.conn["id"],
+            {(STORE, ""): [{"backup_type": "vm", "backup_id": "100", "backup_time": int(NOW.timestamp()) - 86400}]},
+        )
+
+    def emergency_jobs(self) -> list[str]:
+        return [j for j in self.fake.jobs["prune"] if emergency.is_emergency_job(self.fake.jobs["prune"][j])]
+
+    def test_dismissing_the_last_changed_item_removes_the_emergency_job(self) -> None:
+        self.with_emergency()
+        self.jobs()
+        self.assertTrue(self.take().ok)
+        self.assertEqual(len(self.emergency_jobs()), 1)
+        self.fake.jobs["prune"]["daily-prune"]["keep-daily"] = 99
+        takeover.hand_back(HOST, STORE, BY, NOW)
+        self.assertEqual(len(self.emergency_jobs()), 1)  # still the only pruning while the item is open
+        (row,) = [r for r in db.list_takeover(HOST, STORE) if r["kind"] == "prune_job"]
+        result = takeover.dismiss(HOST, STORE, row["id"], BY, NOW)
+        self.assertTrue(result.ok)
+        self.assertFalse(result.emergency_left)
+        self.assertEqual(self.emergency_jobs(), [])
+        self.assertEqual(db.list_takeover(HOST, STORE), [])
+
+    def test_a_hand_back_whose_only_skips_are_gone_removes_the_emergency_job(self) -> None:
+        self.with_emergency()
+        self.jobs()
+        self.assertTrue(self.take().ok)
+        del self.fake.jobs["prune"]["daily-prune"]
+        back = takeover.hand_back(HOST, STORE, BY, NOW)
+        self.assertEqual([why for _i, why in back.skipped], ["gone"])
+        self.assertEqual(self.emergency_jobs(), [])
+        self.assertFalse(back.emergency_left)
+
+    def test_an_emergency_job_that_cannot_be_removed_is_reported(self) -> None:
+        self.with_emergency()
+        self.jobs()
+        self.assertTrue(self.take().ok)
+        (jid,) = self.emergency_jobs()
+        self.fake.deny(f"/config/prune/{jid}", method="DELETE")
+        back = takeover.hand_back(HOST, STORE, BY, NOW)
+        self.assertTrue(back.emergency_left)
+        (audit,) = self.audits("conductor.hand_back")
+        self.assertIn("emergency prune job NOT removed", audit["new_value"])
+
+    def test_dismiss_refuses_anything_but_a_changed_item_of_an_inactive_datastore(self) -> None:
+        self.with_emergency()
+        self.jobs()
+        self.assertTrue(self.take().ok)  # active: open prune/verify/gc rows (unchanged) and an emergency row
+        rows = {r["kind"]: r for r in db.list_takeover(HOST, STORE)}
+        for row in rows.values():
+            self.assertEqual(takeover.dismiss(HOST, STORE, row["id"], BY, NOW).reason, "refused", row["kind"])
+        # Handed back with one item changed: the datastore is not active any more.
+        self.fake.jobs["prune"]["daily-prune"]["keep-daily"] = 99
+        self.fake.deny("/config/verify/", method="PUT")  # the verify job stays open, unchanged (failed restore)
+        takeover.hand_back(HOST, STORE, BY, NOW)
+        still = {r["kind"]: r for r in db.list_takeover(HOST, STORE)}
+        self.assertFalse(takeover.dismiss(HOST, STORE, still["verify_job"]["id"], BY, NOW).ok)  # not "changed"
+        self.assertFalse(takeover.dismiss(HOST, STORE, still["emergency_prune"]["id"], BY, NOW).ok)
+        self.assertFalse(takeover.dismiss(HOST, "nas-b", still["prune_job"]["id"], BY, NOW).ok)
+        self.assertEqual(self.audits("conductor.takeover_dismiss"), [])
+        self.assertTrue(takeover.dismiss(HOST, STORE, still["prune_job"]["id"], BY, NOW).ok)
+        self.assertEqual(len(self.emergency_jobs()), 1)  # the verify job is still open: the job stays
+
+    def test_a_schedule_set_to_another_value_is_reported_as_changed_not_as_off(self) -> None:
+        from app.i18n import set_language
+        from app.services.conductor import takeover_view
+
+        set_language("de")
+        self.jobs()
+        self.assertTrue(self.take().ok)
+        self.fake.datastores[STORE]["gc-schedule"] = "sun 4:00"
+        self.fake.jobs["verify"]["v-1234abcd-0001"]["schedule"] = "mon 2:00"
+        takeover.hand_back(HOST, STORE, BY, NOW)
+        state = takeover_view.dialog_state(db.get_conductor_datastore(HOST, STORE), db.list_takeover(HOST, STORE))
+        texts = [i["text"] for i in state["still_off"]]
+        self.assertIn("GC-Zeitplan wurde am PBS geändert (jetzt: sun 4:00, gemerkt: daily) – bitte prüfen.", texts)
+        self.assertIn(
+            "Verify-Job v-1234abcd-0001: Zeitplan wurde am PBS geändert (jetzt: mon 2:00, gemerkt: sat 1:00) – bitte prüfen.",
+            texts,
+        )
+        self.assertEqual(state["undo"], [])  # the hand-back hint is not shown for them
 
     def test_the_preview_says_a_sub_namespace_follows_its_root(self) -> None:
         from app.i18n import set_language
