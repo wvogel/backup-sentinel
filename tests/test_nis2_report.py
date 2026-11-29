@@ -321,7 +321,9 @@ class ConductorAppendixTest(unittest.TestCase):
         self.assertNotIn("…", appendix)
         self.assertNotIn("...", appendix)
         self.assertNotIn("text-overflow", appendix)
-        self.assertIn(".conductor-activity td.wrap { overflow-wrap: anywhere; }", nis2_render.render_html(build_with(None)))
+        self.assertIn(
+            ".conductor-activity td.wrap { overflow-wrap: anywhere; }", nis2_render.render_html(build_with(None))
+        )
 
     def test_rendered_appendix_has_no_time_of_day_and_no_detail(self):
         tasks = [
