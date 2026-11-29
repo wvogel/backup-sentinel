@@ -313,6 +313,26 @@ aside {
   background: var(--header-bg, transparent);
   pointer-events: none;
 }
+/* The operator's switch and Sentinel's own work at the Backup item: the SHAPE says it (colour only helps) -
+   running = filled dot, paused = two bars, stopped = filled square; the tooltip and aria-label carry the words. */
+.header-nav-area.conductor-running::after,
+.header-nav-area.conductor-paused::after,
+.header-nav-area.conductor-stopped::after {
+  content: "";
+  position: absolute;
+  top: 4px;
+  left: 20px;
+  width: 7px;
+  height: 7px;
+  pointer-events: none;
+  box-sizing: border-box;
+}
+.header-nav-area.conductor-running::after { border-radius: 50%; background: #89abcf; }
+.header-nav-area.conductor-paused::after {
+  width: 8px;
+  background: linear-gradient(90deg, #e8c17a 0 3px, transparent 3px 5px, #e8c17a 5px 8px);
+}
+.header-nav-area.conductor-stopped::after { background: #f4a3ad; border-radius: 1px; }
 .header-nav-link.queue-running .queue-icon,
 .header-nav-area.queue-running .queue-icon {
   transform-origin: 50% 55%;
@@ -5207,3 +5227,41 @@ button.topo-light:hover { transform: none; box-shadow: none; background: var(--p
 /* "Als erledigt markieren" under an item a hand-back left off: the confirmation box, then the button. */
 .conductor-dismiss { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 4px 0 8px; color: var(--ink); font-weight: 400; }
 .conductor-dismiss button { padding: 3px 12px; font-size: 0.8rem; }
+
+/* Operator switches: the status line of the Run tab's box, the PBS maintenance box in the light dialog. */
+.sw-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin: 0 0 var(--gap, 12px);
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-box);
+}
+.sw-state { margin: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; min-width: 0; }
+.sw-mark { display: inline-block; width: 10px; height: 10px; align-self: center; background: var(--ok); border-radius: 50%; }
+.sw-paused .sw-mark { background: linear-gradient(90deg, var(--warn) 0 3px, transparent 3px 7px, var(--warn) 7px 10px); border-radius: 0; }
+.sw-stopped .sw-mark { background: var(--critical); border-radius: 2px; }
+.sw-scope { font-size: 0.8rem; }
+.sw-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+.sw-buttons form { margin: 0; }
+.sw-dialog { width: min(520px, calc(100vw - 32px)); }
+.sw-dialog label { display: flex; flex-direction: column; gap: 4px; font-weight: 600; font-size: 0.85rem; }
+.sw-dialog:not(.sw-custom-on) .js-sw-custom { display: none; }
+.topo-light-maint {
+  margin-left: 6px;
+  padding: 0 6px;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.light-maint { display: flex; flex-direction: column; gap: 8px; }
+.light-maint p { margin: 0; }
+.light-maint-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 12px; margin: 0; }
+.light-maint-minutes { display: flex; flex-direction: column; gap: 4px; font-size: 0.8rem; font-weight: 600; }
+.light-maint-minutes input { width: 7rem; }
+.light-free { font-weight: 600; }

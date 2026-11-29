@@ -84,7 +84,9 @@ class RunBoxTest(ClusterPageCase):
     def test_every_role_sees_it_and_it_has_no_form(self) -> None:
         for headers in (ADMIN, VIEWER):
             self.assertIn("data-run-fragment", self.page(headers))
-            box = self.box(headers)
+            # the operator's switch (status line, its buttons and dialogs) sits in front of the headline: the
+            # chart and the tables carry no form and no button of their own
+            box = re.sub(r'<div class="sw-line.*?(?=<p class="rt-headline")', "", self.box(headers), flags=re.S)
             self.assertNotIn("<form", box)
             self.assertNotIn("<button", box)
             self.assertNotIn("<a ", box)

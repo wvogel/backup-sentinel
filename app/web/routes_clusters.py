@@ -18,7 +18,7 @@ from app.services import offsite_sync as offsite_sync_service
 from app.services.backup_status import RESTORE_CLASSES, assess_slow_backup, format_duration
 from app.services.bootstrap import slugify_cluster
 from app.services.conductor import page as conductor_page
-from app.services.conductor import proposal_store, readiness, takeover_view, timeline_view
+from app.services.conductor import proposal_store, readiness, switch_view, takeover_view, timeline_view
 from app.services.human_format import format_rate, format_size, format_size_coarse
 from app.services.proxmox_progress import running_backup_progress_cached, running_backup_progress_peek
 from app.services.reporting import build_compliance_summary
@@ -300,8 +300,13 @@ def dry_run_fragment(request: Request, cluster_slug: str) -> HTMLResponse:
     run = _dry_run_box(cluster)
     if run is None:
         return HTMLResponse("", status_code=204)
+    try:
+        switch = switch_view.global_switch(db.list_switches(), datetime.now(UTC))
+    except Exception:
+        logger.exception("The conductor's switches could not be read")
+        switch = None
     return templates.TemplateResponse(
-        request, "_conductor_run.html", common_context(request) | {"run": run, "cluster": cluster}
+        request, "_conductor_run.html", common_context(request) | {"run": run, "cluster": cluster, "switch": switch}
     )
 
 

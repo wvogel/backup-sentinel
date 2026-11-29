@@ -3,7 +3,7 @@
     entry of `lights` (app/services/conductor/page.py, from the last tick). -#}
 {% macro badge(l) %}
 <button type="button" class="topo-light topo-light-{{ l.color }}" data-open-dialog="pbs-light-{{ l.id }}" title="{{ t('light.open') }}" aria-label="{{ l.aria }}">
-  <span class="topo-light-dot" aria-hidden="true"></span><span class="topo-light-word">{{ l.word }}</span>
+  <span class="topo-light-dot" aria-hidden="true"></span><span class="topo-light-word">{{ l.word }}</span>{% if l.maintenance %}<span class="topo-light-maint">{{ t('light.maint_word') }}</span>{% endif %}
 </button>
 {% endmacro %}
 
@@ -30,6 +30,34 @@
     {%- endfor %}
     {%- for note in l.notes %}<p class="muted">{{ note }}</p>{% endfor %}
     {%- if l.free_from %}<p>{{ l.free_from }}</p>{% endif %}
+    {%- if l.maintenance %}
+    <fieldset class="light-box light-maint is-set">
+      <legend>{{ t('light.maint_title') }}</legend>
+      <p><strong>{{ l.maintenance.text }}</strong>{% if l.maintenance.by %} <span class="muted">{{ t('switch.by', user=l.maintenance.by) }}</span>{% endif %}</p>
+      <p class="light-free">{{ l.free_line }}</p>
+      <p class="muted">{{ t('light.maint_set_hint') }}</p>
+      {%- if role == 'admin' %}
+      <form action="/conductor/pbs/continue" method="post" class="light-maint-form">
+        <input type="hidden" name="pbs" value="{{ l.host }}">
+        <input type="hidden" name="next" value="/clusters/{{ cluster.slug }}#overview">
+        <button type="submit" class="button-primary">{{ t('switch.continue') }}</button>
+      </form>
+      {%- endif %}
+    </fieldset>
+    {%- elif role == 'admin' and cluster is defined %}
+    <fieldset class="light-box light-maint">
+      <legend>{{ t('light.maint_title') }}</legend>
+      <p class="muted">{{ t('light.maint_hint') }}</p>
+      <form action="/conductor/pbs/maintenance" method="post" class="light-maint-form">
+        <input type="hidden" name="pbs" value="{{ l.host }}">
+        <input type="hidden" name="next" value="/clusters/{{ cluster.slug }}#overview">
+        <label class="light-maint-minutes">{{ t('light.maint_minutes') }}
+          <input type="number" name="minutes" value="120" min="1" max="1440" step="1" inputmode="numeric" required>
+        </label>
+        <button type="submit" class="button-secondary">{{ t('light.maint_button') }}</button>
+      </form>
+    </fieldset>
+    {%- endif %}
     <p class="muted light-asof">{{ l.as_of }}</p>
   </div>
 </dialog>

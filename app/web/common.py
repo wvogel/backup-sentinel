@@ -365,8 +365,18 @@ def _dry_run_active() -> bool:
 
 
 def _conductor_state() -> str:
-    """Marker on the Backup area: "dry_run" while any cluster or datastore is
-    in the conductor's dry run, else "" (running/paused/stopped come later)."""
+    """Marker on the Backup area: "stopped" / "paused" (the operator's switch), "running" (something of
+    Sentinel's own runs), "dry_run", else "" - no marker at all."""
+    try:
+        from datetime import UTC, datetime
+
+        from app.services.conductor import switch_view
+
+        state = switch_view.nav_state(datetime.now(UTC))
+    except Exception:
+        state = ""
+    if state:
+        return state
     try:
         return "dry_run" if _dry_run_active() else ""
     except Exception:

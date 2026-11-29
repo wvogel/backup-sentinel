@@ -13,7 +13,7 @@ from app import db
 from app.i18n import t
 from app.services import pbs_topology, topology_store
 from app.services.backup_status import format_duration
-from app.services.conductor import app_defaults, light, proposal_store, validate
+from app.services.conductor import app_defaults, light, proposal_store, switch_view, validate
 from app.services.conductor import settings as chain
 from app.services.conductor.prefill import KEEP_KEYS
 from app.services.conductor.settings import GuestPlan, resolve_guest
@@ -746,6 +746,18 @@ def _light_line(line: light.LightLine, now: datetime) -> dict[str, str]:
     return {"text": text, "since": since, "cost": t(f"light.cost_{line.cost_key}")}
 
 
+def _maintenance_free(found: light.Light, running: list[dict[str, str]], now: datetime) -> str:
+    """When a PBS in maintenance is free: now (nothing runs there), about HH:MM (the longest remaining estimate,
+    only when every running task has one) or not foreseeable."""
+    if not running:
+        return t("light.maint_free_now")
+    if found.free_from is None:
+        return t("light.maint_free_unknown")
+    if found.free_from <= now:
+        return t("light.maint_free_soon")
+    return t("light.maint_free_from", time=_clock(found.free_from))
+
+
 def lights(
     topology: Mapping[str, Any], hosts: Mapping[int, str], now: datetime | None = None
 ) -> dict[int, dict[str, Any]]:
@@ -763,6 +775,10 @@ def lights(
     if now - state.now > LIGHT_MAX_AGE:
         return {}
     result: dict[int, dict[str, Any]] = {}
+    try:
+        switches = db.list_switches()
+    except Exception:
+        switches = []
     for column in topology.get("columns", []):
         for group in column:
             conn_id = group.get("conn_id")
@@ -783,18 +799,27 @@ def lights(
                 notes.append(t("light.unread", stores=", ".join(sorted(unread))))
             if color == "green":
                 notes.append(t("light.free"))
+            maint = switch_view.maintenance(switches, host, now)
             free = _clock(found.free_from) if found.free_from and color == "red" else ""
             word = t(f"light.word_{color}")
+            aria = t("light.aria", pbs=name, word=word)
+            free_line = ""
+            if maint:
+                aria += ", " + t("light.maint_word")
+                free_line = _maintenance_free(found, running, state.now)
             result[conn_id] = {
                 "id": conn_id,
+                "host": host,
+                "maintenance": maint,
+                "free_line": free_line,
                 "color": color,
                 "word": word,
-                "aria": t("light.aria", pbs=name, word=word),
+                "aria": aria,
                 "title": t("light.title", pbs=name),
                 "running": running,
                 "due": due,
                 "notes": notes,
-                "free_from": t("light.free_from", time=free) if free else "",
+                "free_from": t("light.free_from", time=free) if free and not maint else "",
                 "as_of": t("light.as_of", time=_clock(state.now)),
             }
     return result

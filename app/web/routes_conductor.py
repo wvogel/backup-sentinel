@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Collection
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlencode
 
@@ -23,7 +23,7 @@ from starlette.datastructures import FormData
 
 from app import db
 from app.i18n import t
-from app.services.conductor import app_defaults, page, proposal_store, takeover, takeover_view, validate
+from app.services.conductor import app_defaults, page, proposal_store, switch_view, takeover, takeover_view, validate
 from app.services.conductor import settings as chain
 from app.services.conductor.prefill import KEEP_KEYS
 from app.services.conductor.storages import fleecing_candidates
@@ -617,6 +617,118 @@ async def dismiss_takeover_item(request: Request) -> RedirectResponse:
             raise Invalid("takeover_id: not an item left off on a datastore that is not active")
         if result.emergency_left:
             return _redirect(_with_query(back, takeover="emergency_left", ds=f"{host}/{store}"))
+        return _redirect(back)
+
+    return await _run(handle)
+
+
+# --- the operator's switches: pause, stop, continue, prepare a PBS for maintenance ----------------------
+
+
+def _switch_row(scope: str, key: str) -> dict[str, Any] | None:
+    return next((r for r in db.list_switches() if r["scope"] == scope and r["key"] == key), None)
+
+
+def _change_switch(request: Request, scope: str, key: str, state: str | None, until: datetime | None) -> None:
+    """Set (`state`) or clear (None) a switch and write the audit entry old -> new; `until` None = no limit."""
+    now = datetime.now(UTC)
+    old = switch_view.describe(_switch_row(scope, key), now)
+    actor = settings_actor(request)
+    if state is None:
+        db.clear_switch(scope, key)
+        new = "running"
+    else:
+        db.set_switch(scope, key, state, until, actor)
+        new = switch_view.describe({"state": state, "until": until}, now)
+    _audit(request, "conductor.switch", key if scope == "pbs" else "global", f"{old} -> {new}")
+
+
+def _minutes(form: FormData, low: int, high: int, default: int | None = None) -> int:
+    """The posted duration; `minutes=custom` takes the number field `minutes_custom`."""
+    value = _text(form, "minutes")
+    if value == "custom":
+        value = _text(form, "minutes_custom")
+    if not value and default is not None:
+        return default
+    return validate.number(value, low, high, "minutes")
+
+
+@router.post("/conductor/pause")
+async def pause_all(request: Request) -> RedirectResponse:
+    """Global pause for `minutes` (15-1440): nothing new starts anywhere, what runs finishes, the emergency
+    jobs keep being pushed. Ends by itself; "continue" ends it earlier."""
+    form = await request.form()
+
+    def handle() -> RedirectResponse:
+        minutes = _minutes(form, switch_view.PAUSE_MIN, switch_view.PAUSE_MAX)
+        back = validate.relative_path(_text(form, "next"))
+        _change_switch(request, "global", "", "pause", datetime.now(UTC) + timedelta(minutes=minutes))
+        return _redirect(back)
+
+    return await _run(handle)
+
+
+@router.post("/conductor/stop")
+async def stop_all(request: Request) -> RedirectResponse:
+    """Global stop until "continue": nothing new, own running verifies aborted (never a GC), the emergency
+    jobs are no longer pushed (they take over after their time)."""
+    form = await request.form()
+
+    def handle() -> RedirectResponse:
+        back = validate.relative_path(_text(form, "next"))
+        _change_switch(request, "global", "", "stop", None)
+        return _redirect(back)
+
+    return await _run(handle)
+
+
+@router.post("/conductor/continue")
+async def continue_all(request: Request) -> RedirectResponse:
+    form = await request.form()
+
+    def handle() -> RedirectResponse:
+        back = validate.relative_path(_text(form, "next"))
+        if _switch_row("global", "") is not None:
+            _change_switch(request, "global", "", None, None)
+        return _redirect(back)
+
+    return await _run(handle)
+
+
+def _pbs_host(form: FormData) -> str:
+    host = _text(form, "pbs").lower()
+    if host not in proposal_store.pbs_hosts().values():
+        raise HTTPException(status_code=404, detail="PBS not found")
+    return host
+
+
+@router.post("/conductor/pbs/maintenance")
+async def pbs_maintenance(request: Request) -> RedirectResponse:
+    """Prepare a PBS for maintenance for `minutes` (default 120, at most 1440): nothing new starts on it (as
+    source or target), what runs finishes, the emergency jobs keep being pushed."""
+    form = await request.form()
+
+    def handle() -> RedirectResponse:
+        host = _pbs_host(form)
+        minutes = _minutes(
+            form, switch_view.MAINTENANCE_MIN, switch_view.MAINTENANCE_MAX, switch_view.MAINTENANCE_DEFAULT
+        )
+        back = validate.relative_path(_text(form, "next"))
+        _change_switch(request, "pbs", host, "maintenance", datetime.now(UTC) + timedelta(minutes=minutes))
+        return _redirect(back)
+
+    return await _run(handle)
+
+
+@router.post("/conductor/pbs/continue")
+async def pbs_continue(request: Request) -> RedirectResponse:
+    form = await request.form()
+
+    def handle() -> RedirectResponse:
+        host = _pbs_host(form)
+        back = validate.relative_path(_text(form, "next"))
+        if _switch_row("pbs", host) is not None:
+            _change_switch(request, "pbs", host, None, None)
         return _redirect(back)
 
     return await _run(handle)

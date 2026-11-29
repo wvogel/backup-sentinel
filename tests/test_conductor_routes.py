@@ -1339,3 +1339,141 @@ class TakeoverRoutesTestCase(unittest.TestCase):
         self.post("/conductor/datastore", self.datastore(ns=[""]) | {"ret.0.daily.keep-daily": "8"})
         self.assertTrue(db.get_conductor_namespace(self.HOST, self.STORE, "")["no_prune"])
         self.assertEqual(self.post("/conductor/datastore", base | {"ret.0.no_prunes": "1"}).status_code, 400)
+
+
+class SwitchRoutesTestCase(unittest.TestCase):
+    """The operator's switches: pause, stop, continue, PBS maintenance (admin only, audited old -> new)."""
+
+    HOST = "pbs-a.example.de"
+
+    def setUp(self) -> None:
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute("TRUNCATE clusters, conductor_switches RESTART IDENTITY CASCADE")
+            conn.commit()
+        db.create_cluster("A", "a", "https://pve-a.example.de:8006", "secret")
+        cid = db.get_cluster_by_slug("a")["id"]
+        db.upsert_pbs_connection(
+            cid, {"name": "pbs-a", "api_url": f"https://{self.HOST}:8007", "api_token_id": "t", "api_token_secret": "s"}
+        )
+        for patch in (
+            mock.patch.object(auth, "ADMINS", auth.parse_names("alice@example.com")),
+            mock.patch.object(auth, "OPERATORS", auth.parse_names("it-operations")),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+        app = FastAPI()
+        app.add_middleware(auth.RoleMiddleware)
+        app.include_router(router)
+        self.client = TestClient(app, follow_redirects=False)
+        self.before = self.audit_id()
+        self.addCleanup(self.clear_switches)
+
+    @staticmethod
+    def clear_switches() -> None:
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute("TRUNCATE conductor_switches")
+            conn.commit()
+
+    def audit_id(self) -> int:
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT coalesce(max(id), 0) AS n FROM settings_audit_log")
+            return cur.fetchone()["n"]
+
+    def audit(self) -> list[dict]:
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT actor, key, old_value, new_value FROM settings_audit_log WHERE id > %s AND key = 'conductor.switch'"
+                " ORDER BY id",
+                (self.before,),
+            )
+            return [dict(r) for r in cur.fetchall()]
+
+    def post(self, path: str, data: dict | None = None, headers: dict | None = None):
+        return self.client.post(path, data=data or {}, headers=headers or ADMIN)
+
+    def row(self, scope: str = "global", key: str = "") -> dict | None:
+        return next((r for r in db.list_switches() if r["scope"] == scope and r["key"] == key), None)
+
+    def test_only_admins_write(self) -> None:
+        for path in (
+            "/conductor/pause",
+            "/conductor/stop",
+            "/conductor/continue",
+            "/conductor/pbs/maintenance",
+            "/conductor/pbs/continue",
+        ):
+            for headers in (VIEWER, OPERATOR):
+                response = self.post(path, {"minutes": "30", "pbs": self.HOST}, headers)
+                self.assertEqual(response.status_code, 403, path)
+        self.assertEqual(db.list_switches(), [])
+        self.assertEqual(self.audit(), [])
+
+    def test_pause_sets_until_audits_and_redirects(self) -> None:
+        before = datetime.now(UTC)
+        response = self.post("/conductor/pause", {"minutes": "30", "next": "/clusters/a#run"})
+        self.assertEqual((response.status_code, response.headers["location"]), (303, "/clusters/a#run"))
+        row = self.row()
+        self.assertEqual((row["state"], row["set_by"]), ("pause", "alice@example.com"))
+        self.assertAlmostEqual((row["until"] - before).total_seconds(), 1800, delta=30)
+        (entry,) = self.audit()
+        self.assertEqual((entry["actor"], entry["new_value"].split(" -> ")[0]), ("alice@example.com", "running"))
+        self.assertRegex(entry["new_value"], r"^running -> pause until \d{4}-\d\d-\d\dT\d\d:\d\d")
+
+    def test_pause_limits_and_custom(self) -> None:
+        for minutes in ("14", "1441", "", "abc", "-5"):
+            self.assertEqual(self.post("/conductor/pause", {"minutes": minutes}).status_code, 400, minutes)
+        self.assertIsNone(self.row())
+        for minutes in ("15", "1440"):
+            self.assertEqual(self.post("/conductor/pause", {"minutes": minutes}).status_code, 303)
+        self.post("/conductor/pause", {"minutes": "custom", "minutes_custom": "45"})
+        self.assertAlmostEqual((self.row()["until"] - datetime.now(UTC)).total_seconds(), 2700, delta=30)
+        self.assertEqual(self.post("/conductor/pause", {"minutes": "custom", "minutes_custom": "5"}).status_code, 400)
+
+    def test_stop_continue_and_the_audit_chain(self) -> None:
+        self.post("/conductor/pause", {"minutes": "60"})
+        self.post("/conductor/stop")
+        row = self.row()
+        self.assertEqual((row["state"], row["until"]), ("stop", None))
+        self.post("/conductor/continue")
+        self.assertIsNone(self.row())
+        self.post("/conductor/continue")  # nothing set: no entry
+        news = [e["new_value"] for e in self.audit()]
+        self.assertEqual(len(news), 3)
+        self.assertTrue(news[0].startswith("running -> pause until"))
+        self.assertTrue(news[1].startswith("pause until") and news[1].endswith("-> stop"))
+        self.assertEqual(news[2], "stop -> running")
+
+    def test_an_expired_pause_reads_as_running_in_the_audit(self) -> None:
+        db.set_switch("global", "", "pause", datetime.now(UTC) - timedelta(minutes=5), "x")
+        self.post("/conductor/stop")
+        self.assertEqual(self.audit()[0]["new_value"], "running -> stop")
+
+    def test_an_external_next_falls_back_to_the_start_page(self) -> None:
+        response = self.post("/conductor/stop", {"next": "https://evil.example.com/"})
+        self.assertEqual(response.headers["location"], "/")  # an external target falls back to the start page
+
+    def test_maintenance(self) -> None:
+        for data in (
+            {"pbs": "pbs-zzz.example.de"},
+            {"pbs": ""},
+            {"pbs": self.HOST, "minutes": "1441"},
+            {"pbs": self.HOST, "minutes": "0"},
+        ):
+            self.assertIn(self.post("/conductor/pbs/maintenance", data).status_code, (400, 404), data)
+        self.assertIsNone(self.row("pbs", self.HOST))
+        response = self.post("/conductor/pbs/maintenance", {"pbs": self.HOST.upper(), "next": "/clusters/a#overview"})
+        self.assertEqual(response.headers["location"], "/clusters/a#overview")
+        row = self.row("pbs", self.HOST)
+        self.assertEqual(row["state"], "maintenance")
+        self.assertAlmostEqual((row["until"] - datetime.now(UTC)).total_seconds(), 7200, delta=30)  # default 120
+        self.post("/conductor/pbs/maintenance", {"pbs": self.HOST, "minutes": "1440"})
+        self.assertAlmostEqual(
+            (self.row("pbs", self.HOST)["until"] - datetime.now(UTC)).total_seconds(), 86400, delta=30
+        )
+        self.post("/conductor/pbs/continue", {"pbs": self.HOST})
+        self.assertIsNone(self.row("pbs", self.HOST))
+        audit = self.audit()
+        self.assertEqual(len(audit), 3)
+        self.assertEqual(audit[0]["old_value"], self.HOST)
+        self.assertEqual(audit[2]["new_value"].split(" -> ")[1], "running")
+        self.assertEqual(self.post("/conductor/pbs/continue", {"pbs": "pbs-zzz.example.de"}).status_code, 404)
