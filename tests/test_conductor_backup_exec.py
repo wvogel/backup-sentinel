@@ -594,6 +594,10 @@ class Refusals(ExecCase):
         self.fake.calls.clear()
         self.act(self.action(102), now=NOW + timedelta(minutes=5))
         assert self.posts() == [] and ("vm/102", "permission_hold", "") in self.decisions()
+        # the held row names the refused start's own task: the Run tab shows PVE's refusal with it
+        held_row = next(r for r in db.list_conductor_decisions(NOW - timedelta(days=1), "active")
+                        if r["grp"] == "vm/102")  # fmt: skip
+        assert held_row["task_id"] == row["id"]
 
     def test_a_5xx_or_proxy_error_is_an_unknown_outcome(self) -> None:
         for status in (500, 596):

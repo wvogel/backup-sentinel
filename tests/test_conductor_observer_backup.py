@@ -128,6 +128,24 @@ class OwnBackupTests(ObserverBackupCase):
         self.assertNotIn(("start_backup", "vm/100"), [(a.kind, a.group) for a in plan(state)])
         self.assertIn(("verify", TARGET), state.not_before)  # no verify of a snapshot the listing does not show
 
+    def test_an_own_backup_that_ended_but_is_not_settled_yet_is_not_planned_again(self) -> None:
+        # Seen live (v3.43.8): the tick after a backup's end planned the guest again (the executor settles only
+        # after the plan) and the executor held it as own_open. Replay: running -> ended unsettled -> settled.
+        db.set_conductor_cluster(self.cid, mode="active")
+        task_id = self.own(ended=None, started=NOW - timedelta(minutes=5))
+        self.vzdump = {100: {"node": "pve1", "upid": OWN_UPID, "started_at": NOW - timedelta(minutes=5)}}
+        starts = lambda state: [a.group for a in plan(state) if a.kind == "start_backup"]  # noqa: E731
+        self.assertNotIn("vm/100", starts(observer.observe(NOW)))  # running
+        self.vzdump = {}  # PVE: ended; conductor_tasks: still open (settled after this tick's plan)
+        state = observer.observe(NOW + timedelta(minutes=1))
+        self.assertNotIn("vm/100", starts(state))
+        db.finish_own_task(task_id, ended_at=NOW + timedelta(seconds=30), ok=True)
+        state = observer.observe(NOW + timedelta(minutes=2))
+        g = self.guest(state, 100)
+        self.assertFalse(planner.is_due(g, state.snaps.get(g.target), state.clusters[0]))  # backed up tonight
+        self.assertNotIn("vm/100", starts(state))
+        self.assertNotIn("backup", {t.kind for t in state.tasks if t.group == "vm/100"})  # occupies no more
+
     def test_the_overlay_goes_once_the_listing_has_the_snapshot(self) -> None:
         self.own()
         self.snapshot(100, NOW - timedelta(minutes=29))

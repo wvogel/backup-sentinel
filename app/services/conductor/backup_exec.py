@@ -99,6 +99,8 @@ _HOLD_REASONS = {
     OWN_OPEN, NO_CONNECTION, NO_TARGET, GUEST_GONE, GUEST_MOVED, GUEST_LOCKED, TEMPLATE, NODE_BUSY, SLOT_FULL,
     RECHECK_FAILED, GUARD_ONE_START, SWITCHED_OFF, HELD_BY_SWITCH, PERMISSION_HELD,
 }  # fmt: skip
+# Rows of a start that did not happen (the view says "not started"): the holds and PVE's refusal / no start.
+NOT_STARTED_REASONS = frozenset(_HOLD_REASONS | {START_REFUSED, NOT_STARTED_REASON})
 _HELD_UNSEEN = timedelta(hours=1)
 _HELD_RENEW = timedelta(hours=24)
 
@@ -114,6 +116,7 @@ _logged: dict[tuple, datetime] = {}  # (what, key) -> logged at (once a day)
 def reset() -> None:
     """Forget what is kept between ticks (tests)."""
     _held_why.clear()
+    _held_task.clear()
     _target_held.clear()
     _locked_since.clear()
     _guest_refused.clear()
@@ -139,6 +142,8 @@ def _vmid(group: str) -> int | None:
 
 
 _held_why: dict[int, tuple[datetime, str]] = {}  # cluster id -> (when, PVE's refusal) while held
+# cluster id -> the own task of the refused start: a held row names it, so the Run tab shows PVE's refusal
+_held_task: dict[int, int] = {}
 _guest_refused: dict[tuple[int, int], tuple[datetime, str]] = {}  # (cluster, vmid) -> (left until, PVE's refusal)
 
 
@@ -678,7 +683,8 @@ class _Run:
         cluster = self.clusters.get(cid)
         reason = self.check(action, guest, vmid, cluster)
         if reason is not None:
-            self.rows.add(action, reason=reason)
+            held_task = _held_task.get(cid) if reason == PERMISSION_HELD else None
+            self.rows.add(action, reason=reason, task_id=held_task)
             return
         assert guest is not None and vmid is not None and cluster is not None
         host, store = action.ds
@@ -733,6 +739,7 @@ class _Run:
                 _guest_refused[(cid, vmid)] = (until, detail[:_DETAIL_MAX])
             _permission_held[cid] = self.now + PERMISSION_HOLD
             _held_why[cid] = (self.now, detail[:_DETAIL_MAX])
+            _held_task[cid] = task_id
             db.finish_own_task(
                 task_id, ended_at=self.now, ok=False, detail=f"{NOT_STARTED}: refused by PVE, {detail}"[:_DETAIL_MAX]
             )

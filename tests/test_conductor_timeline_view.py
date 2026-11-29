@@ -993,6 +993,62 @@ class FixRoundTests(ViewTestCase):
         self.assertEqual(rows[3]["state"], "not started")
         self.assertEqual(rows[4]["state"], "not carried out")
 
+    def test_a_held_backup_row_is_not_started_with_its_reason(self) -> None:
+        # Seen live (v3.43.8): "Backup vm/21414 | carried out – result not recorded | conductor.reason.own_open".
+        at = NOW - timedelta(hours=1)
+        rows = {r["id"]: r for r in self.view(active=[
+            active_row(1, "backup", "own_open", at, None, group="vm/100"),
+            active_row(2, "backup", "guest_refused", at, None, group="vm/101"),
+            active_row(3, "backup", "due_daily", at, {"end": at, "ok": True, "detail": ""}, group="vm/102"),
+            active_row(4, "backup", "outcome_unknown", at, {"end": None, "ok": None, "detail": "outcome unknown"},
+                       group="vm/103"),
+        ])["decisions"]}  # fmt: skip
+        self.assertEqual(rows[1]["state"], "not started")
+        self.assertEqual(rows[1]["reason"], "A backup of this guest by Sentinel is still open.")
+        self.assertIn("not started: A backup of this guest by Sentinel is still open.", rows[1]["tip"])
+        self.assertEqual(rows[2]["state"], "not started")
+        self.assertIn("PVE refused this guest's start", rows[2]["reason"])
+        self.assertEqual(rows[3]["state"], "carried out: done")
+        self.assertEqual(rows[4]["state"], "carried out: running")
+
+    def test_a_backup_held_after_a_pve_refusal_names_pve_and_its_refusal(self) -> None:
+        at = NOW - timedelta(minutes=30)
+        refused = {"end": at, "ok": False, "detail": "not_started: refused by PVE, HTTP 400: parameter verification"
+                   " failed.; notification-mode: value 'none' does not have a value in the enumeration"}  # fmt: skip
+        rows = {r["id"]: r for r in self.view(active=[
+            active_row(1, "backup", "permission_hold", at, refused, group="vm/100"),
+            active_row(2, "backup", "permission_hold", at, None, group="vm/101"),
+            active_row(3, "backup", "start_refused", at, refused, group="vm/102"),
+        ])["decisions"]}  # fmt: skip
+        for i in (1, 2, 3):
+            self.assertEqual(rows[i]["state"], "not started")
+            self.assertIn("PVE", rows[i]["reason"])
+            self.assertNotIn("PBS", rows[i]["reason"])
+            self.assertNotIn("rights", rows[i]["reason"])
+        self.assertIn("HTTP 400: parameter verification failed.", rows[1]["reason"])
+        self.assertIn("within the last hour", rows[2]["reason"])
+        self.assertIn("HTTP 400: parameter verification failed.", rows[3]["reason"])
+
+    def test_every_reason_the_executors_can_write_has_a_text_in_both_languages(self) -> None:
+        from app.i18n import t as tr
+        from app.services.conductor import backup_exec, executor
+
+        kinds = ("backup", "sync", "verify", "gc", "prune", "protect", "unprotect", "abort")
+        for lang in ("de", "en"):
+            set_language(lang)
+            for reason in backup_exec.REASONS:
+                key = f"conductor_backup.reason.{reason}"
+                self.assertNotEqual(tr(key), key, (lang, reason))
+                text = tv.reason_text("backup", reason, active=True)
+                self.assertFalse(text.startswith("conductor"), (lang, reason, text))
+            for reason in executor.REASONS:
+                for kind in kinds:
+                    text = tv.reason_text(kind, reason, active=True)
+                    self.assertFalse(text.startswith("conductor"), (lang, kind, reason, text))
+        set_language("en")
+        executed = {backup_exec.OUTCOME_UNKNOWN, backup_exec.GLOBAL_STOP, backup_exec.CLUSTER_STOP}
+        self.assertEqual(set(backup_exec.REASONS) - tv.HELD_REASONS, executed)
+
     def test_titles(self) -> None:
         dry = build(data(decisions=[decision(1, "gc", NOW - timedelta(hours=1), NOW + timedelta(hours=1))]))
         self.assertEqual(dry["title"], "Dry run")

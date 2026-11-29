@@ -1060,25 +1060,45 @@ def _unsettled_own(own_rows: Iterable[Mapping[str, Any]], tasks: Iterable[Task],
     keeps occupying its slot for this one plan - otherwise the plan, made on the state before the task,
     starts the same verify or GC again (seen live, v3.43.6: a second verify of a group a minute after the
     first, which PBS skipped entirely as recently verified). Foreign-looking (`ours` False, no UPID): it is
-    never aborted, and the executor's settle does not take it for running."""
+    never aborted, and the executor's settle does not take it for running.
+
+    The same for an own BACKUP (stage 3, seen live v3.43.8): open in conductor_tasks, no longer running on PVE.
+    Without it the plan right after its end - the listing and the overlay know no snapshot yet - plans the guest
+    again and the executor holds it as `own_open`. It occupies its group, node and a backup slot of its target
+    for this one plan; once settled OK, `_overlay_own_backups` counts it as the guest's backup."""
     seen = {t.upid for t in tasks if t.upid}
-    return [
-        Task(
-            kind=row["kind"],
-            ds=(row["pbs_host"], row["store"]),
-            ns=row["ns"] or "",
-            group=(row["grp"] or "") if row["kind"] == "verify" else "",
-            node="",
-            src=None,
-            started=row["started_at"],
-            ours=False,
-        )
-        for row in own_rows
-        if row["kind"] in ("verify", "gc")
-        and row["ended_at"] is None
-        and row["pbs_host"] in readable
-        and (row["upid"] or "") not in seen
-    ]
+    out = []
+    for row in own_rows:
+        if row["ended_at"] is not None or (row["upid"] or "") in seen:
+            continue
+        if row["kind"] in ("verify", "gc") and row["pbs_host"] in readable:
+            out.append(
+                Task(
+                    kind=row["kind"],
+                    ds=(row["pbs_host"], row["store"]),
+                    ns=row["ns"] or "",
+                    group=(row["grp"] or "") if row["kind"] == "verify" else "",
+                    node="",
+                    src=None,
+                    started=row["started_at"],
+                    ours=False,
+                )
+            )
+        elif row["kind"] == "backup" and row.get("cluster_id") is not None:
+            out.append(
+                Task(
+                    kind="backup",
+                    ds=(row["pbs_host"], row["store"]),
+                    ns=row["ns"] or "",
+                    group=row["grp"] or "",
+                    node=row["node"] or "",
+                    src=None,
+                    started=row["started_at"],
+                    ours=False,
+                    cluster_id=row["cluster_id"],
+                )
+            )
+    return out
 
 
 def _own_start(row: Mapping[str, Any]) -> datetime:

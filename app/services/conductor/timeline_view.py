@@ -21,7 +21,7 @@ from app.config import DEFAULT_TIMEZONE
 from app.i18n import t
 from app.services import job_view, pbs_topology, topology_store
 from app.services.backup_status import format_duration
-from app.services.conductor import dryrun, executor, observer
+from app.services.conductor import backup_exec, dryrun, executor, observer
 
 BACK = timedelta(hours=24)
 AHEAD = timedelta(hours=12)
@@ -49,7 +49,12 @@ DEFAULT_REASON = {
 COUNTED = ("backup", "sync", "verify", "gc")  # what "runs" right now (a prune has no duration)
 # The executor's reasons that are no start of their own: the ones whose row says "done" (the others hold the action).
 EXECUTED_REASONS = (executor.OUTCOME_UNKNOWN, executor.GLOBAL_STOP)
-HELD_REASONS = frozenset(executor.REASONS) - set(EXECUTED_REASONS)
+# ... and the backups' (stage 3): a held start and one PVE refused or did not start are "not started" (seen live,
+# v3.43.8: an `own_open` row read "carried out – result not recorded").
+HELD_REASONS = (frozenset(executor.REASONS) - set(EXECUTED_REASONS)) | backup_exec.NOT_STARTED_REASONS
+BACKUP_KINDS = ("backup", "start_backup", "abort")  # rows whose reasons may be backup_exec's
+# The backup reasons whose row names PVE's refusal (from the refused start's own task).
+_REFUSAL_REASONS = (backup_exec.PERMISSION_HELD, backup_exec.START_REFUSED)
 STARTS = ("backup", "sync", "verify", "gc")  # held "not started"; the others (prune, protect, abort) "not carried out"
 OWN_DAYS = dryrun.OWN_DAYS  # the box is offered while Sentinel has own tasks this recent
 
@@ -167,7 +172,7 @@ def reason_text(kind: str, reason: str, active: bool = False) -> str:
     is one, else the kind-neutral one. A (virtual) start without a reason gets the sentence of its kind; a
     row of the executor without one has none (empty)."""
     if reason:
-        if kind in ("start_backup", "abort"):  # stage 3: the reasons of backup_exec
+        if kind in BACKUP_KINDS:  # stage 3: the reasons of backup_exec (the view's kind of a backup is "backup")
             text = t(f"conductor_backup.reason.{reason}")
             if text != f"conductor_backup.reason.{reason}":
                 return text
@@ -296,6 +301,14 @@ def _outcome_text(outcome: str, detail: str) -> str:
     return t(f"conductor.rt_exec_{outcome}")
 
 
+def _pve_refusal(detail: str) -> str:
+    """PVE's refusal of a backup start as backup_exec stored it in the own task ("not_started: refused by PVE,
+    HTTP 400: ..."), without the prefixes; "" when the task holds none."""
+    text = str(detail or "")
+    prefix = f"{backup_exec.NOT_STARTED}: refused by PVE, "
+    return text.removeprefix(prefix).strip() if text.startswith(prefix) else ""
+
+
 def _active_decision(d: Mapping[str, Any], tz: tzinfo, words: _Names) -> dict[str, Any]:
     """One row of the executor's (mode 'active'): what it did and how it ended, or why it did not start."""
     kind = d["kind"]
@@ -308,6 +321,8 @@ def _active_decision(d: Mapping[str, Any], tz: tzinfo, words: _Names) -> dict[st
     reason_line = reason_text(kind, reason, active=True)
     outcome = "held" if held else _outcome(task)
     detail = (task or {}).get("detail") or ""
+    if held and kind == "backup" and reason in _REFUSAL_REASONS and (refusal := _pve_refusal(detail)):
+        reason_line = t(f"conductor_backup.reason.{reason}_detail", detail=refusal)
     if held:
         state = t("conductor.rt_state_held" if kind in STARTS else "conductor.rt_state_held_other")
     elif kind == "abort":
