@@ -57,6 +57,24 @@ def _restore_dashboard_panel() -> dict | None:
     }
 
 
+def _maintenance(cluster_id: int) -> dict | None:
+    """For a cluster whose backups Sentinel conducts: how many datastores of its diagram Sentinel also
+    maintains (prune, GC, verify - switched to active) and which are still left to the PBS jobs. DB only."""
+    try:
+        from app.services import topology_store
+        from app.services.conductor import dryrun, proposal_store
+
+        stores = dryrun.topology_stores(topology_store.load(cluster_id), proposal_store.pbs_hosts())
+        modes = {(d["pbs_host"], d["store"]): d["mode"] for d in db.list_conductor_datastores()}
+    except Exception:
+        logger.exception("The datastore modes of cluster %s could not be read", cluster_id)
+        return None
+    if not stores:
+        return None
+    missing = [f"{host}/{store}" for host, store in stores if modes.get((host, store)) != "active"]
+    return {"total": len(stores), "active": len(stores) - len(missing), "missing": missing}
+
+
 def _dry_run_lines(now: datetime) -> dict[int, str]:
     """cluster id → the muted line for the start page, for every cluster in dry
     run (one grouped query for all clusters; none when it cannot be read)."""
@@ -160,6 +178,7 @@ def dashboard(request: Request) -> HTMLResponse:
         summary["dry_run_line"] = dry_run_lines.get(cid, "")
         summary["pve_prune_count"] = pve_counts.get(cid, 0)
         summary["conducted"] = cid in conducted
+        summary["maintenance"] = _maintenance(cid) if cid in conducted else None
 
     context = {
         "clusters": clusters,

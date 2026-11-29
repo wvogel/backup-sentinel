@@ -52,6 +52,8 @@
   "dashboard.sync_fresh_warning": "Daten nicht ganz aktuell – letzter Sync fehlgeschlagen oder länger her",
   "dashboard.sync_fresh_critical": "Daten veraltet – seit über 24 Stunden kein erfolgreicher Sync",
   "dashboard.conducted": "Sentinel dirigiert die Backups dieses Clusters (aktiv geschaltet)",
+  "dashboard.maintained_all": "Prune, GC und Verify: Sentinel führt sie auf allen {total} Datastores dieses Clusters aus",
+  "dashboard.maintained_missing": "Prune, GC und Verify laufen noch über die PBS-Jobs: {active} von {total} Datastores aktiv geschaltet. Es fehlt: {list} (im Diagramm am Zahnrad des Datastores „Aktiv schalten …“)",
   "dashboard.pve_sync": "PVE: {status}",
   "dashboard.pbs_sync_ok": "PBS {name}: letzter Sync {time} erfolgreich",
   "dashboard.pbs_sync_failed": "PBS {name}: letzter Sync {time} fehlgeschlagen",

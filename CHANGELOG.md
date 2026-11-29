@@ -5,6 +5,11 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v3.43.4] - 2026-11-29
+
+### Added
+- **Beside the shield, a datastore symbol** on the start page shows whether Sentinel also maintains the datastores of the cluster's diagram (prune, GC, verify): in the logo's colours with a check when all of them are switched to active, dashed with an exclamation mark while some are still left to the PBS jobs; the tooltip names them and where to switch them.
+
 ## [v3.43.3] - 2026-11-29
 
 ### Changed

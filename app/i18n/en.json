@@ -52,6 +52,8 @@
   "dashboard.sync_fresh_warning": "Data not quite current — last sync failed or a while ago",
   "dashboard.sync_fresh_critical": "Data outdated — no successful sync for over 24 hours",
   "dashboard.conducted": "Sentinel conducts this cluster's backups (switched to active)",
+  "dashboard.maintained_all": "Prune, GC and verify: Sentinel runs them on all {total} datastores of this cluster",
+  "dashboard.maintained_missing": "Prune, GC and verify still run from the PBS jobs: {active} of {total} datastores switched to active. Missing: {list} (the datastore’s gear in the diagram, “Switch to active …”)",
   "dashboard.pve_sync": "PVE: {status}",
   "dashboard.pbs_sync_ok": "PBS {name}: last sync {time} succeeded",
   "dashboard.pbs_sync_failed": "PBS {name}: last sync {time} failed",

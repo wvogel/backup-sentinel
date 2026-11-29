@@ -1191,6 +1191,15 @@ pre {
 .conducted-shield-body { stroke: #ef7b2d; fill: rgba(239, 123, 45, .14); }
 .conducted-shield-check { stroke: #667788; stroke-width: 2.6; }
 html[data-theme="dark"] .conducted-shield-check { stroke: #c7ced8; }
+/* beside it: the datastores of the cluster's diagram - maintained by Sentinel too (logo colours, a check),
+   or still left to the PBS jobs (dashed, muted, an exclamation mark; the tooltip names them) */
+.conducted-store { display: inline-flex; vertical-align: -0.18em; margin-right: 0.35rem; }
+.conducted-store svg { width: 1.15em; height: 1.15em; }
+.conducted-store-body { stroke: #ef7b2d; fill: rgba(239, 123, 45, .14); }
+.conducted-store-check { stroke: #667788; stroke-width: 2.6; }
+html[data-theme="dark"] .conducted-store-check { stroke: #c7ced8; }
+.conducted-store.is-missing .conducted-store-body { stroke: var(--muted); fill: none; stroke-dasharray: 2.6 2.6; }
+.conducted-store.is-missing .conducted-store-check { stroke: var(--warn); }
 
 /* The name never breaks; badges move to the next line instead. */
 .cluster-row-title h3 {
