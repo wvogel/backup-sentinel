@@ -498,16 +498,36 @@ def conductor_active() -> bool:
         return bool(cur.fetchone()["active"])
 
 
+class AdvisoryLock:
+    """A session-level advisory lock tried on a connection of its own."""
+
+    def __init__(self, conn: psycopg.Connection, acquired: bool) -> None:
+        self._conn = conn
+        self.acquired = acquired
+
+    def alive(self) -> bool:
+        """Whether the connection that holds the lock still answers (a lost
+        connection has released the lock: another tick may run meanwhile)."""
+        if not self.acquired or self._conn.closed:
+            return False
+        try:
+            self._conn.execute("SELECT 1")
+        except psycopg.Error:
+            return False
+        return True
+
+
 @contextmanager
-def advisory_lock(lock_id: int) -> Iterator[bool]:
-    """Try a session-level advisory lock and hold it for the block; yields
-    whether it was acquired. It lives on a connection of its own, outside the
-    pool: closing that connection on the way out releases the lock even when
-    the unlock fails, so a pooled connection can never keep it held."""
-    with psycopg.connect(DATABASE_URL, autocommit=True) as conn:
+def advisory_lock(lock_id: int) -> Iterator[AdvisoryLock]:
+    """Try a session-level advisory lock and hold it for the block; the
+    yielded lock tells whether it was acquired and whether it is still held.
+    It lives on a connection of its own, outside the pool: closing that
+    connection on the way out releases the lock even when the unlock fails,
+    so a pooled connection can never keep it held."""
+    with psycopg.connect(DATABASE_URL, autocommit=True, connect_timeout=10) as conn:
         acquired = bool(conn.execute("SELECT pg_try_advisory_lock(%s)", (lock_id,)).fetchone()[0])
         try:
-            yield acquired
+            yield AdvisoryLock(conn, acquired)
         finally:
             if acquired and not conn.closed:
                 try:
@@ -806,13 +826,13 @@ def finish_conductor_decisions(now: datetime, older_than: datetime) -> None:
         conn.commit()
 
 
-def list_running_decisions(now: datetime) -> list[dict[str, Any]]:
-    """The dry run's decisions whose virtual task runs at `now` (not aborted, no prune): one query."""
+def list_running_decisions(now: datetime, mode: str = "dry_run") -> list[dict[str, Any]]:
+    """The decisions of `mode` whose task runs at `now` (not aborted, no prune): one query."""
     with connect() as conn, conn.cursor() as cur:
         cur.execute(
-            "SELECT cluster_id, pbs_host, store, kind FROM conductor_decisions WHERE mode = 'dry_run' AND aborted_at IS NULL"
+            "SELECT cluster_id, pbs_host, store, kind FROM conductor_decisions WHERE mode = %s AND aborted_at IS NULL"
             " AND virtual_start <= %s AND virtual_end > %s"
             " AND kind IN ('start_backup', 'start_sync', 'start_verify', 'start_gc')",
-            (now, now),
+            (mode, now, now),
         )
         return [dict(row) for row in cur.fetchall()]

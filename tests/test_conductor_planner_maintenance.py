@@ -324,6 +324,22 @@ def test_slow_store_verify_abort_only_for_ours_and_only_when_backup_starts():
     assert [a.kind for a in plan(maint(guests=[on_b], datastores=other_ds, tasks=[ours]))] == ["start_backup"]
 
 
+def test_slow_store_own_verify_yields_to_an_observed_running_backup():
+    """One heavy thing on a slow datastore: an own verify yields to a backup
+    already running there (started by a PVE job), not only to one chosen now."""
+    verify = task("verify", 200, upid="UPID:pbs-a:verify")
+    foreign_backup = backup_task(900, "pve-node-9", ours=False)
+    slow = [ds(slow=True, last_gc_end=RECENT_GC)]
+    actions = plan(maint(datastores=slow, tasks=[verify, foreign_backup]))
+    assert actions == [
+        Action(kind="abort", ds=DS_A, ns="", group="vm/200", upid="UPID:pbs-a:verify", reason="backup_due")
+    ]
+    fast = [ds(last_gc_end=RECENT_GC)]
+    assert plan(maint(datastores=fast, tasks=[verify, foreign_backup])) == []
+    foreign_verify = task("verify", 200, upid="UPID:foreign", ours=False)
+    assert plan(maint(datastores=slow, tasks=[foreign_verify, foreign_backup])) == []
+
+
 def test_planner_never_aborts_backup_gc_prune_restore():
     g = guest(100, "pve-node-1")
     slow = [ds(slow=True, last_gc_end=None)]

@@ -10,7 +10,7 @@ from datetime import UTC, datetime, time, timedelta
 from unittest import mock
 
 from app.services.conductor import dryrun
-from app.services.conductor.model import Cluster, Datastore, Guest, Node, Snap, State
+from app.services.conductor.model import Cluster, Datastore, Guest, Node, Snap, State, Task
 from app.services.conductor.settings import GuestPlan
 
 NOW = datetime(2026, 11, 28, 12, 0, tzinfo=UTC)
@@ -278,6 +278,28 @@ class DryRunTestCase(unittest.TestCase):
         self.assertEqual(rows["abort"]["upid"], f"virtual:{verify['id']}")
         self.tick(NOW + timedelta(minutes=2))  # no second abort
         self.assertEqual(len(self.decisions()), 3)
+
+    def test_a_real_backup_aborts_a_virtual_verify_on_a_slow_dry_run_datastore(self) -> None:
+        """The planner yields an own verify to an observed running backup too:
+        on a slow datastore in dry run, the virtual verify is aborted."""
+        db.set_conductor_cluster(self.cid, mode="off")
+        db.set_conductor_datastore(*DS, mode="dry_run")
+        db.insert_conductor_decisions(
+            [
+                {
+                    **row(0, "start_verify", NOW - timedelta(minutes=5), NOW + timedelta(hours=1)),
+                    "node": "",
+                    "cluster_id": None,
+                }
+            ]
+        )
+        backup = Task("backup", DS, "", "vm/101", "pve2", None, NOW - timedelta(minutes=1), False, self.cid, "UPID:b")
+        self.feed(make_state(NOW, self.cid, [], slow=True, ds_mode="dry_run", tasks=(backup,)))
+        self.tick(NOW)
+        rows = {d["kind"]: d for d in self.decisions()}
+        self.assertEqual(sorted(rows), ["abort", "start_verify"])
+        self.assertEqual((rows["abort"]["upid"], rows["abort"]["reason"]), ("virtual:1", "backup_due"))
+        self.assertEqual(rows["start_verify"]["aborted_at"], NOW)
 
     def test_mode_off_records_nothing_and_asks_nothing(self) -> None:
         db.set_conductor_cluster(self.cid, mode="off")
@@ -597,6 +619,7 @@ class TimelineTests(unittest.TestCase):
                 }
             ]
         )
+        self.assertEqual([r["kind"] for r in db.list_running_decisions(NOW, mode="active")], ["start_gc"])
         rows = db.list_running_decisions(NOW)
         self.assertEqual(
             [(r["cluster_id"], r["kind"]) for r in rows], [(self.cid, "start_backup")]

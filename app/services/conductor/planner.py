@@ -369,13 +369,14 @@ def _abort(ctx: _Ctx, t: Task, reason: str) -> None:
 
 
 def _abort_slow_verifies_for_backups(ctx: _Ctx) -> None:
-    """A verify on a slow datastore yields to a backup starting there; on a fast
-    datastore it keeps running alongside."""
+    """An own verify on a slow datastore (one heavy thing) yields to a backup
+    there — one starting now or one already running (e.g. started by a PVE
+    job); on a fast datastore it keeps running alongside."""
     for t in ctx.state.tasks:
         if t.kind != "verify" or not t.ours:
             continue
         d = ctx.datastores.get(t.ds)
-        if d is not None and d.slow and ctx.occ.chosen("backup", t.ds):
+        if d is not None and d.slow and ctx.occ.ds_backups(t.ds) > 0:  # running + chosen
             _abort(ctx, t, "backup_due")
 
 

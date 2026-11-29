@@ -109,8 +109,9 @@ class SwitchTests(EngineTestCase):
         self.assertEqual(self.acted_actions(), [])  # nothing is active: nothing for the executor
         obs, real = engine.last()
         self.assertEqual(obs.state.now, NOW + timedelta(minutes=1))
-        # The real plan sees no virtual backup: the guest is still due there.
-        self.assertEqual([a.kind for a in real], ["start_backup"])
+        # The real plan runs with every non-active cluster off: no backup in stage 2.
+        self.assertEqual(real, [])
+        self.assertEqual(obs.state.clusters[0].mode, "dry_run")  # the observation is kept as observed
 
     def test_dryrun_tick_is_the_engine_tick(self) -> None:
         db.set_conductor_cluster(self.cid, mode="dry_run")
@@ -156,58 +157,81 @@ class RealAndVirtualTests(EngineTestCase):
         # Nor does the dry run record an abort of the real task.
         self.assertFalse(any(d["kind"] == "abort" for d in self.decisions()))
 
-    def test_no_abort_for_a_backup_that_is_not_started(self) -> None:
-        """The real plan makes room on the slow datastore for a due backup of the
-        dry-run cluster; that backup is never started in stage 2, so neither is the abort."""
-        verify = Task("verify", DS, "", "vm/100", "", None, NOW - timedelta(minutes=10), True, upid="UPID:pbs:verify")
-        self.state = self.active_ds_dry_run_cluster(slow=True, tasks=(verify,))
+    def test_a_due_guest_of_a_dry_run_cluster_does_not_delay_real_gc_or_verify(self) -> None:
+        """The real plan runs with every cluster that is not active switched off:
+        the due guest takes no slot there, while the dry run still records its backup."""
+        old = Snap(NOW - timedelta(days=3), NOW - timedelta(days=3), None, True)  # finished, unverified
+        self.state = self.active_ds_dry_run_cluster(slow=True, snaps={KEY: (old,)})
         self.tick()
+        self.state = self.active_ds_dry_run_cluster(slow=True, last_gc_end=NOW - timedelta(days=9))
+        engine.reset()
+        self.tick(NOW + timedelta(minutes=1))
+        self.assertEqual([a.kind for a in self.acted_actions()], ["start_verify", "start_gc"])
         _, real = engine.last()
-        self.assertEqual(sorted(a.kind for a in real), ["abort", "start_backup"])
-        self.assertEqual(self.acted, [[]])
+        self.assertFalse(any(a.kind in ("start_backup", "start_sync") for a in real))
+        self.assertEqual([(d["kind"], d["grp"]) for d in self.decisions()], [("start_backup", "vm/100")])
 
-    def test_cluster_kinds_are_never_acted_on(self) -> None:
-        state = self.active_ds_dry_run_cluster()
-        # Even a cluster the state calls active: backups and syncs stay out of stage 2.
-        (c,) = state.clusters
-        self.state = replace(state, clusters=(replace(c, mode="active"),))
+    def test_an_own_verify_yields_to_an_observed_backup(self) -> None:
+        """A backup a PVE job started on the slow active datastore: the own verify is aborted."""
+        verify = Task("verify", DS, "", "vm/100", "", None, NOW - timedelta(minutes=10), True, upid="UPID:pbs:verify")
+        backup = Task(
+            "backup", DS, "", "vm/101", "pve2", None, NOW - timedelta(minutes=1), False, self.cid, "UPID:pve2:b"
+        )
+        today = Snap(DAY_START + timedelta(hours=1), DAY_START + timedelta(hours=2), None, True)
+        self.state = self.active_ds_dry_run_cluster(slow=True, tasks=(verify, backup), snaps={KEY: (today,)})
         self.tick()
-        _, real = engine.last()
-        self.assertIn("start_backup", [a.kind for a in real])
-        self.assertFalse(any(a.kind in ("start_backup", "start_sync") for a in self.acted_actions()))
+        self.assertEqual(
+            [(a.kind, a.upid, a.reason) for a in self.acted_actions()], [("abort", "UPID:pbs:verify", "backup_due")]
+        )
 
 
 class ActiveActionsTests(unittest.TestCase):
     """engine.active_actions (pure)."""
 
-    def test_filter(self) -> None:
-        other = ("pbs-b.example.de", "store-b")
+    OTHER = ("pbs-b.example.de", "store-b")
+
+    def state(self, *tasks: Task) -> State:
         state = make_state(NOW, ds_mode="active")
-        state = replace(
+        return replace(
             state,
-            datastores=(*state.datastores, replace(state.datastores[0], key=other, mode="dry_run")),
-            tasks=(
-                Task("verify", DS, "", "vm/100", "", None, NOW, True, upid="UPID:a"),
-                Task("verify", other, "", "vm/100", "", None, NOW, True, upid="UPID:b"),
-            ),
+            datastores=(*state.datastores, replace(state.datastores[0], key=self.OTHER, mode="dry_run")),
+            tasks=tasks,
         )
+
+    def test_datastore_kinds_only_on_active_datastores(self) -> None:
         actions = [
             Action("start_gc", DS),
-            Action("start_gc", other),
+            Action("start_gc", self.OTHER),
             Action("start_verify", DS, group="vm/100"),
             Action("prune", DS, group="vm/100", keep={"keep-last": 3}),
-            Action("start_backup", DS, group="vm/100", cluster_id=1),
-            Action("start_sync", DS, group="vm/100", src=other),
-            Action("abort", DS, upid="UPID:a", reason="window_end"),
-            Action("abort", other, upid="UPID:b", reason="window_end"),
-            Action("abort", DS, upid="virtual:7", reason="window_end"),
-            Action("abort", DS, upid="UPID:unknown", reason="window_end"),
-            Action("abort", DS, upid="UPID:a", reason="backup_due"),  # for a backup not started
         ]
-        self.assertEqual(
-            engine.active_actions(actions, state),
-            [actions[0], actions[2], actions[3], actions[6]],
+        self.assertEqual(engine.active_actions(actions, self.state()), [actions[0], actions[2], actions[3]])
+
+    def test_cluster_kinds_are_never_acted_on(self) -> None:
+        """Second line of defence: a plan with backups and syncs (the real plan has none in stage 2)."""
+        actions = [
+            Action("start_backup", DS, group="vm/100", node="pve1", cluster_id=1),
+            Action("start_sync", DS, group="vm/100", src=self.OTHER, route_id=1),
+            Action("start_gc", DS),
+        ]
+        self.assertEqual(engine.active_actions(actions, self.state()), [actions[2]])
+
+    def test_aborts_only_of_an_own_verify_on_an_active_datastore(self) -> None:
+        state = self.state(
+            Task("verify", DS, "", "vm/100", "", None, NOW, True, upid="UPID:own-verify"),
+            Task("verify", DS, "", "vm/101", "", None, NOW, False, upid="UPID:foreign-verify"),
+            Task("gc", DS, "", "", "", None, NOW, True, upid="UPID:own-gc"),
+            Task("verify", self.OTHER, "", "vm/100", "", None, NOW, True, upid="UPID:dry-run-ds"),
         )
+        actions = [
+            Action("abort", DS, upid="UPID:own-verify", reason="backup_due"),
+            Action("abort", DS, upid="UPID:foreign-verify", reason="backup_due"),
+            Action("abort", DS, upid="UPID:own-gc", reason="backup_due"),
+            Action("abort", self.OTHER, upid="UPID:dry-run-ds", reason="backup_due"),
+            Action("abort", DS, upid="virtual:7", reason="backup_due"),
+            Action("abort", DS, upid="UPID:unknown", reason="backup_due"),
+        ]
+        self.assertEqual(engine.active_actions(actions, state), [actions[0]])
 
 
 class LockTests(EngineTestCase):
@@ -274,3 +298,60 @@ class IsolationTests(EngineTestCase):
         self.assertEqual([(d["kind"], d["mode"]) for d in self.decisions()], [
             ("start_backup", "active"), ("start_backup", "dry_run"),
         ])  # fmt: skip
+
+
+class LockAliveTests(EngineTestCase):
+    def test_act_is_skipped_when_the_lock_connection_is_gone(self) -> None:
+        db.set_conductor_cluster(self.cid, mode="dry_run")
+        self.state = make_state(NOW, self.cid)
+        with (
+            mock.patch.object(db.AdvisoryLock, "alive", return_value=False),
+            self.assertLogs(engine.logger, "WARNING") as logs,
+        ):
+            self.tick()
+            self.tick(NOW + timedelta(minutes=1))
+        self.assertEqual(self.acted, [])
+        self.assertEqual(len(logs.output), 1)  # logged once
+        self.assertEqual([d["kind"] for d in self.decisions()], ["start_backup"])  # the dry run still records
+        self.tick(NOW + timedelta(minutes=2))
+        self.assertEqual(self.acted, [[]])
+
+    def test_alive_on_a_held_lock(self) -> None:
+        with db.advisory_lock(engine.CONDUCTOR_LOCK_ID) as lock:
+            self.assertTrue(lock.acquired)
+            self.assertTrue(lock.alive())
+
+
+class FailureTests(EngineTestCase):
+    def test_a_failing_real_plan_does_not_stop_the_dry_run(self) -> None:
+        db.set_conductor_cluster(self.cid, mode="dry_run")
+        self.state = make_state(NOW, self.cid)
+        self.tick()
+        self.assertIsNotNone(engine.last())
+        with mock.patch.object(engine, "plan", side_effect=RuntimeError("planner exploded")):
+            with self.assertRaises(RuntimeError):
+                self.tick(NOW + timedelta(minutes=11))
+        self.assertIsNone(engine.last())  # never silently the previous tick
+        self.assertEqual(len(self.decisions()), 1)  # the dry run ran (nothing new due)
+        self.assertEqual(self.acted, [[]])
+
+    def test_a_second_failure_is_logged(self) -> None:
+        db.set_conductor_cluster(self.cid, mode="dry_run")
+        self.state = make_state(NOW, self.cid)
+        with (
+            mock.patch.object(engine, "plan", side_effect=RuntimeError("planner exploded")),
+            mock.patch.object(engine.dryrun, "record", side_effect=ValueError("dry run exploded")),
+            self.assertLogs(engine.logger, "ERROR") as logs,
+        ):
+            with self.assertRaises(RuntimeError):
+                self.tick()
+        self.assertIn("dry run exploded", "\n".join(logs.output))
+
+    def test_a_failing_observation_clears_last(self) -> None:
+        db.set_conductor_cluster(self.cid, mode="dry_run")
+        self.state = make_state(NOW, self.cid)
+        self.tick()
+        with mock.patch.object(engine.observer, "observe_full", side_effect=RuntimeError("observer exploded")):
+            with self.assertRaises(RuntimeError):
+                engine.tick(NOW + timedelta(minutes=1))
+        self.assertIsNone(engine.last())
