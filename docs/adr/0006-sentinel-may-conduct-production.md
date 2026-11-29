@@ -46,7 +46,7 @@ On PVE, the button *Switch off in PVE* needs `Datastore.Allocate` and `Sys.Modif
 - The operator sees, per node and datastore and in words, what Sentinel would have done at each moment, next to what really happened, before it may act
 - Opting in per cluster and per datastore keeps the blast radius small and lets one site start while another watches
 - Dry run needs no new right beyond reading all tasks of a PBS (`Sys.Audit`); a PBS or node that cannot be read is planned for not at all
-- Nothing changes on an existing installation until an admin activates a datastore; the switch is checked (24 h of dry run, rights, retention compared with today's jobs) and can be handed back on a click, which restores what was disabled
+- Nothing changes on an existing installation until an admin activates a datastore; the switch is checked (in dry run, rights, retention compared with today's jobs; the operator removed the 24 h minimum of dry run on 2026-11-29) and can be handed back on a click, which restores what was disabled
 - The collisions of prune, GC and verify on one datastore end for the datastores Sentinel conducts (one heavy thing at a time, prune never during GC, GC never aborted)
 
 **Negative:**

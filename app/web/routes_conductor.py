@@ -114,7 +114,12 @@ async def update_cluster(request: Request, cluster_slug: str) -> RedirectRespons
         cluster_row = db.get_conductor_cluster(cluster["id"])
         fields: dict[str, Any] = {}
         if "mode" in form:
-            fields["mode"] = validate.choice(_text(form, "mode"), validate.MODES, "mode")
+            # stage 3: an active cluster's mode is changed only by the hand-back (and never set active here)
+            if cluster_row.get("mode") == "active":
+                if _text(form, "mode") != "active":
+                    raise Invalid("mode: the cluster is active - hand it back first")
+            else:
+                fields["mode"] = validate.choice(_text(form, "mode"), validate.MODES, "mode")
         # Empty = inherit (the app defaults, then the built-in constant): stored as NULL.
         if "start_time" in form:
             fields["start_time"] = _optional(_text(form, "start_time"), validate.hhmm, "start_time")

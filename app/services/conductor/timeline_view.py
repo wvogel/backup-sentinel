@@ -167,6 +167,10 @@ def reason_text(kind: str, reason: str, active: bool = False) -> str:
     is one, else the kind-neutral one. A (virtual) start without a reason gets the sentence of its kind; a
     row of the executor without one has none (empty)."""
     if reason:
+        if kind in ("start_backup", "abort"):  # stage 3: the reasons of backup_exec
+            text = t(f"conductor_backup.reason.{reason}")
+            if text != f"conductor_backup.reason.{reason}":
+                return text
         if kind:
             key = f"conductor.reason.{reason}.{kind}"
             text = t(key)

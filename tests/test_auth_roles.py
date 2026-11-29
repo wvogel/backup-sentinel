@@ -82,6 +82,13 @@ def test_admin_wins_over_operator():
         ("POST", "/settings/conductor/day", "admin"),
         ("POST", "/settings/conductor/sync", "admin"),
         ("POST", "/conductor/route/3", "admin"),
+        # stage 3: a cluster's takeover, hand-back and own switches
+        ("GET", "/clusters/main/conductor/activate-preview", "admin"),  # asks PVE and PBS: admins only
+        ("POST", "/clusters/main/conductor/activate", "admin"),
+        ("POST", "/clusters/main/conductor/hand-back", "admin"),
+        ("POST", "/clusters/main/conductor/pause", "admin"),
+        ("POST", "/clusters/main/conductor/stop", "admin"),
+        ("POST", "/clusters/main/conductor/continue", "admin"),
         ("POST", "/restore/vm/7/policy", "admin"),
         ("POST", "/settings/restore-server", "admin"),
         ("POST", "/api/clusters", "admin"),

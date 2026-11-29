@@ -5,6 +5,14 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+**Sentinel can now run the backups of a cluster you switch to active.**
+
+### Changed
+
+- No minimum time in dry run before *Switch to active*, for a datastore and for a cluster: the operator removed the 24 h minimum on 2026-11-29. The datastore (or cluster) must be in dry run; looking at the dry run first is advice, not a gate.
+
 ## [v3.42.0] - 2026-11-29
 
 **Sentinel can now conduct production, for the datastores you choose.** Until now Backup Sentinel was read-only towards Proxmox: it watched and reported, and the only thing it ever wrote was the restore test on its own scratch host. This release makes two exceptions, both an admin's decision: a PBS datastore an admin switches to *active*, where Sentinel then runs prune, garbage collection and verify itself instead of the scheduled jobs; and one PVE setting, `prune-backups=keep-all=1` on a PBS storage or backup job, changed only when an admin clicks *Switch off in PVE* for it. Nothing else is written to PVE or PBS. This is **opt-in per datastore and off by default**: nothing changes on an existing installation until an admin takes a datastore over, and a datastore only ever goes through *off → dry run → active*. Sentinel starts **no backups and no syncs** yet, never deletes a snapshot or a group by name, never aborts a garbage collection or a task it did not start, and does nothing on a datastore that is not active. The feature is **experimental** until it has run for some weeks on a pilot; start with one datastore you can restore from. The decision is in ADR-0006; how to set it up is in the admin guide, *Active operation per datastore*.

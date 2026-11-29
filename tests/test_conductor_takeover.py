@@ -114,9 +114,12 @@ class TakeoverTestCase(unittest.TestCase):
         self.assertEqual(db.list_takeover(HOST, STORE, open_only=False), [])
         self.assertEqual(self.audits("conductor.activate"), [])
 
-    def test_take_refuses_after_less_than_24_hours_of_dry_run_and_when_off(self) -> None:
-        self.dry_run(hours=23)
-        self.assertIn("ds_dry_run", [c.key for c in self.take().refused])
+    def test_take_refuses_when_off_and_needs_no_minimum_time_in_dry_run(self) -> None:
+        # The operator removed the 24 h minimum on 2026-11-29: an hour of dry run is enough for the gate.
+        from app.services.conductor import readiness
+
+        self.dry_run(hours=1)
+        self.assertTrue(readiness._dry_run_row(db.get_conductor_datastore(HOST, STORE), NOW).ok)
         db.set_conductor_datastore(HOST, STORE, mode="off")
         self.assertIn("ds_dry_run", [c.key for c in self.take().refused])
         self.assertEqual(self.writes(), [])

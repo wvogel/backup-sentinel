@@ -1,0 +1,74 @@
+{#- Stage 3: the box "Aktiver Betrieb" of a cluster on its Run tab. `cluster_active` is
+    cluster_takeover.page_view. Every role sees the state; admins the buttons. Switch to active opens a confirm
+    box whose content (the fresh checklist, what is switched off, the targets) is loaded when it opens. -#}
+{%- set ca = cluster_active %}
+<fieldset class="dash-section conductor-cluster-active" id="cluster-active">
+  <legend>{{ t('conductor_backup.box_title') }}</legend>
+  {%- set outcome = request.query_params.get('cluster_takeover') if request else None %}
+  {%- if outcome in ('active', 'refused', 'stopped', 'handed_back', 'handed_back_partial') %}
+  <p class="{{ 'pve-retention-notice is-ok' if outcome in ('active', 'handed_back') else 'conductor-takeover-warn' }}" role="status">{{ t('conductor_backup.notice_' ~ outcome) }}</p>
+  {%- endif %}
+  {%- if ca.mode == 'active' %}
+  <p><strong>{{ t('conductor_backup.state_active') }}</strong>{% if ca.active_since %} <span class="muted">{{ t('conductor_backup.since', time=ca.active_since.strftime('%d.%m.%Y %H:%M')) }}</span>{% endif %}</p>
+  <p class="muted conductor-hint">{{ t('conductor_backup.active_hint') }}</p>
+  {% include "_conductor_cluster_switch.html" %}
+  {%- else %}
+  <p>{{ t('conductor_backup.state_dry_run') }}</p>
+  <p class="muted conductor-hint">{{ t('conductor_backup.take_hint') }}</p>
+  {%- endif %}
+  {%- if ca.skipped %}
+  <p class="conductor-takeover-warn">{{ t('conductor_backup.left_off', list=ca.skipped|join('; ')) }}</p>
+  {%- endif %}
+  {%- if role == 'admin' %}
+  <div class="conductor-takeover-actions">
+    {%- if ca.can_take %}
+    <button type="button" class="button-primary" data-takeover-open="conductor-cluster-take" data-takeover-url="/clusters/{{ cluster.slug }}/conductor/activate-preview">{{ t('conductor_backup.take_button') }}</button>
+    {%- endif %}
+    {%- if ca.can_hand_back %}
+    <button type="button" class="button-secondary" data-open-dialog="conductor-cluster-handback">{{ t('conductor_backup.hand_back_button') }}</button>
+    {%- endif %}
+  </div>
+  {%- endif %}
+</fieldset>
+{%- if role == 'admin' and ca.can_take %}
+<dialog class="log-dialog conductor-dialog conductor-take-dialog" id="conductor-cluster-take" aria-labelledby="conductor-cluster-take-title">
+  <div class="log-dialog-head">
+    <h3 id="conductor-cluster-take-title">{{ t('conductor_backup.take_title', cluster=cluster.name) }}</h3>
+    <button type="button" class="log-dialog-btn" data-close-dialog title="{{ t('common.close') }}" aria-label="{{ t('common.close') }}">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+    </button>
+  </div>
+  <div class="conductor-dialog-body js-takeover-body" aria-live="polite">
+    <p class="muted">{{ t('takeover.loading') }}</p>
+  </div>
+  <template class="js-takeover-failed"><p class="conductor-takeover-warn">{{ t('takeover.load_failed') }}</p></template>
+</dialog>
+{%- endif %}
+{%- if role == 'admin' and ca.can_hand_back %}
+<dialog class="log-dialog conductor-dialog conductor-take-dialog" id="conductor-cluster-handback" aria-labelledby="conductor-cluster-handback-title">
+  <div class="log-dialog-head">
+    <h3 id="conductor-cluster-handback-title">{{ t('conductor_backup.hand_back_title', cluster=cluster.name) }}</h3>
+    <button type="button" class="log-dialog-btn" data-close-dialog title="{{ t('common.close') }}" aria-label="{{ t('common.close') }}">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+    </button>
+  </div>
+  <form action="/clusters/{{ cluster.slug }}/conductor/hand-back" method="post" class="conductor-dialog-form">
+    <div class="conductor-dialog-body">
+      <p>{{ t('conductor_backup.hand_back_intro') }}</p>
+      <fieldset class="dash-section conductor-take-section">
+        <legend>{{ t('conductor_backup.undo_title') }}</legend>
+        {%- if ca.undo %}
+        <ul class="conductor-take-list">{% for job in ca.undo %}<li>{{ job }}</li>{% endfor %}</ul>
+        {%- else %}
+        <p class="muted">{{ t('conductor_backup.undo_none') }}</p>
+        {%- endif %}
+      </fieldset>
+      <p class="muted conductor-hint">{{ t('conductor_backup.hand_back_hint') }}</p>
+    </div>
+    <div class="conductor-dialog-foot">
+      <button type="button" class="button-secondary" data-close-dialog>{{ t('conductor.cancel') }}</button>
+      <button type="submit" class="button-primary">{{ t('conductor_backup.hand_back_submit') }}</button>
+    </div>
+  </form>
+</dialog>
+{%- endif %}

@@ -1,0 +1,475 @@
+"""Switching a cluster to `active` and handing it back (stage 3): Sentinel then runs the cluster's backups.
+
+`take(cluster_id, by, now, confirmed=...)` - the checked takeover, in this order, under a named lock per cluster
+and the engine's advisory lock (so no tick and no push runs in between):
+
+1. the gate: the fresh readiness checklist (`readiness.check_cluster(fresh=True)`, groups DRY_RUN and ACTIVE,
+   with `readiness_backup`'s rows): any row that is not ready and not informational refuses - nothing is sent;
+2. the coverage (D8, one target per guest), computed fresh: every (guest, storage) pair an ENABLED job covers
+   today that Sentinel will not back up afterwards must be in `confirmed` (the tokens "<vmid>@<storage>" the
+   admin ticked in the preview); a pair not confirmed - also one new since the preview - refuses;
+3. `emergency_backup.ensure`: every emergency backup job the cluster needs exists with a confirmed schedule,
+   else it stops here (nothing of the cluster's own jobs was touched);
+4. EVERY enabled backup job of the cluster: remembered (`conductor_takeover`, kind `pve_backup_job`, its config
+   as read) BEFORE `pve_write.set_backup_job_enabled(False)`; the row then gets the config the writer read right
+   before its write;
+5. the cluster's mode -> `active` (`active_since`), the audit entry with old -> new and the lists.
+
+A write failing in 4 stops there: what this take disabled is switched on again at once (and its rows closed),
+the mode stays as it was, and anything that could not be undone stays remembered for a hand-back.
+
+`hand_back(cluster_id, by, now)` - mode -> `dry_run` FIRST (no new backup starts; running ones finish), then per
+open `pve_backup_job` row: the job gone -> closed (reported); changed since it was remembered (any key but
+`next-run`, `enabled`, `digest`) or switched on by a human -> skipped and left alone (reported loudly, the row
+stays open); else switched on again exactly. The emergency jobs are removed only when nothing was skipped or
+failed (otherwise the push keeps them current).
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from collections.abc import Collection, Iterable, Mapping
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any
+
+import psycopg
+
+from app import db
+from app.services import pve_tasks
+from app.services.api_client import APIError
+from app.services.conductor import emergency_backup, job_options, page, pve_write, readiness
+from app.services.conductor.engine import CONDUCTOR_LOCK_ID
+from app.services.conductor.readiness import Check
+from app.services.conductor.settings import GuestPlan
+
+logger = logging.getLogger(__name__)
+
+LOCK_NAME = "conductor_cluster_switch"
+LOCK_WAIT = 30.0
+KIND = "pve_backup_job"
+_IGNORED = ("next-run", "enabled", "digest")
+
+
+@dataclass(frozen=True)
+class GuestTarget:
+    vmid: int
+    name: str
+    storage: str | None  # None: no backup
+    place: str  # "PBS / datastore / namespace" of the storage, or ""
+    cadence: str
+
+
+@dataclass(frozen=True)
+class Dropped:
+    vmid: int
+    name: str
+    storage: str
+    job_id: str
+    reason: str  # "second_target" | "no_backup"
+
+    @property
+    def token(self) -> str:
+        return f"{self.vmid}@{self.storage}"
+
+
+@dataclass(frozen=True)
+class Coverage:
+    targets: list[GuestTarget]
+    dropped: list[Dropped]
+
+
+@dataclass(frozen=True)
+class OwnerWarning:
+    storage: str
+    text: str
+
+
+@dataclass
+class Preview:
+    checks: list[Check]
+    to_disable: list[dict[str, Any]]
+    coverage: Coverage
+    owners: list[OwnerWarning]
+    emergency: list[emergency_backup.WantedJob]
+    since: datetime | None
+    error: str = ""
+
+
+@dataclass
+class TakeResult:
+    done: bool = False
+    refused: list[Check] = field(default_factory=list)
+    disabled: list[str] = field(default_factory=list)
+    created: list[str] = field(default_factory=list)
+    error: str = ""
+
+
+@dataclass
+class HandBackResult:
+    done: bool = False
+    restored: list[str] = field(default_factory=list)
+    skipped: list[str] = field(default_factory=list)
+    removed: list[str] = field(default_factory=list)
+    error: str = ""
+
+
+# --- pure ------------------------------------------------------------------------------------------
+
+
+def enabled(job: Mapping[str, Any]) -> bool:
+    return str(job.get("enabled", 1)).strip().lower() not in ("0", "false", "no", "off")
+
+
+def legacy(job: Mapping[str, Any]) -> bool:
+    """A job of the old vzdump.cron (its config has no `type: vzdump`)."""
+    return job.get("type") != "vzdump"
+
+
+def coverage_of(
+    jobs: Iterable[Mapping[str, Any]],
+    guests: Iterable[Mapping[str, Any]],
+    plans: Mapping[int, GuestPlan],
+    all_vmids: set[int],
+    places: Mapping[str, str] | None = None,
+) -> Coverage:
+    """Per guest the ONE target Sentinel will use, and every (guest, storage) pair an enabled job covers today
+    that differs from it (D8)."""
+    places = places or {}
+    guests = sorted(guests, key=lambda g: g["vmid"])
+    targets = []
+    target_of: dict[int, str | None] = {}
+    names: dict[int, str] = {}
+    for g in guests:
+        plan = plans.get(g["vmid"])
+        storage = plan.storage if plan is not None and plan.backup and not plan.problem else None
+        target_of[g["vmid"]] = storage
+        names[g["vmid"]] = str(g.get("name") or "")
+        targets.append(GuestTarget(g["vmid"], names[g["vmid"]], storage, places.get(storage or "", ""),
+                                   plan.cadence if plan else "daily"))  # fmt: skip
+    dropped: dict[tuple[int, str], Dropped] = {}
+    for job in sorted(jobs, key=lambda j: str(j.get("id") or "")):
+        storage = str(job.get("storage") or "")
+        if not enabled(job) or not storage:
+            continue
+        for vmid in sorted(target_of):
+            if not job_options.covers(job, vmid, all_vmids) or target_of[vmid] == storage:
+                continue
+            reason = "second_target" if target_of[vmid] else "no_backup"
+            dropped.setdefault((vmid, storage), Dropped(vmid, names[vmid], storage, str(job.get("id")), reason))
+    return Coverage(targets, sorted(dropped.values(), key=lambda d: (d.vmid, d.storage)))
+
+
+def changed(original: Mapping[str, Any], now: Mapping[str, Any]) -> list[str]:
+    """The keys (but `next-run`, `enabled`, `digest`) in which a job differs from what was remembered."""
+
+    def norm(value: Any) -> str:
+        return json.dumps(value, sort_keys=True) if isinstance(value, (dict, list)) else str(value)
+
+    keys = (set(original) | set(now)) - set(_IGNORED) - {"skipped"}
+    return sorted(k for k in keys if norm(original.get(k)) != norm(now.get(k)))
+
+
+# --- reading ---------------------------------------------------------------------------------------
+
+
+def _cluster(cluster_id: int) -> Mapping[str, Any]:
+    row = next((c for c in db.list_clusters() if c["id"] == cluster_id), None)
+    if row is None:
+        raise LookupError(f"cluster {cluster_id} not found")
+    return row
+
+
+def _plans(cluster_id: int) -> tuple[list[dict[str, Any]], dict[int, GuestPlan], dict[str, str]]:
+    vm_rows = db.list_cluster_guests(cluster_id)
+    plans, targets = page.load_plans(cluster_id, vm_rows)
+    hosts = {c["id"]: c["name"] for c in db.list_pbs_connections()}
+    places = {
+        t["storage_id"]: " / ".join(p for p in (hosts.get(t.get("pbs_id")) or t.get("server") or "", t["datastore"],
+                                                 t.get("namespace") or "") if p)
+        for t in targets
+    }  # fmt: skip
+    return vm_rows, plans, places
+
+
+def coverage(cluster_id: int, jobs: list[dict[str, Any]] | None = None) -> Coverage:
+    """The coverage of the cluster now (its jobs read from PVE unless given)."""
+    if jobs is None:
+        jobs = pve_tasks.backup_jobs(_cluster(cluster_id))
+    vm_rows, plans, places = _plans(cluster_id)
+    return coverage_of(jobs, vm_rows, plans, {r["vmid"] for r in vm_rows}, places)
+
+
+def to_disable(jobs: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """ALL enabled backup jobs of the cluster that are not Sentinel's own (D8: none is left running)."""
+    return [dict(j) for j in sorted(jobs, key=lambda j: str(j.get("id") or "")) if enabled(j)
+            and not pve_write.is_own_job(j)]  # fmt: skip
+
+
+def owner_warnings(cluster_id: int, cov: Coverage | None = None) -> list[OwnerWarning]:
+    """Per target storage: whether the storage's PBS user owns the guests' existing groups (else the first backup
+    fails with `backup owner check failed`, seen live). Read live (the PBS's group list names the owner); a
+    storage or listing that cannot be read: "nicht prüfbar". Warnings only, never blocking."""
+    from app.i18n import t
+    from app.services.conductor.executor import connection_for
+    from app.services.pbs import _pbs_get_payload
+
+    cluster = _cluster(cluster_id)
+    cov = cov or coverage(cluster_id)
+    by_storage: dict[str, set[str]] = {}
+    for g in cov.targets:
+        if g.storage:
+            by_storage.setdefault(g.storage, set()).add(str(g.vmid))
+    targets = {t_["storage_id"]: t_ for t_ in db.list_pve_pbs_targets(cluster_id)}
+    hosts = {c["id"]: c["api_url"] for c in db.list_pbs_connections()}
+    out = []
+    for storage, vmids in sorted(by_storage.items()):
+        target = targets.get(storage)
+        try:
+            config = pve_tasks._get(cluster, f"/storage/{storage}")
+            user = str((config or {}).get("username") or "")
+            api_url = hosts.get(target.get("pbs_id")) if target else None
+            from app.services import job_view
+
+            conn = connection_for(job_view.pbs_host(api_url)) if api_url else None
+            if not user or conn is None or target is None:
+                raise APIError("no user or no PBS connection")
+            query = {"ns": target["namespace"]} if target.get("namespace") else None
+            payload = _pbs_get_payload(dict(conn), f"/api2/json/admin/datastore/{target['datastore']}/groups",
+                                       query=query, retries=0, timeout=8.0)  # fmt: skip
+            groups = payload.get("data") or []
+        except Exception:
+            out.append(OwnerWarning(storage, t("conductor_backup.owner_unknown", storage=storage)))
+            continue
+        foreign = sorted(
+            {str(g.get("owner")) for g in groups if isinstance(g, dict) and str(g.get("backup-id")) in vmids
+             and g.get("owner") and str(g.get("owner")) != user}
+        )  # fmt: skip
+        for owner in foreign:
+            out.append(OwnerWarning(storage, t("conductor_backup.owner_differs", storage=storage, owner=owner,
+                                               user=user)))  # fmt: skip
+    return out
+
+
+def gate_of(checks: Iterable[Check]) -> list[Check]:
+    """The rows that refuse the takeover: every row of DRY_RUN and ACTIVE that is not ready and not informational."""
+    kinds = {*readiness.DRY_RUN, *readiness.ACTIVE}
+    return [c for c in checks if c.kind in kinds and not c.info and c.ok is not True]
+
+
+def gate(cluster_id: int) -> list[Check]:
+    """`gate_of` the fresh checklist."""
+    return gate_of(readiness.check_cluster(cluster_id, fresh=True))
+
+
+def preview(cluster_id: int) -> Preview:
+    from app.services.conductor import readiness_backup
+
+    settings = db.get_conductor_cluster(cluster_id)
+    checks = readiness.check_cluster(cluster_id, fresh=True)
+    try:
+        jobs = pve_tasks.backup_jobs(_cluster(cluster_id))
+    except APIError as exc:
+        return Preview(checks, [], Coverage([], []), [], [], settings.get("dry_run_since"), error=str(exc))
+    cov = coverage(cluster_id, jobs)
+    try:
+        owners = owner_warnings(cluster_id, cov)
+    except Exception as exc:
+        logger.warning("Conductor: owner check of cluster %s failed: %s", cluster_id, exc)
+        owners = []
+    _ = readiness_backup  # (its rows are in `checks`)
+    return Preview(checks, to_disable(jobs), cov, owners, emergency_backup.wanted_for(cluster_id, datetime.now().astimezone()),
+                   settings.get("dry_run_since"))  # fmt: skip
+
+
+# --- take ------------------------------------------------------------------------------------------
+
+
+def _audit(by: str, event: str, cluster_id: int, details: str) -> None:
+    try:
+        cluster = _cluster(cluster_id)
+        db.append_audit_event(by, event, str(cluster.get("slug") or cluster_id), details[:4000])
+    except Exception:
+        logger.exception("Audit entry %s for cluster %s could not be written", event, cluster_id)
+
+
+def _refusal(key: str, text: str) -> Check:
+    return Check(key, False, text, "", "")
+
+
+def take(cluster_id: int, by: str, now: datetime, *, confirmed: Collection[str] = ()) -> TakeResult:
+    """The checked takeover (see the module docstring)."""
+    from app.i18n import t
+
+    with db.try_named_lock(LOCK_NAME, str(cluster_id)) as got:
+        if not got:
+            return TakeResult(error="busy")
+        with db.advisory_lock(CONDUCTOR_LOCK_ID, wait=LOCK_WAIT) as lock:
+            if not lock.acquired:
+                return TakeResult(error="tick_busy")
+            return _take(cluster_id, by, now, set(confirmed), t)
+
+
+def _take(cluster_id: int, by: str, now: datetime, confirmed: set[str], t: Any) -> TakeResult:
+    if db.get_conductor_cluster(cluster_id).get("mode") != "dry_run":
+        return TakeResult(refused=[_refusal("mode", t("conductor_backup.take_not_dry_run"))])
+    refused = gate(cluster_id)
+    if refused:
+        return TakeResult(refused=refused)
+    cluster = _cluster(cluster_id)
+    try:
+        jobs = pve_tasks.backup_jobs(cluster)
+    except APIError as exc:
+        return TakeResult(refused=[_refusal("jobs", t("conductor_backup.take_jobs_unreadable", error=str(exc)))])
+    if any(legacy(j) and enabled(j) for j in jobs):
+        return TakeResult(refused=[_refusal("legacy", t("conductor_backup.readiness_legacy_job"))])
+    cov = coverage(cluster_id, jobs)
+    open_pairs = [d for d in cov.dropped if d.token not in confirmed]
+    if open_pairs:
+        return TakeResult(refused=[_refusal(f"dropped:{d.token}", t("conductor_backup.take_unconfirmed", guest=d.vmid,
+                                            storage=d.storage)) for d in open_pairs])  # fmt: skip
+    ensured = emergency_backup.ensure(cluster_id, now, locked=True)
+    if ensured.failed:
+        return TakeResult(created=ensured.created, error=t("conductor_backup.take_emergency_failed",
+                                                           list=", ".join(ensured.failed)))  # fmt: skip
+    result = TakeResult(created=ensured.created)
+    remembered_open = {r["job_id"] for r in db.list_cluster_takeover(cluster_id, kind=KIND)}
+    rows: list[tuple[str, int | None]] = []
+    for job in to_disable(jobs):
+        jid = str(job.get("id"))
+        try:
+            row_id = None
+            if jid not in remembered_open:  # an open row keeps the true original (an earlier take stopped half-way)
+                row_id = db.remember_cluster_takeover(cluster_id, KIND, jid, job, now)
+            switch = pve_write.set_backup_job_enabled(cluster, jid, False)
+            if row_id is not None and switch.sent:
+                db.update_takeover_original(row_id, switch.config)
+            rows.append((jid, row_id))
+            result.disabled.append(jid)
+        except (APIError, ValueError, psycopg.Error) as exc:
+            logger.warning("Conductor: takeover of cluster %s stopped at job %s: %s", cluster_id, jid, exc)
+            refused = isinstance(exc, ValueError) or (isinstance(exc, APIError) and exc.status is not None)
+            if row_id is not None and refused:  # nothing was changed on this job: its row goes
+                db.mark_restored(row_id, now)
+            undone = _undo(cluster, rows, now)
+            result.error = t("conductor_backup.take_stopped", job=jid, error=str(exc)[:200],
+                             undone=", ".join(undone) or "-")  # fmt: skip
+            _audit(by, "conductor.cluster_activate", cluster_id, f"refused at {jid}: {exc}; undone: {undone}")
+            return result
+    db.set_conductor_cluster(cluster_id, mode="active", active_since=now)
+    readiness.reset()
+    _audit(by, "conductor.cluster_activate", cluster_id,
+           f"mode dry_run -> active; disabled: {', '.join(result.disabled) or '-'}; emergency created: "
+           f"{', '.join(result.created) or '-'}; confirmed dropped pairs: {', '.join(sorted(confirmed)) or '-'}")  # fmt: skip
+    logger.info("Conductor: cluster %s switched to active by %s", cluster_id, by)
+    result.done = True
+    return result
+
+
+def _undo(cluster: Mapping[str, Any], rows: list[tuple[str, int | None]], now: datetime) -> list[str]:
+    """Switch on again what this take switched off (newest first); what works is closed."""
+    undone = []
+    for jid, row_id in reversed(rows):
+        try:
+            pve_write.set_backup_job_enabled(cluster, jid, True)
+        except (APIError, ValueError) as exc:
+            logger.error("Conductor: job %s could not be switched on again (%s); it stays for the hand-back", jid, exc)
+            continue
+        if row_id is not None:
+            db.mark_restored(row_id, now)
+        undone.append(jid)
+    return undone
+
+
+# --- hand back -------------------------------------------------------------------------------------
+
+
+def hand_back(cluster_id: int, by: str, now: datetime) -> HandBackResult:
+    """Hand the cluster back to its own jobs (see the module docstring)."""
+    with db.try_named_lock(LOCK_NAME, str(cluster_id)) as got:
+        if not got:
+            return HandBackResult(error="busy")
+        with db.advisory_lock(CONDUCTOR_LOCK_ID, wait=LOCK_WAIT) as lock:
+            if not lock.acquired:
+                return HandBackResult(error="tick_busy")
+            return _hand_back(cluster_id, by, now)
+
+
+def _hand_back(cluster_id: int, by: str, now: datetime) -> HandBackResult:
+    old = db.get_conductor_cluster(cluster_id).get("mode")
+    if old == "active":
+        db.set_conductor_cluster(cluster_id, mode="dry_run", active_since=None)  # FIRST: nothing new starts
+    result = HandBackResult()
+    cluster = _cluster(cluster_id)
+    rows = db.list_cluster_takeover(cluster_id, kind=KIND)
+    try:
+        live = {str(j.get("id")): j for j in pve_tasks.backup_jobs(cluster)} if rows else {}
+    except APIError as exc:
+        result.error = str(exc)
+        _audit(by, "conductor.cluster_hand_back", cluster_id, f"mode {old} -> dry_run; jobs unreadable: {exc}")
+        return result
+    failed = False
+    for row in rows:
+        jid = row["job_id"]
+        original = dict(row["original"] or {})
+        now_job = live.get(jid)
+        if now_job is None:
+            db.mark_restored(row["id"], now)
+            result.skipped.append(f"{jid}: gone")
+            logger.warning("Conductor: hand-back of cluster %s: job %s is gone; nothing restored", cluster_id, jid)
+            continue
+        diff = changed(original, now_job)
+        if not enabled(original):  # never switch on a job that was off before
+            db.mark_restored(row["id"], now)
+            continue
+        if diff or enabled(now_job):
+            why = f"changed ({', '.join(diff)})" if diff else "switched on by someone else"
+            db.update_takeover_original(row["id"], {**original, "skipped": why})
+            result.skipped.append(f"{jid}: {why}")
+            logger.warning("Conductor: hand-back of cluster %s: job %s %s; left alone", cluster_id, jid, why)
+            continue
+        try:
+            pve_write.set_backup_job_enabled(cluster, jid, True)
+        except (APIError, ValueError) as exc:
+            failed = True
+            result.skipped.append(f"{jid}: {str(exc)[:200]}")
+            logger.warning("Conductor: hand-back of cluster %s: job %s not switched on: %s", cluster_id, jid, exc)
+            continue
+        db.mark_restored(row["id"], now)
+        result.restored.append(jid)
+    if not result.skipped and not failed:
+        removed = emergency_backup.remove(cluster_id, locked=True)
+        result.removed = removed.removed
+        if removed.failed:
+            result.error = ", ".join(removed.failed)
+    result.done = not result.error and not failed
+    _audit(by, "conductor.cluster_hand_back", cluster_id,
+           f"mode {old} -> dry_run; restored: {', '.join(result.restored) or '-'}; skipped: "
+           f"{'; '.join(result.skipped) or '-'}; emergency removed: {', '.join(result.removed) or '-'}")  # fmt: skip
+    readiness.reset()
+    return result
+
+
+# --- what the Run tab shows (database only) --------------------------------------------------------
+
+
+def page_view(cluster_id: int, now: datetime) -> dict[str, Any]:
+    """The box *Aktiver Betrieb*: the cluster's mode, what a hand-back switches on again, the cluster's switch."""
+    from app.services.conductor import switch_view
+
+    settings = db.get_conductor_cluster(cluster_id)
+    mode = settings.get("mode") or "off"
+    rows = db.list_cluster_takeover(cluster_id, kind=KIND)
+    skipped = [
+        f"{r['job_id']}: {(r['original'] or {}).get('skipped')}" for r in rows if (r["original"] or {}).get("skipped")
+    ]
+    return {
+        "mode": mode,
+        "active_since": settings.get("active_since"),
+        "can_take": mode == "dry_run" and not rows,
+        "can_hand_back": mode == "active" or bool(rows),
+        "undo": [r["job_id"] for r in rows],
+        "skipped": skipped,
+        "switch": switch_view.cluster_switch(db.list_switches(), cluster_id, now) if mode == "active" else None,
+    }

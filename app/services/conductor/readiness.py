@@ -24,7 +24,7 @@ import time as _time
 from collections.abc import Callable, Iterable, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Any
 from urllib import parse
 from zoneinfo import ZoneInfo
@@ -1161,7 +1161,9 @@ def view(checks: list[Check]) -> dict[str, Any]:
 
 # --- one datastore: the checklist of its takeover (switching it to active) -------------------------
 
-MIN_DRY_RUN_HOURS = 24  # a datastore is in dry run at least this long before it may be switched to active
+# No minimum time in dry run before "Aktiv schalten" (the operator removed the 24 h minimum on 2026-11-29): the
+# datastore must be in dry run; looking at the dry run first is advice, not a gate.
+MIN_DRY_RUN_HOURS = 0
 OWN_JOB_PREFIX = "bs-"  # (pbs_write.OWN_JOB_PREFIX) a job of Sentinel's own: this id prefix AND the mark
 # The rows of a datastore's checklist, in the shown order.
 DATASTORE = (
@@ -1453,17 +1455,13 @@ def _rights_row(store: str, conn: Mapping[str, Any], rd: _Reader) -> Check:
 
 
 def _dry_run_row(row: Mapping[str, Any], now: datetime) -> Check:
-    title = t("readiness.ds_dry_run_title", hours=MIN_DRY_RUN_HOURS)
+    title = t("readiness.ds_dry_run_title")
     mode = row.get("mode") or "off"
     since = row.get("dry_run_since")
     if mode == "active":
         return Check("ds_dry_run", False, title, t("readiness.ds_already_active"), "")
     if mode != "dry_run" or since is None:
         return Check("ds_dry_run", False, title, t("readiness.ds_not_dry_run"), t("readiness.fix_dry_run"))
-    left = since + timedelta(hours=MIN_DRY_RUN_HOURS) - now
-    if left > timedelta(0):
-        hours = int(left.total_seconds() // 3600) + (1 if left.total_seconds() % 3600 else 0)
-        return Check("ds_dry_run", False, title, t("readiness.ds_dry_run_short", hours=hours), "")
     return Check(
         "ds_dry_run", True, title, t("readiness.ds_dry_run_ok", hours=int((now - since).total_seconds() // 3600)), ""
     )
@@ -1702,3 +1700,11 @@ def datastore_rows(checks: Iterable[Check]) -> list[dict[str, Any]]:
             }
         )
     return rows
+
+
+# --- stage 3: the rows of a cluster's takeover (Sentinel runs its backups), app/services/conductor/readiness_backup.py ---
+from app.services.conductor import readiness_backup  # noqa: E402 - it uses this module's Check, Context, _Reader
+
+_CHECKS.update(readiness_backup.CHECKS)
+ACTIVE = (*ACTIVE, *readiness_backup.KINDS)
+# --- end stage 3 ---
