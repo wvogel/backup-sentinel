@@ -38,7 +38,7 @@ _STALE = 150.0  # a read older than this is no longer shown
 _PEEK_AGE = 45.0  # how old a result may be to be drawn when a page loads
 _WINDOW = 300  # log lines per read
 _MAX_READS = 3  # reads to find the start of every group in flight
-_HEAD_LINES = 40  # the first lines of a log hold its first "Syncing datastore" header
+_STALLED = 900.0  # a group whose log shows no progress for this long while others progress has ended
 
 _lock = threading.Lock()
 _executor = ThreadPoolExecutor(max_workers=3, thread_name_prefix="offsite-sync")
@@ -72,18 +72,20 @@ class _Entry:
     tried_at: float = -1e9
     busy: bool = False
     failing: bool = False
+    # (upid, group, snapshot) -> (progress signature, when it last changed): to drop a group that stalled
+    marks: dict[tuple[str, str, str], tuple[tuple, float]] = field(default_factory=dict)
 
 
 _entries: dict[int, _Entry] = {}
-_heads: dict[str, str | None] = {}  # upid -> source namespace of the log's first header (None: none seen)
-_warned: set[str] = set()  # upids whose log failed (warned once)
-_cluster_cache: dict[int, tuple[float, dict[int, dict[str, Any]]]] = {}
+_warned: set[tuple[int, str]] = set()  # (pbs id, upid) whose log failed (warned once)
+_cluster_cache: dict[
+    int, tuple[float, dict[int, dict[str, Any]]]
+] = {}  # cluster id -> (oldest good read behind it, result)
 
 
 def clear() -> None:
     with _lock:
         _entries.clear()
-        _heads.clear()
         _warned.clear()
         _cluster_cache.clear()
 
@@ -202,46 +204,45 @@ class Running:
     groups: tuple[SyncNow, ...]
 
 
-def _read_head(conn: dict[str, Any], upid: str) -> str | None:
-    """The source namespace of the first header of the task's log, read once per task."""
-    with _lock:
-        if upid in _heads:
-            return _heads[upid]
-    texts, _start, _finished = pbs.task_log_window(conn, upid, before=_HEAD_LINES, lines=_HEAD_LINES)
-    headers = parse_headers(texts)
-    ns = headers[0] if headers else None
-    with _lock:
-        _heads[upid] = ns
-    return ns
-
-
-def parse_headers(texts: Iterable[str]) -> list[str]:
-    """The source namespaces named by the "Syncing datastore ..." header lines, in order."""
-    found = []
-    for text in texts:
-        match = _HEADER_LINE_RE.match(str(text).strip())
-        if match:
-            found.append(match.group(1) or "")
-    return found
-
-
-_HEADER_LINE_RE = re.compile(r"^Syncing datastore '[^']*', (?:root namespace|namespace '([^']*)') into ")
-
-
 def _read_groups(conn: dict[str, Any], upid: str) -> tuple[SyncNow, ...]:
     """The groups in flight in a task's log: its end, and further back until every group's start is read."""
-    head = _read_head(conn, upid)
     lines: list[str] = []
     before: int | None = None
     groups: list[SyncNow] = []
     for _ in range(_MAX_READS):
         texts, start, _finished = pbs.task_log_window(conn, upid, before=before, lines=_WINDOW)
         lines = texts + lines
-        groups = parse_all(lines, default_ns=head)
+        groups = parse_all(lines)
         if start == 0 or not any(not g.complete for g in groups):
             break
         before = start
     return tuple(groups)
+
+
+def _signature(now: SyncNow) -> tuple:
+    return (len(now.archives_done), now.archive_running)
+
+
+def _drop_stalled(
+    marks: dict[tuple[str, str, str], tuple[tuple, float]], upid: str, groups: tuple[SyncNow, ...], at: float
+) -> tuple[tuple[SyncNow, ...], dict[tuple[str, str, str], tuple[tuple, float]]]:
+    """A group whose log made no progress for `_STALLED` seconds (wall time, across reads) while another
+    group of the same job did has ended without an end line: it is dropped. Returns the groups left and
+    the new marks for this task."""
+    new: dict[tuple[str, str, str], tuple[tuple, float]] = {}
+    for g in groups:
+        key = (upid, g.group, g.snapshot)
+        old = marks.get(key)
+        sig = _signature(g)
+        new[key] = old if old and old[0] == sig else (sig, at)
+    kept = []
+    for g in groups:
+        changed = new[(upid, g.group, g.snapshot)][1]
+        others_moving = any(at - new[(upid, o.group, o.snapshot)][1] < _STALLED for o in groups if o is not g)
+        if at - changed >= _STALLED and others_moving:
+            continue
+        kept.append(g)
+    return tuple(kept), new
 
 
 def _refresh(conn: dict[str, Any]) -> None:
@@ -249,19 +250,28 @@ def _refresh(conn: dict[str, Any]) -> None:
     pbs_id = conn["id"]
     try:
         listed = pbs.fetch_running_sync_jobs(conn)
+        with _lock:
+            old_marks = dict(_entries.get(pbs_id, _Entry()).marks)
+        at = _now()
         tasks = []
+        marks: dict[tuple[str, str, str], tuple[tuple, float]] = {}
         for item in listed:
+            key = (pbs_id, item["upid"])
             try:
                 groups = _read_groups(conn, item["upid"])
             except Exception as exc:  # unreadable log: nothing is claimed about this job
-                if item["upid"] not in _warned:
-                    _warned.add(item["upid"])
-                    logger.warning("Sync log of %s on %s unavailable: %s", item["upid"], conn.get("name"), exc)
-                else:
-                    logger.debug("Sync log of %s still unavailable: %s", item["upid"], exc)
+                with _lock:
+                    first = key not in _warned
+                    _warned.add(key)
+                (logger.warning if first else logger.debug)(
+                    "Sync log of %s on %s unavailable: %s", item["upid"], conn.get("name"), exc
+                )
                 groups = ()
             else:
-                _warned.discard(item["upid"])
+                with _lock:
+                    _warned.discard(key)
+                groups, task_marks = _drop_stalled(old_marks, item["upid"], groups, at)
+                marks.update(task_marks)
             tasks.append(_Task(item["upid"], item["job_id"], item["started"], groups))
     except Exception as exc:  # PBS unreachable: what is shown ages out (`_STALE`)
         with _lock:
@@ -273,11 +283,10 @@ def _refresh(conn: dict[str, Any]) -> None:
         return
     with _lock:
         entry = _entries.setdefault(pbs_id, _Entry())
-        entry.tasks, entry.good_at, entry.failing, entry.busy = tasks, _now(), False, False
-        live = {t.upid for t in tasks}
-        for upid in [u for u in _heads if u not in live]:
-            del _heads[upid]
-        _warned.intersection_update(live)
+        entry.tasks, entry.good_at, entry.failing, entry.busy, entry.marks = tasks, at, False, False, marks
+        live = {(pbs_id, t.upid) for t in tasks}
+        for key in [k for k in _warned if k[0] == pbs_id and k not in live]:
+            _warned.discard(key)
 
 
 def _trigger(conn: Mapping[str, Any]) -> bool:
@@ -323,24 +332,35 @@ def _plan_storages(cluster_id: int, vm_rows: list[dict[str, Any]]) -> dict[int, 
 
 def for_cluster(
     cluster: Mapping[str, Any], vm_rows: list[dict[str, Any]] | None = None
-) -> tuple[dict[int, dict[str, Any]], bool]:
+) -> tuple[dict[int, dict[str, Any]], bool, bool]:
     """(vmid -> what is known of the offsite sync of each guest being copied right now: {"group", "now",
     "started", "target", "volumes", "ambiguous", "claimed"}; whether a PBS of this cluster has not been
-    read yet, so the poll should come back soon). Never waits for a PBS: it starts the reads that are
-    due and answers with the last good ones."""
+    read yet, so the poll should come back soon; whether a sync of this cluster's stores is known to run).
+    Never waits for a PBS: it starts the reads that are due and answers with the last good ones."""
     cid = cluster["id"]
     conns = db.list_pbs_connections()
     hosts = proposal_store.pbs_hosts(conns)
     targets = db.list_pve_pbs_targets(cid)
-    runs, pending = _runs(conns, hosts, targets)
+    jobs = _pull_jobs(conns, hosts, targets)
+    runs, pending, oldest = _runs(conns, hosts, jobs)
     result = _match(cid, runs, conns, hosts, targets, vm_rows) if runs else {}
     with _lock:
-        _cluster_cache[cid] = (_now(), result)
-    return result, pending
+        _cluster_cache[cid] = (oldest, result)
+    return result, pending, any(j.get("running_since") or j.get("running_upid") for j, _s in jobs)
+
+
+def watching(cluster_id: int) -> bool:
+    """Whether the stored job state (what the diagram shows) has a sync running that copies from a
+    datastore this cluster backs up to: the page then polls every 30 s. Database only."""
+    conns = db.list_pbs_connections()
+    hosts = proposal_store.pbs_hosts(conns)
+    jobs = _pull_jobs(conns, hosts, db.list_pve_pbs_targets(cluster_id))
+    return any(j.get("running_since") or j.get("running_upid") for j, _s in jobs)
 
 
 def peek(cluster_id: int) -> dict[int, dict[str, Any]] | None:
-    """The last result for the cluster if it is recent, else None (never asks a PBS)."""
+    """The last result for the cluster, None when the oldest good read behind it is older than
+    `_PEEK_AGE` (never asks a PBS)."""
     with _lock:
         hit = _cluster_cache.get(cluster_id)
     if hit and _now() - hit[0] < _PEEK_AGE:
@@ -348,19 +368,28 @@ def peek(cluster_id: int) -> dict[int, dict[str, Any]] | None:
     return None
 
 
-def _runs(
+def _pull_jobs(
     conns: list[dict[str, Any]], hosts: Mapping[int, str], targets: list[dict[str, Any]]
-) -> tuple[list[Running], bool]:
-    """The running pull jobs that copy from a datastore this cluster backs up to (from the last good
-    reads of their PBS), and whether one of those PBS has not been read yet."""
+) -> list[tuple[dict[str, Any], Place]]:
+    """The pull jobs (stored config) that copy from a datastore this cluster backs up to, with their source."""
     stores = {(proposal_store.target_host(t, hosts), t["datastore"]) for t in targets}
-    by_id = {c["id"]: c for c in conns}
+    known = {c["id"] for c in conns}
     jobs = []
     for job in db.list_pbs_sync_jobs():
         source = job_source(job, hosts) if job.get("direction") == "pull" else None
-        if source and source[:2] in stores and job["pbs_id"] in by_id:
+        if source and source[:2] in stores and job["pbs_id"] in known:
             jobs.append((job, source))
+    return jobs
+
+
+def _runs(
+    conns: list[dict[str, Any]], hosts: Mapping[int, str], jobs: list[tuple[dict[str, Any], Place]]
+) -> tuple[list[Running], bool, float]:
+    """The running jobs among `jobs` (from the last good reads of their PBS), whether one of those PBS
+    has not been read yet, and the time of the oldest good read behind the answer."""
+    by_id = {c["id"]: c for c in conns}
     pending = False
+    oldest = _now()
     tasks: dict[int, list[_Task]] = {}
     for pbs_id in sorted({job["pbs_id"] for job, _source in jobs}):
         _trigger(by_id[pbs_id])
@@ -371,6 +400,8 @@ def _runs(
                 pending = pending or entry is None or (entry.good_at is None and not entry.failing)
             continue
         tasks[pbs_id] = fresh
+        with _lock:
+            oldest = min(oldest, _entries[pbs_id].good_at or oldest)
     runs = []
     for job, source in jobs:
         for task in tasks.get(job["pbs_id"], []):
@@ -380,7 +411,7 @@ def _runs(
                         job["pbs_id"], hosts.get(job["pbs_id"], ""), job, task.upid, task.started, source, task.groups
                     )
                 )
-    return runs, pending
+    return runs, pending, oldest
 
 
 def _match(

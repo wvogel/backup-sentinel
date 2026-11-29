@@ -9,6 +9,7 @@
   const POLL_IDLE_MS = 120000;
   const POLL_PENDING_MS = 5000;
   let offsitePending = false;
+  let offsiteWatch = banner.dataset.offsiteWatch === "1"; // a sync of this cluster's stores runs: keep the pace
 
   function countLabel(count) {
     const key = count === 1 ? "cluster.running_one" : "cluster.running_other";
@@ -157,12 +158,13 @@
           if (data.offsite_sync) window.BSOffsite.apply(data.offsite_sync);
           else window.BSOffsite.expire(); // not sent: keep what is shown, but not for ever
           offsitePending = data.offsite_pending === true;
+          offsiteWatch = data.offsite_watch === true;
         }
         running = table.querySelector("tr.is-running, tr.is-offsite-sync") !== null;
       }
     } catch { /* keep the last state */ }
     // A PBS that has not been read yet answers on the next poll: come back soon.
-    setTimeout(() => whenVisible(poll), offsitePending ? POLL_PENDING_MS : running ? POLL_RUNNING_MS : POLL_IDLE_MS);
+    setTimeout(() => whenVisible(poll), offsitePending ? POLL_PENDING_MS : running || offsiteWatch ? POLL_RUNNING_MS : POLL_IDLE_MS);
   }
 
   banner.addEventListener("click", (event) => {
@@ -186,6 +188,6 @@
   new ResizeObserver(layoutRows).observe(table);
   layoutRows();
   // Rendered without live data (nothing cached yet): fetch it right away.
-  const first = banner.dataset.pending ? 1500 : table.querySelector("tr.is-running, tr.is-offsite-sync") ? POLL_RUNNING_MS : POLL_IDLE_MS;
+  const first = banner.dataset.pending ? 1500 : table.querySelector("tr.is-running, tr.is-offsite-sync") || offsiteWatch ? POLL_RUNNING_MS : POLL_IDLE_MS;
   setTimeout(() => whenVisible(poll), first);
 })();

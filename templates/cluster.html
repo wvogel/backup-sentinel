@@ -106,7 +106,7 @@
 </details>
 {% endif %}
 
-<section class="running-banner js-running-banner{% if not running_backups %} hidden{% endif %}" aria-live="polite"{% if progress_pending %} data-pending="1"{% endif %}>
+<section class="running-banner js-running-banner{% if not running_backups %} hidden{% endif %}" aria-live="polite"{% if progress_pending %} data-pending="1"{% endif %}{% if offsite_watch %} data-offsite-watch="1"{% endif %}>
   {#- The tiles speak for themselves; the count is for screen readers. #}
   <h2 class="sr-only js-running-count">{{ running_count_label }}</h2>
   <ul class="running-list js-running-list">

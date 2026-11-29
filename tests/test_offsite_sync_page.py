@@ -145,7 +145,6 @@ class OffsiteSyncPage(ClusterPageCase):
         self.assertEqual(len(windows()), 1)
         self.status(advance=11.0)
         self.assertEqual(len(windows()), 2)
-        self.assertEqual(len([r for r in self.reads if r[1] == 40]), 1)  # the head of the log: once per task
 
     def test_an_older_part_of_the_log_is_read_when_the_start_is_missing(self):
         with mock.patch.object(offsite_sync, "_WINDOW", 5):
@@ -243,12 +242,59 @@ class OffsiteSyncPage(ClusterPageCase):
         self.log[0] = "Syncing datastore 'store-a', namespace 'site-c' into datastore 'store-c', namespace 'site-c'"
         self.assertEqual(self.status()["offsite_sync"], {})
 
-    def test_a_header_at_the_head_of_a_long_log_applies_when_the_window_misses_it(self):
-        self._guest_in_namespace("site-b")
-        header = "Syncing datastore 'store-a', namespace 'site-b' into datastore 'store-c', namespace 'site-b'"
-        self.log[:] = [header, *["[vm/9]: skipped"] * 10, *LOG[3:]]
-        with mock.patch.object(offsite_sync, "_WINDOW", 8), mock.patch.object(offsite_sync, "_MAX_READS", 1):
-            self.assertEqual(list(self.status()["offsite_sync"]), ["100"])
+    def test_a_header_outside_the_window_is_not_guessed_from_the_head_of_the_log(self):
+        """A recursive job prints a header per namespace: the group's own header may lie before the window."""
+        self._guest_in_namespace("x")
+        self.log[:] = [
+            "Syncing datastore 'store-a', namespace 'x' into datastore 'store-c', namespace 'x'",
+            "Syncing datastore 'store-a', namespace 'y' into datastore 'store-c', namespace 'y'",
+            "[vm/100]: 2026-11-20T19:15:01Z: start sync",
+            "[vm/100]: 2026-11-20T19:15:01Z/drive-scsi0.img.fidx: sync archive",
+        ]
+        with mock.patch.object(offsite_sync, "_WINDOW", 2), mock.patch.object(offsite_sync, "_MAX_READS", 1):
+            self.assertEqual(self.status()["offsite_sync"], {})  # vm/100 of namespace x is not marked
+
+    def test_one_pbs_does_not_forget_the_warnings_of_another(self):
+        offsite_sync._warned.add((2, "UPID:b"))
+        with mock.patch.object(pbs, "fetch_running_sync_jobs", new=lambda conn, timeout=5.0: []):
+            offsite_sync._refresh({"id": 1, "name": "a"})
+        self.assertIn((2, "UPID:b"), offsite_sync._warned)
+
+    def test_the_page_load_limit_counts_from_the_oldest_good_read(self):
+        self.status()
+        self.status(advance=10.0)  # the cached result is recomputed, from the same read
+        self.clock += 36.0  # 46 s after the read, 36 s after the computation
+        self.assertIsNone(offsite_sync.peek(self.cid))
+        self.clock -= 10.0
+        self.assertIsNotNone(offsite_sync.peek(self.cid))
+
+    def test_a_group_that_stalls_while_another_progresses_is_dropped_after_15_minutes(self):
+        self.log[:] = [
+            "[vm/100]: 2026-11-20T19:15:01Z: start sync",
+            "[vm/101]: 2026-11-20T19:15:02Z: start sync",
+            "[vm/100]: 2026-11-20T19:15:01Z/drive-scsi0.img.fidx: sync archive",
+            "[vm/101]: 2026-11-20T19:15:02Z/drive-scsi0.img.fidx: sync archive",
+            "[vm/100]: 2026-11-20T19:15:01Z/drive-scsi0.img.fidx: downloaded 1 GiB (9 MiB/s)",
+        ]
+        self.assertEqual(sorted(self.status(advance=0.0)["offsite_sync"]), ["100", "101"])
+        for n in range(1, 4):
+            self.log.append(f"[vm/100]: 2026-11-20T19:15:01Z/drive-scsi{n}.img.fidx: sync archive")
+            self.log.append(f"[vm/100]: 2026-11-20T19:15:01Z/drive-scsi{n}.img.fidx: downloaded 1 GiB (9 MiB/s)")
+            data = self.status(advance=290.0)["offsite_sync"]
+        self.assertEqual(sorted(data), ["100", "101"])  # 870 s without progress: not yet
+        self.log.append("[vm/100]: 2026-11-20T19:15:01Z/drive-scsi4.img.fidx: sync archive")
+        self.assertEqual(sorted(self.status(advance=290.0)["offsite_sync"]), ["100"])  # 1160 s: ended without a line
+
+    def test_the_stored_job_state_makes_the_page_poll_at_the_running_pace(self):
+        from datetime import UTC, datetime
+
+        html = self.page(ADMIN)
+        self.assertNotIn("data-offsite-watch", html)
+        db.replace_pbs_sync_jobs(
+            self.puller, [{**self.job, "running_since": datetime.now(UTC), "running_upid": "UPID:x"}]
+        )
+        self.assertIn('data-offsite-watch="1"', self.page(ADMIN))
+        self.assertIs(self.status()["offsite_watch"], True)
 
     # --- a container end to end ----------------------------------------------------------
 

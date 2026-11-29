@@ -73,10 +73,10 @@ def payload(entries: dict[int, dict[str, Any]]) -> dict[str, dict[str, Any]]:
     return {str(vmid): info(entry) for vmid, entry in entries.items()}
 
 
-def for_cluster(cluster: dict[str, Any]) -> tuple[dict[str, dict[str, Any]], bool]:
-    """(payload, whether a PBS has not been read yet: poll again soon)."""
-    result, pending = offsite_sync.for_cluster(cluster)
-    return payload(result), pending
+def for_cluster(cluster: dict[str, Any]) -> tuple[dict[str, dict[str, Any]], bool, bool]:
+    """(payload, whether a PBS has not been read yet: poll again soon, whether a sync is known to run)."""
+    result, pending, watch = offsite_sync.for_cluster(cluster)
+    return payload(result), pending, watch
 
 
 def peek(cluster_id: int) -> dict[str, dict[str, Any]] | None:
