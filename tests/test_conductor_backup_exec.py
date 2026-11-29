@@ -634,3 +634,18 @@ class LockInTheLog(ExecCase):
         row = self.own()
         assert row["ok"] is False and row["detail"].startswith("node_busy: unexpected status")
         assert observer._own_failures([row], [], {self.cid: DAY_START}) == {}
+
+
+class LockedTooLong(ExecCase):
+    def test_a_guest_locked_for_more_than_two_hours_at_night_is_reported(self) -> None:
+        sent = []
+        self.mp.setattr(backup_exec.notifications, "notify_conductor", lambda k, s, d="", **p: sent.append((k, s, p)))
+        self.fake.guests[100]["lock"] = "backup"
+        for minutes in (0, 60, 119):
+            self.act(self.action(100), now=NOW + timedelta(minutes=minutes))
+        assert sent == []
+        self.act(self.action(100), now=NOW + timedelta(minutes=121))
+        assert sent == [("backup_guest_locked", "pve-berlin/100", {"lock": "backup"})]
+        self.fake.guests[100]["lock"] = None
+        self.act(self.action(100), now=NOW + timedelta(minutes=122))
+        assert len(self.posts()) == 1 and (self.cid, 100) not in backup_exec._locked_since

@@ -113,6 +113,7 @@ def reset() -> None:
     """Forget what is kept between ticks (tests)."""
     _held_why.clear()
     _target_held.clear()
+    _locked_since.clear()
     for memo in (_unreadable_since, _unknown_ticks, _permission_held, _held_rows, _versions, _logged):
         memo.clear()
 
@@ -135,6 +136,8 @@ def _vmid(group: str) -> int | None:
 
 
 _held_why: dict[int, tuple[datetime, str]] = {}  # cluster id -> (when, PVE's refusal) while held
+_locked_since: dict[tuple[int, int], datetime] = {}  # (cluster, vmid) -> PVE lock first seen at a start
+LOCKED_TOO_LONG = timedelta(hours=2)
 _target_held: dict[int, dict[int, tuple[str, list[str]]]] = {}  # cluster -> vmid -> (target, the jobs' storages)
 
 
@@ -541,6 +544,12 @@ class _Run:
             self._pbs_running[host] = value
         return self._pbs_running[host]
 
+    def locked_too_long(self, cid: int, vmid: int, lock: str, cluster: Mapping[str, Any]) -> None:
+        """A7: a guest PVE keeps locked for more than LOCKED_TOO_LONG in the night is reported (once a day)."""
+        first = _locked_since.setdefault((cid, vmid), self.now)
+        if self.now - first >= LOCKED_TOO_LONG:
+            _notify("backup_guest_locked", f"{cluster.get('name') or cid}/{vmid}", f"{self.now:%Y-%m-%d}", lock=lock)
+
     def target_differs(self, cid: int, vmid: int, storage: str, all_vmids: set[int]) -> bool:
         """A6: no taken-over job wrote the guest to `storage`, but one wrote it elsewhere: a switch of target (a full
         backup, the dirty bitmap is lost) - held until an admin confirms it."""
@@ -622,7 +631,9 @@ class _Run:
         if str(live.get("node") or "") != node:
             return GUEST_MOVED
         if live.get("lock"):
+            self.locked_too_long(cid, vmid, str(live.get("lock")), cluster)
             return GUEST_LOCKED
+        _locked_since.pop((cid, vmid), None)
         if str(live.get("template") or "0") not in ("0", "", "False", "false"):
             return TEMPLATE
         if self.target_differs(cid, vmid, str(guest.plan.storage), set(resources)):

@@ -1889,5 +1889,8 @@
   "conductor_backup.target_held_title": "Held: the target differs from the former job's (the first backup would be a full one)",
   "conductor_backup.target_held_row": "Guest {guest}: target {target}, so far {before}",
   "conductor_backup.target_confirm": "Confirm the target",
+  "conductor_backup.notify_backup_guest_locked_title": "Guest locked for over 2 h: {subject}",
+  "conductor_backup.notify_backup_guest_locked_message": "PVE has kept {subject} locked for over two hours (lock: {lock}); Sentinel cannot back it up. Please look in PVE.",
+  "conductor_backup.type_conductor_backup_guest_locked": "Guest locked",
   "readiness.foreign_duties_clean": "No foreign prune/verify jobs or GC schedules."
 }

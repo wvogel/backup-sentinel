@@ -1889,5 +1889,8 @@
   "conductor_backup.target_held_title": "Angehalten: Ziel weicht vom bisherigen Job ab (das erste Backup wäre ein Voll-Backup)",
   "conductor_backup.target_held_row": "Gast {guest}: Ziel {target}, bisher {before}",
   "conductor_backup.target_confirm": "Ziel bestätigen",
+  "conductor_backup.notify_backup_guest_locked_title": "Gast seit über 2 h gesperrt: {subject}",
+  "conductor_backup.notify_backup_guest_locked_message": "PVE hält {subject} seit über zwei Stunden gesperrt (lock: {lock}); Sentinel kann ihn nicht sichern. Bitte in PVE nachsehen.",
+  "conductor_backup.type_conductor_backup_guest_locked": "Gast gesperrt",
   "readiness.foreign_duties_clean": "Keine fremden Prune-/Verify-Jobs oder GC-Zeitpläne."
 }
