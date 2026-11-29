@@ -370,7 +370,9 @@ MIGRATIONS: list[tuple[int, str, list[str]]] = [
         # the listing's `protected` per snapshot, NULL = not listed yet (unknown, nothing is decided on it);
         # which snapshot a protect/unprotect names and the source namespace it follows (provenance, stored
         # with the own task and the decision). A notification's dedup key gets its own expiry ('infinity' =
-        # never); keys stored before keep 30 days from their sending. Additive; running it again changes nothing.
+        # never); keys stored before keep the 24 h every key had then (v3.41.2), counted from their sending - a
+        # longer backfill would mute alerts already sent for weeks after the upgrade. Additive; running it again
+        # changes nothing.
         [
             "ALTER TABLE pbs_snapshots ADD COLUMN IF NOT EXISTS protected BOOLEAN",
             "ALTER TABLE conductor_decisions ADD COLUMN IF NOT EXISTS snapshot_time TIMESTAMPTZ",
@@ -379,7 +381,7 @@ MIGRATIONS: list[tuple[int, str, list[str]]] = [
             "ALTER TABLE conductor_tasks ADD COLUMN IF NOT EXISTS src_store TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE conductor_tasks ADD COLUMN IF NOT EXISTS src_ns TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE notification_dedup ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ",
-            "UPDATE notification_dedup SET expires_at = sent_at + interval '30 days' WHERE expires_at IS NULL",
+            "UPDATE notification_dedup SET expires_at = sent_at + interval '1 day' WHERE expires_at IS NULL",
         ],
     ),
     (

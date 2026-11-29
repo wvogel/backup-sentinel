@@ -136,9 +136,14 @@ class MigrationTests(Base):
         self.assertEqual(db_migrations.run_migrations(), [])
         (row,) = db.list_pbs_snapshots([self.src_id])
         self.assertIsNone(row["protected"])  # stored before the column existed: unknown
-        with db.connect() as conn, conn.cursor() as cur:  # a key stored before keeps 30 days from its sending
+        # A key stored before keeps the 24 h every key had then (v3.41.2), counted from its sending: an alert
+        # sent a day ago may be sent again now, not muted for weeks after the upgrade.
+        with db.connect() as conn, conn.cursor() as cur:
             cur.execute("SELECT expires_at - sent_at AS kept FROM notification_dedup WHERE dedup_key = 'old'")
-            self.assertEqual(cur.fetchone()["kept"], timedelta(days=30))
+            self.assertEqual(cur.fetchone()["kept"], timedelta(days=1))
+        from app.db_notifications import try_claim_dedup
+
+        self.assertTrue(try_claim_dedup("old", 86400))
         db.replace_pbs_snapshots(self.src_id, {(SRC_STORE, ""): [{"backup_type": "vm", "backup_id": "100",
                                                                    "backup_time": 1000, "protected": False}]})  # fmt: skip
         (row,) = db.list_pbs_snapshots([self.src_id])
