@@ -21,7 +21,8 @@ namespaces its own cluster can write into (`observer._retention_guests`). If any
 (do not prune, no retention row on an active datastore, a guest that cannot be placed, conflicting claims, an
 invalid retention) the namespace gets NO job - a namespace-wide job would prune exactly the groups Sentinel
 deliberately never prunes - and an existing one is deleted. Otherwise keep = per option the maximum over those
-retentions (`keep_for`). Only a passing read failure (the inputs unreadable this round: a cluster's guests,
+retentions (`keep_for`) - unless that maximum could delete more than some group's own retention (`mixed`: PBS's
+prune is not monotone), then the namespace gets no job either (reason "mixed_retention"). Only a passing read failure (the inputs unreadable this round: a cluster's guests,
 the database) keeps an existing job with its old keep, and its schedule is still pushed. `uncovered` lists the
 namespaces without a job and why (readiness shows them).
 
@@ -94,7 +95,7 @@ LOCK_WAIT = 30.0  # seconds `ensure` and `remove` wait for the engine's lock
 GENERATIONS = 4  # ids per namespace: the next is used when a foreign job holds one
 _FUTURE = "host/ (future group)"  # a stand-in for groups the namespace does not have yet (no valid group id)
 _DIGEST_CHANGED = "modified configuration"
-REASONS = ("no_prune", "no_retention", "unplaced", "unresolved", "unreadable")
+REASONS = ("no_prune", "no_retention", "unplaced", "unresolved", "unreadable", "mixed_retention")
 
 Place = tuple[str, str, str]  # (pbs_host, store, ns)
 
@@ -137,16 +138,26 @@ def keep_for(namespace_rows: Iterable[Mapping[str, int]], guests: Iterable[Mappi
     namespace's default (for groups it does not have yet) and the retention the observer resolves for each of
     its groups (guests' overrides and rows, offsite copies). A source lacking an option contributes nothing.
 
-    Why the maximum: PBS keeps the UNION of what each option selects, so raising an option or adding one only
-    keeps more. The maximum per option therefore keeps a superset of what every single source keeps: for every
-    source and every option it uses, the job's value is >= the source's. The job never prunes harder than
-    Sentinel would for any group of the namespace."""
+    The maximum is NOT a proof that the job keeps what every source keeps: PBS's prune is not monotone (a
+    snapshot one option marks REMOVE is skipped by the later ones, so one more option can delete a snapshot a
+    source's own rule keeps). `mixed` checks it per source; a namespace where it fails gets no job."""
     most: dict[str, int] = {}
     for keep in (*namespace_rows, *guests):
         for key, value in keep.items():
             if key in KEEP_KEYS:
                 most[key] = max(most.get(key, 0), int(value))
     return {key: most[key] for key in KEEP_KEYS if key in most}
+
+
+def mixed(keep: Mapping[str, int], sources: Iterable[Mapping[str, int]]) -> bool:
+    """Whether the job `keep` could, firing on a group its own retention has pruned so far, delete a snapshot
+    that retention keeps, for any of `sources` (`job_retention.loses`: safe when the source has the same option
+    set with values <=, or a simulation on regular daily and weekly histories finds no loss)."""
+    return any(job_retention.loses([source], keep) for source in {_frozen(s): s for s in sources if s}.values())
+
+
+def _frozen(keep: Mapping[str, int]) -> tuple[tuple[str, int], ...]:
+    return tuple(sorted((str(k), int(v)) for k, v in keep.items()))
 
 
 def fired_since(history: Iterable[Mapping[str, Any]], last_alive: datetime) -> list[dict[str, Any]]:
@@ -338,7 +349,10 @@ def _assess(host: str, store: str, namespaces: Iterable[str], inp: _Inputs | Non
         if missing:
             out[ns] = ({}, *_reason((host, store, ns), missing, inp))
         else:
-            out[ns] = (keep_for([], [resolved[k] for k in group_keys]), "", {})
+            sources = [resolved[k] for k in group_keys]
+            keep = keep_for([], sources)
+            # One job for groups whose rules differ could delete more than a group's own rule: none then.
+            out[ns] = ({}, "mixed_retention", {}) if mixed(keep, sources) else (keep, "", {})
     return out
 
 

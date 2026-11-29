@@ -427,6 +427,35 @@ class TakeoverTestCase(unittest.TestCase):
         merged = {"keep-last": 1, "keep-daily": 30}
         self.assertEqual((root["retention_daily"], root["retention_weekly"], root["no_prune"]), (merged, merged, False))
 
+    def test_a_merged_root_retention_that_loses_against_one_source_needs_the_confirmation(self) -> None:
+        # PBS's prune is not monotone: the merge {keep-monthly 5, keep-weekly 1} can delete the only snapshot of
+        # a month the root's own job {keep-monthly 5} keeps. Never a silent ✓.
+        self.pull_root()
+        self.fake.add_job(
+            "prune", "root", store=STORE, schedule="daily", ns="offsite", **{"max-depth": 0, "keep-monthly": 5}
+        )
+        self.fake.add_job("prune", "site-a", store=STORE, schedule="daily", ns="offsite/site-a", **{"keep-weekly": 1})
+        insp = readiness.datastore_inspection(HOST, STORE, now=NOW)
+        root = next(p for p in insp.namespaces if p.ns == "offsite")
+        sub = next(p for p in insp.namespaces if p.ns == "offsite/site-a")
+        self.assertEqual((root.adopt, root.stricter), ("keep", True))
+        self.assertFalse(sub.stricter)  # the merge keeps what the follower's own job keeps
+        result = self.take()
+        self.assertEqual([c.confirm for c in result.refused], [f"{STORE}/offsite"])
+        self.assertTrue(self.take(confirmed=[f"{STORE}/offsite"]).ok)
+        merged = {"keep-weekly": 1, "keep-monthly": 5}
+        self.assertEqual(db.get_conductor_namespace(HOST, STORE, "offsite")["retention_weekly"], merged)
+
+    def test_several_jobs_on_one_namespace_are_compared_together_with_their_merge(self) -> None:
+        self.fake.add_snapshot(STORE, "vm", "100", NOW - timedelta(days=1), ns="a")
+        self.fake.add_job("prune", "monthly", store=STORE, schedule="daily", ns="a", **{"keep-monthly": 5})
+        self.fake.add_job("prune", "weekly", store=STORE, schedule="daily", ns="a", **{"keep-weekly": 1})
+        insp = readiness.datastore_inspection(HOST, STORE, now=NOW)
+        plan = next(p for p in insp.namespaces if p.ns == "a")
+        self.assertEqual((plan.adopt, plan.today.rules), ("keep", ({"keep-monthly": 5}, {"keep-weekly": 1})))
+        # Both jobs prune today; what they leave together, the merged rule keeps (simulated): no confirmation.
+        self.assertFalse(plan.stricter)
+
     def test_a_sub_namespace_no_job_prunes_makes_the_root_do_not_prune(self) -> None:
         self.pull_root()
         self.fake.add_job(

@@ -59,6 +59,18 @@ class PureTests(unittest.TestCase):
         self.assertEqual(list(keep), [k for k in KEEP_KEYS if k in keep])  # PBS's order
         self.assertEqual(emergency.keep_for([daily], []), daily)
 
+    def test_a_maximum_that_could_delete_more_than_a_groups_own_rule_is_mixed(self) -> None:
+        # PBS's prune is not monotone: {keep-monthly 5} + {keep-weekly 1} -> {keep-monthly 5, keep-weekly 1}
+        # can delete the only snapshot of a month the first group's own rule keeps.
+        sources = [{"keep-monthly": 5}, {"keep-weekly": 1}]
+        keep = emergency.keep_for([], sources)
+        self.assertEqual(keep, {"keep-weekly": 1, "keep-monthly": 5})
+        self.assertTrue(emergency.mixed(keep, sources))
+        # the same option set (values <=) is safe; so is a simulated superset
+        self.assertFalse(emergency.mixed({"keep-daily": 30}, [{"keep-daily": 30}, {"keep-daily": 7}]))
+        same = [{"keep-daily": 30, "keep-monthly": 6}, {"keep-last": 50, "keep-daily": 7}]
+        self.assertFalse(emergency.mixed(emergency.keep_for([], same), same))
+
     def test_schedule_first_fires_seven_days_after_the_last_sign_of_life(self) -> None:
         # 12:00 UTC = 13:00 Berlin; 7 days later 13:00 → the first 03:00 after it is the morning after.
         self.assertEqual(emergency.schedule(NOW, BERLIN), "2026-12-07 03:00")
@@ -439,6 +451,29 @@ class PushTestCase(unittest.TestCase):
         self.assertIn(emergency.job_id(STORE, "a/b"), self.fake.jobs["prune"])  # the child is its own
         open_ns = {r["original"]["ns"] for r in self.db.list_takeover(HOST, STORE)}
         self.assertEqual(open_ns, {"", "a/b"})
+
+    def test_a_mixed_retention_gets_no_job_and_loses_its_job(self) -> None:
+        self.push()
+        self.assertIn(emergency.job_id(STORE, "a"), self.fake.jobs["prune"])
+        with self.db.connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO vms (cluster_id, node_name, vmid, name, backup_kind) VALUES (%s, 'node-a', 101, 'vm101',"
+                " 'daily') RETURNING id",
+                (self.cid,),
+            )
+            vm_id = cur.fetchone()["id"]
+            conn.commit()
+        self.db.replace_pve_pbs_targets(
+            self.cid,
+            [{"storage_id": "pbs-a", "server": HOST, "fingerprint": "x", "datastore": STORE, "namespace": "a"}],
+        )
+        self.db.set_conductor_cluster(self.cid, default_storage="pbs-a")
+        self.db.set_conductor_namespace(HOST, STORE, "a", {"keep-monthly": 5}, None)
+        self.db.upsert_guest_conductor(vm_id, c_retention={"keep-weekly": 1})
+        self.push(NOW + timedelta(minutes=1))
+        self.assertNotIn(emergency.job_id(STORE, "a"), self.fake.jobs["prune"])  # removed by the normal path
+        self.assertIn(emergency.job_id(STORE, ""), self.fake.jobs["prune"])
+        self.assertIn(("a", "mixed_retention"), emergency.uncovered(HOST, STORE))
 
     def test_a_namespace_without_any_retention_row_gets_no_job(self) -> None:
         self.groups({"new": ["vm/103"]})  # created after the takeover: no row of its own

@@ -1309,7 +1309,10 @@ def _plan_namespace(
     own = bool(ns_row and (ns_row.get("retention_daily") or ns_row.get("retention_weekly") or ns_row.get("no_prune")))
     if not own:
         adopt = "keep" if now.kind == job_retention.KEEP else "no_prune"
-        return NsPlan(ns, pull, now, resolved, False, adopt, False, overrides, valid, adopt_keep=dict(now.keep))
+        # Several jobs: their merged values are no rule any of them applies (PBS's prune is not monotone), so the
+        # merge is checked against them; a loss needs the explicit confirmation like a stricter own setting.
+        strict = adopt == "keep" and job_retention.stricter(now, now.keep)
+        return NsPlan(ns, pull, now, resolved, False, adopt, strict, overrides, valid, adopt_keep=dict(now.keep))
     strict = any(job_retention.stricter(now, keep) for _kind, keep in resolved)
     return NsPlan(ns, pull, now, resolved, True, "", strict, overrides, valid)
 
@@ -1347,9 +1350,13 @@ def _plan_all(
             after[root] = dict(plan.sentinel[0][1])
             continue
         pruned = [f for f, r in follows.items() if r == root and not (rows.get(f) or {}).get("no_prune")]
-        merged = job_retention.merge([plan.today] + [plans[f].today for f in pruned])
+        sources = [plan.today] + [plans[f].today for f in pruned]
+        merged = job_retention.merge(sources)
         keep = dict(merged.keep) if merged.kind == job_retention.KEEP else {}
-        plans[root] = replace(plan, adopt="keep" if keep else "no_prune", adopt_keep=keep)
+        # The merge is checked against EACH source (PBS's prune is not monotone: a higher value or one more
+        # option can delete a snapshot a source's own job keeps); a loss is "stricter" and needs the confirmation.
+        strict = bool(keep) and any(job_retention.stricter(src, keep) for src in sources)
+        plans[root] = replace(plan, adopt="keep" if keep else "no_prune", adopt_keep=keep, stricter=strict)
         after[root] = keep
     for ns, root in follows.items():
         # Every group of a follower is pruned by the root's offsite retention (observer `_retention`), unless the
@@ -1391,6 +1398,11 @@ def _ns_check(store: str, plan: NsPlan) -> Check:
                 confirm=confirm_token(store, plan.ns),
             )  # fmt: skip
         return Check(key, True, title, t("readiness.ds_retention_ok", today=today, sentinel=follow), "")
+    if plan.adopt == "keep" and plan.stricter:
+        return Check(
+            key, False, title, t("readiness.ds_adopt_stricter", today=today, keep=keep_text(plan.adopt_keep)),
+            t("readiness.fix_adopt_stricter"), confirm=confirm_token(store, plan.ns),
+        )  # fmt: skip
     if plan.adopt == "keep" and plan.pull and dict(plan.adopt_keep) != dict(plan.today.keep):
         return Check(key, True, title, t("readiness.ds_adopt_root", keep=keep_text(plan.adopt_keep)), "")
     if plan.adopt == "keep":

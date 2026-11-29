@@ -66,6 +66,39 @@ class Stricter(unittest.TestCase):
             self.assertFalse(jr.stricter(now, None))
         self.assertFalse(jr.stricter(jr.today([job("x", keep_last=1)], ""), {}))
 
+    def test_more_options_with_values_at_least_as_high_can_still_delete_more(self) -> None:
+        # PBS's prune is not monotone: history pruned daily by keep-monthly 5; adding keep-weekly 1 lets the
+        # weekly option take a slot of the newest snapshot's week and REMOVE the month's last one.
+        now = jr.today([job("j", keep_monthly=5)], "")
+        self.assertTrue(jr.stricter(now, {"keep-monthly": 5, "keep-weekly": 1}))
+        times = [datetime(2024, 1, 1, 22, tzinfo=UTC) + timedelta(days=d) for d in range(154)]
+        left = jr.replay(times, [{"keep-monthly": 5}])
+        lost = jr.kept(left, {"keep-monthly": 5}) - jr.kept(left, {"keep-monthly": 5, "keep-weekly": 1})
+        self.assertEqual([t.date().isoformat() for t in lost], ["2024-05-31"])  # the only May snapshot
+
+    def test_the_same_option_set_with_values_at_least_as_high_is_not_stricter(self) -> None:
+        now = jr.today([job("j", keep_daily=7, keep_monthly=6)], "")
+        self.assertFalse(jr.stricter(now, {"keep-daily": 7, "keep-monthly": 6}))
+        self.assertFalse(jr.stricter(now, {"keep-daily": 14, "keep-monthly": 12}))
+        self.assertTrue(jr.dominates({"keep-daily": 14, "keep-monthly": 12}, {"keep-daily": 7, "keep-monthly": 6}))
+        self.assertFalse(jr.dominates({"keep-daily": 14, "keep-monthly": 12, "keep-yearly": 1}, {"keep-daily": 7}))
+
+    def test_another_option_set_is_simulated_and_may_pass(self) -> None:
+        now = jr.today([job("j", keep_last=3)], "")
+        self.assertFalse(jr.stricter(now, {"keep-last": 3, "keep-daily": 7}))  # simulated: no loss
+        self.assertTrue(jr.stricter(now, {"keep-daily": 2}))
+
+    def test_several_jobs_are_compared_one_by_one_not_as_their_merged_values(self) -> None:
+        now = jr.today([job("m", keep_monthly=5), job("w", keep_weekly=1)], "")
+        self.assertEqual(dict(now.keep), {"keep-weekly": 1, "keep-monthly": 5})
+        self.assertEqual(now.rules, ({"keep-monthly": 5}, {"keep-weekly": 1}))
+        self.assertTrue(jr.loses([{"keep-monthly": 5}], dict(now.keep)))  # the merged values lose against one job
+
+    def test_an_invalid_retention_is_stricter(self) -> None:
+        now = jr.today([job("j", keep_daily=7)], "")
+        self.assertTrue(jr.stricter(now, {"keep-daily": 0}))
+        self.assertTrue(jr.stricter(now, {"keep-sometimes": 3}))
+
 
 class DoNotPrune(unittest.TestCase):
     def test_no_prune_resolves_to_no_retention_even_with_a_guest_override(self) -> None:

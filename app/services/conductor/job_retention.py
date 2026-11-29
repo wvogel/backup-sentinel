@@ -11,9 +11,13 @@ Rules (PBS 4.2, seen live; docs/conductor-pbs-api.md (g)):
 - a job without any `keep-*` prunes nothing ("keeps everything");
 - several jobs covering one namespace: the most generous value per keep option (a job that keeps
   everything wins);
-- Sentinel is STRICTER than today when, for any keep option the job has, Sentinel's value is lower or
-  absent, or when nothing is pruned today (no job, or a job that keeps everything) and Sentinel would prune
-  at all. Sentinel keeping everything (no retention, "do not prune") is never stricter.
+- Sentinel is STRICTER than today when nothing is pruned today (no job, or a job that keeps everything) and
+  Sentinel would prune at all, or when it is not shown to keep at least what today's jobs keep (`loses`).
+  PBS's prune is NOT monotone in its options: a snapshot one option marks REMOVE is skipped by every later
+  option, so "a value >= in every option, or more options" does NOT mean "keeps a superset" (`{keep-monthly 5}`
+  -> `{keep-monthly 5, keep-weekly 1}` can delete the only snapshot of a month). Not stricter is therefore only
+  the same option set with every value >= (a single job), or a simulation that finds no loss. Sentinel keeping
+  everything (no retention, "do not prune") is never stricter.
 """
 
 from __future__ import annotations
@@ -36,8 +40,11 @@ class Today:
     """What the enabled prune jobs do to one namespace today."""
 
     kind: str  # NONE | ALL | KEEP
-    keep: Mapping[str, int]  # the merged keep values (KEEP only)
+    keep: Mapping[str, int]  # the merged keep values (KEEP only; what a takeover adopts)
     jobs: tuple[str, ...]  # ids of the covering jobs
+    # The keep values of each covering job (KEEP only): every one of them prunes, each on its own. The merged
+    # `keep` is no rule any job applies; `stricter` compares against these.
+    rules: tuple[Mapping[str, int], ...] = ()
 
 
 def _depth(ns: str) -> int:
@@ -92,22 +99,81 @@ def today(jobs: Iterable[Mapping[str, Any]], ns: str) -> Today:
         keep = keep_of(job)
         for key, value in keep.items():
             merged[key] = max(merged.get(key, 0), value)
-    return Today(KEEP, {k: merged[k] for k in KEEP_KEYS if k in merged}, ids)
+    rules = tuple(keep_of(job) for job in covering)
+    return Today(KEEP, {k: merged[k] for k in KEEP_KEYS if k in merged}, ids, rules)
 
 
 def stricter(now: Today, sentinel: Mapping[str, int] | None) -> bool:
-    """Whether Sentinel's retention (None or {} = it prunes nothing) would keep less than today's jobs."""
+    """Whether Sentinel's retention (None or {} = it prunes nothing) could keep less than today's jobs: True when
+    today nothing is pruned and Sentinel prunes, else `loses(today's jobs, sentinel)`. False means: the same
+    option set as the one job with every value >=, or the simulation found no loss."""
     if not sentinel:
         return False
     if now.kind in (NONE, ALL):
         return True
-    return any(sentinel.get(key) is None or sentinel[key] < value for key, value in now.keep.items())
+    return loses(now.rules or (now.keep,), sentinel)
+
+
+def dominates(mine: Mapping[str, int], theirs: Mapping[str, int]) -> bool:
+    """The same keep options, each of `mine` >= `theirs`'. NOT a proof of a superset on any history (PBS's marks
+    are not monotone); on a history `theirs` has pruned so far it keeps what `theirs` would keep (the case of a
+    takeover or an emergency job taking over a group: tested on random histories)."""
+    return bool(theirs) and set(mine) == set(theirs) and all(int(mine[k]) >= int(theirs[k]) for k in theirs)
+
+
+def _valid(keep: Mapping[str, Any]) -> bool:
+    return all(k in KEEP_KEYS and isinstance(v, int) and not isinstance(v, bool) and v >= 1 for k, v in keep.items())
+
+
+# A fixed end for the synthetic histories of `loses` (pure: no clock). Every day (or week) of the HISTORY_YEARS
+# before it is checked, so every phase of week, month and year is seen.
+_LOSS_END = datetime(2030, 12, 31, 22, 0, tzinfo=UTC)
+
+
+def loses(rules: Iterable[Mapping[str, int]], mine: Mapping[str, int] | None) -> bool:
+    """Whether `mine`, pruning a group that `rules` (each prunes on its own, in this order) have pruned until
+    now, could remove a snapshot `rules` would keep: True unless `mine` keeps nothing less. No rule pruning
+    today and `mine` prunes: True; `mine` empty (keeps everything): False. An invalid keep set: True (fail
+    closed). One rule with the same option set and every value of `mine` >= (`dominates`): False. Otherwise a
+    SIMULATION: on a regular history of one snapshot a day and one of one a week (HISTORY_YEARS long), at EVERY
+    point of it, what `rules` left so far, pruned by `mine`, must keep everything `rules` keep of it. An
+    estimate on regular histories: a real history (missed days, several a day) can differ."""
+    if not mine:
+        return False
+    found = [dict(r) for r in rules if r]
+    if not _valid(mine) or not all(_valid(r) for r in found):
+        return True
+    if not found:
+        return True
+    if len(found) == 1 and dominates(mine, found[0]):
+        return False
+    return _loss(tuple(_frozen(r) for r in found), _frozen(mine))
+
+
+@lru_cache(maxsize=4096)
+def _loss(rules: tuple, mine: tuple) -> bool:
+    pruning = [dict(r) for r in rules]
+    keep = dict(mine)
+    for cadence in ("daily", "weekly"):
+        left: set[datetime] = set()
+        for t in sorted(history(_LOSS_END, cadence)):
+            left.add(t)
+            for rule in pruning:
+                left = kept(left, rule)
+            theirs = left
+            for rule in pruning:
+                theirs = kept(theirs, rule)
+            if not theirs <= kept(left, keep):
+                return True
+    return False
 
 
 def merge(found: Iterable[Today]) -> Today:
     """The most generous of several namespaces' retentions (a pull root and the sub-namespaces its offsite
     retention covers): any that prunes nothing (no job, or a job that keeps everything) makes the whole keep
-    everything; else the largest value per keep option."""
+    everything; else the largest value per keep option. That is what a root adopts - NOT a retention shown to
+    keep what each source keeps (PBS's prune is not monotone): the caller checks it against EACH source with
+    `stricter`. The result carries no `rules`."""
     found = list(found)
     ids = tuple(dict.fromkeys(job for now in found for job in now.jobs))
     loose = [now for now in found if now.kind != KEEP]
@@ -140,9 +206,9 @@ def follows(ns: str, roots: Iterable[str], direct: Iterable[str]) -> str | None:
 #
 # After each vzdump PVE prunes that guest's group on the PBS by the backup job's `prune-backups`, else the
 # storage's (`prune-backups`, legacy `maxfiles` = keep-last). Every rule that runs on a group prunes on its
-# own: a snapshot survives only if EVERY rule keeps it. Two rules can be ordered only when one provably keeps
-# a superset of the other: the same keep options, each value >= (PBS counts a period only once over the
-# options, so with different options no general order exists).
+# own: a snapshot survives only if EVERY rule keeps it. Two rules cannot be ordered option by option: PBS
+# counts a period only once over the options and a snapshot one option marks REMOVE is skipped by the later
+# ones, so neither more options nor higher values guarantee a superset. Hence the simulation below.
 
 
 def prune_text(value: Any) -> str | None:
