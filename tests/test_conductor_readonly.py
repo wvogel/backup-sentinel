@@ -346,6 +346,9 @@ PBS_WRITE_USERS = {
     PACKAGE / "executor.py",  # stage 2, task 8: starts, prunes, aborts own verifies
     PACKAGE / "takeover.py",  # stage 2, task 9: disables and restores the jobs it takes over
     PACKAGE / "emergency.py",  # stage 2, task 10: creates, pushes and deletes its own emergency prune jobs
+    # --- stage 4: offsite ---
+    PACKAGE / "sync_exec.py",  # prepares, runs and aborts Sentinel's own pulls; deletes idle own slot jobs
+    # --- end stage 4 ---
 }
 
 

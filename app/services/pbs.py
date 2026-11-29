@@ -1092,3 +1092,14 @@ def fetch_group_owner(
             raise PBSSyncError(f"owner of {store}/{ns}/{group} unreadable")
         return owner.strip()
     return None
+
+
+def fetch_sync_job_configs(conn: dict[str, Any], timeout: float = MAINTENANCE_TIMEOUT) -> list[dict[str, Any]]:
+    """Every sync job's configuration as PBS stores it (`GET /config/sync`: `id`, `store`, `ns`, `remote`,
+    `remote-store`, `remote-ns`, `owner`, `schedule`, `group-filter` (a list), `comment`, …). One call, no
+    retries (stage 4: whether a pull slot job exists, the takeover's preview and the drift guard)."""
+    payload = _pbs_get_payload(conn, "/api2/json/config/sync", retries=0, timeout=timeout)
+    rows = payload.get("data")
+    if not isinstance(rows, list):
+        raise PBSSyncError("sync job configuration unreadable")
+    return [dict(row) for row in rows if isinstance(row, dict) and row.get("id")]

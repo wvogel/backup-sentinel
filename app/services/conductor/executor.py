@@ -60,7 +60,9 @@ from typing import Any
 from app import db
 from app.services import job_view, notifications
 from app.services.api_client import APIError
-from app.services.conductor import dryrun, observer, pbs_write, readiness
+
+# stage 4: offsite - sync_exec (pulls) imports this module back
+from app.services.conductor import dryrun, observer, pbs_write, readiness, sync_exec
 from app.services.conductor.model import Action, DsKey
 from app.services.conductor.observer import LOST_PREFIX, Observation
 from app.services.conductor.planner import MAX_PROTECTS_PER_DATASTORE, MAX_PRUNES_PER_DATASTORE, protected_without_copy
@@ -267,7 +269,8 @@ def _adopt_or_wait(
             and t.upid not in own
             and t.kind == row["kind"]
             and t.ds == (row["pbs_host"], row["store"])
-            and (row["kind"] != "verify" or (t.ns, t.group) == (row["ns"] or "", row["grp"] or ""))
+            # (stage 4: a pull too - the observation names a slot job run's group by its slot)
+            and (row["kind"] not in ("verify", "sync") or (t.ns, t.group) == (row["ns"] or "", row["grp"] or ""))
             and t.started >= row["started_at"] - _ADOPT_SLACK
         ),
         key=lambda t: t.started,
@@ -360,6 +363,10 @@ def _settle_one(
     ):
         # the task's end; a corrupt snapshot of the group found in the same tick has its own, precise alarm
         _notify("verify_failed", _label(row["pbs_host"], row["store"], row["ns"], row["grp"]), exit_text or "")
+    # --- stage 4: offsite ---
+    elif ok is False and row["kind"] == "sync":
+        _notify("offsite_pull_failed", _label(row["pbs_host"], row["store"], row["ns"], row["grp"]), exit_text or "")
+    # --- end stage 4 ---
 
 
 # --- the state's own alerts ---
@@ -789,6 +796,10 @@ class _Run:
 
     def attempt(self, action: Action) -> None:
         try:
+            # --- stage 4: offsite --- pulls and aborts of own pulls
+            if sync_exec.handles(action, self):
+                return sync_exec.attempt(self, action)
+            # --- end stage 4 ---
             if action.kind == "abort":
                 self.abort(action)
             elif action.kind in _START_KINDS:
@@ -830,6 +841,12 @@ def act(actions: list[Action], obs: Observation, now: datetime) -> None:
             run.abort_on_stop()
         except Exception:
             logger.exception("Conductor: aborting on stop failed")
+    # --- stage 4: offsite --- stop ends own pulls; overdue groups; idle slot jobs of routes no longer active
+    try:
+        sync_exec.on_tick(run)
+    except Exception:
+        logger.exception("Conductor: offsite tick failed")
+    # --- end stage 4 ---
     for action in [a for a in actions if a.kind == "abort"] + [a for a in actions if a.kind != "abort"]:
         run.attempt(action)
     try:

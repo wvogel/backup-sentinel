@@ -1,0 +1,288 @@
+"""Stage 4: the executor pulls a guest's group through Sentinel's own slot job (gated: TRUNCATEs tables)."""
+
+import os
+import unittest
+from dataclasses import replace
+from datetime import timedelta
+
+import pytest
+
+if os.environ.get("BSENTINEL_DB_TESTS") != "1":
+    raise unittest.SkipTest("set BSENTINEL_DB_TESTS=1 to run database tests (they truncate all tables)")
+
+from conductor_factories import DS_A, DS_B, guest, route, state, vsnap
+from offsite_world import DST, NOW, OLD_JOB, TOKEN, OffsiteWorld
+
+from app import db
+from app.services.api_client import APIError
+from app.services.conductor import executor, sync_exec
+from app.services.conductor.settings import MARK
+
+
+def setUpModule() -> None:
+    db.init_db()
+
+
+@pytest.fixture
+def w(monkeypatch):
+    world = OffsiteWorld(monkeypatch)
+    yield world
+    world.close()
+
+
+@pytest.fixture
+def w2(monkeypatch):
+    world = OffsiteWorld(monkeypatch, pulls=2)
+    yield world
+    world.close()
+
+
+def syncs(world):
+    return [r for r in world.own() if r["kind"] == "sync"]
+
+
+def reasons(world):
+    return [d["reason"] for d in world.decisions() if d["kind"] == "start_sync"]
+
+
+def test_a_due_guest_is_pulled_through_a_prepared_own_job(w) -> None:
+    w.tick(NOW)
+    (own,) = syncs(w)
+    assert own["grp"] == "vm/100" and own["job_id"].startswith("bs-pull-") and own["upid"]
+    assert own["route_id"] == w.route_id and (own["src_host"], own["src_store"]) == ("pbs-berlin.example.com", "nas-a")
+    job = w.dst.jobs["sync"][own["job_id"]]
+    assert job["group-filter"] == ["group:vm/100"] and "schedule" not in job and job["comment"].startswith(MARK)
+    assert [c[1] for c in w.writes()][-2:] == ["/config/sync/" + own["job_id"], f"/admin/sync/{own['job_id']}/run"]
+    (slot,) = db.list_pull_slots(w.route_id)
+    assert (slot["grp"], slot["job_id"]) == ("vm/100", own["job_id"])
+    # the pull ends: the next tick settles it and pulls the next guest through the same slot
+    w.dst.finish(own["upid"])
+    w.tick(NOW + timedelta(minutes=1))
+    rows = syncs(w)
+    assert rows[0]["ok"] is True and rows[1]["grp"] == "vm/101" and rows[1]["job_id"] == own["job_id"]
+    assert w.dst.jobs["sync"][own["job_id"]]["group-filter"] == ["group:vm/101"]
+    copies = {s["backup-id"] for s in w.dst.datastores["nas-off"]["snapshots"]}
+    assert copies == {"100"}
+    w.dst.finish(rows[1]["upid"])
+    w.tick(NOW + timedelta(minutes=2))  # both pulled this cycle: nothing more
+    assert len(w.runs()) == 2
+
+
+def test_the_pull_runs_as_the_groups_owner_and_a_new_group_gets_the_route_owner(w) -> None:
+    w.dst.add_snapshot("nas-off", "vm", "100", NOW - timedelta(days=8), owner="root@pam")
+    db.remember_route_job(route_id=w.route_id, pbs_host=DST, kind="sync_job", job_id=OLD_JOB,
+                          original={"owner": "backup@pbs", "schedule": "sat 18:15"}, at=NOW)  # fmt: skip
+    w.tick(NOW)
+    (own,) = syncs(w)
+    assert w.dst.jobs["sync"][own["job_id"]]["owner"] == "root@pam"  # exactly the group's owner
+    w.dst.finish(own["upid"])
+    assert next(t for t in w.dst.tasks if t["upid"] == own["upid"])["status"] == "OK"
+    w.tick(NOW + timedelta(minutes=1))
+    second = syncs(w)[1]
+    assert second["grp"] == "vm/101" and w.dst.jobs["sync"][second["job_id"]]["owner"] == "backup@pbs"
+    w.dst.finish(second["upid"])
+    assert w.dst.datastores["nas-off"]["groups"][("", "vm", "101")]["owner"] == "backup@pbs"
+
+
+def test_crash_between_run_and_record_starts_no_second_pull_and_does_not_abort(w) -> None:
+    w.fail_next_record()  # db.record_own_task raises once
+    w.tick(NOW)
+    w.tick(NOW + timedelta(minutes=1))
+    assert len(w.runs()) == 1
+    assert not [c for c in w.writes() if c[0] == "DELETE"]
+    assert syncs(w) == []
+    w.window_open = False  # even at window end: the unrecorded run is not ours, it is never aborted
+    w.tick(NOW + timedelta(minutes=2))
+    assert not [c for c in w.writes() if c[0] == "DELETE"] and len(w.running_pulls()) == 1
+
+
+def test_the_fresh_read_sees_a_sync_into_the_namespace(w) -> None:
+    w.dst.add_job("sync", OLD_JOB, store="nas-off", remote="berlin", **{"remote-store": "nas-a"})
+    obs_state = w.state(NOW)  # planned before the old job runs
+    w.dst.request("POST", f"/api2/json/admin/sync/{OLD_JOB}/run")  # someone presses "Run now" meanwhile
+    from app.services.conductor import engine
+    from app.services.conductor.observer import Observation
+
+    real = engine.real_state(obs_state)
+    actions = engine.active_actions(engine.plan(real), real)
+    assert [a.kind for a in actions] == ["start_sync"]
+    executor.act(actions, Observation(obs_state), NOW)
+    assert reasons(w) == ["offsite_namespace_pull_running"] and syncs(w) == []
+    assert [c[1] for c in w.runs()] == [f"/admin/sync/{OLD_JOB}/run"]  # the human's run only
+
+
+def test_a_run_without_upid_is_adopted_next_tick(w) -> None:
+    w.dst.run_answer = "null"
+    w.tick(NOW)
+    (own,) = syncs(w)
+    assert own["upid"] == "" and own["detail"] == executor.UNKNOWN
+    w.tick(NOW + timedelta(minutes=1))
+    (own,) = syncs(w)
+    (running,) = w.running_pulls()
+    assert own["upid"] == running["upid"] and len(w.runs()) == 1
+
+
+def test_window_end_aborts_an_own_pull_exactly_once(w) -> None:
+    w.tick(NOW)
+    w.window_open = False
+    w.tick(NOW + timedelta(minutes=1))
+    w.tick(NOW + timedelta(minutes=2))
+    deletes = [c for c in w.writes() if c[0] == "DELETE" and "/tasks/" in c[1]]
+    assert len(deletes) == 1
+    (own,) = syncs(w)
+    assert own["detail"].startswith("aborted: window_end")
+    w.tick(NOW + timedelta(minutes=3))
+    (own,) = syncs(w)
+    assert own["ended_at"] is not None and own["ok"] is None  # aborted by Sentinel: no failure to back off from
+
+
+def test_global_stop_aborts_own_pulls_and_pause_does_not(w) -> None:
+    w.tick(NOW)
+    db.set_switch("global", "", "pause", NOW + timedelta(hours=1), "admin")
+    w.tick(NOW + timedelta(minutes=1))
+    assert not [c for c in w.writes() if c[0] == "DELETE"]
+    db.set_switch("global", "", "stop", None, "admin")
+    w.tick(NOW + timedelta(minutes=2))
+    w.tick(NOW + timedelta(minutes=3))
+    assert len([c for c in w.writes() if c[0] == "DELETE" and "/tasks/" in c[1]]) == 1
+    assert syncs(w)[0]["detail"].startswith(executor.STOP_DETAIL)
+
+
+def test_a_route_switched_back_between_plan_and_write_gets_nothing(w, monkeypatch) -> None:
+    real = db.get_conductor_route
+    calls = {"n": 0}
+
+    def switched_back(route_id):
+        calls["n"] += 1
+        row = real(route_id)
+        return {**row, "mode": "dry_run"} if calls["n"] > 1 else row  # active at the first read only
+
+    monkeypatch.setattr(db, "get_conductor_route", switched_back)
+    w.tick(NOW)
+    assert w.runs() == [] and syncs(w) == []
+    assert not [c for c in w.writes() if c[0] == "PUT"]
+    assert reasons(w) == ["offsite_route_not_active"]
+
+
+def test_a_403_holds_pulls_on_that_route_and_notifies_nothing_twice(w) -> None:
+    w.dst.deny("/admin/sync", "POST")
+    w.tick(NOW)
+    (own,) = syncs(w)
+    assert own["ok"] is False and own["detail"] == executor.PERMISSION
+    w.tick(NOW + timedelta(minutes=1))
+    assert len(w.runs()) == 1  # held: not tried again
+    assert reasons(w)[-1] == executor.PERMISSION_HELD
+    assert [n for n in w.notified if n[0] == "offsite_pull_failed"] == []
+
+
+def test_a_failed_pull_backs_off_and_notifies_once(w) -> None:
+    w.tick(NOW)
+    (own,) = syncs(w)
+    w.dst.finish(own["upid"], ok=False, status="sync failed with some errors.")
+    w.tick(NOW + timedelta(minutes=1))
+    rows = syncs(w)
+    assert rows[0]["ok"] is False
+    assert [n[:2] for n in w.notified if n[0] == "offsite_pull_failed"] == [
+        ("offsite_pull_failed", "pbs-frankfurt.example.com/nas-off/vm/100")
+    ]
+    assert [r["grp"] for r in rows] == ["vm/100"]  # planned on the minute-old view: held, not repeated
+    assert reasons(w)[-1] == sync_exec.BACKED_OFF
+    w.tick(NOW + timedelta(minutes=2))  # the observation backs off vm/100: the next guest takes the line
+    assert [r["grp"] for r in syncs(w)] == ["vm/100", "vm/101"]
+    w.tick(NOW + timedelta(minutes=3))
+    assert len(w.runs()) == 2  # vm/100 is backed off, not pulled again at once
+
+
+def test_two_slots_pull_two_groups_and_never_one_group_twice(w2) -> None:
+    w2.tick(NOW)
+    rows = syncs(w2)
+    assert sorted(r["grp"] for r in rows) == ["vm/100", "vm/101"]
+    assert len({r["job_id"] for r in rows}) == 2
+    w2.tick(NOW + timedelta(minutes=1))
+    assert len(w2.runs()) == 2
+
+
+def test_idle_slot_jobs_of_a_route_no_longer_active_are_deleted(w) -> None:
+    w.tick(NOW)
+    (own,) = syncs(w)
+    db.set_route_mode(w.route_id, "dry_run")
+    w.tick(NOW + timedelta(minutes=1))  # still running: kept
+    assert own["job_id"] in w.dst.jobs["sync"]
+    w.dst.finish(own["upid"])
+    db.set_switch("global", "", "pause", NOW + timedelta(hours=1), "admin")  # the tick runs on the dry run alone
+    db.set_conductor_cluster(w.cid, mode="dry_run")
+    w.tick(NOW + timedelta(minutes=2))
+    assert own["job_id"] not in w.dst.jobs["sync"] and db.list_pull_slots() == []
+    assert len(w.runs()) == 1
+
+
+def test_a_foreign_job_under_a_slot_id_is_never_touched(w) -> None:
+    from app.services.conductor import offsite_ids
+
+    route = db.get_conductor_route(w.route_id)
+    slot0 = offsite_ids.pull_job_id(route, 0)
+    w.dst.add_job("sync", slot0, store="nas-off", remote="berlin", comment="a human's job")
+    w.tick(NOW)
+    assert w.dst.jobs["sync"][slot0] == {"id": slot0, "store": "nas-off", "remote": "berlin",
+                                          "comment": "a human's job"}  # fmt: skip
+    assert reasons(w) == ["offsite_no_free_slot"]
+
+
+def test_the_executor_does_nothing_without_an_active_route(w) -> None:
+    db.set_route_mode(w.route_id, "dry_run")
+    db.set_conductor_cluster(w.cid, mode="dry_run")
+    w.tick(NOW)
+    w.tick(NOW + timedelta(minutes=1))
+    assert w.writes() == [] and w.writes(w.src) == []
+
+
+def test_overdue_groups_after_a_missed_cycle() -> None:
+    g = guest(100, ds=DS_A, offsite=DS_B, route_id=1)
+    snaps = {g.target: (vsnap(NOW_F - timedelta(days=1)),)}
+    r = route(mode="active", cycle_start=NOW_F - timedelta(days=2))
+    s = state([g], snaps=snaps, routes=(r,))
+    assert sync_exec.overdue_groups(s) == [g.offsite]  # never pulled
+    s = replace(s, last_sync={g.offsite: NOW_F - timedelta(days=5)})
+    assert sync_exec.overdue_groups(s) == []
+    s = replace(s, last_sync={g.offsite: NOW_F - timedelta(days=10)})
+    assert sync_exec.overdue_groups(s) == [g.offsite]
+    assert sync_exec.overdue_groups(replace(s, routes=(replace(r, mode="dry_run"),))) == []
+    copied = replace(s, snaps={**snaps, g.offsite: snaps[g.target]})
+    assert sync_exec.overdue_groups(copied) == []
+
+
+def test_reasons_have_texts_in_both_languages() -> None:
+    from app.i18n import tl
+
+    for lang in ("de", "en"):
+        for reason in sync_exec.REASONS:
+            key = f"conductor.reason.{reason}"
+            assert tl(lang, key) != key
+
+
+def test_the_writer_refusal_of_another_auth_id_leaves_the_pull_running(w) -> None:
+    w.tick(NOW)
+    (own,) = syncs(w)
+    assert TOKEN in own["upid"]
+    run = executor._Run(executor.observer.Observation(w.state(NOW)), NOW, db.list_pbs_connections())
+    other = {**own, "upid": own["upid"].replace(TOKEN, "root@pam")}
+    assert sync_exec._send_abort(run, other, "aborted: test") is False
+    assert not [c for c in w.writes() if c[0] == "DELETE"]
+
+
+NOW_F = NOW
+
+
+def test_api_error_without_status_on_run_is_unknown_and_not_repeated(w, monkeypatch) -> None:
+    from app.services.conductor import pbs_write
+
+    def no_answer(conn, job_id):
+        raise APIError("connection lost")
+
+    monkeypatch.setattr(pbs_write, "run_pull", no_answer)
+    w.tick(NOW)
+    (own,) = syncs(w)
+    assert own["detail"] == executor.UNKNOWN and own["upid"] == ""
+    w.tick(NOW + timedelta(minutes=1))
+    w.tick(NOW + timedelta(minutes=2))
+    assert len([r for r in syncs(w) if r["grp"] == "vm/100"]) == 1  # not run again blindly while unknown

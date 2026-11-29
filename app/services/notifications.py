@@ -443,10 +443,16 @@ CONDUCTOR_KINDS = {
     "emergency_ran": 7,
     "emergency_stale": 7,
     "protected_no_copy": 6,
+    # --- stage 4: offsite ---
+    "offsite_pull_failed": 6,
+    "offsite_overdue": 6,
+    "offsite_emergency_ran": 7,
+    "offsite_emergency_stale": 7,
+    # --- end stage 4 ---
 }
 # A corrupt snapshot is announced once per snapshot (its time is the detail, part of the key), an emergency
 # prune run once per run (its period is the detail): kept 30 days.
-_CONDUCTOR_PER_DETAIL = {"verify_corrupt", "emergency_ran"}
+_CONDUCTOR_PER_DETAIL = {"verify_corrupt", "emergency_ran", "offsite_emergency_ran"}  # stage 4: + offsite
 _CONDUCTOR_ONCE_S = 30 * 86400
 # Snapshots protected at the source without an offsite copy are announced once per offsite group and newest
 # such snapshot (the detail), for good.
