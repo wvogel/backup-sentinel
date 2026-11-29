@@ -646,6 +646,7 @@ def fetch_pbs_sync_jobs(conn: dict[str, Any], retries: int = 2) -> list[dict[str
                 "running_since": None if job.get("last-run-endtime") else _upid_start(job.get("last-run-upid")),
                 "running_upid": None,
                 "next_run_at": _timestamp(job.get("next-run")),
+                "own": _own_sync_job(job),  # id prefix AND comment mark (the status list carries the comment)
             }
         )
     # Progress is fetched live by the cluster page, never stored.

@@ -531,6 +531,16 @@ MIGRATIONS: list[tuple[int, str, list[str]]] = [
             " PRIMARY KEY (day, pbs_host, store, kind, reason))",
         ],
     ),
+    (
+        39,
+        "Sync jobs: Sentinel's own marked in the stored job list",
+        # The stored PBS sync jobs include Sentinel's own pull slot and emergency sync jobs (stage 4); the
+        # diagram draws one line per route (conductor/route_lines.py) and needs to tell them apart: id prefix AND
+        # comment mark, read with the job list. Additive; running it again changes nothing.
+        [
+            "ALTER TABLE pbs_sync_jobs ADD COLUMN IF NOT EXISTS own BOOLEAN NOT NULL DEFAULT FALSE",
+        ],
+    ),
 ]
 
 

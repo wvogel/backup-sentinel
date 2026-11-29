@@ -28,12 +28,34 @@ def guests_by_storage(storages_by_vmid: dict[int, list[str]]) -> dict[str, set[i
     return result
 
 
+def sync_job_lines(connections: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The stored sync jobs as the diagram draws them: one line per route, Sentinel's own pull slot and
+    emergency sync jobs folded into it, the line of a route Sentinel pulls showing its own pulls
+    (conductor.route_lines; DB only). The stored list as it is when that cannot be read."""
+    jobs = db.list_pbs_sync_jobs()
+    try:
+        from app import db_conductor_report
+        from app.services import job_view
+        from app.services.conductor import route_lines
+
+        hosts = {c["id"]: job_view.pbs_host(c["api_url"]) for c in connections}
+        recorded = {(s["pbs_host"], s["job_id"]) for s in db.list_pull_slots()}
+        recorded |= {(r["pbs_host"], r["job_id"]) for r in db.list_route_jobs(kind="emergency_sync")}
+        return route_lines.one_line_per_route(
+            jobs, hosts, recorded, db.list_conductor_routes(), db_conductor_report.route_pull_states()
+        )
+    except Exception:
+        logger.exception("Folding Sentinel's own sync jobs into the diagram failed; the stored jobs are shown")
+        return jobs
+
+
 def build(cluster_id: int) -> dict[str, Any]:
+    connections = db.list_pbs_connections()
     return build_topology(
         cluster_id,
         db.list_pve_pbs_targets(cluster_id),
-        db.list_pbs_connections(),
-        db.list_pbs_sync_jobs(),
+        connections,
+        sync_job_lines(connections),
         db.list_datastore_usage(),
         guests_by_storage=guests_by_storage(db.job_storages_by_vmid(cluster_id)),
         present_by_store=db.present_guests_by_store(cluster_id),

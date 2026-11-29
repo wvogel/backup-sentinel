@@ -66,3 +66,17 @@ def conductor_audit_between(start: datetime, end: datetime) -> list[dict[str, An
             (start, end),
         )
         return [dict(row) for row in cur.fetchall()]
+
+
+def route_pull_states() -> dict[int, dict[str, Any]]:
+    """Per route: the end of Sentinel's last successful and last failed own pull, and the start and UPID of
+    an own pull still open (the cluster diagram's line of a route Sentinel pulls; DB only)."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT route_id, MAX(ended_at) FILTER (WHERE ok) AS last_ok,"
+            " MAX(ended_at) FILTER (WHERE ok = FALSE) AS last_failed,"
+            " MIN(started_at) FILTER (WHERE ended_at IS NULL) AS open_since,"
+            " (ARRAY_AGG(upid ORDER BY started_at DESC) FILTER (WHERE ended_at IS NULL AND upid <> ''))[1]"
+            " AS open_upid FROM conductor_tasks WHERE kind = 'sync' AND route_id IS NOT NULL GROUP BY route_id"
+        )
+        return {int(r["route_id"]): dict(r) for r in cur.fetchall()}

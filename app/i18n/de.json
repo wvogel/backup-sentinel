@@ -478,6 +478,7 @@
   "topology.no_usage": "Datastore {store}: Belegung unbekannt",
   "topology.sync_tooltip": "Sync-Job {job}: {source} → {target}",
   "topology.schedule": "Zeitplan: {schedule}",
+  "topology.sentinel_pulls": "Sentinel zieht diese Route: {source} → {target}",
   "topology.last_run": "Letzter Lauf: {when} ({state})",
   "topology.next_run": "Nächster Lauf: {when}",
   "topology.running_since": "Läuft gerade, seit {when}",

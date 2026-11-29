@@ -755,6 +755,7 @@ _SYNC_JOB_COLUMNS = (
     "remote_pbs_id",
     "running_since",
     "running_upid",
+    "own",  # migration 39: Sentinel's own pull slot / emergency sync job
 )
 
 
@@ -765,7 +766,7 @@ def replace_pbs_sync_jobs(pbs_id: int, jobs: list[dict[str, Any]]) -> None:
         cur.execute("DELETE FROM pbs_sync_jobs WHERE pbs_id = %s", (pbs_id,))
         cur.executemany(
             f"INSERT INTO pbs_sync_jobs (pbs_id, {columns}) VALUES ({placeholders}) ON CONFLICT DO NOTHING",
-            [(pbs_id, *(job.get(c) for c in _SYNC_JOB_COLUMNS)) for job in jobs],
+            [(pbs_id, *(bool(job.get(c)) if c == "own" else job.get(c) for c in _SYNC_JOB_COLUMNS)) for job in jobs],
         )
         conn.commit()
 
