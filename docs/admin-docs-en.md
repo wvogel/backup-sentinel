@@ -672,7 +672,7 @@ A restore test **waits** while its datastore cannot be read, the conductor is st
 
 **A running restore test occupies its datastore** while it reads from the PBS (until the restore has finished copying, also between the disks of a guest with several disks; booting and probing occupy nothing): meanwhile no GC starts there, no verify on a slow datastore, and the tested guest's group is not pruned.
 
-It shows in three places: the Run box of the cluster page (lane *Restore tests* with "planned / waiting" and "ran", rows in *Latest decisions*), the PBS's maintenance light (a startable test counts as "due", a waiting one is listed without colour) and the restore page under the waiting run ("Waiting for the conductor: GC running on …"). The queue, its pause, its self-heal and the watchdog are unchanged.
+It shows in three places: the Run box of the cluster page (lane *Restore tests* with "planned / waiting" and "ran", rows in *Latest decisions*), the PBS's maintenance light (a startable test counts as "due", a waiting one is listed without colour) and the restore page under the waiting run ("Waiting for the conductor: GC running on …"). When the conductor holds a scheduled test for 24 hours, a notification is sent (once per run). The queue, its pause, its self-heal and the watchdog are unchanged.
 
 **Note:** the restore host must name the PBS the way Sentinel knows it — as a registered PBS connection or one of its aliases (Settings → connections). Otherwise its tests are not gated by the conductor; the log says so once ("add the restore host's name as an alias").
 

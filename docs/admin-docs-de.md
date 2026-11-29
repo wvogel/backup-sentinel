@@ -672,7 +672,7 @@ Ein Restore-Test **wartet**, wenn sein Datastore gerade nicht lesbar ist, der Ab
 
 **Ein laufender Restore-Test belegt seinen Datastore**, solange er vom PBS liest (bis die Wiederherstellung kopiert ist, auch zwischen den Disks eines Gasts mit mehreren Disks; Booten und Prüfen belegen nichts): Währenddessen startet dort keine GC, auf einem langsamen Datastore kein Verify, und die Gruppe des getesteten Gasts wird nicht geprunt.
 
-Sichtbar ist das an drei Stellen: im Lauf-Kasten der Cluster-Seite (Spur *Restore-Tests* mit „geplant / wartet“ und „gelaufen“, Zeilen in *Letzte Entscheidungen*), in der Wartungsampel des PBS (ein startbarer Test zählt als „steht an“, ein wartender wird ohne Farbe gelistet) und auf der Restore-Seite unter dem wartenden Lauf („Wartet auf den Ablauf: GC läuft auf …“). Die Queue, ihre Pause, die Selbstheilung und der Watchdog sind unverändert.
+Sichtbar ist das an drei Stellen: im Lauf-Kasten der Cluster-Seite (Spur *Restore-Tests* mit „geplant / wartet“ und „gelaufen“, Zeilen in *Letzte Entscheidungen*), in der Wartungsampel des PBS (ein startbarer Test zählt als „steht an“, ein wartender wird ohne Farbe gelistet) und auf der Restore-Seite unter dem wartenden Lauf („Wartet auf den Ablauf: GC läuft auf …“). Hält der Ablauf einen geplanten Test 24 Stunden zurück, kommt eine Meldung (einmal je Lauf). Die Queue, ihre Pause, die Selbstheilung und der Watchdog sind unverändert.
 
 **Hinweis:** Der Restore-Host muss den PBS so nennen, wie Sentinel ihn kennt – als registrierte PBS-Verbindung oder einen ihrer Aliase (Einstellungen → Verbindungen). Sonst werden seine Tests nicht vom Ablauf gesteuert; das Log meldet das einmal („add the restore host's name as an alias“).
 
