@@ -22,6 +22,7 @@ from app.services import (
     restore_perf,
     restore_worker,
 )
+from app.services.conductor import restore_gate
 from app.services.restore_server import ParamikoSsh, PveApi, PveSsh, RestoreServer
 from app.services.restore_worker import RunPlan
 
@@ -562,6 +563,8 @@ def drain(config: dict[str, Any], server: RestoreServer) -> None:
                 # benchmark a storage that a running restore already uses.
                 logger.info("restore run %s waiting: performance test running on %s", run["id"], busy)
                 continue
+            if restore_gate.check(run, plan).hold:
+                continue  # the conductor holds it (source datastore active and busy); asked again next pass
             result = restore_worker.execute(run["id"], plan, server, production_hosts=prod)
             _notify_result(run["vm_id"], result)
             executed = True

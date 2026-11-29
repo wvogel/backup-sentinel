@@ -1,0 +1,326 @@
+"""The restore gate (stage 5): a queued restore test from an active datastore waits while the planner says
+so; dry run records, manual runs are never held, nothing switched on changes nothing. Neutral names only.
+No restore is ever started here (the gate never starts one)."""
+
+import logging
+import os
+import unittest
+from dataclasses import replace
+from datetime import timedelta
+from types import SimpleNamespace
+from unittest import mock
+
+if os.environ.get("BSENTINEL_DB_TESTS") != "1":
+    raise unittest.SkipTest("set BSENTINEL_DB_TESTS=1 to run database tests (they truncate all tables)")
+
+from conductor_factories import NOW, ds, state, task
+
+from app import db, db_conductor_restore, db_restore
+from app.services.conductor import engine, observer, planner, restore_gate
+from app.services.conductor.model import Action, RestoreWant
+
+HOST = "pbs-a.example.com"
+STORE = "store-a"
+DSK = (HOST, STORE)
+RECENT_GC = NOW - timedelta(days=1)
+
+
+def setUpModule() -> None:
+    db.init_db()
+
+
+def plan_for(vmid=100, pbs="pbs-a", datastore=STORE, namespace="", guest_type="qemu"):
+    return SimpleNamespace(
+        source={"storage": "pbs-store", "src_vmid": vmid, "pbs": pbs, "datastore": datastore, "namespace": namespace},
+        guest_type=guest_type,
+    )
+
+
+class GateCase(unittest.TestCase):
+    def setUp(self) -> None:
+        restore_gate.reset()
+        engine.reset()
+        observer.reset()
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "TRUNCATE clusters, conductor_route, conductor_datastore, conductor_namespace, conductor_pbs,"
+                " conductor_cluster, conductor_decisions, conductor_tasks, conductor_switches RESTART IDENTITY CASCADE"
+            )
+            conn.commit()
+        self.addCleanup(restore_gate.reset)
+        self.addCleanup(engine.reset)
+        db.create_cluster("pve-berlin", "pve-berlin", "https://pve-berlin.example.com:8006", "secret")
+        self.cid = db.get_cluster_by_slug("pve-berlin")["id"]
+        db.upsert_pbs_connection(
+            self.cid,
+            {"name": "pbs-a", "api_url": f"https://{HOST}:8007", "api_token_id": "a@pbs!t", "api_token_secret": "s"},
+        )
+        self.conn_id = db.list_pbs_connections(self.cid)[0]["id"]
+        db.update_pbs_settings(self.cid, self.conn_id, "", "10.60.0.5")
+        db.sync_cluster_inventory(
+            self.cid,
+            [{"name": "pve1", "status": "online"}],
+            [
+                {"node_name": "pve1", "vmid": 100, "name": "web", "backup_kind": "daily", "last_backup_at": None},
+                {"node_name": "pve1", "vmid": 101, "name": "db", "backup_kind": "daily", "last_backup_at": None},
+            ],
+        )
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT id, vmid FROM vms")
+            self.vm = {r["vmid"]: r["id"] for r in cur.fetchall()}
+        dns = mock.patch.object(restore_gate, "_dns", return_value=set())
+        dns.start()
+        self.addCleanup(dns.stop)
+
+    # --- helpers ---
+
+    def mode(self, mode, key=DSK):
+        db.set_conductor_datastore(*key, mode=mode)
+
+    def tick(self, *, tasks=(), datastores=None, actions=(), at=NOW, **kw):
+        st = state([], datastores=datastores or [ds(DSK, last_gc_end=RECENT_GC)], tasks=tasks, **kw)
+        engine._set_last((observer.Observation(replace(st, now=at)), list(actions)))
+
+    def queued(self, vmid=100, trigger="scheduled"):
+        return db_restore.get_run(db_restore.create_run(self.vm[vmid], trigger=trigger))
+
+    def rows(self):
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT * FROM conductor_decisions ORDER BY id")
+            return [dict(r) for r in cur.fetchall()]
+
+    def gc_running(self):
+        return [task("gc", ds_key=DSK)]
+
+
+class GateTest(GateCase):
+    def test_nothing_switched_on_is_never_held(self):
+        run = self.queued()
+        with mock.patch.object(engine, "last", side_effect=AssertionError("not to be read")):
+            answer = restore_gate.check(run, plan_for(), now=NOW)
+        self.assertEqual(answer, restore_gate.GateAnswer(hold=False, reason="", mode="off", group=None))
+        self.assertEqual(self.rows(), [])
+
+    def test_active_and_gc_running_holds_and_records_once(self):
+        self.mode("active")
+        self.tick(tasks=self.gc_running())
+        run = self.queued()
+        first = restore_gate.check(run, plan_for(), now=NOW)
+        second = restore_gate.check(run, plan_for(), now=NOW + timedelta(minutes=1))
+        self.assertTrue(first.hold and second.hold)
+        self.assertEqual(
+            (first.reason, first.mode, first.group), ("restore_wait_gc", "active", (HOST, STORE, "", "vm/100"))
+        )
+        rows = self.rows()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(
+            (rows[0]["kind"], rows[0]["mode"], rows[0]["reason"], rows[0]["upid"], rows[0]["cluster_id"]),
+            ("restore_test", "active", "restore_wait_gc", f"restore-run:{run['id']}", self.cid),
+        )
+        self.assertTrue(rows[0]["ended"])
+
+    def test_dry_run_records_would_wait_and_does_not_hold(self):
+        self.mode("dry_run")
+        self.tick(tasks=self.gc_running(), datastores=[ds(DSK, mode="dry_run", last_gc_end=RECENT_GC)])
+        answer = restore_gate.check(self.queued(), plan_for(), now=NOW)
+        self.assertFalse(answer.hold)
+        self.assertEqual(answer.reason, "restore_wait_gc")
+        self.assertEqual([(r["mode"], r["reason"]) for r in self.rows()], [("dry_run", "restore_wait_gc")])
+
+    def test_manual_run_is_recorded_but_not_held(self):
+        self.mode("active")
+        self.tick(tasks=self.gc_running())
+        answer = restore_gate.check(self.queued(trigger="manual"), plan_for(), now=NOW)
+        self.assertFalse(answer.hold)
+        self.assertEqual([(r["kind"], r["reason"]) for r in self.rows()], [("restore_test_manual", "restore_wait_gc")])
+
+    def test_a_free_datastore_lets_it_start_and_says_so(self):
+        self.mode("active")
+        self.tick()
+        answer = restore_gate.check(self.queued(), plan_for(), now=NOW)
+        self.assertEqual((answer.hold, answer.reason), (False, "restore_start"))
+        self.assertEqual([r["reason"] for r in self.rows()], ["restore_start"])
+
+    def test_stale_tick_holds_only_active_sources(self):
+        other = ("pbs-b.example.com", "store-b")
+        db.upsert_pbs_connection(
+            self.cid,
+            {
+                "name": "pbs-b",
+                "api_url": f"https://{other[0]}:8007",
+                "api_token_id": "a@pbs!t",
+                "api_token_secret": "s",
+            },
+        )
+        self.mode("active")
+        self.mode("dry_run", other)
+        self.tick(at=NOW - timedelta(minutes=4))
+        held = restore_gate.check(self.queued(100), plan_for(100), now=NOW)
+        free = restore_gate.check(self.queued(101), plan_for(101, pbs="pbs-b", datastore="store-b"), now=NOW)
+        self.assertEqual((held.hold, held.reason), (True, "restore_wait_conductor_unknown"))
+        self.assertEqual((free.hold, free.reason), (False, "restore_wait_conductor_unknown"))
+        engine.reset()  # no tick at all
+        self.assertEqual(
+            restore_gate.check(self.queued(100), plan_for(100), now=NOW).reason, "restore_wait_conductor_unknown"
+        )
+
+    def test_a_tick_that_does_not_know_the_datastore_holds_an_active_one(self):
+        self.mode("active")
+        self.tick(datastores=[ds(("pbs-z", "store-z"))])
+        answer = restore_gate.check(self.queued(), plan_for(), now=NOW)
+        self.assertEqual((answer.hold, answer.reason), (True, "restore_wait_conductor_unknown"))
+
+    def test_the_fresh_mode_counts_not_the_ticks(self):
+        # The tick saw the datastore in dry run; it is active now: the run is held.
+        self.mode("active")
+        self.tick(tasks=self.gc_running(), datastores=[ds(DSK, mode="dry_run", last_gc_end=RECENT_GC)])
+        self.assertTrue(restore_gate.check(self.queued(), plan_for(), now=NOW).hold)
+
+    def test_last_plan_with_a_gc_start_holds(self):
+        self.mode("active")
+        self.tick(actions=[Action(kind="start_gc", ds=DSK)])
+        answer = restore_gate.check(self.queued(), plan_for(), now=NOW)
+        self.assertEqual((answer.hold, answer.reason), (True, "restore_wait_gc"))
+
+    def test_last_plan_with_a_start_on_a_slow_datastore_holds(self):
+        self.mode("active")
+        self.tick(
+            datastores=[ds(DSK, slow=True, last_gc_end=RECENT_GC)],
+            actions=[Action(kind="start_verify", ds=DSK, group="vm/101")],
+        )
+        answer = restore_gate.check(self.queued(), plan_for(), now=NOW)
+        self.assertEqual((answer.hold, answer.reason), (True, "restore_wait_busy_slow"))
+
+    def test_source_resolves_through_a_connection_alias(self):
+        self.mode("active")
+        self.tick()
+        answer = restore_gate.check(self.queued(), plan_for(pbs="10.60.0.5"), now=NOW)
+        self.assertEqual(answer.group, (HOST, STORE, "", "vm/100"))
+        self.assertEqual(answer.mode, "active")
+        ct = restore_gate.source_key(
+            {"pbs": "pbs-a", "datastore": STORE, "namespace": "prod"}, 7, "lxc", db.list_pbs_connections()
+        )
+        self.assertEqual(ct, (HOST, STORE, "prod", "ct/7"))
+
+    def test_unresolved_source_is_not_held_and_logged_once(self):
+        self.mode("active")
+        self.tick(tasks=self.gc_running())
+        run = self.queued()
+        with self.assertLogs(restore_gate.logger, level=logging.INFO) as logs:
+            a = restore_gate.check(run, plan_for(pbs="pbs-unknown.example.com"), now=NOW)
+            b = restore_gate.check(run, plan_for(pbs="pbs-unknown.example.com"), now=NOW)
+        self.assertFalse(a.hold or b.hold)
+        lines = [r.getMessage() for r in logs.records]
+        self.assertEqual(len(lines), 1)
+        self.assertIn("alias", lines[0])
+        self.assertEqual(self.rows(), [])
+
+    def test_an_exception_after_the_mode_is_known_holds(self):
+        self.mode("active")
+        self.tick()
+        with mock.patch.object(planner, "restore_verdict", side_effect=RuntimeError("boom")):
+            answer = restore_gate.check(self.queued(), plan_for(), now=NOW)
+        self.assertEqual((answer.hold, answer.reason), (True, "restore_wait_gate_error"))
+
+    def test_an_exception_before_the_mode_is_known_does_not_hold(self):
+        self.mode("active")
+        with mock.patch.object(db, "list_pbs_connections", side_effect=RuntimeError("boom")):
+            answer = restore_gate.check(self.queued(), plan_for(), now=NOW)
+        self.assertFalse(answer.hold)
+
+    def test_a_reason_change_writes_a_new_row_and_24h_renews(self):
+        self.mode("active")
+        run = self.queued()
+        self.tick(tasks=self.gc_running())
+        restore_gate.check(run, plan_for(), now=NOW)
+        self.tick(tasks=[task("prune", 100, ds_key=DSK)])
+        restore_gate.check(run, plan_for(), now=NOW + timedelta(minutes=1))
+        self.tick(tasks=[task("prune", 100, ds_key=DSK)], at=NOW + timedelta(hours=2))
+        restore_gate.check(run, plan_for(), now=NOW + timedelta(hours=2))  # same reason: no new row
+        self.assertEqual([r["reason"] for r in self.rows()], ["restore_wait_gc", "restore_wait_prune"])
+        later = NOW + timedelta(hours=25)
+        self.tick(tasks=[task("prune", 100, ds_key=DSK)], at=later)
+        restore_gate.check(run, plan_for(), now=later)
+        self.assertEqual([r["reason"] for r in self.rows()][-1], "restore_wait_prune")
+        self.assertEqual(len(self.rows()), 3)
+
+    def test_held_reason_is_logged_once_per_change(self):
+        self.mode("active")
+        self.tick(tasks=self.gc_running())
+        run = self.queued()
+        with self.assertLogs(restore_gate.logger, level=logging.INFO) as logs:
+            restore_gate.check(run, plan_for(), now=NOW)
+            restore_gate.check(run, plan_for(), now=NOW + timedelta(minutes=1))
+        self.assertEqual(
+            [r.getMessage() for r in logs.records], [f"restore run {run['id']} held by the conductor: restore_wait_gc"]
+        )
+
+
+class RunningTasksTest(GateCase):
+    def running(self, vmid=100, phase="restoring", pbs="pbs-a", ns=""):
+        run_id = db_restore.create_run(self.vm[vmid])
+        db_restore.update_run(
+            run_id,
+            status="running",
+            started_at=NOW - timedelta(minutes=10),
+            source_pbs=pbs,
+            source_datastore=STORE,
+            source_namespace=ns,
+            phase=phase,
+        )
+        return run_id
+
+    def test_running_tasks_only_while_reading(self):
+        run_id = self.running(phase="restoring")
+        tasks = restore_gate.running_tasks([], db.list_pbs_connections())
+        self.assertEqual(len(tasks), 1)
+        t = tasks[0]
+        self.assertEqual(
+            (t.kind, t.ds, t.ns, t.group, t.ours, t.upid),
+            ("restore", DSK, "", "vm/100", False, f"restore-run:{run_id}"),
+        )
+        for phase in ("probing", "booting", "network"):
+            db_restore.update_run(run_id, phase=phase)
+            self.assertEqual(restore_gate.running_tasks([], db.list_pbs_connections()), [], phase)
+        db_restore.update_run(run_id, phase=None)  # before the first named phase
+        self.assertEqual(len(restore_gate.running_tasks([], db.list_pbs_connections())), 1)
+
+    def test_running_task_not_doubled_by_the_pbs_reader(self):
+        self.running()
+        reader = task("restore", 100, ds_key=DSK, ours=False)
+        self.assertEqual(restore_gate.running_tasks([reader], db.list_pbs_connections()), [])
+
+    def test_a_probing_run_occupies_nothing(self):
+        self.running(phase="probing")
+        tasks = restore_gate.running_tasks([], db.list_pbs_connections())
+        st = state([], datastores=[ds(DSK, last_gc_end=NOW - timedelta(days=8))], tasks=tasks)
+        self.assertEqual([a.kind for a in planner.plan(st)], ["start_gc"])
+        db_restore.update_run(db_conductor_restore.running_restore_sources()[0]["id"], phase="restoring")
+        tasks = restore_gate.running_tasks([], db.list_pbs_connections())
+        st = state([], datastores=[ds(DSK, last_gc_end=NOW - timedelta(days=8))], tasks=tasks)
+        self.assertEqual(planner.plan(st), [])  # a reading restore test keeps the GC back
+
+    def test_waiting_wants_follow_the_queue_and_forget_started_runs(self):
+        self.mode("active")
+        self.tick(tasks=self.gc_running())
+        first, second = self.queued(100), self.queued(101)
+        restore_gate.check(second, plan_for(101), now=NOW)
+        restore_gate.check(first, plan_for(100), now=NOW)
+        wants = restore_gate.waiting_wants()
+        self.assertEqual([w.run_id for w in wants], [first["id"], second["id"]])  # queue order, not ask order
+        self.assertIsInstance(wants[0], RestoreWant)
+        self.assertEqual(wants[0].group, (HOST, STORE, "", "vm/100"))
+        db_restore.update_run(first["id"], status="running")
+        self.assertEqual([w.run_id for w in restore_gate.waiting_wants()], [second["id"]])
+        self.assertIsNone(restore_gate.queue_note(first["id"]))
+
+    def test_queue_note_tells_the_last_wait(self):
+        self.mode("active")
+        self.tick(tasks=self.gc_running())
+        run = self.queued()
+        self.assertIsNone(restore_gate.queue_note(run["id"]))
+        restore_gate.check(run, plan_for(), now=NOW)
+        self.assertEqual(
+            restore_gate.queue_note(run["id"]),
+            {"reason": "restore_wait_gc", "mode": "active", "store": STORE, "pbs": HOST},
+        )

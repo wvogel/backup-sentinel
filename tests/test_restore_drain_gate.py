@@ -1,0 +1,140 @@
+"""The restore queue asks the conductor's gate as its LAST check (stage 5). The gate only ever holds a run
+back; without any conductor switch the queue behaves exactly as before. `restore_worker.execute` is always
+patched: no test here starts a real restore."""
+
+import os
+import unittest
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from unittest import mock
+
+if os.environ.get("BSENTINEL_DB_TESTS") != "1":
+    raise unittest.SkipTest("set BSENTINEL_DB_TESTS=1 to run database tests (they truncate all tables)")
+
+import test_restore_loop as loop
+from conductor_factories import ds, state, task
+
+from app import db, db_restore
+from app.services import restore_orchestrator as orch
+from app.services import restore_worker
+from app.services.conductor import engine, observer, restore_gate
+
+HOST_A = "pbs-a.example.com"
+DS_1 = (HOST_A, "ds1")
+
+
+def setUpModule() -> None:
+    db.init_db()
+
+
+class _TwoStoreServer(loop._DrainServer):
+    """vm 100 reads pbs-a/ds1/prod, vm 101 pbs-b/ds2."""
+
+    def list_pbs_storages(self):
+        return [
+            {"storage": "local-pbs", "server": "pbs-a", "datastore": "ds1", "namespace": "prod", "fingerprint": ""},
+            {"storage": "other-pbs", "server": "pbs-b", "datastore": "ds2", "namespace": "", "fingerprint": ""},
+        ]
+
+
+class DrainGateTest(unittest.TestCase):
+    def setUp(self):
+        restore_gate.reset()
+        engine.reset()
+        self.addCleanup(restore_gate.reset)
+        self.addCleanup(engine.reset)
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "TRUNCATE conductor_datastore, conductor_cluster, conductor_decisions, restore_runs RESTART IDENTITY CASCADE"
+            )
+            conn.commit()
+        loop.DrainSkipTest.setUp(self)  # cluster "prod", vms 100 + 101 auto-restore, backups on pbs-a/ds1/prod
+        for name, host in (("pbs-a", HOST_A), ("pbs-b", "pbs-b.example.com")):
+            db.upsert_pbs_connection(
+                self.cid,
+                {"name": name, "api_url": f"https://{host}:8007", "api_token_id": "a@pbs!t", "api_token_secret": "s"},
+            )
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute("UPDATE backup_events SET locations = %s WHERE vm_id = %s", (["pbs:pbs-b/ds2"], self.ids[101]))
+            conn.commit()
+        dns = mock.patch.object(restore_gate, "_dns", return_value=set())
+        dns.start()
+        self.addCleanup(dns.stop)
+        self.ran: list[int] = []
+
+    def fake_execute(self, run_id, plan, srv, **kw):
+        self.ran.append(run_id)
+        db_restore.record_run_result(run_id, plan.vm_id, "passed", duration_seconds=0)
+        return "passed"
+
+    def drain(self, server):
+        with mock.patch.object(restore_worker, "execute", side_effect=self.fake_execute):
+            orch.drain(loop.CONFIG, server)
+
+    def tick_gc_on_ds1(self):
+        now = datetime.now(UTC)
+        st = state([], datastores=[ds(DS_1, last_gc_end=now - timedelta(days=1))], tasks=[task("gc", ds_key=DS_1)])
+        engine._set_last((observer.Observation(replace(st, now=now)), []))
+
+    def test_held_run_stays_queued_and_the_next_one_from_another_datastore_runs(self):
+        db.set_conductor_datastore(*DS_1, mode="active")
+        self.tick_gc_on_ds1()
+        server = _TwoStoreServer(avail=10**6, size_by_vmid={100: 10, 101: 10})
+        held = db_restore.create_run(self.ids[100])
+        other = db_restore.create_run(self.ids[101])
+        self.drain(server)
+        self.assertEqual(self.ran, [other])
+        self.assertEqual(db_restore.get_run(held)["status"], "queued")
+        self.drain(server)  # asked again: still held while the GC runs
+        self.assertEqual(self.ran, [other])
+
+    def test_without_any_conductor_switch_drain_is_unchanged(self):
+        # As DrainSkipTest.test_too_big_run_is_skipped_small_one_runs, with the gate in place.
+        server = _TwoStoreServer(avail=100, size_by_vmid={100: 200, 101: 50})
+        big = db_restore.create_run(self.ids[100])
+        small = db_restore.create_run(self.ids[101])
+        with mock.patch.object(engine, "last", side_effect=AssertionError("the gate must not read the tick")):
+            self.drain(server)
+        self.assertEqual(db_restore.get_run(big)["status"], "queued")
+        self.assertEqual(self.ran, [small])
+
+    def test_the_gate_is_asked_last(self):
+        db.set_conductor_datastore(*DS_1, mode="active")
+        server = _TwoStoreServer(avail=100, size_by_vmid={100: 200, 101: 50})
+        big = db_restore.create_run(self.ids[100])  # does not fit the disk: skipped before the gate
+        with mock.patch.object(restore_gate, "check", side_effect=AssertionError("asked for a run that cannot run")):
+            self.drain(server)
+        self.assertEqual(db_restore.get_run(big)["status"], "queued")
+        self.assertEqual(self.ran, [])
+
+    def test_hand_back_releases_a_held_run_at_the_next_pass(self):
+        db.set_conductor_datastore(*DS_1, mode="active")
+        self.tick_gc_on_ds1()
+        server = loop._DrainServer(avail=10**6, size_by_vmid={100: 10, 101: 10})
+        run = db_restore.create_run(self.ids[100])
+        self.drain(server)
+        self.assertEqual(self.ran, [])
+        db.set_conductor_datastore(*DS_1, mode="dry_run")  # handed back; the last tick still says active
+        self.drain(server)
+        self.assertEqual(self.ran, [run])
+
+    def test_gate_never_adds_a_start(self):
+        # The gate lets everything through: exactly the runs the old checks allow run (the big one stays).
+        server = _TwoStoreServer(avail=100, size_by_vmid={100: 200, 101: 50})
+        big = db_restore.create_run(self.ids[100])
+        small = db_restore.create_run(self.ids[101])
+        free = restore_gate.GateAnswer(hold=False, reason="", mode="off", group=None)
+        with mock.patch.object(restore_gate, "check", return_value=free) as gate:
+            self.drain(server)
+        self.assertEqual(self.ran, [small])
+        self.assertEqual(db_restore.get_run(big)["status"], "queued")
+        self.assertEqual([c.args[0]["id"] for c in gate.call_args_list], [small])
+
+    def test_the_queue_pause_still_wins(self):
+        db.set_conductor_datastore(*DS_1, mode="active")
+        server = loop._DrainServer(avail=10**6, size_by_vmid={100: 10, 101: 10})
+        db_restore.create_run(self.ids[100])
+        with mock.patch.object(orch.restore_config, "queue_paused", return_value=True):
+            with mock.patch.object(restore_gate, "check", side_effect=AssertionError("paused")):
+                self.drain(server)
+        self.assertEqual(self.ran, [])

@@ -1,0 +1,349 @@
+"""The conductor's word on a queued restore test (stage 5): may it start now?
+
+The restore queue (`restore_orchestrator.drain`) keeps doing the restore; it asks `check` as its LAST
+check before `execute`. The gate can only say "wait", never "start": a run is HELD iff
+
+- its trigger is `scheduled` (a manual run is never held; its verdict is recorded as "started anyway"),
+- its source datastore — `plan.source` resolved to `(pbs_host, store)` through
+  `backup_location.match_pbs_connection` (names, aliases, DNS) + `job_view.pbs_host` — is in mode
+  `active`, read fresh from the database at that moment, and
+- the planner's verdict (`planner.restore_verdict` on the last tick's state) is "wait".
+
+Mode `dry_run` only records what the gate would have done. Mode `off`, an unresolved source, or no
+datastore in dry run or active at all (checked first; nothing else runs then): the queue behaves exactly
+as before. Fail closed only where gated: for an active source datastore, a missing or stale tick (older
+than GATE_MAX_AGE), a tick that does not know the datastore yet, or any error after the mode is known
+holds the run. Before the mode is known, an error does not hold it (today's behaviour), logged once.
+
+The gate answers from the last tick in memory: no PVE/PBS/restore-host call. It writes no task: its only
+write is one `conductor_decisions` row per run and reason (renewed after RENEW), for the timeline and the
+reports. It also tells the observer which restore runs are waiting (`waiting_wants`, the planner's
+`State.restore_queue`) and which running ones still read their PBS (`running_tasks`).
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from app import db, db_conductor_restore
+from app.services import backup_location, job_view
+from app.services.conductor import planner
+from app.services.conductor.model import GroupKey, RestoreWant, Task
+
+logger = logging.getLogger(__name__)
+
+GATE_MAX_AGE = timedelta(minutes=3)
+# Phases of a running run that read the PBS (setup before the first named phase is None/"setup").
+READING_PHASES = (None, "setup", "preflight", "helper", "restoring")
+UPID_PREFIX = "restore-run:"
+KIND = "restore_test"
+KIND_MANUAL = "restore_test_manual"
+RENEW = timedelta(hours=24)  # a reason lasting this long gets its row again
+WAIT_UNKNOWN = "restore_wait_conductor_unknown"
+WAIT_ERROR = "restore_wait_gate_error"
+GATE_WAITS = (WAIT_UNKNOWN, WAIT_ERROR)
+_GATED_MODES = ("dry_run", "active")
+_DNS_TTL_S = 600.0
+
+
+@dataclass(frozen=True)
+class GateAnswer:
+    hold: bool
+    reason: str
+    mode: str
+    group: GroupKey | None
+
+
+_NOT_GATED = GateAnswer(hold=False, reason="", mode="off", group=None)
+
+_lock = threading.Lock()
+_wants: dict[int, RestoreWant] = {}  # run id -> its want (runs the gate was asked about)
+_answers: dict[int, GateAnswer] = {}  # run id -> the last answer
+_held_logged: dict[int, str] = {}  # run id -> the held reason logged last
+_unresolved_logged: set[str] = set()
+_errors_logged: set[str] = set()
+_dns_cache: dict[str, tuple[float, set[str]]] = {}
+
+
+def reset() -> None:
+    """Forget everything in memory (tests)."""
+    with _lock:
+        _wants.clear()
+        _answers.clear()
+        _held_logged.clear()
+        _unresolved_logged.clear()
+        _errors_logged.clear()
+        _dns_cache.clear()
+
+
+def _dns(host: str) -> set[str]:
+    return backup_location._dns(host)
+
+
+def _resolve(host: str) -> set[str]:
+    """DNS answers cached for a while: the drain asks often, a lookup must not slow it down."""
+    now = time.monotonic()
+    with _lock:
+        cached = _dns_cache.get(host)
+    if cached is not None and now - cached[0] < _DNS_TTL_S:
+        return cached[1]
+    answer = _dns(host)
+    with _lock:
+        _dns_cache[host] = (now, answer)
+    return answer
+
+
+def _log_once(bucket: set[str], key: str, message: str, *args: Any, exc: bool = False) -> None:
+    with _lock:
+        if key in bucket:
+            return
+        bucket.add(key)
+    (logger.exception if exc else logger.warning)(message, *args)
+
+
+def source_key(
+    source: Mapping[str, Any], vmid: int, guest_type: str, conns: Iterable[Mapping[str, Any]]
+) -> GroupKey | None:
+    """The source group `(pbs_host, store, ns, "vm/<vmid>" | "ct/<vmid>")` a restore reads, with the
+    host of the registered PBS connection it names; None when it names none (logged once per host)."""
+    host = str(source.get("pbs") or "").strip().lower()
+    store = str(source.get("datastore") or "")
+    if not host or not store:
+        return None
+    conn = backup_location.match_pbs_connection(host, conns, _resolve)
+    if conn is None:
+        _log_once(
+            _unresolved_logged,
+            host,
+            "Conductor: restore source PBS %s is not registered; its restore tests are not gated"
+            " (add the restore host's name as an alias of the PBS connection)",
+            host,
+        )
+        return None
+    kind = "ct" if guest_type == "lxc" else "vm"
+    return (
+        job_view.pbs_host(str(conn.get("api_url") or "")),
+        store,
+        str(source.get("namespace") or ""),
+        f"{kind}/{vmid}",
+    )
+
+
+def _fresh_mode(key: tuple[str, str]) -> str:
+    for row in db.list_conductor_datastores():
+        if (row["pbs_host"], row["store"]) == key:
+            return str(row["mode"])
+    return "off"
+
+
+def _queued_row(run_id: int) -> Mapping[str, Any] | None:
+    for row in db_conductor_restore.queued_restore_runs():
+        if row["id"] == run_id:
+            return row
+    return None
+
+
+def check(run: Mapping[str, Any], plan: Any, *, now: datetime | None = None) -> GateAnswer:
+    """The gate's answer for a queued run about to start (see the module docstring). Never raises."""
+    now = now or datetime.now(UTC)
+    run_id = int(run["id"])
+    try:
+        if not (db.conductor_active() or db.conductor_dry_run_active()):
+            _forget(run_id)
+            return _NOT_GATED
+        queued = _queued_row(run_id) or {}
+        source = dict(getattr(plan, "source", None) or {})
+        vmid = int(source.get("src_vmid") or queued.get("vmid") or 0)
+        guest_type = str(getattr(plan, "guest_type", None) or queued.get("guest_type") or "qemu")
+        group = source_key(source, vmid, guest_type, db.list_pbs_connections())
+        if group is None:
+            _forget(run_id)
+            return _NOT_GATED
+        mode = _fresh_mode((group[0], group[1]))
+    except Exception:
+        _log_once(_errors_logged, "before_mode", "Conductor: restore gate failed before the mode was known; not held")
+        return _NOT_GATED
+    if mode not in _GATED_MODES:
+        _forget(run_id)
+        return GateAnswer(hold=False, reason="", mode=mode, group=group)
+    scheduled = str(run.get("trigger") or queued.get("trigger") or "scheduled") == "scheduled"
+    want = RestoreWant(
+        run_id=run_id,
+        group=group,
+        cluster_id=queued.get("cluster_id"),
+        queued_at=run.get("queued_at") or queued.get("queued_at") or now,
+        scheduled=scheduled,
+    )
+    try:
+        reason = _reason(want, mode, now)
+    except Exception:
+        _log_once(
+            _errors_logged, "after_mode", "Conductor: restore gate failed; restore tests from active datastores wait"
+        )
+        reason = WAIT_ERROR
+    waits = reason not in (planner.RESTORE_START, planner.RESTORE_NOT_CONDUCTED)
+    answer = GateAnswer(hold=waits and mode == "active" and scheduled, reason=reason, mode=mode, group=group)
+    try:
+        record(run_id, want, reason, mode, now)
+    except Exception:
+        _log_once(_errors_logged, "record", "Conductor: recording a restore gate decision failed")
+    with _lock:
+        _wants[run_id] = want
+        _answers[run_id] = answer
+        logged = _held_logged.get(run_id)
+        if answer.hold:
+            _held_logged[run_id] = reason
+        else:
+            _held_logged.pop(run_id, None)
+    if answer.hold and logged != reason:
+        logger.info("restore run %s held by the conductor: %s", run_id, reason)
+    return answer
+
+
+def _reason(want: RestoreWant, mode: str, now: datetime) -> str:
+    """The planner's reason on the last tick's state, with the source datastore's fresh mode."""
+    from app.services.conductor import engine  # engine imports observer, observer imports this module
+
+    last = engine.last()
+    if last is None or now - last[0].state.now > GATE_MAX_AGE:
+        return WAIT_UNKNOWN
+    obs, actions = last
+    state = engine.real_state(obs.state)
+    key = (want.group[0], want.group[1])
+    store = next((d for d in state.datastores if d.key == key), None)
+    if store is None:  # the tick has not seen this datastore yet (just switched on)
+        return WAIT_UNKNOWN
+    if store.mode != mode:
+        state = replace(state, datastores=tuple(replace(d, mode=mode) if d.key == key else d for d in state.datastores))
+        store = replace(store, mode=mode)
+    verdict = planner.restore_verdict(state, want)
+    if not verdict.start:
+        return verdict.reason
+    # What the last real plan started (the executor may have started it a moment ago; the next tick's
+    # observation shows it running): a GC there, or on a slow datastore anything heavy reading or writing it.
+    for a in actions:
+        if a.kind == "start_gc" and a.ds == key:
+            return "restore_wait_gc"
+    if store.slow:
+        for a in actions:
+            if a.kind.startswith("start_") and (a.ds == key or a.src == key):
+                return "restore_wait_busy_slow"
+    return verdict.reason
+
+
+def _forget(run_id: int) -> None:
+    with _lock:
+        _wants.pop(run_id, None)
+        _answers.pop(run_id, None)
+        _held_logged.pop(run_id, None)
+
+
+def record(run_id: int, want: RestoreWant, verdict_reason: str, mode: str, now: datetime) -> None:
+    """One conductor_decisions row when the reason (or the mode) changed since the run's latest row, or
+    that row is older than RENEW."""
+    latest = db_conductor_restore.latest_gate_row(run_id)
+    if (
+        latest is not None
+        and latest["reason"] == verdict_reason
+        and latest["mode"] == mode
+        and now - latest["decided_at"] < RENEW
+    ):
+        return
+    host, store, ns, grp = want.group
+    db.insert_conductor_decisions(
+        [
+            {
+                "decided_at": now,
+                "cluster_id": want.cluster_id,
+                "pbs_host": host,
+                "store": store,
+                "ns": ns,
+                "grp": grp,
+                "node": "",
+                "kind": KIND if want.scheduled else KIND_MANUAL,
+                "reason": verdict_reason,
+                "virtual_start": now,
+                "virtual_end": now,
+                "mode": mode,
+                "upid": f"{UPID_PREFIX}{run_id}",
+                "route_id": None,
+                "aborted_at": None,
+                "ended": True,
+                "src_host": "",
+                "src_store": "",
+                "task_id": None,
+                "snapshot_time": None,
+                "src_ns": "",
+            }
+        ]
+    )
+
+
+def waiting_wants() -> tuple[RestoreWant, ...]:
+    """The remembered wants of runs still queued, in queue order (one query). Empty after a restart
+    until the next drain pass asks the gate (the last-plan check in `check` covers that gap)."""
+    with _lock:
+        if not _wants:
+            return ()
+    order = [row["id"] for row in db_conductor_restore.queued_restore_runs()]
+    queued = set(order)
+    with _lock:
+        for run_id in [r for r in _wants if r not in queued]:
+            _wants.pop(run_id, None)
+            _answers.pop(run_id, None)
+            _held_logged.pop(run_id, None)
+        return tuple(_wants[r] for r in order if r in _wants)
+
+
+def running_tasks(observed: Iterable[Task], conns: list[Mapping[str, Any]]) -> list[Task]:
+    """A `restore` task per running run that still reads its PBS (READING_PHASES) and whose source
+    resolves — unless the PBS already shows a restore of the same datastore, namespace and group."""
+    seen = {(t.ds, t.ns, t.group) for t in observed if t.kind == "restore"}
+    out: list[Task] = []
+    for run in db_conductor_restore.running_restore_sources():
+        if run.get("phase") not in READING_PHASES:
+            continue
+        source = {
+            "pbs": run.get("source_pbs"),
+            "datastore": run.get("source_datastore"),
+            "namespace": run.get("source_namespace"),
+        }
+        group = source_key(source, int(run["vmid"]), str(run.get("guest_type") or "qemu"), conns)
+        if group is None:
+            continue
+        ds = (group[0], group[1])
+        if (ds, group[2], group[3]) in seen:
+            continue
+        out.append(
+            Task(
+                kind="restore",
+                ds=ds,
+                ns=group[2],
+                group=group[3],
+                node="",
+                src=None,
+                started=run.get("started_at") or datetime.now(UTC),
+                ours=False,
+                cluster_id=run.get("cluster_id"),
+                upid=f"{UPID_PREFIX}{run['id']}",
+            )
+        )
+    return out
+
+
+def queue_note(run_id: int) -> dict[str, Any] | None:
+    """The gate's last answer for a queued run while it waits: {"reason", "mode", "store"}; None otherwise
+    (never asked since the start, not gated, or allowed to start)."""
+    with _lock:
+        answer = _answers.get(run_id)
+    if answer is None or answer.group is None or answer.mode not in _GATED_MODES:
+        return None
+    if answer.reason in (planner.RESTORE_START, planner.RESTORE_NOT_CONDUCTED, ""):
+        return None
+    return {"reason": answer.reason, "mode": answer.mode, "store": answer.group[1], "pbs": answer.group[0]}
