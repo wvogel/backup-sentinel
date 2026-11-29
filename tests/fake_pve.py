@@ -9,7 +9,8 @@ It answers exactly the calls docs/conductor-pve-api.md lists, with the rules mar
   sent stays). `prune-backups` is checked as the schema's property string (`keep-all` conflicts with others).
 - `GET /cluster/backup/{id}`: the job's config with `id` (no digest: PVE has none for a backup job), its
   `prune-backups` as a JSON OBJECT with string values (seen live, PVE 9; a storage's comes as a string); an
-  unknown job is a 500 "no such vzdump job".
+  unknown job is a 400 "Parameter verification failed. id: No such job '<id>'" (source read_job); a PUT or
+  DELETE of an unknown job a 500 "no such vzdump job" (source update_job).
 - `PUT /cluster/backup/{id}`: the schema's parameters, `delete`, no `digest` (the schema has none: a 400);
   the change MERGES (pve-manager `update_job`: `$job->{$k} = $param->{$k}` per sent key, the rest kept).
 - `GET /access/permissions` (optional `path`): `{path: {privilege: propagate}}` from `self.permissions`.
@@ -373,6 +374,8 @@ class FakePve:
 
     def _job_get(self, params: dict[str, str], job: str) -> Any:
         self._check(params, set())
+        if job not in self.jobs:  # source API2/Backup.pm read_job: a parameter error, not "no such vzdump job"
+            raise _Reject(400, f"Parameter verification failed. id: No such job '{job}'")
         # A job of jobs.cfg answers with `type: vzdump`; a legacy vzdump.cron job without a type.
         answer = {**{k: v for k, v in self._job(job).items() if k != "_legacy"}, "id": job}
         text = answer.get("prune-backups")

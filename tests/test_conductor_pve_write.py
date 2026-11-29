@@ -135,7 +135,7 @@ def test_bad_input_is_refused_before_anything_goes_out(fake, call, args):
 
 
 def test_an_unknown_job_or_storage_is_not_sent(fake):
-    with pytest.raises(pve_write.NotSent, match="no such vzdump job"):
+    with pytest.raises(pve_write.NotSent, match="No such job"):
         pve_write.job_keep_all(CLUSTER, "backup-9")
     with pytest.raises(pve_write.NotSent, match="does not exist"):
         pve_write.storage_keep_all(CLUSTER, "pbs-z")

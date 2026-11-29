@@ -151,7 +151,7 @@ SPEC = {"storage": "pbs-a", "schedule": "2026-12-07..31 20:30", "all": "1", "exc
 def test_create_an_own_job(fake):
     pve_write.create_own_backup_job(CLUSTER, "bs-emg-d-0123456789", SPEC)
     assert fake.writes() == [("POST", "/cluster/backup", {"id": "bs-emg-d-0123456789", **SPEC})]
-    assert fake.calls[0] == ("GET", "/cluster/backup/bs-emg-d-0123456789", {})  # read first
+    assert fake.calls[0] == ("GET", "/cluster/backup", {})  # the list is read first: existence never from an error
 
 
 def test_create_refuses_a_foreign_id_a_comment_without_the_mark_and_an_existing_id(fake):
@@ -208,3 +208,18 @@ def test_a_timeout_is_an_apierror_without_status(fake):
         pve_write.start_vzdump(CLUSTER, "pve-node-1", 100, "pbs-a", VzdumpOptions(), notify_none=True)
     assert info.value.status is None and not isinstance(info.value, pve_write.NotStarted)
     assert fake.tasks == {}
+
+
+def test_an_unknown_job_reads_as_pve_answers_it(fake):
+    with pytest.raises(APIError) as info:
+        fake.request("GET", "/api2/json/cluster/backup/bs-emg-d-nope")
+    assert info.value.status == 400 and "No such job 'bs-emg-d-nope'" in str(info.value)
+    pve_write.create_own_backup_job(CLUSTER, "bs-emg-d-nope", SPEC)  # created: absence comes from the list
+    assert "bs-emg-d-nope" in fake.jobs
+
+
+def test_create_with_an_unreadable_list_sends_nothing(fake):
+    fake.fail_next["GET"] = APIError("timed out")
+    with pytest.raises(pve_write.NotSent):
+        pve_write.create_own_backup_job(CLUSTER, "bs-emg-d-1", SPEC)
+    assert fake.writes() == []

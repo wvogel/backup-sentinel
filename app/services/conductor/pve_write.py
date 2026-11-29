@@ -484,18 +484,21 @@ def _own_id(job_id: str) -> str:
 
 def create_own_backup_job(cluster: Mapping[str, Any], job_id: str, spec: Mapping[str, str]) -> None:
     """Create one of Sentinel's own backup jobs. Refused (nothing sent): an id without OWN_JOB_PREFIX, a spec key
-    outside the list, a comment without the mark, an existing job of that id (read first)."""
+    outside the list, a comment without the mark, an existing job of that id (the job list is read first)."""
     _own_id(job_id)
     data = _own_spec(spec, _CREATE_KEYS)
     if "comment" not in data:
         raise ValueError(f"comment must start with {MARK!r}")
-    path = f"/cluster/backup/{parse.quote(job_id, safe='')}"
+    # Existence from the LIST, never from an error text (PVE's read_job answers an unknown id with a parameter
+    # error whose words may change).
     try:
-        _pve_get_payload(_base(cluster), _API + path, _auth(cluster), retries=0, timeout=TIMEOUT)
+        payload = _pve_get_payload(_base(cluster), _API + "/cluster/backup", _auth(cluster), retries=0, timeout=TIMEOUT)
     except APIError as exc:
-        if "no such vzdump job" not in str(exc):
-            raise NotSent(f"PVE {path} could not be read; nothing was sent: {exc}") from exc
-    else:
+        raise NotSent(f"PVE /cluster/backup could not be read; nothing was sent: {exc}") from exc
+    jobs = payload.get("data")
+    if not isinstance(jobs, list):
+        raise NotSent("PVE answered /cluster/backup with something that is no list; nothing was sent")
+    if any(isinstance(j, dict) and str(j.get("id")) == job_id for j in jobs):
         raise ValueError(f"backup job {job_id} exists already; not created again")
     _send(cluster, "/cluster/backup", f"create own backup job {job_id}", {"id": job_id, **data}, method="POST")
 
