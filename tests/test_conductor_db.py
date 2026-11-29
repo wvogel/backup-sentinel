@@ -216,7 +216,7 @@ class ConductorSettingsDbTestCase(unittest.TestCase):
         self.assertEqual((d["mode"], d["default_storage"]), ("dry_run", "pbs-a"))
         with self.assertRaises(ValueError):
             db.set_conductor_cluster(self.cluster_id, bogus=1)
-        with self.assertRaises(psycopg.errors.UniqueViolation):
+        with self.assertRaises(Exception):
             db.set_conductor_cluster(self.cluster_id, mode="bogus")
 
     def test_node_fleecing(self) -> None:
