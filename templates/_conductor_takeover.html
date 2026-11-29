@@ -62,7 +62,9 @@
           {% for s in ns.sentinel %}<dt>{{ t('takeover.sentinel', kind=s.label) }}</dt><dd>{{ s.keep }}</dd>{% endfor %}
           {% if ns.pve %}<dt>{{ t('takeover.pve_line') }}</dt><dd>{{ ns.pve|join('; ') }}</dd>{% endif %}
         </dl>
-        {% if ns.pve %}<p class="muted conductor-hint">{{ t('takeover.pve_hint') }}</p>
+        {% if ns.pve %}{% for line in ns.pve_said %}<p class="conductor-take-pve-said">{{ line }}</p>{% endfor %}
+        <p class="muted conductor-hint">{{ t('pve_prune.note_any') }} {{ t('takeover.pve_hint') }}</p>
+        {% if ns.pve_differs %}<p class="muted conductor-hint">{{ t('takeover.pve_differs') }}</p>{% endif %}
         {% if ns.pve_adopt %}<button type="submit" class="button-secondary conductor-take-adopt" formaction="/conductor/datastore/adopt-pve" formnovalidate name="adopt_ns" value="{{ ns.ns_raw }}">{{ t('takeover.pve_adopt') }}</button>{% endif %}{% endif %}
         {% if ns.follow_keep %}<p class="muted conductor-hint">{{ t('takeover.follows_hint', keep=ns.follow_keep) }}</p>{% endif %}
         {% if ns.overrides %}<p class="muted conductor-hint">{{ ns.overrides }}</p>{% endif %}

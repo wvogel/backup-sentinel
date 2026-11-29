@@ -707,6 +707,8 @@ def _pve_prunes(ctx: Context, rd: _Reader) -> list[Check]:
         if (item["host"], item["store"]) not in active:
             continue
         detail = t("readiness.pve_prunes_detail")
+        if item.get("said"):
+            detail += " " + item["said"]
         if (ctx.ns_rows.get((item["host"], item["store"], item["ns"])) or {}).get("no_prune"):
             detail += " " + t("readiness.pve_prunes_no_prune", ns=_ns_label(item["ns"]))
         rows.append(
@@ -1170,7 +1172,8 @@ class NsPlan:
     # root's offsite retention, so `sentinel` is that one and the comparison is against it.
     follows: str = ""
     strict_guests: tuple[str, ...] = ()  # "guest: own retention instead of today's" (information)
-    pve: tuple[tuple[str, Mapping[str, int]], ...] = ()  # (PVE storage/job, its keep) pruning here too (task 9c)
+    # (PVE storage/job, its keep, the simulated "who decides" sentences per cadence) pruning here too (task 9c)
+    pve: tuple[tuple[str, Mapping[str, int], tuple[str, ...]], ...] = ()
 
 
 def confirm_token(store: str, ns: str) -> str:
@@ -1566,6 +1569,7 @@ def _pve_items(cluster_id: int) -> tuple[dict[str, str], ...]:
             "ns": e.place[2],
             "what": e.label,
             "keep": pve_prune.keep_text(e.keep),
+            "said": " ".join(line["sentence"] for line in pve_prune.sentences(e)),
         }
         for e in pve_prune.entries(cluster_id)
     )
@@ -1579,7 +1583,8 @@ def _pve_rows(host: str, store: str, plans: tuple[NsPlan, ...]) -> tuple[tuple[N
     found = pve_prune.for_datastore(host, store)
     rows = []
     for entry in found:
-        verdict = pve_prune.verdict_text(pve_prune.compare(entry))
+        lines = pve_prune.sentences(entry)
+        verdict = " ".join(line["sentence"] for line in lines)
         rows.append(
             Check(
                 f"ds_pve:{entry.token}",
@@ -1595,8 +1600,10 @@ def _pve_rows(host: str, store: str, plans: tuple[NsPlan, ...]) -> tuple[tuple[N
                 confirm=entry.token,
             )
         )
+    said = {e.token: tuple(line["sentence"] for line in pve_prune.sentences(e)) for e in found}
     plans = tuple(
-        replace(plan, pve=tuple((e.label, dict(e.keep)) for e in found if e.place[2] == plan.ns)) for plan in plans
+        replace(plan, pve=tuple((e.label, dict(e.keep), said[e.token]) for e in found if e.place[2] == plan.ns))
+        for plan in plans
     )
     return plans, rows
 

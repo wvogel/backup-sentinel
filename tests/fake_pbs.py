@@ -873,18 +873,24 @@ class FakePbs:
         for option, fmt in buckets.items():
             if option not in keep:
                 continue
-            left, last = keep[option], None
+
+            # As PBS's `mark_selections` (pbs-datastore prune): a period that already holds a kept snapshot (from
+            # an earlier option) is skipped altogether; of every other period the newest snapshot is kept, up to N.
+            def bucket(snap: dict[str, Any], fmt: str = fmt) -> str:
+                return datetime.fromtimestamp(snap["backup-time"], UTC).strftime(fmt)
+
+            covered = {bucket(s) for s in rest if marks[s["backup-time"]]}
+            chosen: set[str] = set()
             for snap in rest:
-                bucket = datetime.fromtimestamp(snap["backup-time"], UTC).strftime(fmt)
                 if marks[snap["backup-time"]]:
-                    last = bucket
                     continue
-                if bucket != last:
-                    if left <= 0:
-                        break
-                    marks[snap["backup-time"]] = True
-                    left -= 1
-                    last = bucket
+                period = bucket(snap)
+                if period in covered or period in chosen:
+                    continue
+                if len(chosen) >= keep[option]:
+                    break
+                chosen.add(period)
+                marks[snap["backup-time"]] = True
         return marks
 
     # -- protection (schema + source: PUT/GET /admin/datastore/{store}/protected)

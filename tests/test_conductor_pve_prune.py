@@ -126,17 +126,17 @@ class PvePruneCase(unittest.TestCase):
         self.jobs({"id": "backup-1", "vmids": [100]})
         self.pbs_job(**{"keep-daily": 30})
         (entry,) = pve_prune.entries(self.cid)
-        self.assertEqual(pve_prune.compare(entry).verdict, "incomparable")
-        self.pbs_job(**{"keep-last": 10})
-        self.assertEqual(pve_prune.compare(entry).verdict, "decisive")
+        found = pve_prune.compare(entry)["daily"]
+        self.assertEqual(
+            (found.pve.count, found.pbs.count, found.combined.count, found.verdict), (3, 30, 3, "decisive")
+        )
         # Sentinel's retention counts once the datastore is in dry run (or active).
         db.set_conductor_datastore(HOST, STORE, mode="dry_run")
         db.set_conductor_namespace(HOST, STORE, "berlin", {"keep-last": 2}, None)
-        found = pve_prune.compare(entry)
-        self.assertEqual(found.verdict, "laxer")
-        self.assertIn("Sentinel", " ".join(label for row in found.options for label, _v in row.values))
+        found = pve_prune.compare(entry)["daily"]
+        self.assertEqual((found.sentinel.count, found.combined.count, found.verdict), (2, 2, "laxer"))
 
-    def test_the_box_lists_keep_values_guests_and_the_verdict(self) -> None:
+    def test_the_box_says_in_numbers_who_decides(self) -> None:
         self.storages("keep-last=3")
         self.jobs({"id": "backup-1", "vmids": [100, 101]})
         self.pbs_job(**{"keep-last": 10})
@@ -145,8 +145,23 @@ class PvePruneCase(unittest.TestCase):
         self.assertIn("Storage pbs-a", item["title"])
         self.assertIn("letzte 3", item["keep"])
         self.assertEqual(item["guests"], "2 VMs: vm100 (100), vm101 (101)")
-        self.assertIn("PVE ist die ausschlaggebende Regel", item["namespaces"][0]["verdict"])
+        (ns,) = item["namespaces"]
+        self.assertEqual(
+            ns["sentence"],
+            "Bei täglichen Sicherungen behält PVE allein 3 (bis 2 Tage zurück) · der PBS-Job allein 10 (bis 9 Tage"
+            " zurück) · zusammen bleiben 3 → PVE ist die ausschlaggebende Regel.",
+        )
+        self.assertEqual(
+            ns["note"], "Berechnet für eine Sicherung pro Tag; bei unregelmäßigen Sicherungen kann es abweichen."
+        )
         self.assertEqual(pve_prune.counts(), {self.cid: 1})
+
+    def test_one_guest_is_singular(self) -> None:
+        self.storages("keep-last=3")
+        self.jobs({"id": "backup-1", "vmids": [100]})
+        (item,) = pve_prune.box(db.get_cluster_by_slug("pve-berlin"))["items"]
+        self.assertEqual(item["guests"], "1 VM: vm100 (100)")
+        self.assertIn("PVE ist die einzige Regel, die prunt", item["namespaces"][0]["sentence"])
 
     def test_no_box_without_a_pve_retention(self) -> None:
         self.storages()

@@ -5,10 +5,12 @@ After each vzdump PVE prunes that guest's group on the PBS when the PBS storage 
 retention; `keep-all=1` means PVE does not prune. These prunes bypass Sentinel. This module finds them from
 what the regular cluster sync stored (`pve_storages.prune_backups`, the backup jobs' raw config in
 `scheduled_jobs`) - never a PVE call from a web request - and compares each with the other rules in force in
-its namespace (`job_retention.decisive`): the enabled PBS prune jobs covering it and, where the datastore is in
-dry run or active, Sentinel's resolved retention.
+its namespace by SIMULATION (`job_retention.simulate`: PBS's own prune selection on a regular history of one
+snapshot a day or a week): the enabled PBS prune jobs covering it and, where the datastore is in dry run or
+active, Sentinel's resolved retention - each alone and all together, and which one decides.
 
-`entries(cluster_id)` - one per storage or job that prunes; `compare(entry)` - the verdict for its namespace;
+`entries(cluster_id)` - one per storage or job that prunes; `compare(entry)` - per cadence the simulated kept sets (`job_retention.simulate`), `sentences(entry)` - them in
+words;
 `box(cluster)` - the warning box of the cluster page; `counts()` - per cluster, for the markers;
 `for_datastore(host, store)` - every cluster's entries into one datastore (the takeover checklist, the drift
 guard).
@@ -18,9 +20,12 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from app import db
+from app.config import DEFAULT_TIMEZONE
 from app.i18n import t
 from app.services import pbs_topology
 from app.services.conductor import app_defaults, job_retention, page, proposal_store
@@ -130,10 +135,11 @@ def for_datastore(host: str, store: str) -> list[Entry]:
     return [e for e in _all_entries() if e.place[:2] == (host, store)]
 
 
-def _pbs_rules(place: Place) -> list[job_retention.Rule]:
-    """The enabled, scheduled PBS prune jobs (not Sentinel's own) covering the namespace, each its own rule."""
+def _pbs_keeps(place: Place) -> list[dict[str, int]]:
+    """The keep values of the enabled, scheduled PBS prune jobs (not Sentinel's own) covering the namespace; a job
+    without any keep option keeps everything (`{}`)."""
     hosts = proposal_store.pbs_hosts()
-    rules, seen = [], set()
+    keeps, seen = [], set()
     for job in db.list_pbs_jobs("prune"):
         raw = dict(job.get("raw") or {})
         if hosts.get(job["owner_id"]) != place[0] or job.get("store") != place[1]:
@@ -146,50 +152,90 @@ def _pbs_rules(place: Place) -> list[job_retention.Rule]:
         if job["job_id"] in seen or not job_retention.covers(raw, place[2]):
             continue
         seen.add(job["job_id"])
-        rules.append(job_retention.Rule(t("pve_prune.rule_pbs_job", id=job["job_id"]), job_retention.keep_of(raw)))
-    return rules
+        keeps.append(job_retention.keep_of(raw))
+    return keeps
 
 
-def _sentinel_rules(place: Place, cadences: frozenset[str]) -> list[job_retention.Rule]:
-    """Sentinel's resolved retention for the guests' cadences, where the datastore is in dry run or active."""
+def _sentinel_keep(place: Place, cadence: str) -> dict[str, int] | None:
+    """Sentinel's resolved retention for a cadence where the datastore is in dry run or active (None: not in
+    force; `{}`: it keeps everything - "do not prune", or an active namespace without a row of its own)."""
     mode = db.get_conductor_datastore(*place[:2]).get("mode") or "off"
     if mode not in ("dry_run", "active"):
-        return []
+        return None
     row = db.get_conductor_namespace(*place)
     if mode == "active" and not job_retention.has_own(row):
-        return []  # an active datastore prunes no namespace without a row of its own
+        return {}
     pbs_row, app = db.get_conductor_pbs(place[0]), app_defaults.load()
+    return dict(chain.resolve_retention(None, cadence, row, pbs_row, app, pull_target=False) or {})
+
+
+def compare(entry: Entry, now: datetime | None = None) -> dict[str, job_retention.Simulated]:
+    """Per cadence of the guests covered: PVE alone, the PBS jobs alone, Sentinel alone, all together
+    (`job_retention.simulate` on a regular history)."""
+    now = now or datetime.now(UTC)
+    tz = ZoneInfo(DEFAULT_TIMEZONE)
+    pbs = _pbs_keeps(entry.place)
+    return {
+        cadence: job_retention.simulate(entry.keep, pbs, _sentinel_keep(entry.place, cadence), now, cadence, tz)
+        for cadence in sorted(entry.cadences)
+    }
+
+
+def age_text(delta: timedelta) -> str:
+    """How far back the oldest kept snapshot is: days up to 60, then months, then years (whole, truncated)."""
+    days = max(0, delta.days)
+    if days <= 60:
+        return t("pve_prune.age_day" if days == 1 else "pve_prune.age_days", count=days)
+    if days < 730:
+        months = int(days / 30.44)
+        return t("pve_prune.age_month" if months == 1 else "pve_prune.age_months", count=months)
+    years = int(days / 365.25)
+    return t("pve_prune.age_year" if years == 1 else "pve_prune.age_years", count=years)
+
+
+def _alone(kept: job_retention.Kept, now: datetime) -> str:
+    if kept.everything:
+        return t("pve_prune.keeps_all")
+    return t("pve_prune.kept", count=kept.count, age=age_text(now - kept.oldest) if kept.oldest else "–")
+
+
+def sentence(found: job_retention.Simulated, cadence: str, pbs_jobs: int, now: datetime) -> str:
+    """ "Bei täglichen Sicherungen behält PVE allein 3 (bis 2 Tage zurück) · der PBS-Job allein 36 (bis ca. 6 Monate
+    zurück) · zusammen bleiben 3 → PVE ist die ausschlaggebende Regel." """
+    parts = [t("pve_prune.part_pve", kept=_alone(found.pve, now))]
+    if found.pbs is not None:
+        key = "pve_prune.part_pbs_one" if pbs_jobs == 1 else "pve_prune.part_pbs_many"
+        parts.append(t(key, kept=_alone(found.pbs, now)))
+    if found.sentinel is not None:
+        parts.append(t("pve_prune.part_sentinel", kept=_alone(found.sentinel, now)))
+    parts.append(t("pve_prune.part_combined", count=found.combined.count))
+    if found.verdict == "decisive" and not found.others_prune:
+        verdict = t("pve_prune.verdict_alone")
+    elif found.verdict == "laxer":
+        who = []
+        if found.pbs is not None:
+            who.append(t("pve_prune.who_pbs_one" if pbs_jobs == 1 else "pve_prune.who_pbs_many"))
+        if found.sentinel is not None and not found.sentinel.everything:
+            who.append(t("pve_prune.who_sentinel"))
+        verdict = t("pve_prune.verdict_laxer", who=t("pve_prune.and").join(who) or "–")
+    else:
+        verdict = t(f"pve_prune.verdict_{found.verdict}")
+    return t(f"pve_prune.cadence_{cadence}") + " " + " · ".join(parts) + " → " + verdict
+
+
+def note(cadence: str) -> str:
+    return t(f"pve_prune.note_{cadence}")
+
+
+def sentences(entry: Entry, now: datetime | None = None) -> list[dict[str, str]]:
+    """Per cadence: the sentence, its verdict key and the muted note."""
+    now = now or datetime.now(UTC)
+    pbs_jobs = len([k for k in _pbs_keeps(entry.place) if k])
     return [
-        job_retention.Rule(
-            t("pve_prune.rule_sentinel", kind=t(f"conductor.ret_{cadence}")),
-            dict(chain.resolve_retention(None, cadence, row, pbs_row, app, pull_target=False) or {}),
-        )
-        for cadence in sorted(cadences)
-    ]
-
-
-def compare(entry: Entry) -> job_retention.Comparison:
-    others = _pbs_rules(entry.place) + _sentinel_rules(entry.place, entry.cadences)
-    return job_retention.decisive(job_retention.Rule("PVE", entry.keep), others)
-
-
-def verdict_text(found: job_retention.Comparison) -> str:
-    if found.verdict == "decisive" and found.alone:
-        return t("pve_prune.verdict_alone")
-    if found.verdict == "laxer":
-        stricter = sorted({label for row in found.options for label in row.least if label != "PVE"})
-        return t("pve_prune.verdict_laxer", rules=", ".join(stricter) or "–")
-    return t(f"pve_prune.verdict_{found.verdict}")
-
-
-def _option_lines(found: job_retention.Comparison) -> list[str]:
-    lines = []
-    for row in found.options:
-        values = " · ".join(f"{label} {'–' if v is None else v}" for label, v in row.values)
-        lines.append(
-            t("pve_prune.option_line", option=t("conductor." + row.option), values=values, least=", ".join(row.least))
-        )
-    return lines
+        {"cadence": cadence, "sentence": sentence(found, cadence, pbs_jobs, now), "verdict": found.verdict,
+         "note": note(cadence)}
+        for cadence, found in compare(entry, now).items()
+    ]  # fmt: skip
 
 
 def _place_label(place: Place, names: Mapping[str, str]) -> str:
@@ -206,19 +252,19 @@ def _guests_text(entry: Entry) -> str:
 
 
 def item(entry: Entry, names: Mapping[str, str]) -> dict[str, Any]:
-    found = compare(entry)
     return {
         "title": t("pve_prune.item_title", what=entry.label),
         "keep": keep_text(entry.keep),
         "text": entry.text,
         "guests": _guests_text(entry),
+        "place": _place_label(entry.place, names),
         "namespaces": [
             {
+                **line,
                 "place": _place_label(entry.place, names),
-                "verdict": verdict_text(found),
-                "state": "missing" if found.verdict in ("decisive", "incomparable") else "info",
-                "lines": _option_lines(found),
+                "state": "missing" if line["verdict"] != "laxer" else "info",
             }
+            for line in sentences(entry)
         ],
     }
 

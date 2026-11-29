@@ -58,9 +58,9 @@ def _after(plan: readiness.NsPlan, keep: Mapping[str, int]) -> Mapping[str, int]
 
 
 def pve_adopt(plan: readiness.NsPlan) -> dict[str, int] | None:
-    """PVE's keep values for the namespace when exactly one distinct PVE rule prunes there (else None: which of
-    several to take is the admin's call in the retention grid)."""
-    keeps = {tuple(sorted(keep.items())) for _label, keep in plan.pve}
+    """PVE's keep values for the namespace when the PVE rules pruning there are all the same (one rule, or several
+    identical ones); else None - which of several different ones to take is the admin's call in the grid."""
+    keeps = {tuple(sorted(keep.items())) for _label, keep, _said in plan.pve}
     return dict(next(iter(keeps))) if len(keeps) == 1 else None
 
 
@@ -97,8 +97,10 @@ def _namespace(store: str, plan: readiness.NsPlan) -> dict[str, Any]:
         "strict_guests": list(plan.strict_guests),
         # PVE's own prunes here (task 9c): one line each, and its values to adopt when there is exactly one rule.
         "ns_raw": plan.ns,
-        "pve": [f"{label}: {readiness.keep_text(keep)}" for label, keep in plan.pve],
+        "pve": [f"{label}: {readiness.keep_text(keep)}" for label, keep, _said in plan.pve],
+        "pve_said": [line for _label, _keep, said in plan.pve for line in said],
         "pve_adopt": pve_adopt(plan),
+        "pve_differs": len({tuple(sorted(keep.items())) for _l, keep, _s in plan.pve}) > 1,
         "own": plan.own,
         "stricter": plan.stricter,
         "token": readiness.confirm_token(store, plan.ns),

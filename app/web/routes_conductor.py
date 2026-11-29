@@ -756,7 +756,7 @@ async def adopt_pve_retention(request: Request) -> RedirectResponse:
         ns = validate.namespace(_text(form, "adopt_ns")) if _text(form, "adopt_ns") else ""
         keeps = {tuple(sorted(e.keep.items())) for e in pve_prune.for_datastore(host, store) if e.place[2] == ns}
         if len(keeps) != 1:
-            raise Invalid("adopt_ns: not exactly one PVE retention prunes in this namespace")
+            raise Invalid("adopt_ns: the PVE retentions pruning in this namespace are not one and the same")
         keep = dict(next(iter(keeps)))
         keep = {k: keep[k] for k in KEEP_KEYS if k in keep}
         old = db.get_conductor_namespace(host, store, ns) or {}

@@ -13,13 +13,13 @@
         <dt>{{ t('pve_prune.keep_label') }}</dt><dd>{{ item.keep }}</dd>
         <dt>{{ t('pve_prune.guests_label') }}</dt><dd>{{ item.guests }}</dd>
       </dl>
-      {% for ns in item.namespaces %}
-      <div class="pve-prune-ns is-{{ ns.state }}">
-        <div class="pve-prune-ns-head"><span class="muted">{{ t('pve_prune.where_label') }}</span> <strong>{{ ns.place }}</strong></div>
-        <p class="pve-prune-verdict"><span class="rd-state is-{{ ns.state }}"><span class="rd-mark" aria-hidden="true">{{ '✗' if ns.state == 'missing' else 'i' }}</span></span> {{ ns.verdict }}</p>
-        {% if ns.lines %}<ul class="pve-prune-lines">{% for line in ns.lines %}<li>{{ line }}</li>{% endfor %}</ul>{% endif %}
+      <div class="pve-prune-ns">
+        <div class="pve-prune-ns-head"><span class="muted">{{ t('pve_prune.where_label') }}</span> <strong>{{ item.place }}</strong></div>
+        {% for ns in item.namespaces %}
+        <p class="pve-prune-verdict is-{{ ns.state }}"><span class="rd-state is-{{ ns.state }}"><span class="rd-mark" aria-hidden="true">{{ '!' if ns.state == 'missing' else 'i' }}</span></span> {{ ns.sentence }}</p>
+        <p class="muted pve-prune-note">{{ ns.note }}</p>
+        {% endfor %}
       </div>
-      {% endfor %}
       {#- Task 9d puts the button "In PVE abstellen" (and "PVE-Aufbewahrung wiederherstellen") for this storage/job
           here; until then the block stays empty. -#}
       {% block pve_switch_off scoped %}{% endblock %}

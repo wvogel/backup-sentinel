@@ -70,7 +70,7 @@ class TakeoverDialog(ClusterPageCase):
         db.set_conductor_datastore(HOST, STORE, mode="dry_run")
         db.remember_takeover(HOST, STORE, "prune_job", "daily-prune", {"id": "daily-prune", "schedule": "0:30"}, NOW)
         part = self.dialog(self.page(ADMIN))
-        self.assertIn("1 items are still switched off on the PBS and remembered", part)
+        self.assertIn("1 item is still switched off on the PBS and remembered", part)
         self.assertIn("Hand back …", part)
         self.assertNotIn("Switch to active …", part)
 

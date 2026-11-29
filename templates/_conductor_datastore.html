@@ -79,7 +79,7 @@
       </ul>
       {%- endif %}
       {%- if tk.undo and tk.mode != 'active' %}
-      <p class="conductor-takeover-warn">{{ t('takeover.half_way', count=tk.undo|length) }}</p>
+      <p class="conductor-takeover-warn">{{ t('takeover.half_way_one' if tk.undo|length == 1 else 'takeover.half_way', count=tk.undo|length) }}</p>
       {%- endif %}
       {%- if tk.emergency_removing %}
       <p class="conductor-takeover-warn">{{ t('takeover.emergency_removing') }}</p>

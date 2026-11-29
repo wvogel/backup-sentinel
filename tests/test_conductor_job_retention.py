@@ -2,10 +2,12 @@
 retention chain (pure: no database)."""
 
 import unittest
+from datetime import UTC, datetime, timedelta
 
 from app.services.conductor import job_retention as jr
 from app.services.conductor import observer
 from app.services.conductor import settings as chain
+from app.services.conductor.prefill import KEEP_KEYS as KEEP_OPTIONS
 
 HOST, STORE = "pbs-frankfurt.example.com", "nas-a"
 
@@ -146,35 +148,111 @@ class PveRules(unittest.TestCase):
         self.assertEqual(jr.parse_pve("keep-all=0,keep-weekly=2"), {"keep-weekly": 2})
         self.assertIsNone(jr.parse_pve("keep-daily=x"))  # unreadable: not claimed
 
-    def test_relation_needs_the_same_options(self) -> None:
-        self.assertEqual(jr.relation({"keep-daily": 7}, {"keep-daily": 7}), "equal")
-        self.assertEqual(jr.relation({"keep-daily": 3}, {"keep-daily": 7}), "stricter")
-        self.assertEqual(jr.relation({"keep-daily": 9, "keep-last": 3}, {"keep-daily": 7, "keep-last": 2}), "laxer")
-        self.assertEqual(
-            jr.relation({"keep-daily": 9, "keep-last": 1}, {"keep-daily": 7, "keep-last": 2}), "incomparable"
-        )
-        self.assertEqual(jr.relation({"keep-last": 3}, {"keep-daily": 7}), "incomparable")  # different options
 
-    def test_pve_decisive_laxer_equal_and_not_comparable(self) -> None:
-        pve = jr.Rule("PVE", {"keep-daily": 3})
-        self.assertEqual(jr.decisive(pve, [jr.Rule("job", {"keep-daily": 7})]).verdict, "decisive")
-        self.assertEqual(jr.decisive(pve, [jr.Rule("job", {"keep-daily": 2})]).verdict, "laxer")
-        self.assertEqual(jr.decisive(pve, [jr.Rule("job", {"keep-daily": 3})]).verdict, "equal")
-        found = jr.decisive(jr.Rule("PVE", {"keep-last": 3}), [jr.Rule("job", {"keep-daily": 7})])
-        self.assertEqual(found.verdict, "incomparable")
-        by_option = {o.option: o for o in found.options}
-        self.assertEqual(by_option["keep-last"].least, ("PVE",))
-        self.assertEqual(by_option["keep-daily"].least, ("job",))
-        self.assertEqual(dict(by_option["keep-daily"].values), {"PVE": None, "job": 7})
+class PbsPruneSelection(unittest.TestCase):
+    """`kept(times, keep, tz)`: PBS's own prune selection, cross-checked against tests/fake_pbs.py."""
 
-    def test_a_rule_that_keeps_everything_does_not_count(self) -> None:
-        found = jr.decisive(jr.Rule("PVE", {"keep-last": 3}), [jr.Rule("job without keep", {})])
-        self.assertEqual((found.verdict, found.alone), ("decisive", True))
-        self.assertEqual(jr.decisive(jr.Rule("PVE", {"keep-last": 3}), []).alone, True)
+    def days(self, n: int, start: datetime | None = None) -> list[datetime]:
+        start = start or datetime(2026, 11, 29, 21, 0, tzinfo=UTC)
+        return [start - timedelta(days=i) for i in range(n)]
 
-    def test_one_laxer_rule_among_several_makes_the_pbs_rule_decide(self) -> None:
-        pve = jr.Rule("PVE", {"keep-daily": 5})
-        others = [jr.Rule("job", {"keep-daily": 2}), jr.Rule("Sentinel", {"keep-last": 4})]
-        self.assertEqual(jr.decisive(pve, others).verdict, "laxer")
-        others = [jr.Rule("job", {"keep-daily": 9}), jr.Rule("Sentinel", {"keep-last": 4})]
-        self.assertEqual(jr.decisive(pve, others).verdict, "incomparable")
+    def test_each_option_looks_only_past_what_the_earlier_ones_cover(self) -> None:
+        times = self.days(10)
+        self.assertEqual(len(jr.kept(times, {"keep-last": 3})), 3)
+        # keep-last 3 covers three days; keep-daily 2 adds the two days before them.
+        found = jr.kept(times, {"keep-last": 3, "keep-daily": 2})
+        self.assertEqual(sorted(found, reverse=True), times[:5])
+        self.assertEqual(jr.kept(times, {}), set(times))  # no keep option: everything stays
+
+    def test_several_snapshots_a_day_keep_the_latest_per_day(self) -> None:
+        base = datetime(2026, 11, 29, 21, 0, tzinfo=UTC)
+        times = [base - timedelta(hours=h) for h in range(0, 72, 6)]
+        found = jr.kept(times, {"keep-daily": 2})
+        self.assertEqual(sorted(found, reverse=True), [base, base - timedelta(hours=24)])
+
+    def test_weeks_are_iso_weeks_and_periods_use_the_given_timezone(self) -> None:
+        from zoneinfo import ZoneInfo
+
+        berlin = ZoneInfo("Europe/Berlin")
+        # 23:30 UTC on a Sunday is Monday 00:30 in Berlin: a new ISO week there, the same week in UTC.
+        sunday = datetime(2026, 11, 29, 23, 30, tzinfo=UTC)
+        times = [sunday, sunday - timedelta(hours=2)]
+        self.assertEqual(len(jr.kept(times, {"keep-weekly": 2}, UTC)), 1)
+        self.assertEqual(len(jr.kept(times, {"keep-weekly": 2}, berlin)), 2)
+
+    def test_agrees_with_the_fake_pbs_on_random_snapshot_sets(self) -> None:
+        import random
+
+        from fake_pbs import FakePbs
+
+        rng = random.Random(9)
+        options = list(KEEP_OPTIONS)
+        for _round in range(300):
+            base = datetime(2026, 11, 29, 21, 0, tzinfo=UTC)
+            times = sorted({base - timedelta(minutes=rng.randrange(0, 60 * 24 * 900)) for _ in range(rng.randrange(1, 60))},
+                           reverse=True)  # fmt: skip
+            keep = {k: rng.randrange(1, 6) for k in rng.sample(options, rng.randrange(1, 4))}
+            group = [{"backup-time": int(t.timestamp()), "protected": False} for t in times]
+            marks = FakePbs._marks(group, keep)
+            expected = {t for t in times if marks[int(t.timestamp())]}
+            self.assertEqual(jr.kept(times, keep, UTC), expected, keep)
+
+
+class Simulation(unittest.TestCase):
+    """Task 9c: which rule decides, by simulating a regular history (one snapshot a day / a week)."""
+
+    NOW = datetime(2026, 11, 29, 22, 0, tzinfo=UTC)
+
+    def sim(self, pve, pbs=(), sentinel=None, cadence="daily"):
+        return jr.simulate(pve, list(pbs), sentinel, self.NOW, cadence, UTC)
+
+    def test_history_is_long_enough_and_regular(self) -> None:
+        daily = jr.history(self.NOW, "daily", UTC)
+        self.assertGreaterEqual(len(daily), 11 * 365)
+        self.assertEqual(daily[0] - daily[1], timedelta(days=1))
+        weekly = jr.history(self.NOW, "weekly", UTC)
+        self.assertGreaterEqual(len(weekly), 11 * 52)
+        self.assertEqual(weekly[0] - weekly[1], timedelta(days=7))
+
+    def test_pve_keep_last_3_against_a_pbs_job_of_30_days_and_6_months_decides(self) -> None:
+        found = self.sim({"keep-last": 3}, [{"keep-daily": 30, "keep-monthly": 6}])
+        self.assertEqual((found.pve.count, found.pbs.count, found.combined.count), (3, 36, 3))
+        self.assertEqual(found.verdict, "decisive")
+
+    def test_a_laxer_pve_has_no_effect(self) -> None:
+        found = self.sim({"keep-daily": 60, "keep-monthly": 12}, [{"keep-daily": 30, "keep-monthly": 6}])
+        self.assertEqual(found.verdict, "laxer")
+        self.assertEqual(found.combined.count, found.pbs.count)
+
+    def test_both_limit_when_neither_contains_the_other(self) -> None:
+        # PVE keeps the last 10, the job 7 days and 6 month-ends: only the 7 days are kept by both.
+        found = self.sim({"keep-last": 10}, [{"keep-daily": 7, "keep-monthly": 6}])
+        self.assertEqual((found.pve.count, found.pbs.count, found.combined.count), (10, 13, 7))
+        self.assertEqual(found.verdict, "both")
+        self.assertLess(found.combined.count, min(found.pve.count, found.pbs.count))
+
+    def test_alone_and_rules_that_keep_everything(self) -> None:
+        found = self.sim({"keep-last": 3}, [{}], {})  # a job without keep, Sentinel "do not prune"
+        self.assertEqual((found.verdict, found.others_prune), ("decisive", False))
+        self.assertIsNone(found.pbs)  # no PBS job prunes there
+
+    def test_several_pbs_jobs_run_all_and_sentinel_counts(self) -> None:
+        found = self.sim({"keep-weekly": 8}, [{"keep-daily": 7}, {"keep-weekly": 4}], {"keep-weekly": 5}, "weekly")
+        self.assertEqual(found.pbs.count, 4)  # weekly snapshots: keep-daily 7 keeps 7, keep-weekly 4 then 4 of them
+        self.assertEqual(found.sentinel.count, 5)
+        self.assertEqual(found.verdict, "laxer")
+
+    def test_age_in_words(self) -> None:
+        from app.i18n import set_language
+
+        set_language("de")
+        self.assertEqual(jr_age(timedelta(days=2, hours=23)), "2 Tage")
+        self.assertEqual(jr_age(timedelta(days=1)), "1 Tag")
+        self.assertEqual(jr_age(timedelta(days=200)), "ca. 6 Monate")
+        self.assertEqual(jr_age(timedelta(days=800)), "ca. 2 Jahre")
+
+
+def jr_age(delta):
+    from app.services.conductor import pve_prune
+
+    return pve_prune.age_text(delta)

@@ -607,6 +607,36 @@ class TakeoverTestCase(unittest.TestCase):
             row["confirm_label"], "PVE prunt weiter selbst – Sentinels Aufbewahrung gilt dort nur zusätzlich."
         )
 
+    def test_identical_pve_rules_can_be_adopted_different_ones_cannot(self) -> None:
+        from app.i18n import set_language
+        from app.services import proxmox
+        from app.services.conductor import takeover_view
+
+        set_language("de")
+
+        def preview(second: str) -> dict:
+            db.replace_pve_storages(
+                self.cid,
+                proxmox.pve_storages([
+                    {"storage": "pbs-x", "type": "pbs", "prune-backups": "keep-daily=7"},
+                    {"storage": "pbs-y", "type": "pbs", "prune-backups": second},
+                ]),
+            )  # fmt: skip
+            db.replace_pve_pbs_targets(
+                self.cid,
+                [{"storage_id": sid, "server": HOST, "fingerprint": "x", "datastore": STORE, "namespace": "",
+                  "pbs_id": self.conn["id"]} for sid in ("pbs-x", "pbs-y")],
+            )  # fmt: skip
+            readiness.reset()
+            view = takeover_view.preview_of(readiness.datastore_inspection(HOST, STORE, now=NOW), "x")
+            return next(n for n in view["namespaces"] if n["ns"] == "(Wurzel)")
+
+        same = preview("keep-daily=7")
+        self.assertEqual((same["pve_adopt"], same["pve_differs"]), ({"keep-daily": 7}, False))
+        self.assertTrue(same["pve_said"][0].startswith("Bei täglichen Sicherungen behält PVE allein 7"))
+        other = preview("keep-last=2")
+        self.assertEqual((other["pve_adopt"], other["pve_differs"]), (None, True))
+
     def test_the_preview_says_a_sub_namespace_follows_its_root(self) -> None:
         from app.i18n import set_language
         from app.services.conductor import takeover_view

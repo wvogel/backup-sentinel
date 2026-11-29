@@ -5341,3 +5341,7 @@ button.topo-light:hover { transform: none; box-shadow: none; background: var(--p
 @media (max-width: 640px) {
   .pve-prune-facts { grid-template-columns: minmax(0, 1fr); }
 }
+.pve-prune-verdict { display: flex; gap: 6px; align-items: baseline; margin: 6px 0 0; font-size: 0.85rem; }
+.pve-prune-note { margin: 2px 0 0 20px; font-size: 0.74rem; }
+.conductor-take-pve-said { margin: 6px 0 0; font-size: 0.82rem; }
+.pve-prune-head code { display: block; margin-top: 2px; color: var(--muted); }
