@@ -1435,11 +1435,11 @@ def _dry_run_row(row: Mapping[str, Any], now: datetime) -> Check:
     since = row.get("dry_run_since")
     if mode == "active":
         return Check("ds_dry_run", False, title, t("readiness.ds_already_active"), "")
-    if mode != "dry_run" or since is None:
+    if mode != "dry_run":
         return Check("ds_dry_run", False, title, t("readiness.ds_not_dry_run"), t("readiness.fix_dry_run"))
-    return Check(
-        "ds_dry_run", True, title, t("readiness.ds_dry_run_ok", hours=int((now - since).total_seconds() // 3600)), ""
-    )
+    # no minimum time (operator, 2026-11-29); a datastore put into dry run before the start was recorded has none
+    hours = int((now - since).total_seconds() // 3600) if since is not None else 0
+    return Check("ds_dry_run", True, title, t("readiness.ds_dry_run_ok", hours=hours), "")
 
 
 def _store_rows(rows: Any, store: str) -> list[dict[str, Any]]:

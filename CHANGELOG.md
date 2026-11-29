@@ -5,6 +5,11 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v3.43.1] - 2026-11-29
+
+### Fixed
+- **Switch to active was refused with "not in dry run"** for a cluster or datastore that had been put into dry run before its start time was recorded. Since there is no minimum time in dry run any more, the mode alone counts.
+
 ## [v3.43.0] - 2026-11-29
 
 **Sentinel can now run the backups of a cluster you switch to active.** Opt-in per cluster, experimental: one vzdump per guest to its one target (`remove=0`, the guest's job options carried over, `notification-mode=none`), collision-free per node and datastore, restart-safe, with one retry; the cluster's backup jobs are switched off and remembered, Sentinel's own emergency backup jobs take over should it stop. Syncs and restore tests are not conducted yet.

@@ -40,8 +40,9 @@ def _cluster_dry_run(ctx: Context, rd: _Reader) -> list[Check]:
     title = _title("cluster_dry_run")
     if ctx.mode == "active":
         return [Check("cluster_dry_run", True, title, t("conductor_backup.readiness_active"), "")]
-    since = db.get_conductor_cluster(ctx.cluster["id"]).get("dry_run_since")
-    if ctx.mode != "dry_run" or since is None:
+    # No minimum time in dry run (operator, 2026-11-29): the mode alone counts. A cluster switched to dry run
+    # before `dry_run_since` was recorded has none - that must not refuse the takeover.
+    if ctx.mode != "dry_run":
         return [Check("cluster_dry_run", False, title, t("conductor_backup.readiness_not_dry_run"),
                       t("conductor_backup.readiness_fix_dry_run"))]  # fmt: skip
     return [Check("cluster_dry_run", True, title, t("conductor_backup.readiness_dry_run_ok"), "")]
