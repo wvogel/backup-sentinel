@@ -349,10 +349,10 @@ class PushTestCase(unittest.TestCase):
         root = {k: int(self.job("")[k]) for k in KEEP_KEYS if k in self.job("")}
         self.assertEqual(root, {"keep-daily": 30, "keep-monthly": 6})  # the override stays in its namespace
 
-    def test_an_unplaceable_guest_blocks_only_the_namespace_holding_its_group(self) -> None:
+    def test_an_unplaceable_guest_blocks_only_the_namespaces_its_cluster_writes_into(self) -> None:
         with self.db.connect() as conn, conn.cursor() as cur:
             cur.execute(
-                "INSERT INTO vms (cluster_id, node_name, vmid, name, backup_kind) VALUES (%s, 'node-a', 102, 'vm102',"
+                "INSERT INTO vms (cluster_id, node_name, vmid, name, backup_kind) VALUES (%s, 'node-a', 101, 'vm101',"
                 " 'daily') RETURNING id",
                 (self.cid,),
             )
@@ -364,9 +364,45 @@ class PushTestCase(unittest.TestCase):
             [{"storage_id": "pbs-a", "server": HOST, "fingerprint": "x", "datastore": STORE, "namespace": "a"}],
         )
         self.db.set_conductor_cluster(self.cid, default_storage="pbs-a")
+        self.groups({"": ["vm/100"], "a": ["vm/101"], "a/b": ["vm/102", "vm/101"]})
         self.push()
-        self.assertNotIn(emergency.job_id(STORE, "a/b"), self.fake.jobs["prune"])  # vm/102 lives in a/b
-        self.assertIn(emergency.job_id(STORE, "a"), self.fake.jobs["prune"])
+        self.assertNotIn(emergency.job_id(STORE, "a"), self.fake.jobs["prune"])  # vm/101 lives in a: blocked
+        self.assertIn(emergency.job_id(STORE, "a/b"), self.fake.jobs["prune"])  # the cluster never writes there
+        (row,) = [u for u in emergency.uncovered_rows(HOST, STORE) if u[0] == "a"]
+        self.assertEqual(row[1], "unplaced")
+        self.assertEqual(row[2], {"guest": "vm101 (101)", "cluster": "pve-berlin"})
+
+    def test_an_unplaced_guest_of_one_cluster_leaves_another_clusters_namespace_alone(self) -> None:
+        self.db.create_cluster("pve-hamburg", "pve-hamburg", "https://pve-hamburg.example.de:8006", "secret")
+        other = self.db.get_cluster_by_slug("pve-hamburg")["id"]
+        self.db.upsert_pbs_connection(
+            other,
+            {
+                "name": "pbs-frankfurt",
+                "api_url": f"https://{HOST}:8007",
+                "api_token_id": AUTHID,
+                "api_token_secret": "s",
+            },
+        )
+        self.db.set_conductor_namespace(HOST, STORE, "b", {"keep-daily": 30, "keep-monthly": 6}, None)
+        self.groups({"": ["vm/100"], "a": ["vm/100"], "b": ["vm/100"]})
+        self.guest(self.cid, 100, "a", c_backup="none")  # cluster A's vm 100: unplaced, writes into a only
+        self.guest(other, 100, "b", c_retention={"keep-last": 7})  # cluster B's vm 100: placed in b
+        self.push()
+        self.assertIn(emergency.job_id(STORE, "b"), self.fake.jobs["prune"])
+        self.assertEqual(int(self.job("b")["keep-last"]), 7)
+        self.assertNotIn(emergency.job_id(STORE, "a"), self.fake.jobs["prune"])
+        # the observer itself: B's group keeps its retention, A's group in a gets none
+        hosts = {self.pid: HOST}
+        clusters = {c["id"]: c for c in self.db.list_clusters()}
+        settings = {s["cluster_id"]: s for s in self.db.list_conductor_clusters()}
+        found = observer._retention_guests(clusters, settings, hosts, [])
+        ns_rows = {(n["pbs_host"], n["store"], n["ns"]): n for n in self.db.list_conductor_namespaces()}
+        resolved = observer._retention(
+            [(HOST, STORE, "a", "vm/100"), (HOST, STORE, "b", "vm/100")], found.guests, set(), ns_rows, {}, {},
+            found.unplaced, active={(HOST, STORE)},
+        )  # fmt: skip
+        self.assertEqual(resolved, {(HOST, STORE, "b", "vm/100"): {"keep-last": 7}})
 
     def test_a_namespace_set_to_do_not_prune_gets_no_job_and_loses_its_job(self) -> None:
         self.push()
@@ -547,7 +583,8 @@ class PushTestCase(unittest.TestCase):
 
     def test_a_partial_hand_back_keeps_the_job_pushed(self) -> None:
         self.push()
-        self.db.set_conductor_datastore(HOST, STORE, mode="dry_run")  # handed back, but not everything
+        self.db.set_conductor_datastore(HOST, STORE, mode="dry_run")  # handed back, but not everything:
+        self.db.remember_takeover(HOST, STORE, "prune_job", "daily-prune", {"schedule": "0:30"}, NOW)  # still open
         self.groups({"later": ["vm/104"]})
         self.db.set_conductor_namespace(HOST, STORE, "later", {"keep-last": 2}, None)
         self.db.set_conductor_namespace(HOST, STORE, "a", {"keep-daily": 40}, None)
@@ -660,3 +697,79 @@ class PushTestCase(unittest.TestCase):
             kinds={"prune"},
         )
         self.assertEqual(observer.enabled_prune_jobs({self.pid: HOST}), {(HOST, STORE): [None]})
+
+    # --- fix round 2 ---------------------------------------------------------------------------------------
+
+    def test_a_failed_removal_at_hand_back_is_retried_by_the_push(self) -> None:
+        self.push()
+        self.db.set_conductor_datastore(HOST, STORE, mode="dry_run")  # handed back, nothing else open
+        self.fake.deny("/config/prune/", method="DELETE")
+        self.assertFalse(emergency.remove(HOST, STORE))
+        self.assertEqual(len(self.db.list_takeover(HOST, STORE)), 3)
+        with self.assertLogs("app.services.conductor.emergency", level=logging.WARNING) as logs:
+            self.push(NOW + timedelta(minutes=1))  # tries again, fails: held
+            self.push(NOW + timedelta(minutes=2))  # held: not asked
+        self.assertEqual(len(logs.records), 1)
+        self.assertEqual(len(self.fake.jobs["prune"]), 3)
+        self.fake._denied.clear()
+        self.push(NOW + timedelta(minutes=20))
+        self.assertEqual(self.fake.jobs["prune"], {})
+        self.assertEqual(self.db.list_takeover(HOST, STORE), [])
+        self.fake.calls.clear()
+        self.push(NOW + timedelta(minutes=21))
+        self.assertEqual(self.fake.calls, [])  # nothing left: nothing is pushed or asked
+
+    def test_a_job_deleted_by_hand_closes_its_row_and_is_not_asked_for_again(self) -> None:
+        self.push()
+        self.db.set_conductor_datastore(HOST, STORE, mode="dry_run")
+        self.db.remember_takeover(HOST, STORE, "prune_job", "daily-prune", {"schedule": "0:30"}, NOW)  # still open
+        self.fake.jobs["prune"].clear()  # deleted on the PBS by hand
+        self.push(NOW + timedelta(days=1))
+        self.assertEqual([r["kind"] for r in self.db.list_takeover(HOST, STORE)], ["prune_job"])
+        self.assertEqual(self.fake.jobs["prune"], {})  # nothing is created on a datastore being handed back
+        self.fake.calls.clear()
+        self.push(NOW + timedelta(days=2))
+        self.assertEqual(self.fake.calls, [])
+
+    def test_ensure_waits_at_most_the_bound_when_a_push_holds_the_lock(self) -> None:
+        import time as _t
+
+        with mock.patch.object(emergency, "LOCK_WAIT", 0.3):
+            emergency._lock.acquire()
+            try:
+                started = _t.monotonic()
+                self.assertFalse(emergency.ensure(HOST, STORE, NOW))
+                self.assertFalse(emergency.remove(HOST, STORE))
+                self.assertLess(_t.monotonic() - started, 3)
+            finally:
+                emergency._lock.release()
+        self.assertEqual(self.fake.jobs["prune"], {})
+
+    def ctx(self, mode: str = "active"):
+        from app.services.conductor import readiness
+
+        return readiness.Context(
+            cluster={"id": self.cid}, mode="dry_run", nodes=(), pbs=(), pbs_storages=(), fleecing=(), routes=(),
+            ds_modes={(HOST, STORE): mode}, guests=0, problems=(), vmids=frozenset(), jobs=(),
+            not_ready=frozenset(),
+        )  # fmt: skip
+
+    def test_under_a_global_stop_the_stale_row_is_an_info_row(self) -> None:
+        from app.services.conductor import readiness
+
+        self.push()
+        self.db.set_switch("global", "", "stop", None, "alice@example.com")
+        with mock.patch.object(emergency, "_now", return_value=NOW + timedelta(days=3)):
+            rows = readiness._CHECKS["emergency"](self.ctx(), None)
+        self.assertFalse(any(r.ok is False and not r.info for r in rows), rows)
+        self.assertTrue(any(r.info and "stop" in (r.title + r.detail).lower() for r in rows), rows)
+
+    def test_stale_checks_cover_a_datastore_still_being_handed_back(self) -> None:
+        from app.services.conductor import readiness
+
+        self.push()
+        self.db.set_conductor_datastore(HOST, STORE, mode="dry_run")
+        self.db.remember_takeover(HOST, STORE, "prune_job", "daily-prune", {"schedule": "0:30"}, NOW)
+        with mock.patch.object(emergency, "_now", return_value=NOW + timedelta(days=3)):
+            rows = readiness._CHECKS["emergency"](self.ctx("dry_run"), None)
+        self.assertEqual(sum(1 for r in rows if r.ok is False and not r.info), 3, rows)

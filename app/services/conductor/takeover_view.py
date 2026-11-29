@@ -15,7 +15,16 @@ from app.services.conductor import job_retention, readiness
 from app.services.conductor.readiness import Inspection
 from app.services.proxmox_progress import APP_TIMEZONE
 
-NOTICES = ("ok", "refused", "stopped", "handed_back", "handed_back_skipped", "hand_back_partial", "emergency_left")
+NOTICES = (
+    "ok",
+    "ok_emergency_later",
+    "refused",
+    "stopped",
+    "handed_back",
+    "handed_back_skipped",
+    "hand_back_partial",
+    "emergency_left",
+)
 
 
 def _when(value: datetime | None) -> str:
@@ -139,6 +148,8 @@ def dialog_state(row: Mapping[str, Any], open_rows: list[Mapping[str, Any]]) -> 
     # A hand-back switches on what is open and unchanged; a changed item gets the dismiss action instead.
     undo = [_undo_line(r) for r in duties if r not in changed]
     still_off = [{"id": r["id"], "text": _still_off(r)} for r in changed]
+    # A non-active datastore with only emergency rows left: the push removes the job by itself, tick by tick.
+    emergency_removing = mode != "active" and not duties and any(r["kind"] == "emergency_prune" for r in open_rows)
     return {
         "still_off": still_off,
         "mode": mode,
@@ -148,6 +159,7 @@ def dialog_state(row: Mapping[str, Any], open_rows: list[Mapping[str, Any]]) -> 
         "can_take": mode == "dry_run",
         "can_hand_back": mode == "active" or bool(undo) or bool(still_off),
         "min_hours": readiness.MIN_DRY_RUN_HOURS,
+        "emergency_removing": emergency_removing,
     }
 
 
@@ -187,4 +199,8 @@ def notice(request_query: Mapping[str, str]) -> dict[str, Any] | None:
         host, _, store = ds.partition("/")
         lines = [_still_off(r) for r in db.list_takeover(host, store) if (r.get("original") or {}).get("skipped")]
         msg = " ".join([msg, *lines])
-    return {"ok": outcome in ("ok", "handed_back"), "title": t(f"takeover.notice_{outcome}_title"), "msg": msg}
+    return {
+        "ok": outcome in ("ok", "ok_emergency_later", "handed_back"),
+        "title": t(f"takeover.notice_{outcome}_title"),
+        "msg": msg,
+    }

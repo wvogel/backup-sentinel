@@ -13,7 +13,9 @@ does, the takeover disables what does that today and remembers it:
 3. adopts today's retention where Sentinel has no setting of its own for a namespace (A3): the jobs' keep
    values become the namespace's daily and weekly rows, a namespace no job prunes today (or a job without
    any keep-* covers) becomes "do not prune";
-4. calls `emergency.ensure` (Task 10), then sets the mode to `active` and audits `conductor.activate`.
+4. sets the mode to `active`, then calls `emergency.ensure` (Task 10: assessed as an active datastore; when it
+   cannot be done now - `emergency_pending` - the next push creates the jobs, the mode stays active) and audits
+   `conductor.activate`.
 
 A write that fails stops the takeover there: the mode stays as it was, what was disabled so far stays
 remembered (a hand-back restores it) and the result says exactly what was disabled. A write PBS refused
@@ -87,6 +89,7 @@ class TakeResult:
     confirmed: list[str] = field(default_factory=list)  # "store/ns" of each confirmed stricter retention
     failed: str = ""  # what stopped the takeover
     busy: bool = False  # another switch of this datastore is running: nothing done
+    emergency_pending: bool = False  # the emergency prune jobs could not be created now: the next push does it
 
 
 @dataclass
@@ -286,10 +289,12 @@ def _take(pbs_host: str, store: str, by: str, now: datetime, confirmed: Collecti
         readiness.reset()
         return result
     result.adopted = _adopt(insp)
-    emergency.ensure(pbs_host, store, now)
     db.set_conductor_datastore(pbs_host, store, mode="active", active_since=now)
+    result.emergency_pending = emergency.ensure(pbs_host, store, now) is False
     result.ok = True
     details = f"mode {old} -> active; disabled: {_items(result.disabled)}"
+    if result.emergency_pending:
+        details += "; emergency prune jobs left to the next push"
     if result.adopted:
         details += "; adopted: " + "; ".join(result.adopted)
     if result.confirmed:
@@ -464,14 +469,15 @@ class DismissResult:
 def _release_emergency(pbs_host: str, store: str) -> bool:
     """Remove the datastore's emergency prune jobs when nothing needs them any more: the datastore is not
     active and no prune/verify/GC takeover row is open (nothing a later hand-back or dismissal could still
-    resolve). True when they should have gone but an emergency row is still open (the removal failed)."""
+    resolve). True when they should have gone but are not gone: `remove` said so (a PBS error, no connection,
+    the lock wait ran out) or an emergency row is still open. The push then retries the removal by itself."""
     if (db.get_conductor_datastore(pbs_host, store).get("mode") or "off") == "active":
         return False
     rows = db.list_takeover(pbs_host, store)
     if any(r["kind"] in _DUTIES for r in rows):
         return False
-    emergency.remove(pbs_host, store)  # also a marked job on the PBS that is not remembered
-    return any(r["kind"] == emergency.KIND for r in db.list_takeover(pbs_host, store))
+    removed = emergency.remove(pbs_host, store)  # also a marked job on the PBS that is not remembered
+    return removed is False or any(r["kind"] == emergency.KIND for r in db.list_takeover(pbs_host, store))
 
 
 def dismiss(pbs_host: str, store: str, takeover_id: int, by: str, now: datetime) -> DismissResult:

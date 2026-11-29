@@ -667,6 +667,41 @@ class TakeoverTestCase(unittest.TestCase):
             takeover.hand_back(HOST, STORE, BY, NOW)
             remove.assert_called_once_with(HOST, STORE)
 
+    def test_ensure_runs_after_the_switch_to_active_and_a_failure_is_reported(self) -> None:
+        modes = []
+
+        def ensure(*_args):
+            modes.append(self.mode())
+            return False
+
+        with mock.patch.object(emergency, "ensure", side_effect=ensure):
+            result = self.take()
+        self.assertEqual(modes, ["active"])  # assessed as an active datastore
+        self.assertTrue(result.ok)
+        self.assertTrue(result.emergency_pending)
+        self.assertEqual(self.mode(), "active")
+        from app.services.conductor import takeover_view
+
+        notice = takeover_view.notice({"takeover": "ok_emergency_later", "ds": f"{HOST}/{STORE}"})
+        self.assertTrue(notice["ok"])
+        self.assertIn("nächsten Lauf", notice["msg"])
+
+    def test_a_removal_that_reports_failure_leaves_the_emergency_job(self) -> None:
+        self.assertTrue(self.take().ok)
+        with mock.patch.object(emergency, "remove", return_value=False):
+            back = takeover.hand_back(HOST, STORE, BY, NOW)
+        self.assertTrue(back.emergency_left)
+
+    def test_the_dialog_says_the_emergency_job_is_still_being_removed(self) -> None:
+        from app.services.conductor import takeover_view
+
+        rows = [{"id": 1, "kind": "emergency_prune", "job_id": "bs-emg-1", "original": {"ns": ""}}]
+        state = takeover_view.dialog_state({"mode": "dry_run"}, rows)
+        self.assertTrue(state["emergency_removing"])
+        self.assertFalse(takeover_view.dialog_state({"mode": "active"}, rows)["emergency_removing"])
+        duty = [*rows, {"id": 2, "kind": "prune_job", "job_id": "p", "original": {"schedule": "daily"}}]
+        self.assertFalse(takeover_view.dialog_state({"mode": "dry_run"}, duty)["emergency_removing"])
+
     def test_take_creates_the_emergency_prune_jobs_and_hand_back_removes_them(self) -> None:
         self.jobs()
         self.fake.add_snapshot(STORE, "vm", "100", NOW - timedelta(days=1), ns="a")

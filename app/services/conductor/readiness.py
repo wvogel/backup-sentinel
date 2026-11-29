@@ -724,35 +724,47 @@ def _unset_retention(ctx: Context, rd: _Reader) -> list[Check]:
 
 def _emergency(ctx: Context, rd: _Reader | None) -> list[Check]:
     """Per active datastore: the namespaces WITHOUT an emergency prune job (info: if Sentinel dies nothing
-    prunes there) and each emergency job not pushed for more than 2 days (missing). From the database only."""
+    prunes there). Per active datastore and per one still being handed back (open emergency rows): each
+    emergency job not pushed for more than 2 days (missing; during a global stop an info row instead - the
+    jobs are not pushed then on purpose). From the database only."""
     from app.services.conductor import emergency  # (it reaches the executor, which imports this module)
 
     title = t("readiness.emergency_title")
-    active = sorted(k for k, m in ctx.ds_modes.items() if m == "active")
-    if not active:
+    datastores = emergency.watched(ctx.ds_modes, ctx.ds_modes)
+    if not datastores:
         return [Check("emergency", None, title, t("readiness.emergency_none_active"), "", info=True)]
     now = emergency._now()
+    stopped = emergency.stopped(now)
     rows: list[Check] = []
-    for host, store in active:
+    for host, store in datastores:
         key = f"emergency:{host}/{store}"
-        for ns, reason in emergency.uncovered(host, store):
+        label = _label(ctx, host, store)
+        if ctx.ds_modes.get((host, store)) == "active":
+            for ns, reason, params in emergency.uncovered_rows(host, store):
+                rows.append(
+                    Check(
+                        f"{key}/{ns}",
+                        False,
+                        t("readiness.emergency_uncovered", ns=_ns_label(ns), store=label,
+                          reason=t(f"readiness.emergency_reason_{reason}", **params)),
+                        t("readiness.emergency_uncovered_detail"),
+                        "",
+                        info=True,
+                    )
+                )  # fmt: skip
+        late = emergency.stale(host, store, now)
+        if late and stopped:
             rows.append(
-                Check(
-                    f"{key}/{ns}",
-                    False,
-                    t("readiness.emergency_uncovered", ns=_ns_label(ns), store=_label(ctx, host, store),
-                      reason=t(f"readiness.emergency_reason_{reason}")),
-                    t("readiness.emergency_uncovered_detail"),
-                    "",
-                    info=True,
-                )
+                Check(f"{key}:stopped", False, t("readiness.emergency_stopped", store=label),
+                      t("readiness.emergency_stopped_detail"), "", info=True)
             )  # fmt: skip
-        for ns, sched in emergency.stale(host, store, now):
+            continue
+        for ns, sched in late:
             rows.append(
                 Check(
                     f"{key}/{ns}:stale",
                     False,
-                    t("readiness.emergency_stale", ns=_ns_label(ns), store=_label(ctx, host, store)),
+                    t("readiness.emergency_stale", ns=_ns_label(ns), store=label),
                     t("readiness.emergency_stale_detail", schedule=sched),
                     t("readiness.fix_emergency_stale"),
                 )

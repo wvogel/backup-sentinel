@@ -1312,16 +1312,34 @@ class _RetentionGuest:
 class _RetentionGuests:
     guests: list[_RetentionGuest]
     blocked: set[DsKey]  # datastores of a cluster whose guests could not be read: no retention there
-    # (datastore, group) of a known guest that cannot be placed (no usable target,
-    # backup "none"): its old groups there keep what nobody can resolve: no retention.
-    unplaced: set[tuple[DsKey, str]]
+    # (host, store, ns, group) of a known guest that cannot be placed (no usable target, backup "none"), in
+    # every namespace its cluster can write into (its PBS storages and the routes' copies of them): its old
+    # groups there keep what nobody can resolve: no retention. Another cluster's namespace is not touched.
+    unplaced: set[GroupKey]
     blind: bool  # not even those datastores are known: no retention at all
+    # each unplaced key -> (guest label, cluster name): who it is, for the readiness text
+    unplaced_by: dict[GroupKey, tuple[str, str]] = field(default_factory=dict)
 
 
 def _cluster_stores(cid: int, hosts: Mapping[int, str], route_rows: list[Mapping[str, Any]]) -> set[DsKey]:
     """The datastores a cluster's guests may back up to (its PBS storages) and that routes copy those into."""
     stores = {(proposal_store.target_host(t, hosts), t["datastore"]) for t in db.list_pve_pbs_targets(cid)}
     return stores | {(r["dst_host"], r["dst_store"]) for r in route_rows if (r["src_host"], r["src_store"]) in stores}
+
+
+def _cluster_places(cid: int, hosts: Mapping[int, str], route_rows: list[Mapping[str, Any]]) -> set[Place]:
+    """The namespaces a cluster's guests may back up into (its PBS storages) and where routes copy those
+    (a namespace below a route's source lands below its target, as `_offsite` maps a group)."""
+    places = {
+        (proposal_store.target_host(t, hosts), t["datastore"], t.get("namespace") or "")
+        for t in db.list_pve_pbs_targets(cid)
+    }
+    copies = set()
+    for place in places:
+        for route in route_rows:
+            if (copy := _offsite((*place, ""), route)) is not None:
+                copies.add(copy[:3])
+    return places | copies
 
 
 def _retention_guests(
@@ -1341,13 +1359,17 @@ def _retention_guests(
             vm_rows = db.list_cluster_guests(cid)
             plans, targets = page.load_plans(cid, vm_rows, settings.get(cid) or db.get_conductor_cluster(cid))
             by_storage = {t["storage_id"]: t for t in targets}
-            stores: set[DsKey] | None = None
+            places: set[Place] | None = None
             for vm in sorted(vm_rows, key=lambda v: v["vmid"]):
                 plan = plans[vm["vmid"]]
                 target, offsite = _places(vm, plan, by_storage, hosts, routes)
                 if target is None:  # its existing groups cannot be told apart from unknown ones: fail closed
-                    stores = _cluster_stores(cid, hosts, route_rows) if stores is None else stores
-                    found.unplaced |= {(ds, _group(vm)) for ds in stores}
+                    places = _cluster_places(cid, hosts, route_rows) if places is None else places
+                    label = f"{vm['name']} ({vm['vmid']})" if vm.get("name") else str(vm["vmid"])
+                    for place in places:
+                        key = (*place, _group(vm))
+                        found.unplaced.add(key)
+                        found.unplaced_by.setdefault(key, (label, str(clusters[cid].get("name") or cid)))
                     continue
                 found.guests.append(_RetentionGuest(target, offsite, plan.retention_override, plan.cadence))
         except Exception as exc:
@@ -1378,7 +1400,7 @@ def _retention(
     ns_rows: Mapping[Place, Mapping[str, Any]],
     pbs_rows: Mapping[str, Mapping[str, Any]],
     app: Mapping[str, Any],
-    unplaced: set[tuple[DsKey, str]] = frozenset(),
+    unplaced: Collection[GroupKey] = frozenset(),
     *,
     active: Collection[DsKey] = frozenset(),
 ) -> dict[GroupKey, dict[str, int]]:
@@ -1441,7 +1463,7 @@ def _retention(
             claim(g.offsite, chain_for(root, None, None, True))
     result: dict[GroupKey, dict[str, int]] = {}
     for key in keys:
-        if (key[:2], key[3]) in unplaced:
+        if key in unplaced:
             continue
         if key in claims:
             values = claims[key]

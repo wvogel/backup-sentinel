@@ -81,6 +81,9 @@
       {%- if tk.undo and tk.mode != 'active' %}
       <p class="conductor-takeover-warn">{{ t('takeover.half_way', count=tk.undo|length) }}</p>
       {%- endif %}
+      {%- if tk.emergency_removing %}
+      <p class="conductor-takeover-warn">{{ t('takeover.emergency_removing') }}</p>
+      {%- endif %}
       <div class="conductor-takeover-actions">
         {%- if tk.can_take and not tk.undo and not tk.still_off %}
         <button type="button" class="button-primary" data-takeover-open="conductor-take-{{ dom_id }}" data-takeover-url="/conductor/datastore/activate-preview?{{ {'pbs': d.host, 'store': d.store, 'next': '/clusters/' ~ cluster.slug ~ '#overview'}|urlencode }}">{{ t('takeover.take_button') }}</button>

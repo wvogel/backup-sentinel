@@ -577,6 +577,8 @@ async def activate_datastore(request: Request) -> RedirectResponse:
         if result.busy:
             raise HTTPException(status_code=409, detail=t("takeover.busy"))
         outcome = "ok" if result.ok else ("stopped" if result.failed else "refused")
+        if result.ok and result.emergency_pending:
+            outcome = "ok_emergency_later"
         return _redirect(_with_query(back, takeover=outcome, ds=f"{host}/{store}"))
 
     return await _run(handle)
