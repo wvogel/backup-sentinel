@@ -73,7 +73,8 @@ class SyncNow:
     source_ns: str | None = None
     # From the timestamps of the lines, when the log has them: the group's `start sync` and the end of each volume.
     started_at: datetime | None = None
-    archive_times: dict[str, datetime] = field(default_factory=dict)
+    archive_times: dict[str, datetime] = field(default_factory=dict)  # volume -> when it was finished
+    archive_started: dict[str, datetime] = field(default_factory=dict)  # volume -> its `sync archive` line
 
 
 _FAILED_RE = re.compile(r"\b(?:error|failed)\b", re.IGNORECASE)
@@ -142,6 +143,8 @@ def parse_all(lines: Iterable[str], default_ns: str | None = None) -> list[SyncN
                 current = open_groups[group] = open_(group, m.group(1), False)  # its start is before the lines read
             if is_volume(m.group(2)):  # a blob or the catalog changes nothing about the volume running
                 current.archive_running = m.group(2)
+                if stamp:
+                    current.archive_started[m.group(2)] = stamp
         elif m := _DOWNLOADED_RE.match(message):
             if not current or current.snapshot != m.group(1):
                 current = open_groups[group] = open_(group, m.group(1), False)

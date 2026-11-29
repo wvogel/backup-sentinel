@@ -170,10 +170,20 @@ def volume_rows(
                     "rate": rate,
                     "extra": False,
                     "at": _done_at(now, ("root.pxar.didx", "root.ppxar.didx")),
+                    "start": now.archive_started.get("root.pxar.didx") or now.archive_started.get("root.mpxar.didx"),
                 }
             )
         elif running in _ROOT_ARCHIVES or parts:
-            rows.append({"key": "root", "state": "running", "size": "", "rate": "", "extra": False})
+            rows.append(
+                {
+                    "key": "root",
+                    "state": "running",
+                    "size": "",
+                    "rate": "",
+                    "extra": False,
+                    "start": now.archive_started.get(running or ""),
+                }
+            )
         elif claim:
             rows.append({"key": "root", "state": "pending", "size": "", "rate": "", "extra": False})
     else:
@@ -192,11 +202,21 @@ def volume_rows(
                         "rate": rate,
                         "extra": False,
                         "at": now.archive_times.get(by_dev[dev][0]),
+                        "start": now.archive_started.get(by_dev[dev][0]),
                     }
                 )
                 known.add(by_dev[dev][0])
             elif running and dev_of(running) == dev:
-                rows.append({"key": dev, "state": "running", "size": "", "rate": "", "extra": False})
+                rows.append(
+                    {
+                        "key": dev,
+                        "state": "running",
+                        "size": "",
+                        "rate": "",
+                        "extra": False,
+                        "start": now.archive_started.get(running),
+                    }
+                )
                 known.add(running)
             elif claim:
                 rows.append({"key": dev, "state": "pending", "size": "", "rate": "", "extra": False})
@@ -210,10 +230,20 @@ def volume_rows(
                     "rate": rate,
                     "extra": True,
                     "at": now.archive_times.get(name),
+                    "start": now.archive_started.get(name),
                 }
             )
     if running and running not in known:
-        rows.append({"key": running, "state": "running", "size": "", "rate": "", "extra": True})
+        rows.append(
+            {
+                "key": running,
+                "state": "running",
+                "size": "",
+                "rate": "",
+                "extra": True,
+                "start": now.archive_started.get(running),
+            }
+        )
     return rows
 
 

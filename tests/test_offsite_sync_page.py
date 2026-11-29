@@ -17,7 +17,7 @@ from conductor_page_fixture import ADMIN, VIEWER, ClusterPageCase
 
 from app import db
 from app.services import offsite_sync, pbs
-from app.web import routes_clusters
+from app.web import offsite_view, routes_clusters
 
 
 def setUpModule() -> None:
@@ -324,7 +324,57 @@ class OffsiteSyncPage(ClusterPageCase):
         self.assertEqual(sum(v == "done" for v in states.values()), 8)
         self.assertIn("28.11. 07:22", info["since"])  # the group's own start, not the job's
         done = next(v for v in info["volumes"] if v["key"] == "scsi9")
-        self.assertEqual(done["tip"], "Copied offsite: 574.099 GiB · 58.904 MiB/s · 28.11. 10:08")
+        self.assertEqual(done["tip"], "Copied offsite: 574.099 GiB · 58.904 MiB/s · 28.11. 10:08 · took 2 h 46 min")
+
+    def _real_log(self):
+        from tests.test_sync_log import API_LOG
+
+        with db.connect() as conn, conn.cursor() as cur:
+            for n in range(3, 10):
+                cur.execute(
+                    "INSERT INTO vm_disks (vm_id, ordinal, dev, storage, size_bytes) VALUES (%s, %s, %s, 's', 1)",
+                    (self.ids[100], n, f"scsi{n}"),
+                )
+            cur.execute("UPDATE vm_disks SET in_backup = TRUE WHERE vm_id = %s", (self.ids[100],))
+            conn.commit()
+        self.log[:] = [line.replace("vm/139", "vm/100") for line in API_LOG]
+
+    def _at(self, text):
+        from datetime import datetime
+
+        p = mock.patch.object(offsite_view, "_now", new=lambda: datetime.fromisoformat(text))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_a_running_volume_says_since_when_and_for_how_long(self):
+        self._real_log()
+        self._at("2026-11-29T10:35:24+01:00")  # 2 h 31 min after the `sync archive` line of scsi1
+        info = self.status()["offsite_sync"]["100"]
+        running = next(v for v in info["volumes"] if v["key"] == "scsi1")
+        self.assertEqual(running["tip"], "Offsite running since 29.11. 08:04 (for 2 h 31 min)")
+        self.assertTrue(info["tip"].endswith("volume 9 of 10 since 08:04 (2 h 31 min)"), info["tip"])
+        self._at("2026-11-29T10:37:24+01:00")  # refreshed with each poll
+        offsite_sync.clear()
+        self.assertIn(
+            "for 2 h 33 min",
+            next(v for v in self.status()["offsite_sync"]["100"]["volumes"] if v["key"] == "scsi1")["tip"],
+        )
+
+    def test_the_same_in_german_and_a_day_old_volume(self):
+        from app.i18n import set_language
+
+        self._real_log()
+        set_language("de")
+        self._at("2026-11-30T12:04:24+01:00")
+        running = next(v for v in self.status()["offsite_sync"]["100"]["volumes"] if v["key"] == "scsi1")
+        self.assertEqual(running["tip"], "Offsite läuft seit 29.11. 08:04 (seit 1 d 4 h)")
+
+    def test_without_timestamps_the_running_volume_falls_back_to_the_guests_since_text(self):
+        self.log[:] = [line.split(": ", 1)[1] if "+01:00: " in line[:30] else line for line in LOG]
+        info = self.status()["offsite_sync"]["100"]
+        running = next(v for v in info["volumes"] if v["state"] == "running")
+        self.assertEqual(running["tip"], info["since"])
+        self.assertIn("volume 2 of 2, job", info["tip"])
 
     # --- a container end to end ----------------------------------------------------------
 
@@ -492,3 +542,41 @@ class NoWriteCall(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SpinningArrows(unittest.TestCase):
+    """The sync-in-flight arrows turn as a whole: one rotation for the tag, the plan icon and a running volume."""
+
+    CSS = (ROOT / "static" / "style.css").read_text()
+
+    def test_one_keyframes_rule_used_by_all_three_icons_and_no_dash_flow_left(self):
+        self.assertEqual(self.CSS.count("@keyframes offsite-spin"), 1)
+        self.assertNotIn("offsite-flow", self.CSS)
+        rule = re.search(
+            r"\.offsite-sync-icon,\s*\.offsite-sync-mini-icon,\s*\.offsite-state-icon \{[^}]*\}", self.CSS
+        ).group(0)
+        for needle in (
+            "animation: offsite-spin 1.6s linear infinite",
+            "transform-origin: center",
+            "transform-box: fill-box",
+            "will-change: transform",
+        ):
+            self.assertIn(needle, rule)
+        self.assertIn("rotate(360deg)", self.CSS)
+        self.assertNotIn(
+            "stroke-dasharray", self.CSS[self.CSS.index("offsite-spin") - 600 : self.CSS.index("offsite-spin") + 800]
+        )
+        # Every icon the markup and the script make carries one of those classes.
+        macros = (ROOT / "templates" / "_offsite_macros.html").read_text()
+        script = (ROOT / "static" / "js" / "offsite-sync.js").read_text()
+        self.assertIn('macro icon(cls="offsite-sync-icon")', macros)
+        self.assertIn('class="offsite-state-icon"', script)
+        self.assertIn('off.icon("offsite-sync-mini-icon")', (ROOT / "templates" / "cluster.html").read_text())
+        for source in (macros, script):
+            self.assertNotIn("offsite-flow", source)
+
+    def test_reduced_motion_turns_it_off_and_a_hidden_marker_is_not_displayed(self):
+        block = self.CSS[self.CSS.index("@media (prefers-reduced-motion: reduce) {\n  .offsite-sync-icon") :]
+        self.assertIn("animation: none", block[: block.index("\n}\n")])
+        self.assertIn(".offsite-sync-tag[hidden]", self.CSS)
+        self.assertIn(".conductor-mini .offsite-sync-mini-icon { display: none; }", self.CSS)

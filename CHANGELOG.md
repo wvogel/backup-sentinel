@@ -5,6 +5,14 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v3.41.2] - 2026-11-29
+
+### Added
+- **Start time and duration of the volume being copied offsite.** Hovering *offsite running* in the expanded row says since when and for how long ("Offsite running since 29.11. 08:04 (for 2 h 31 min)"), taken from the volume's `sync archive` line in the task log; a finished volume also shows how long it took. The marker's tooltip in the guest list says it as well ("volume 9 of 10 since 08:04 (2 h 31 min)"). Without timestamps in the log the guest's start time is shown.
+
+### Changed
+- **The offsite-sync arrows rotate.** The two chasing arrows (tag under the guest name, icon in the plan column, running volume in the expanded row) turn around their centre, one turn in about 1.6 s, instead of a flowing dash; no animation with *reduce motion*.
+
 ## [v3.41.1] - 2026-11-29
 
 ### Fixed

@@ -1340,5 +1340,8 @@
   "conductor.tip_backup": "Backup: {target}",
   "conductor.tip_offsite": "Offsite: {target}",
   "offsite.tag": "Offsite sync",
-  "offsite.tag_volume": " · volume {k}/{n}"
+  "offsite.tag_volume": " · volume {k}/{n}",
+  "offsite.vol_running_tip": "Offsite running since {since} (for {duration})",
+  "offsite.tip_volume_since": "volume {k} of {n} since {time} ({duration})",
+  "offsite.took": "took {duration}"
 }
