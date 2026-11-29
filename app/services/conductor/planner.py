@@ -1027,9 +1027,21 @@ def _restore_reason(ctx: _Ctx, want: RestoreWant, d: Datastore) -> str:
         return "restore_wait_prune"
     if _gc_due(ctx, d) and not occ.heavy(d.key) and not occ.count(d.key, "prune"):
         return "restore_wait_gc_due"
-    if d.slow and occ.heavy(d.key):
+    if d.slow and occ.heavy(d.key) and not _restore_waited_long(ctx, want, d):
         return "restore_wait_busy_slow"
     return ""
+
+
+RESTORE_SLOW_MAX_WAIT = timedelta(hours=12)
+
+
+def _restore_waited_long(ctx: _Ctx, want: RestoreWant, d: Datastore) -> bool:
+    """Against starvation on a slow datastore (backups and pulls flowing all day, e.g. hourly guests every
+    hour): a test queued RESTORE_SLOW_MAX_WAIT ago starts beside backups and pulls - never beside a verify or
+    another restore (a GC and a prune of its group were checked before)."""
+    if ctx.state.now - want.queued_at < RESTORE_SLOW_MAX_WAIT:
+        return False
+    return not (ctx.occ.count(d.key, "verify") or ctx.occ.count(d.key, "restore"))
 
 
 def _judge_restore(ctx: _Ctx, want: RestoreWant) -> RestoreVerdict:

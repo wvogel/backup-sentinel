@@ -17,7 +17,17 @@ from fake_pve import FakePve
 
 from app import db
 from app.services import notifications, proxmox_progress
-from app.services.conductor import emergency, engine, executor, observer, readiness
+from app.services.conductor import (
+    backup_exec,
+    emergency,
+    emergency_backup,
+    emergency_sync,
+    engine,
+    executor,
+    observer,
+    readiness,
+    restore_gate,
+)
 from app.web import sync
 
 PVE_HOST = "pve-berlin.example.com"
@@ -44,13 +54,19 @@ class DryRunWritesNothing(unittest.TestCase):
             proxmox_progress._cache.clear()
         emergency.reset()
         readiness.reset()
+        # Isolation: everything a tick reads that other test files (or an earlier, aborted run on the same
+        # database) may leave behind - in memory and in tables the TRUNCATE below would otherwise miss.
+        for module in (backup_exec, emergency_backup, emergency_sync, restore_gate):
+            module.reset()
         with db.connect() as conn, conn.cursor() as cur:
             cur.execute(
                 "TRUNCATE clusters, conductor_route, conductor_datastore, conductor_namespace, conductor_pbs,"
                 " conductor_cluster, conductor_decisions, conductor_tasks, conductor_switches, conductor_takeover,"
-                " notification_dedup RESTART IDENTITY CASCADE"
+                " notification_dedup, conductor_route_jobs, conductor_pull_slots, conductor_decision_days,"
+                " scheduled_jobs RESTART IDENTITY CASCADE"
             )
             conn.commit()
+        self._assert_tick_lock_free()
         db.create_cluster("pve-berlin", "pve-berlin", f"https://{PVE_HOST}:8006", "secret")
         self.cid = db.get_cluster_by_slug("pve-berlin")["id"]
         db.finalize_cluster_registration({"api_user": "sentinel@pve", "token_id": "sentinel@pve!conductor",
@@ -110,6 +126,20 @@ class DryRunWritesNothing(unittest.TestCase):
         notify.start()
         self.addCleanup(notify.stop)
 
+    def _assert_tick_lock_free(self) -> None:
+        """A tick that finds the conductor's advisory lock taken is skipped silently (by design), and the test
+        would then fail on missing decisions without saying why: name the holder instead (another process on
+        this test database, or a thread of an earlier test)."""
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT l.pid, a.application_name, a.client_addr, a.backend_start, a.query FROM pg_locks l"
+                " JOIN pg_stat_activity a ON a.pid = l.pid WHERE l.locktype = 'advisory' AND l.granted"
+                " AND l.objid = %s AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())",
+                (engine.CONDUCTOR_LOCK_ID & 0xFFFFFFFF,),
+            )
+            holders = [dict(r) for r in cur.fetchall()]
+        self.assertEqual(holders, [], "the conductor's tick lock is held by someone else on this test database")
+
     def tick(self, at: datetime) -> None:
         for fake in (self.src, self.off):
             fake.now = at
@@ -120,6 +150,7 @@ class DryRunWritesNothing(unittest.TestCase):
     def test_only_dry_run_switches_send_nothing_but_reads_while_everything_is_due(self) -> None:
         for minute in range(3):
             self.tick(NOW + timedelta(minutes=minute))
+            self.assertIsNotNone(engine.last(), f"tick {minute} did not run or its observation failed")
         for name, fake in (("pve", self.pve), ("source PBS", self.src), ("offsite PBS", self.off)):
             self.assertEqual([c for c in fake.calls if c[0] != "GET"], [], name)
         self.assertTrue(self.pve.calls)  # PVE was asked (its running backups): reads only
