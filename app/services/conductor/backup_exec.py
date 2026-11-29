@@ -84,8 +84,9 @@ NOT_STARTED_REASON = "not_started"
 GLOBAL_STOP = "global_stop"
 CLUSTER_STOP = "cluster_stop"
 OUTSIDE_NIGHT = "outside_night"  # stage 3 A4: no new backup outside the cluster's night window
+GUEST_REFUSED = "guest_refused"  # R3: PVE refused this guest's start (4xx): left for the rest of the night
 TARGET_DIFFERS = "target_differs_from_job"  # A6: the target is not where the guest's job wrote (a full backup)
-REASONS = (OUTSIDE_NIGHT, TARGET_DIFFERS,
+REASONS = (OUTSIDE_NIGHT, TARGET_DIFFERS, GUEST_REFUSED,
     OWN_OPEN, NO_CONNECTION, NO_TARGET, GUEST_GONE, GUEST_MOVED, GUEST_LOCKED, TEMPLATE, NODE_BUSY, SLOT_FULL,
     RECHECK_FAILED, GUARD_ONE_START, SWITCHED_OFF, HELD_BY_SWITCH, PERMISSION_HELD, OUTCOME_UNKNOWN, START_REFUSED,
     NOT_STARTED_REASON, GLOBAL_STOP, CLUSTER_STOP,
@@ -93,6 +94,7 @@ REASONS = (OUTSIDE_NIGHT, TARGET_DIFFERS,
 # Reasons whose row is written once per hold (the planner plans the held start again every minute).
 _HOLD_REASONS = {
     OUTSIDE_NIGHT,
+    GUEST_REFUSED,
     TARGET_DIFFERS,
     OWN_OPEN, NO_CONNECTION, NO_TARGET, GUEST_GONE, GUEST_MOVED, GUEST_LOCKED, TEMPLATE, NODE_BUSY, SLOT_FULL,
     RECHECK_FAILED, GUARD_ONE_START, SWITCHED_OFF, HELD_BY_SWITCH, PERMISSION_HELD,
@@ -114,6 +116,7 @@ def reset() -> None:
     _held_why.clear()
     _target_held.clear()
     _locked_since.clear()
+    _guest_refused.clear()
     for memo in (_unreadable_since, _unknown_ticks, _permission_held, _held_rows, _versions, _logged):
         memo.clear()
 
@@ -136,6 +139,14 @@ def _vmid(group: str) -> int | None:
 
 
 _held_why: dict[int, tuple[datetime, str]] = {}  # cluster id -> (when, PVE's refusal) while held
+_guest_refused: dict[tuple[int, int], tuple[datetime, str]] = {}  # (cluster, vmid) -> (left until, PVE's refusal)
+
+
+def refused_guests(cluster_id: int, now: datetime) -> dict[int, str]:
+    """Guests PVE refused tonight (4xx), needing attention: vmid -> PVE's refusal."""
+    return {v: why for (c, v), (until, why) in _guest_refused.items() if c == cluster_id and until > now}
+
+
 _locked_since: dict[tuple[int, int], datetime] = {}  # (cluster, vmid) -> PVE lock first seen at a start
 LOCKED_TOO_LONG = timedelta(hours=2)
 _target_held: dict[int, dict[int, tuple[str, list[str]]]] = {}  # cluster -> vmid -> (target, the jobs' storages)
@@ -619,6 +630,9 @@ class _Run:
             return NO_TARGET
         if (cid, vmid) in self.open_guests:
             return OWN_OPEN
+        refused = _guest_refused.get((cid, vmid))
+        if refused is not None and refused[0] > self.now:
+            return GUEST_REFUSED
         if not _has_token(cluster):
             return NO_CONNECTION
         if _permission_held.get(cid, self.now) > self.now:
@@ -711,6 +725,12 @@ class _Run:
             detail = f"HTTP {exc.status}: {pve_reason(exc)}"
             if exc.status == 403:
                 readiness.reset()
+            else:  # R3: this guest is left for the rest of the night (else it would hold the cluster every hour)
+                cluster_row = next((c for c in self.obs.state.clusters if c.id == cid), None)
+                until = (
+                    cluster_row.night_end if cluster_row and cluster_row.night_end else self.now + timedelta(hours=12)
+                )
+                _guest_refused[(cid, vmid)] = (until, detail[:_DETAIL_MAX])
             _permission_held[cid] = self.now + PERMISSION_HOLD
             _held_why[cid] = (self.now, detail[:_DETAIL_MAX])
             db.finish_own_task(

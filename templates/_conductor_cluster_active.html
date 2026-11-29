@@ -12,6 +12,12 @@
   <p><strong>{{ t('conductor_backup.state_active') }}</strong>{% if ca.active_since %} <span class="muted">{{ t('conductor_backup.since', time=ca.active_since.strftime('%d.%m.%Y %H:%M')) }}</span>{% endif %}</p>
   <p class="muted conductor-hint">{{ t('conductor_backup.active_hint') }}</p>
   {% include "_conductor_cluster_switch.html" %}
+  {%- if ca.refused_guests %}
+  <div class="conductor-takeover-warn" role="status">
+    <p><strong>{{ t('conductor_backup.refused_guests_title') }}</strong></p>
+    <ul class="conductor-take-list">{% for vmid, why in ca.refused_guests|dictsort %}<li>{{ t('conductor_backup.refused_guest_row', guest=vmid, reason=why) }}</li>{% endfor %}</ul>
+  </div>
+  {%- endif %}
   {%- if ca.target_held %}
   <div class="conductor-takeover-warn" role="status">
     <p><strong>{{ t('conductor_backup.target_held_title') }}</strong></p>

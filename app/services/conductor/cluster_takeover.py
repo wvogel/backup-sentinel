@@ -550,6 +550,12 @@ def _hand_back(cluster_id: int, by: str, now: datetime) -> HandBackResult:
 # --- what the Run tab shows (database only) --------------------------------------------------------
 
 
+def _refused_guests(cluster_id: int, now: datetime) -> dict[int, str]:
+    from app.services.conductor import backup_exec
+
+    return backup_exec.refused_guests(cluster_id, now)
+
+
 def _target_held(cluster_id: int) -> dict[int, tuple[str, list[str]]]:
     from app.services.conductor import backup_exec
 
@@ -583,6 +589,7 @@ def page_view(cluster_id: int, now: datetime) -> dict[str, Any]:
         "refused": last_outcome(cluster_id) if mode != "active" else None,
         "held": _backups_held(cluster_id, now) if mode == "active" else None,
         "target_held": _target_held(cluster_id) if mode == "active" else {},
+        "refused_guests": _refused_guests(cluster_id, now) if mode == "active" else {},
     }
 
 

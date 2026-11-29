@@ -657,3 +657,16 @@ class LockedTooLong(ExecCase):
         self.fake.guests[100]["lock"] = None
         self.act(self.action(100), now=NOW + timedelta(minutes=122))
         assert len(self.posts()) == 1 and (self.cid, 100) not in backup_exec._locked_since
+
+
+class GuestRefused(Refusals):
+    def test_after_a_4xx_hold_the_guest_is_left_for_the_night_and_another_4xx_holds_again(self) -> None:
+        self.fake.fail_next["POST"] = self.error(400, '{"message": "bad fleecing"}')
+        self.act(self.action(100))
+        assert 100 in backup_exec.refused_guests(self.cid, NOW)
+        later = NOW + timedelta(minutes=61)  # the cluster hold is over
+        self.act(self.action(100), now=later)
+        assert ("vm/100", "guest_refused", "") in self.decisions() and len(self.posts()) == 1  # not tried again
+        self.fake.fail_next["POST"] = self.error(400, '{"message": "bad too"}')
+        self.act(self.action(102), now=later + timedelta(minutes=1))  # a different guest: systematic
+        assert backup_exec.held(self.cid, later + timedelta(minutes=2))

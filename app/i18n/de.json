@@ -1892,5 +1892,8 @@
   "conductor_backup.notify_backup_guest_locked_title": "Gast seit über 2 h gesperrt: {subject}",
   "conductor_backup.notify_backup_guest_locked_message": "PVE hält {subject} seit über zwei Stunden gesperrt (lock: {lock}); Sentinel kann ihn nicht sichern. Bitte in PVE nachsehen.",
   "conductor_backup.type_conductor_backup_guest_locked": "Gast gesperrt",
+  "conductor_backup.refused_guests_title": "Braucht Aufmerksamkeit: PVE hat den Start abgelehnt – diese Gäste bleiben heute Nacht liegen",
+  "conductor_backup.refused_guest_row": "Gast {guest}: {reason}",
+  "conductor_backup.reason.guest_refused": "PVE hat den Start dieses Gasts abgelehnt; er bleibt für diese Nacht liegen.",
   "readiness.foreign_duties_clean": "Keine fremden Prune-/Verify-Jobs oder GC-Zeitpläne."
 }

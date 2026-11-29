@@ -1892,5 +1892,8 @@
   "conductor_backup.notify_backup_guest_locked_title": "Guest locked for over 2 h: {subject}",
   "conductor_backup.notify_backup_guest_locked_message": "PVE has kept {subject} locked for over two hours (lock: {lock}); Sentinel cannot back it up. Please look in PVE.",
   "conductor_backup.type_conductor_backup_guest_locked": "Guest locked",
+  "conductor_backup.refused_guests_title": "Needs attention: PVE refused the start - these guests are left for tonight",
+  "conductor_backup.refused_guest_row": "Guest {guest}: {reason}",
+  "conductor_backup.reason.guest_refused": "PVE refused this guest's start; it is left for tonight.",
   "readiness.foreign_duties_clean": "No foreign prune/verify jobs or GC schedules."
 }
