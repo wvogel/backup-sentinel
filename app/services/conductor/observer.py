@@ -1371,12 +1371,13 @@ def _retention(
     - a guest's own group: its override, else its namespace's for its cadence
       (the offsite one when the namespace is exactly a pull root);
     - a guest's offsite copy: the offsite retention of the route's target
-      namespace (its nearest pull-root ancestor, the row the UI edits);
+      namespace (its nearest pull-root ancestor, the row the UI edits), with or
+      without an override of the guest;
     - any other group: the offsite retention in a pull root, else its namespace's daily default.
     `roots` are exactly `proposal_store.pull_targets` (the UI's definition, not
     the widened provenance one). Several guests claiming one group with different
-    retentions, a retention that is no valid keep set, a group in `unplaced`, or
-    the offsite copy of a guest with an override (open question, see below) give none."""
+    retentions, a retention that is no valid keep set, or a group in `unplaced` give
+    none. A guest's override applies to its primary backup only (operator's decision)."""
     claims: dict[GroupKey, list[dict[str, int] | None]] = {}
 
     def claim(key: GroupKey, keep: Any) -> None:
@@ -1391,12 +1392,6 @@ def _retention(
         if g.target is not None:
             claim(g.target, chain_for(g.target[:3], g.override, g.cadence, g.target[:3] in roots))
         if g.offsite is not None:
-            # OPEN QUESTION (operator to decide; the spec does not say): does a guest's
-            # retention override apply to its offsite copy? Until then: fail closed, a
-            # copy of a guest with an override is not pruned.
-            if g.override:
-                claims.setdefault(g.offsite, []).append(None)
-                continue
             above = [r for r in roots if r[:2] == g.offsite[:2] and _under(g.offsite[2], r[2])]
             if not above:
                 claims.setdefault(g.offsite, []).append(None)

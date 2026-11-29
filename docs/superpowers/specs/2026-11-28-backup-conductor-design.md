@@ -184,8 +184,10 @@ one default per cadence. Prefilled values:
   PBS VM) gets the same unless it has an override.
 
 Resolution per backup group: the guest's override if set (it replaces the
-default completely), else the namespace default for the guest's cadence. A
-group that belongs to **no guest Sentinel knows** (deleted guest, guest moved to
+default completely), else the namespace default for the guest's cadence.
+A guest's override applies to its primary backup only; its offsite copy
+follows the retention of the namespace the sync writes into. A group that
+belongs to **no guest Sentinel knows** (deleted guest, guest moved to
 another target, guest of a cluster not registered) gets the namespace's
 daily default — the same treatment the old namespace-wide prune job gave it, so
 nothing grows forever and nothing is pruned harder than before. Sentinel never
