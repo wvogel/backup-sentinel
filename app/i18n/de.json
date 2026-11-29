@@ -1460,7 +1460,7 @@
   "takeover.still_off_title": "Noch zu prüfen:",
   "takeover.busy": "Dieser Datastore wird gerade umgeschaltet.",
   "takeover.notice_handed_back_skipped_title": "Zurückgegeben – nicht alles eingeschaltet",
-  "takeover.notice_handed_back_skipped": "{ds} ist im Trockenlauf. Der Notfall-Prune-Job bleibt und wird weiter vorgeschoben, bis die Rückgabe vollständig ist.",
+  "takeover.notice_handed_back_skipped": "{ds} ist im Trockenlauf. Geänderte Einträge bitte am PBS prüfen und mit „Als erledigt markieren“ abschließen; bis dahin bleibt der Notfall-Prune-Job und wird weiter vorgeschoben.",
   "offsite.label": "Offsite-Sync läuft",
   "offsite.tip_snapshot": "Snapshot {snapshot}",
   "offsite.tip_volume": "Volume {k} von {n}",
@@ -1489,7 +1489,7 @@
   "takeover.changed_verify": "Verify-Job {id}: Zeitplan wurde am PBS geändert (jetzt: {now}, gemerkt: {was}) – bitte prüfen.",
   "takeover.changed_on": "{what} wurde am PBS geändert und ist eingeschaltet – bitte prüfen.",
   "takeover.notice_emergency_left_title": "Notfall-Prune-Job nicht entfernt",
-  "takeover.notice_emergency_left": "{ds}: der Notfall-Prune-Job ließ sich nicht löschen. Er wird weiter verschoben (feuert also nicht) und beim nächsten Zurückgeben erneut entfernt; sonst bitte am PBS löschen.",
+  "takeover.notice_emergency_left": "{ds}: der Notfall-Prune-Job ließ sich noch nicht löschen. Sentinel versucht es automatisch erneut und schiebt ihn bis dahin weiter (er feuert also nicht).",
   "notify.conductor_emergency_stale_title": "Notfall-Prune nicht vorgeschoben: {subject}",
   "notify.conductor_emergency_stale_message": "Sentinel hat den Notfall-Prune-Job für {subject} seit mehr als 2 Tagen nicht vorgeschoben; er feuert zum unten genannten Zeitpunkt. Den PBS und die Verbindung prüfen.",
   "notifications.type_conductor_emergency_stale": "Dirigent: Notfall-Prune nicht vorgeschoben",
@@ -1501,7 +1501,7 @@
   "readiness.emergency_uncovered_detail": "Fällt Sentinel aus, prunt dort nichts.",
   "readiness.emergency_reason_no_prune": "„nicht prunen“ gesetzt",
   "readiness.emergency_reason_no_retention": "keine Aufbewahrung gesetzt",
-  "readiness.emergency_reason_unplaced": "ein Gast ohne Ziel (kein Backup, Vorlage oder Ziel unbekannt) hat dort Gruppen",
+  "readiness.emergency_reason_unplaced": "Gast {guest} (Cluster {cluster}) hat kein Backup-Ziel – seine Gruppe wird nicht geprunt",
   "readiness.emergency_reason_unresolved": "die Aufbewahrung einer Gruppe ist nicht eindeutig (z. B. dieselbe VMID aus zwei Clustern)",
   "readiness.emergency_reason_unreadable": "gerade nicht lesbar",
   "readiness.emergency_stale": "Notfall-Prune für {ns} auf {store} nicht vorgeschoben",
@@ -1547,5 +1547,10 @@
   "light.maint_free_now": "Jetzt frei: nichts läuft mehr.",
   "light.maint_free_from": "Frei ab ca. {time} (Schätzung nach dem letzten Lauf)",
   "light.maint_free_soon": "Die Schätzung ist überschritten; müsste gleich frei sein.",
-  "light.maint_free_unknown": "Wann es frei wird, lässt sich nicht abschätzen."
+  "light.maint_free_unknown": "Wann es frei wird, lässt sich nicht abschätzen.",
+  "takeover.notice_ok_emergency_later_title": "Aktiv geschaltet",
+  "takeover.notice_ok_emergency_later": "{ds} ist aktiv: Sentinel führt dort Prune, GC und Verify aus. Die abgeschalteten Jobs sind gemerkt. Die Notfall-Jobs werden beim nächsten Lauf angelegt.",
+  "takeover.emergency_removing": "Notfall-Prune-Job wird noch entfernt (nächster Versuch automatisch).",
+  "readiness.emergency_stopped": "Notfall-Jobs auf {store} werden wegen Stopp nicht weitergeschoben",
+  "readiness.emergency_stopped_detail": "Notfall-Jobs werden wegen Stopp nicht weitergeschoben – sie übernehmen nach ihrer Zeit."
 }

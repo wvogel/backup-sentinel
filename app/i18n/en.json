@@ -1460,7 +1460,7 @@
   "takeover.still_off_title": "Still to check:",
   "takeover.busy": "This datastore is being switched right now.",
   "takeover.notice_handed_back_skipped_title": "Handed back – not everything switched on",
-  "takeover.notice_handed_back_skipped": "{ds} is in dry run. The emergency prune job stays and keeps being pushed until the hand back is complete.",
+  "takeover.notice_handed_back_skipped": "{ds} is in dry run. Please check the changed items on the PBS and complete them with “Mark as done”; until then the emergency prune job stays and keeps being pushed.",
   "offsite.label": "Offsite sync running",
   "offsite.tip_snapshot": "snapshot {snapshot}",
   "offsite.tip_volume": "volume {k} of {n}",
@@ -1489,7 +1489,7 @@
   "takeover.changed_verify": "Verify job {id}: schedule was changed on the PBS (now: {now}, remembered: {was}) – please check.",
   "takeover.changed_on": "{what} was changed on the PBS and is switched on – please check.",
   "takeover.notice_emergency_left_title": "Emergency prune job not removed",
-  "takeover.notice_emergency_left": "{ds}: the emergency prune job could not be deleted. It is still pushed forward (so it does not fire) and removed again at the next hand-back; otherwise please delete it on the PBS.",
+  "takeover.notice_emergency_left": "{ds}: the emergency prune job could not be deleted yet. Sentinel retries automatically and keeps pushing it forward until then (so it does not fire).",
   "notify.conductor_emergency_stale_title": "Emergency prune not pushed: {subject}",
   "notify.conductor_emergency_stale_message": "Sentinel has not pushed the emergency prune job of {subject} forward for more than 2 days; it fires at the time below. Check the PBS and the connection.",
   "notifications.type_conductor_emergency_stale": "Conductor: emergency prune not pushed",
@@ -1501,7 +1501,7 @@
   "readiness.emergency_uncovered_detail": "If Sentinel fails, nothing prunes there.",
   "readiness.emergency_reason_no_prune": "set to “do not prune”",
   "readiness.emergency_reason_no_retention": "no retention set",
-  "readiness.emergency_reason_unplaced": "a guest without a target (no backup, template or target unknown) has groups there",
+  "readiness.emergency_reason_unplaced": "guest {guest} (cluster {cluster}) has no backup target – its group is not pruned",
   "readiness.emergency_reason_unresolved": "the retention of a group is not unique (e.g. the same VMID from two clusters)",
   "readiness.emergency_reason_unreadable": "cannot be read right now",
   "readiness.emergency_stale": "Emergency prune for {ns} on {store} not pushed",
@@ -1547,5 +1547,10 @@
   "light.maint_free_now": "Free now: nothing runs any more.",
   "light.maint_free_from": "Free from about {time} (estimate from the last run)",
   "light.maint_free_soon": "The estimate has passed; it should be free any moment.",
-  "light.maint_free_unknown": "When it will be free cannot be estimated."
+  "light.maint_free_unknown": "When it will be free cannot be estimated.",
+  "takeover.notice_ok_emergency_later_title": "Switched to active",
+  "takeover.notice_ok_emergency_later": "{ds} is active: Sentinel runs prune, GC and verify there. The jobs switched off are remembered. The emergency jobs are created at the next run.",
+  "takeover.emergency_removing": "The emergency prune job is still being removed (next attempt automatic).",
+  "readiness.emergency_stopped": "Emergency jobs on {store} are not pushed because of the stop",
+  "readiness.emergency_stopped_detail": "Emergency jobs are not pushed because of the stop – they take over after their time."
 }
