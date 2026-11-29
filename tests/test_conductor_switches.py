@@ -298,13 +298,13 @@ class NavMarkerTests(SwitchTestCase):
         self.assertEqual(common._conductor_state(), "")  # active datastores, nothing of ours runs
         self.act([GC])
         self.assertEqual(common._conductor_state(), "running")
-        self.sw("global", "", "pause", 30)
+        # the marker reads the wall clock: a limit relative to it (NOW is a fixed day)
+        db.set_switch("global", "", "pause", datetime.now(UTC) + timedelta(minutes=30), WHO)
         self.assertEqual(common._conductor_state(), "paused")
         self.sw("global", "", "stop")
         self.assertEqual(common._conductor_state(), "stopped")
         db.clear_switch("global", "")
         self.assertEqual(common._conductor_state(), "running")
-        self.sw("global", "", "pause", 30)
         db.set_switch("global", "", "pause", datetime.now(UTC) - timedelta(minutes=1), WHO)  # expired
         self.assertEqual(common._conductor_state(), "running")
 
