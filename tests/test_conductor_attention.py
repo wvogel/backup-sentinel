@@ -33,6 +33,7 @@ class AttentionMark(ClusterPageCase):
         self.addCleanup(backup_exec.reset)
         db.set_conductor_cluster(self.cid, mode="active")
         db.set_conductor_datastore(HOST, "store-a", mode="active")
+        self.addCleanup(db.set_conductor_datastore, HOST, "store-a", mode="off")  # (later test files expect none)
         self.now = datetime.now(UTC)
         self.night = observer.day_start(self.now, BERLIN, datetime.strptime("18:30", "%H:%M").time())
 
