@@ -89,6 +89,9 @@ _FOREVER = datetime.max.replace(tzinfo=UTC)
 # Provenance mismatch: an own verify ended OK, yet PBS shows no snapshot of the
 # group verified by it: no verify of the group until this long after its end.
 MISMATCH_HOLD = timedelta(hours=24)
+# An own OK verify PBS skipped entirely (nothing was due by PBS's rule): the group is held back silently this
+# long after its end - no alarm, but no no-op verify every other tick either.
+QUIET_HOLD = timedelta(hours=6)
 
 
 @dataclass(frozen=True)
@@ -1304,6 +1307,7 @@ class _Overlay:
     verify_failed: dict[GroupKey, dict[datetime, datetime]]
     holds: dict[GroupKey, datetime]  # group -> no verify before (provenance mismatch)
     corrupt: set[tuple[GroupKey, datetime]] = field(default_factory=set)  # failed by an own verify
+    quiet: dict[GroupKey, datetime] = field(default_factory=dict)  # group -> no verify before (silent, QUIET_HOLD)
 
 
 def _apply_own_verifies(
@@ -1321,11 +1325,13 @@ def _apply_own_verifies(
     one counts from its end). A failure is cleared only when PBS reports the
     snapshot verified here; a snapshot the answer does not list keeps its
     stored state. An own OK verify PBS shows no effect of holds the group's
-    verifies back until MISMATCH_HOLD after its end (stateless)."""
+    verifies back until MISMATCH_HOLD after its end (stateless, with an alarm);
+    one PBS skipped entirely (nothing was due by its rule) QUIET_HOLD, silently."""
     own_end = {(r["host"], r["upid"]): r["ended"] for r in own if r["upid"] and r["ended"] is not None}
     out = dict(snaps)
     out_failed = {k: dict(v) for k, v in failed.items()}
     holds: dict[GroupKey, datetime] = {}
+    quiet: dict[GroupKey, datetime] = {}
     corrupt: set[tuple[GroupKey, datetime]] = set()
     newest: dict[GroupKey, list[dict[str, Any]]] = {}
     for verify, rows in answers:  # oldest end first: the newest answer wins
@@ -1333,6 +1339,19 @@ def _apply_own_verifies(
         newest[key] = rows
         if (mismatch or (lambda v, rs: _no_effect(v, rs, now)))(verify, rows):
             holds[key] = max(holds.get(key, _NEVER), verify["ended"] + MISMATCH_HOLD)
+        elif (
+            verify["ok"]
+            and rows
+            and now < verify["ended"] + QUIET_HOLD
+            and not any(row["verify_upid"] == verify["upid"] for row in rows)
+            # a snapshot that arrived after its start and has no verification is due for PBS too: the next
+            # verify does real work, no hold
+            and not any(
+                not row["verify_upid"] and datetime.fromtimestamp(row["backup_time"], UTC) >= _own_start(verify)
+                for row in rows
+            )
+        ):
+            quiet[key] = max(quiet.get(key, _NEVER), verify["ended"] + QUIET_HOLD)
     for key, rows in newest.items():
         if key not in out:
             continue
@@ -1359,14 +1378,17 @@ def _apply_own_verifies(
             elif state == "ok" and ambiguous:
                 verified = snap.verified  # the same node name on both ends: the stored judgement stands
             elif verified_here(state, upid, own_node, sources is not None):
-                verified = snap.verified or _upid_started(upid) or snap.time
+                # the LATER of the stored judgement and this verification's start (a newer foreign verify PBS
+                # reports; an unparsable UPID keeps the stored one) - else a no-op verify every other tick
+                found = [v for v in (snap.verified, _upid_started(upid)) if v is not None]
+                verified = max(found) if found else snap.time
             if verified is not None:
                 fails.pop(snap.time, None)
             changed.append(replace(snap, verified=verified))
         out[key] = tuple(changed)
         if not fails:
             del out_failed[key]
-    return _Overlay(out, out_failed, holds, corrupt)
+    return _Overlay(out, out_failed, holds, corrupt, quiet)
 
 
 _PROTECTION_KINDS = ("protect", "unprotect")
@@ -2073,7 +2095,7 @@ def _observe(now: datetime) -> Observation:
     for key, rows in gc_rows.items():
         if (until := backoff_until((r["started"], r["ended"], r["ok"]) for r in rows)) is not None:
             not_before[("gc", (*key, "", ""))] = until
-    for key, until in overlay.holds.items():
+    for key, until in (*overlay.holds.items(), *overlay.quiet.items()):  # (only `holds` alarm)
         not_before[("verify", key)] = max(not_before.get(("verify", key), until), until)
     last_sync, sync_failures = _sync_history(history, guests)
     for key, until in sync_failures.items():

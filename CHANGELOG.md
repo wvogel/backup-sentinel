@@ -15,9 +15,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **An own verify Sentinel aborted** is listed as "von Sentinel abgebrochen" with the reason (for example "Ein Backup hat Vorrang auf einem langsamen Datastore"), not "Ausgang unbekannt". A task PBS reports aborted is no failure.
 - **The Run box of an active cluster** says that Sentinel runs the cluster's backups, no longer "Der Cluster ist aus".
 - **The start page line** counts an active cluster's own backups as real also when their datastore is in Dry-Run, beside the Dry-Run's part.
+- **A backup or verify whose result Sentinel cannot collect** (its status unreadable, a start without answer) holds its node and a datastore slot for five minutes at most and is never counted twice beside PBS's own writer; after that only the guest itself waits for the result.
+- **No no-op verify every other minute.** When PBS reports a newer verification of a snapshot than Sentinel had stored (or one it cannot read), the newer one counts. A verify PBS skipped entirely as recently verified holds the group back for 6 hours, without a notification.
 
 ### Changed
-- **No verify start on a slow datastore during the backup night.** While a cluster backing up into a slow datastore is inside its night window and still has guests due there, Sentinel starts no new verify on it (it would be aborted for the next backup a minute later); verifies run once the night's backups there are through, or after the window. A running verify still yields to a backup as before.
+- **No verify start on a slow datastore during the backup night.** While a cluster backing up into a slow datastore is inside its night window and still has guests due there, Sentinel starts no new verify on it (it would be aborted for the next backup a minute later); verifies run once the night's backups there are through, or after the window. A running verify still yields to a backup as before. The rule holds only while backups are actually flowing into that datastore (one running, or one ended within 20 minutes) and only for guests that could start now (node online and not in maintenance, no retry pause); a cluster without a night window never triggers it.
 
 ## [v3.43.8] - 2026-11-29
 

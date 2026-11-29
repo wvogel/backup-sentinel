@@ -1292,8 +1292,9 @@ class ObserverTestCase(unittest.TestCase):
         self.assertEqual(obs.verify_mismatch, frozenset())
         self.assertNotIn(("verify", key), obs.state.not_before)
 
-    def test_a_verify_pbs_skipped_entirely_as_recently_verified_neither_holds_nor_alarms(self) -> None:
-        """The production case: the second (double) start found every snapshot recently verified."""
+    def test_a_verify_pbs_skipped_entirely_as_recently_verified_holds_silently_and_never_alarms(self) -> None:
+        """The production case: the second (double) start found every snapshot recently verified. No alarm and
+        no 24 h hold; the group is held back silently for 6 h after it (no no-op verify every other tick)."""
         key, times, older = self.evidence_group()
         task_id, first = self.own_group_verify(NOW - timedelta(minutes=3), None)
         db.finish_own_task(task_id, ended_at=NOW - timedelta(minutes=2), ok=True)
@@ -1301,15 +1302,33 @@ class ObserverTestCase(unittest.TestCase):
         self.fresh[key] = [
             self.answer(at, "ok", first if at in (times[0], times[28], times[29]) else older[at]) for at in times
         ]
+        quiet_until = NOW - timedelta(minutes=1) + timedelta(hours=6)
         with self.assertNoLogs(observer.logger, "WARNING"):
             obs = observer.observe_full(NOW)
         self.assertEqual(obs.verify_mismatch, frozenset())
-        self.assertNotIn(("verify", key), obs.state.not_before)
-        # Also after a restart (the hold of v3.43.6 is recomputed every tick: it is gone after the update).
+        self.assertEqual(obs.state.not_before[("verify", key)], quiet_until)
+        # Also after a restart (recomputed every tick from the own task and PBS's answer).
         observer.reset()
         obs = observer.observe_full(NOW + timedelta(minutes=1))
         self.assertEqual(obs.verify_mismatch, frozenset())
-        self.assertNotIn(("verify", key), obs.state.not_before)
+        self.assertEqual(obs.state.not_before[("verify", key)], quiet_until)
+        self.assertNotIn(("verify", key), observer.observe_full(NOW + timedelta(hours=6)).state.not_before)
+
+    def test_a_newer_foreign_verify_pbs_reports_wins_over_the_stored_one(self) -> None:
+        key = self.verify_setup()
+        at = NOW - timedelta(days=3)
+        stored = self.upid("pbsa", "verify_group", NOW - timedelta(days=2))
+        self.snapshot(self.pbs_a, "store-a", "vm/100", at, verify_state="ok", verify_upid=stored)
+        self.own_verify(NOW - timedelta(hours=2), 5)
+        newer = self.upid("pbsa", "verify_group", NOW - timedelta(minutes=20))  # a foreign verify on this PBS
+        self.fresh[key] = [self.answer(at, "ok", newer)]
+        (snap,) = observer.observe_full(NOW).state.snaps[key]
+        self.assertEqual(snap.verified, NOW - timedelta(minutes=20))
+        # an unparsable verification UPID keeps the stored judgement (not the snapshot's time)
+        observer.reset()
+        self.fresh[key] = [self.answer(at, "ok", "UPID:pbsa:garbled")]
+        (snap,) = observer.observe_full(NOW + timedelta(minutes=1)).state.snaps[key]
+        self.assertEqual(snap.verified, NOW - timedelta(days=2))
 
     def test_a_verify_that_left_a_due_snapshot_unverified_still_holds(self) -> None:
         key, times, older = self.evidence_group()
