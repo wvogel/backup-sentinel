@@ -5330,8 +5330,11 @@ button.topo-light:hover { transform: none; box-shadow: none; background: var(--p
 .sw-paused .sw-mark { background: linear-gradient(90deg, var(--warn) 0 3px, transparent 3px 7px, var(--warn) 7px 10px); border-radius: 0; }
 .sw-stopped .sw-mark { background: var(--critical); border-radius: 2px; }
 .sw-scope { font-size: 0.8rem; }
-.sw-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
-.sw-buttons form { margin: 0; }
+.sw-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+/* The duration select and "Pause" stay together (one form, never split): at narrow widths the whole group wraps
+   below the state, and "Stopp" follows on the next line - "Pause" never ends up alone under "Stopp". */
+.sw-buttons form { margin: 0; display: flex; flex-wrap: nowrap; align-items: center; gap: 8px; }
+.sw-buttons label { margin: 0; }
 .sw-dialog { width: min(520px, calc(100vw - 32px)); }
 .sw-dialog label { display: flex; flex-direction: column; gap: 4px; font-weight: 600; font-size: 0.85rem; }
 .sw-dialog:not(.sw-custom-on) .js-sw-custom { display: none; }
