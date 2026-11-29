@@ -247,15 +247,47 @@ def _target_keep(ctx: Context, rd: _Reader) -> list[Check]:
     return rows or [Check("target_keep", True, title, t("conductor_backup.readiness_no_targets"), "")]
 
 
+def _backup_rights(ctx: Context, rd: _Reader) -> list[Check]:
+    """R7: the PVE token's rights Sentinel's backups need - VM.Backup on /vms, Sys.Modify on / (the job changes,
+    performance/bwlimit), Datastore.AllocateSpace and Datastore.Allocate on the TARGET storages (the vzdump; the
+    emergency jobs are created there), Datastore.AllocateSpace on the fleecing storages. (Datastore.Allocate on
+    the storages of the jobs to switch off: row `cluster_jobs`.) Not every PBS storage of the cluster."""
+    from app.services.conductor import page
+    from app.services.conductor.readiness import _list_missing, _missing_rights
+
+    title = _title("backup_rights")
+    vm_rows = db.list_cluster_guests(ctx.cluster["id"])
+    plans, _t = page.load_plans(ctx.cluster["id"], vm_rows)
+    targets = sorted({x["storage_id"] for x in _targets(ctx)})
+    fleecing = sorted({p.fleecing for p in plans.values() if p.backup and p.fleecing} - set(targets))
+    wanted: list[tuple[str, tuple[str, ...]]] = [("/vms", ("VM.Backup",)), ("/", ("Sys.Modify",))]
+    wanted += [(f"/storage/{s}", ("Datastore.AllocateSpace", "Datastore.Allocate")) for s in targets]
+    wanted += [(f"/storage/{s}", ("Datastore.AllocateSpace",)) for s in fleecing]
+    try:
+        missing = _missing_rights(wanted, lambda path: rd.pve(ctx.cluster, "/access/permissions", {"path": path}))
+    except APIError as exc:
+        return [
+            Check(
+                "backup_rights", None, title, t("conductor_backup.readiness_jobs_unreadable", error=str(exc)[:200]), ""
+            )
+        ]
+    if missing:
+        return [Check("backup_rights", False, title, t("readiness.rights_missing", list=_list_missing(missing)),
+                      t("readiness.fix_rights_script"))]  # fmt: skip
+    return [Check("backup_rights", True, title, t("conductor_backup.readiness_rights_ok"), "")]
+
+
+CHECKS["backup_rights"] = _backup_rights
 CHECKS["target_pbs"] = _target_pbs
 CHECKS["target_keep"] = _target_keep
-KINDS = (*KINDS, "target_pbs", "target_keep")
+KINDS = (*KINDS, "backup_rights", "target_pbs", "target_keep")
 
 # The cluster's activation gate blocks ONLY on these (an explicit allow-list: a row of any other kind - offsite
-# pulls, PBS rights for prune/GC/verify, foreign duties, PBS versions, the stage-2 storage keep row - is shown
-# but never refuses). `versions` blocks only by its PVE row.
-GATE_KINDS = frozenset({"pve_rights", "pve_running", "cluster_dry_run", "target_conflicts", "cluster_jobs",
-                        "target_pbs", "target_keep", "emergency_backup"})  # fmt: skip
+# pulls, PBS rights for prune/GC/verify, foreign duties, PBS versions, the stage-2 storage keep row, the stage-2
+# `pve_rights` (it asks Datastore.Allocate on every PBS storage) - is shown but never refuses). `versions` blocks
+# only by its PVE row.
+GATE_KINDS = frozenset({"backup_rights", "pve_running", "cluster_dry_run", "target_conflicts", "guest_targets",
+                        "cluster_jobs", "target_pbs", "target_keep", "emergency_backup"})  # fmt: skip
 GATE_KEYS = frozenset({"versions:pve"})
 
 

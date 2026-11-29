@@ -301,25 +301,26 @@ class GateAllowList(unittest.TestCase):
             Check("foreign_duties:x", False, "duties", "", ""),
             Check("versions:pbs-frankfurt.example.com", False, "PBS version", "", ""),
             Check("verify_ready", None, "verify", "", ""),
+            Check("pve_rights", False, "PVE rights (stage 2)", "missing Datastore.Allocate on /storage/pbs-x", ""),
         ), [])  # fmt: skip
 
     def test_what_the_backups_need_refuses(self) -> None:
         self.assertEqual(self.rows(
-            Check("pve_rights", False, "PVE rights", "missing VM.Backup on /vms", ""),
+            Check("backup_rights", False, "PVE rights", "missing VM.Backup on /vms", ""),
             Check("target_conflicts", False, "One target", "1", ""),
             Check("pve_running", False, "Running backups", "pve-node-2 unreadable", ""),
             Check("versions:pve", False, "PVE version", "", ""),
             Check("target_keep:pbs-a", False, "Target keep", "keep-daily=7", ""),
             Check("target_pbs:pbs-frankfurt.example.com", False, "Target PBS", "down", ""),
             Check("cluster_jobs:list", None, "jobs", "note", "", info=True),  # a note never refuses
-        ), ["pve_rights", "target_conflicts", "pve_running", "versions:pve", "target_keep:pbs-a",
+        ), ["backup_rights", "target_conflicts", "pve_running", "versions:pve", "target_keep:pbs-a",
             "target_pbs:pbs-frankfurt.example.com"])  # fmt: skip
 
     def test_a_new_kind_defaults_to_not_blocking(self) -> None:
         self.assertEqual(self.rows(Check("some_new_check", False, "new", "", "")), [])
 
     def test_the_preview_groups_the_rows(self) -> None:
-        groups = ct.row_groups([Check("pve_rights", True, "PVE rights", "ok", ""),
+        groups = ct.row_groups([Check("backup_rights", True, "PVE rights", "ok", ""),
                                 Check("offsite:3", False, "Offsite", "", "")])  # fmt: skip
         self.assertEqual([r["title"] for r in groups["needed"]], ["PVE rights"])
         self.assertEqual([r["title"] for r in groups["other"]], ["Offsite"])
@@ -445,3 +446,22 @@ class ServerErrors(TakeCase):
         self.assertFalse(self.take().done)
         self.assertEqual(str(self.fake.jobs["backup-b"]["enabled"]), "1")
         self.assertEqual(db.list_cluster_takeover(self.cid, kind="pve_backup_job"), [])
+
+
+class Rights(TakeCase):
+    def test_the_backup_rights_ask_the_targets_only(self) -> None:
+        from types import SimpleNamespace
+
+        from app.services.conductor import readiness_backup
+
+        ctx = SimpleNamespace(cluster=dict(next(c for c in db.list_clusters() if c["id"] == self.cid)), mode="dry_run")
+        self.fake.permissions["/vms"] = {"VM.Backup": 1}
+        self.fake.permissions["/storage"] = {"Datastore.Allocate": 1, "Datastore.AllocateSpace": 1}
+        (row,) = readiness_backup._backup_rights(ctx, readiness._Reader())
+        self.assertTrue(row.ok, row.detail)
+        asked = sorted({c[2].get("path") for c in self.fake.calls if c[1] == "/access/permissions"})
+        self.assertEqual(asked, ["/", "/storage/pbs-a", "/vms"])  # pbs-b: no guest's target
+        self.fake.permissions["/"] = {"Sys.Audit": 1}
+        (row,) = readiness_backup._backup_rights(ctx, readiness._Reader())
+        self.assertFalse(row.ok)
+        self.assertIn("Sys.Modify", row.detail)

@@ -1900,5 +1900,7 @@
   "conductor_backup.notify_emergency_backup_firing_title": "Emergency backups fire: {subject}",
   "conductor_backup.notify_emergency_backup_firing_message": "After handing {subject} back, PVE jobs are still off ({jobs}); Sentinel no longer pushes the emergency jobs {emergency}, so they back the guests up. Check and switch the PVE jobs on.",
   "conductor_backup.type_conductor_emergency_backup_firing": "Emergency backups fire",
+  "conductor_backup.readiness_backup_rights_title": "The PVE token's rights for Sentinel's backups",
+  "conductor_backup.readiness_rights_ok": "VM.Backup, Sys.Modify and the rights on the target and fleecing storages are there.",
   "readiness.foreign_duties_clean": "No foreign prune/verify jobs or GC schedules."
 }
