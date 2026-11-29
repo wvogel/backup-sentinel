@@ -5,7 +5,7 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## [v3.39.0] - 2026-11-29
 
 ### Added
 - **Run defaults are inherited, and you see where each one comes from.** The built-in numbers of the conductor (retention, GC interval, verify re-check age, start time, night end, weekly day, sync windows and weekly cycle, pulls per direction) are no longer constants only: they are the last link of a chain *guest → datastore/namespace → PBS → app → built-in*. An empty field inherits from the level above and shows the inherited value in grey; hover it and the tooltip names the source (*from PBS …*, *app default (Settings → Run)*, *built-in default*). A stored value that equals the inherited one still counts as stored. The cluster page, the dialogs and the dry-run observer resolve through the same functions, so what the page shows is what the planner uses.
@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A route can inherit its windows and weekly cycle; the datastore window's GC interval and verify age can be left empty to inherit.
 
 ### Changed
-- A guest's greyed retention fields (inline box and selection dialog) follow the chain and carry their source as tooltip. A namespace a sync writes into has one retention for the offsite copies (row *Offsite copies*, stored in both of its columns).
+- A guest's greyed retention fields in its inline box follow the chain and carry their source as tooltip; the selection dialog shows no grey values (mixed selection) and says that empty fields use each guest's default. A namespace a sync writes into has one retention for the offsite copies (row *Offsite copies*, stored in both of its columns).
 - Cluster times, datastore GC interval and verify age, and a PBS's pull limit are stored empty (NULL) when they are not set: migration 24 turns stored numbers that equal the built-in value (18:30, 07:00, Friday, 7 days, 30 days, one pull) into *inherit* and keeps every other number, so no effective value changes. `conductor_pbs` gained `gc_interval_days`, `verify_recheck_days`, `retention_daily`, `retention_weekly` and `retention_offsite` (additive). The cluster's start time and night end are text fields (a time field cannot show a grey value).
 
 ## [v3.38.0] - 2026-11-28
