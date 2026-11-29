@@ -47,11 +47,14 @@ from typing import Any
 from urllib import parse
 
 from app.services.api_client import APIError, api_send
+from app.services.conductor.job_options import VzdumpOptions
 from app.services.conductor.job_retention import prune_text
 from app.services.conductor.settings import MARK
 from app.services.proxmox import _pve_get_payload, build_token_header
 
 logger = logging.getLogger(__name__)
+
+__all__ = ["VzdumpOptions"]  # what a vzdump carries besides vmid/storage (defined with the job's options)
 
 TIMEOUT = 20.0
 KEEP_ALL = "keep-all=1"
@@ -309,15 +312,6 @@ class NotOwn(ValueError):
 
 class OwnJob(ValueError):
     """A backup job that looks like Sentinel's own (id prefix or comment mark): not switched on/off as a takeover."""
-
-
-@dataclass(frozen=True)
-class VzdumpOptions:
-    mode: str = "snapshot"
-    notes_template: str | None = None
-    performance: str | None = None  # "max-workers=<n>[,pbs-entries-max=<n>]"
-    bwlimit: int | None = None  # KiB/s; None: not sent
-    fleecing: str | None = None  # None: not sent; "0": off; "1,storage=<id>"
 
 
 @dataclass(frozen=True)
