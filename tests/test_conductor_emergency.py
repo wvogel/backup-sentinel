@@ -1,0 +1,467 @@
+"""Sentinel's emergency prune jobs (dead-man's switch): the pure parts, the push against the fake PBS and the
+database (gated: TRUNCATEs tables), the hand-back and the return from an emergency."""
+
+import logging
+import os
+import unittest
+from datetime import UTC, datetime, timedelta
+from unittest import mock
+from zoneinfo import ZoneInfo
+
+import pytest
+from fake_pbs import FakePbs, _calendar
+
+from app.services.conductor import emergency, observer
+from app.services.conductor.model import Snap
+from app.services.conductor.prefill import KEEP_KEYS
+from app.services.conductor.settings import MARK
+
+HOST = "pbs-frankfurt.example.com"
+STORE = "nas-a"
+NOW = datetime(2026, 11, 29, 12, 0, tzinfo=UTC)
+BERLIN = ZoneInfo("Europe/Berlin")
+AUTHID = "sentinel@pbs!conductor"
+
+
+# --- pure ------------------------------------------------------------------------------------------
+
+
+class PureTests(unittest.TestCase):
+    def test_job_id_is_stable_short_unique_and_a_pbs_name(self) -> None:
+        ids = {emergency.job_id(s, ns) for s in ("nas-a", "nas-b") for ns in ("", "a", "a/b", "b")}
+        self.assertEqual(len(ids), 8)
+        for jid in ids:
+            self.assertTrue(jid.startswith("bs-emg-"))
+            self.assertLessEqual(len(jid), 32)
+            self.assertRegex(jid, r"^[A-Za-z0-9_][A-Za-z0-9._\-]*$")
+        self.assertEqual(emergency.job_id("nas-a", "a"), emergency.job_id("nas-a", "a"))
+        # the pair is hashed, not concatenated: ("a", "b/c") and ("a/b", "c") differ
+        self.assertNotEqual(emergency.job_id("nas-a", "b"), emergency.job_id("nas-ab", ""))
+
+    def test_the_comment_carries_the_mark_first(self) -> None:
+        self.assertTrue(emergency.COMMENT.startswith(MARK))
+        self.assertLessEqual(len(emergency.COMMENT), 128)
+
+    def test_keep_is_the_most_generous(self) -> None:
+        daily = {"keep-daily": 30, "keep-monthly": 6}
+        weekly = {"keep-weekly": 5, "keep-monthly": 12}
+        offsite = {"keep-last": 4}
+        override = {"keep-daily": 60, "keep-yearly": 2}
+        short = {"keep-last": 1}
+        keep = emergency.keep_for([daily, weekly, offsite], [override, short])
+        self.assertEqual(
+            keep, {"keep-last": 4, "keep-daily": 60, "keep-weekly": 5, "keep-monthly": 12, "keep-yearly": 2}
+        )
+        # never stricter than any single source, in every option that source uses
+        for source in (daily, weekly, offsite, override, short):
+            for option, value in source.items():
+                self.assertGreaterEqual(keep[option], value, (source, option))
+        self.assertEqual(list(keep), [k for k in KEEP_KEYS if k in keep])  # PBS's order
+        self.assertEqual(emergency.keep_for([daily], []), daily)
+
+    def test_schedule_first_fires_seven_days_after_the_last_sign_of_life(self) -> None:
+        # 12:00 UTC = 13:00 Berlin; 7 days later 13:00 → the first 03:00 after it is the morning after.
+        self.assertEqual(emergency.schedule(NOW, BERLIN), "2026-12-07 03:00")
+        early = datetime(2026, 11, 29, 1, 0, tzinfo=UTC)  # 02:00 Berlin → 03:00 on day 7 is after it
+        self.assertEqual(emergency.schedule(early, BERLIN), "2026-12-06 03:00")
+        for alive in (NOW, early, datetime(2026, 3, 25, 1, 59, tzinfo=UTC), datetime(2026, 10, 24, 2, 0, tzinfo=UTC)):
+            text = emergency.schedule(alive, BERLIN)
+            fire = datetime.strptime(text, "%Y-%m-%d %H:%M").replace(tzinfo=BERLIN)
+            self.assertGreaterEqual(fire, alive + timedelta(days=7), alive)
+            self.assertLess(fire, alive + timedelta(days=8), alive)
+            self.assertEqual(_calendar("schedule", text), text)  # a calendar event PBS accepts
+        # pushed once a day: the wanted string only changes at 03:00 local
+        texts = {emergency.schedule(NOW + timedelta(hours=h), BERLIN) for h in range(0, 14)}
+        self.assertEqual(texts, {"2026-12-07 03:00"})
+        self.assertEqual(emergency.schedule(NOW + timedelta(hours=14, minutes=1), BERLIN), "2026-12-08 03:00")
+
+    def test_fired_since_keeps_finished_prune_job_runs_after_the_last_sign_of_life(self) -> None:
+        def row(kind, started, group="", ended=True):
+            return {"host": HOST, "store": STORE, "kind": kind, "group": group, "started": started,
+                    "ended": started + timedelta(minutes=5) if ended else None, "ok": True, "upid": str(started)}  # fmt: skip
+
+        later = NOW + timedelta(days=7)
+        history = [
+            row("prune", NOW - timedelta(days=1)),  # before
+            row("prune", later),
+            row("prune", later, group="vm/100"),  # a group prune: Sentinel's or someone's, no job run
+            row("gc", later),
+            row("prune", later + timedelta(hours=1), ended=False),  # still running
+        ]
+        runs = emergency.fired_since(history, NOW)
+        self.assertEqual([r["started"] for r in runs], [later])
+
+
+class PruneJobAttributionTests(unittest.TestCase):
+    """Observer: a `prunejob` run (worker id = store only) marks groups pruned only through the job config."""
+
+    def setUp(self) -> None:
+        self.snaps = {
+            (HOST, STORE, ns, "vm/100"): (Snap(NOW - timedelta(days=1), NOW - timedelta(days=1), True, True),)
+            for ns in ("", "a", "a/b", "c")
+        }
+        self.run = {"host": HOST, "store": STORE, "ns": "", "group": "", "kind": "prune", "ok": True,
+                    "started": NOW - timedelta(hours=2), "ended": NOW - timedelta(hours=1)}  # fmt: skip
+
+    def pruned(self, jobs) -> set[str]:
+        last_prune, _nb, _est = observer._group_history([self.run], self.snaps, {(HOST, STORE): jobs})
+        return {key[2] for key in last_prune}
+
+    def test_an_emergency_run_marks_only_its_namespace_pruned(self) -> None:
+        job = {"id": emergency.job_id(STORE, "a"), "ns": "a", "max-depth": 0, "comment": emergency.COMMENT}
+        self.assertEqual(self.pruned([job]), {"a"})  # not the child a/b, not the root, not c
+
+    def test_a_job_with_depth_or_without_ns_covers_what_pbs_covers(self) -> None:
+        self.assertEqual(self.pruned([{"id": "j", "ns": "a"}]), {"a", "a/b"})  # no max-depth: full depth
+        self.assertEqual(self.pruned([{"id": "j", "ns": "a", "max-depth": "1"}]), {"a", "a/b"})
+        self.assertEqual(self.pruned([{"id": "j"}]), {"", "a", "a/b", "c"})  # no ns: the whole store
+        self.assertEqual(self.pruned([{"id": "j", "max-depth": 0}]), {""})
+
+    def test_a_run_with_several_enabled_prune_jobs_or_none_marks_nothing(self) -> None:
+        one = {"id": emergency.job_id(STORE, "a"), "ns": "a", "max-depth": 0}
+        two = {"id": emergency.job_id(STORE, "c"), "ns": "c", "max-depth": 0}
+        self.assertEqual(self.pruned([one, two]), set())
+        self.assertEqual(self.pruned([]), set())
+        last_prune, _nb, _est = observer._group_history([self.run], self.snaps)  # no job configs at all
+        self.assertEqual(last_prune, {})
+
+    def test_a_group_prune_still_marks_its_group(self) -> None:
+        row = {**self.run, "ns": "c", "group": "vm/100"}
+        last_prune, _nb, _est = observer._group_history([row], self.snaps, {})
+        self.assertEqual(set(last_prune), {(HOST, STORE, "c", "vm/100")})
+
+
+# --- against the fake PBS and the database ----------------------------------------------------------
+
+DB = os.environ.get("BSENTINEL_DB_TESTS") == "1"
+
+
+@unittest.skipUnless(DB, "set BSENTINEL_DB_TESTS=1 to run database tests (they truncate all tables)")
+class PushTestCase(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        from app import db
+
+        db.init_db()
+
+    def setUp(self) -> None:
+        from app import db
+        from app.services.conductor import executor, readiness
+
+        self.db = db
+        emergency.reset()
+        observer.reset()
+        readiness.reset()
+        executor.reset()
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "TRUNCATE clusters, scheduled_jobs, conductor_route, conductor_datastore, conductor_namespace,"
+                " conductor_pbs, conductor_decisions, conductor_tasks, conductor_takeover, conductor_switches,"
+                " notification_dedup RESTART IDENTITY CASCADE"
+            )
+            conn.commit()
+        db.create_cluster("pve-berlin", "pve-berlin", "https://pve-berlin.example.de:8006", "secret")
+        self.cid = db.get_cluster_by_slug("pve-berlin")["id"]
+        db.upsert_pbs_connection(
+            self.cid,
+            {
+                "name": "pbs-frankfurt",
+                "api_url": f"https://{HOST}:8007",
+                "api_token_id": AUTHID,
+                "api_token_secret": "s",
+            },
+        )
+        self.conn = executor.connection_for(HOST)
+        self.pid = self.conn["id"]
+        self.fake = FakePbs(HOST)
+        self.fake.now = NOW
+        self.fake.add_datastore(STORE)
+        patcher = pytest.MonkeyPatch()
+        self.addCleanup(patcher.undo)
+        self.fake.patch(patcher)
+        db.set_conductor_datastore(HOST, STORE, mode="active", active_since=NOW - timedelta(days=1))
+        self.groups({"": ["vm/100"], "a": ["vm/101"], "a/b": ["vm/102"]})
+
+    # --- helpers ---
+
+    def groups(self, by_ns: dict[str, list[str]]) -> None:
+        listed = {}
+        for ns, groups in by_ns.items():
+            rows = []
+            for group in groups:
+                btype, bid = group.split("/")
+                rows.append({"backup_type": btype, "backup_id": bid, "backup_time": int(NOW.timestamp()) - 86400})
+                self.fake.add_snapshot(STORE, btype, bid, NOW - timedelta(days=1), ns=ns)
+            listed[(STORE, ns)] = rows
+        self.db.replace_pbs_snapshots(self.pid, listed)
+
+    def sync_configs(self) -> None:
+        """The hourly job-config sync: the fake's prune jobs into scheduled_jobs."""
+        from app.services import pbs
+
+        self.db.replace_scheduled_jobs(("pbs", self.pid), pbs.fetch_pbs_job_configs(dict(self.conn)), kinds={"prune"})
+
+    def writes(self) -> list[tuple[str, str, dict]]:
+        return [(m, p, {k: v for k, v in d.items() if k != "digest"}) for m, p, d in self.fake.calls if m != "GET"]
+
+    def job(self, ns: str) -> dict:
+        return self.fake.jobs["prune"][emergency.job_id(STORE, ns)]
+
+    def push(self, at: datetime = NOW) -> None:
+        emergency.push(at)
+
+    # --- creating and pushing ---
+
+    def test_push_creates_one_job_per_namespace_this_namespace_only(self) -> None:
+        self.push()
+        self.assertEqual(len(self.fake.jobs["prune"]), 3)
+        for ns in ("", "a", "a/b"):
+            job = self.job(ns)
+            self.assertEqual(job["store"], STORE)
+            self.assertEqual(str(job.get("ns") or ""), ns)
+            self.assertEqual(int(job["max-depth"]), 0)  # never a child namespace
+            self.assertEqual(job["comment"], emergency.COMMENT)
+            self.assertEqual(job["schedule"], "2026-12-07 03:00")
+            self.assertEqual({k: int(job[k]) for k in KEEP_KEYS if k in job}, {"keep-daily": 30, "keep-monthly": 6})
+        remembered = self.db.list_takeover(HOST, STORE)
+        self.assertEqual({r["kind"] for r in remembered}, {"emergency_prune"})
+        self.assertEqual({r["original"]["ns"] for r in remembered}, {"", "a", "a/b"})
+
+    def test_push_writes_once_a_day(self) -> None:
+        self.push()
+        self.fake.calls.clear()
+        self.push(NOW + timedelta(minutes=1))
+        self.push(NOW + timedelta(hours=10))
+        self.assertEqual(self.fake.calls, [], "the same day: nothing is asked or written")
+        tomorrow = NOW + timedelta(days=1)
+        self.push(tomorrow)
+        self.push(tomorrow + timedelta(minutes=1))
+        puts = [(m, p, d) for m, p, d in self.writes()]
+        self.assertEqual(len(puts), 3)  # one PUT per job, once
+        self.assertTrue(all(m == "PUT" and d == {"schedule": "2026-12-08 03:00"} for m, _p, d in puts), puts)
+        # after a restart the stored job configuration says the schedule is current: no write again
+        self.sync_configs()
+        emergency.reset()
+        self.fake.calls.clear()
+        self.push(tomorrow + timedelta(minutes=2))
+        self.assertEqual(self.fake.calls, [])
+
+    def test_push_survives_an_unreachable_pbs(self) -> None:
+        self.fake.deny("/config/prune")
+        with self.assertLogs("app.services.conductor.emergency", level=logging.WARNING) as logs:
+            self.push()
+            self.push(NOW + timedelta(minutes=1))  # held: not asked again yet
+            self.push(NOW + timedelta(minutes=20))  # asked again, still failing: logged once a day
+        self.assertEqual(len(logs.records), 1)
+        self.assertEqual(sum(1 for m, p, _d in self.fake.calls if p == "/config/prune"), 2)
+        self.assertEqual(self.fake.jobs["prune"], {})
+        self.fake._denied.clear()
+        self.push(NOW + timedelta(minutes=40))
+        self.assertEqual(len(self.fake.jobs["prune"]), 3)
+
+    def test_push_runs_even_when_the_observer_raises(self) -> None:
+        from app.web import sync
+
+        with mock.patch.object(observer, "observe_full", side_effect=RuntimeError("observer broken")):
+            sync.conductor_tick()  # the real clock: the jobs are created whatever the engine does
+        self.assertEqual(len(self.fake.jobs["prune"]), 3)
+
+    def test_a_failing_push_does_not_stop_the_tick(self) -> None:
+        from app.services.conductor import engine
+        from app.web import sync
+
+        with (
+            mock.patch.object(emergency, "push", side_effect=RuntimeError("push broken")),
+            mock.patch.object(engine, "tick") as tick,
+        ):
+            sync.conductor_tick()
+        tick.assert_called_once()
+
+    def test_unresolvable_retention_pushes_the_schedule_but_creates_and_changes_nothing(self) -> None:
+        self.push()
+        self.db.set_conductor_namespace(HOST, STORE, "a", {"keep-last": 99}, None)
+        self.groups({"": ["vm/100"], "a": ["vm/101"], "a/b": ["vm/102"], "new": ["vm/103"]})
+        self.fake.calls.clear()
+        with mock.patch.object(observer, "_retention_guests", side_effect=RuntimeError("plans unreadable")):
+            self.push(NOW + timedelta(days=1))
+        writes = self.writes()
+        self.assertEqual({d.get("schedule") for _m, _p, d in writes}, {"2026-12-08 03:00"})
+        self.assertTrue(all(m == "PUT" and set(d) == {"schedule"} for m, _p, d in writes), writes)
+        self.assertNotIn(emergency.job_id(STORE, "new"), self.fake.jobs["prune"])
+        self.assertNotIn("keep-last", self.job("a"))
+
+    def test_a_blocked_datastore_keeps_its_old_keep(self) -> None:
+        self.push()
+        self.db.set_conductor_namespace(HOST, STORE, "a", {"keep-last": 1}, None)
+        real = observer._retention_guests
+
+        def blocked(*args, **kwargs):
+            found = real(*args, **kwargs)
+            found.blocked.add((HOST, STORE))
+            return found
+
+        with mock.patch.object(observer, "_retention_guests", side_effect=blocked):
+            self.push(NOW + timedelta(days=1))
+        self.assertEqual(int(self.job("a")["keep-daily"]), 30)
+        self.assertNotIn("keep-last", self.job("a"))
+        self.assertEqual(self.job("a")["schedule"], "2026-12-08 03:00")
+
+    def test_a_keep_change_is_written_and_a_dropped_option_removed(self) -> None:
+        self.push()
+        self.db.set_conductor_namespace(HOST, STORE, "a", {"keep-last": 3, "keep-daily": 40}, None)
+        self.fake.calls.clear()
+        self.push(NOW + timedelta(minutes=1))
+        job = self.job("a")
+        self.assertEqual({k: int(job[k]) for k in KEEP_KEYS if k in job}, {"keep-last": 3, "keep-daily": 40})
+        self.assertEqual(int(job["max-depth"]), 0)
+        paths = {p for _m, p, _d in self.writes()}
+        self.assertEqual(paths, {f"/config/prune/{emergency.job_id(STORE, 'a')}"})  # only that job
+        self.fake.calls.clear()
+        self.push(NOW + timedelta(minutes=2))
+        self.assertEqual(self.fake.calls, [])
+
+    def test_a_guest_override_raises_the_keep_of_its_namespace(self) -> None:
+        with self.db.connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO vms (cluster_id, node_name, vmid, name, backup_kind) VALUES (%s, 'node-a', 101, 'vm101',"
+                " 'daily') RETURNING id",
+                (self.cid,),
+            )
+            vm_id = cur.fetchone()["id"]
+            conn.commit()
+        self.db.replace_pve_pbs_targets(
+            self.cid,
+            [{"storage_id": "pbs-a", "server": HOST, "fingerprint": "x", "datastore": STORE, "namespace": "a"}],
+        )
+        self.db.set_conductor_cluster(self.cid, default_storage="pbs-a")
+        self.db.upsert_guest_conductor(vm_id, c_retention={"keep-last": 50, "keep-daily": 7})
+        self.push()
+        keep = {k: int(self.job("a")[k]) for k in KEEP_KEYS if k in self.job("a")}
+        self.assertEqual(keep, {"keep-last": 50, "keep-daily": 30, "keep-monthly": 6})
+        root = {k: int(self.job("")[k]) for k in KEEP_KEYS if k in self.job("")}
+        self.assertEqual(root, {"keep-daily": 30, "keep-monthly": 6})  # the override stays in its namespace
+
+    def test_an_unplaceable_guest_blocks_only_the_namespace_holding_its_group(self) -> None:
+        with self.db.connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO vms (cluster_id, node_name, vmid, name, backup_kind) VALUES (%s, 'node-a', 102, 'vm102',"
+                " 'daily') RETURNING id",
+                (self.cid,),
+            )
+            vm_id = cur.fetchone()["id"]
+            conn.commit()
+        self.db.upsert_guest_conductor(vm_id, c_backup="none")  # "no backup": its old group cannot be placed
+        self.db.replace_pve_pbs_targets(
+            self.cid,
+            [{"storage_id": "pbs-a", "server": HOST, "fingerprint": "x", "datastore": STORE, "namespace": "a"}],
+        )
+        self.db.set_conductor_cluster(self.cid, default_storage="pbs-a")
+        self.push()
+        self.assertNotIn(emergency.job_id(STORE, "a/b"), self.fake.jobs["prune"])  # vm/102 lives in a/b
+        self.assertIn(emergency.job_id(STORE, "a"), self.fake.jobs["prune"])
+
+    def test_a_namespace_set_to_do_not_prune_gets_no_job_and_loses_its_job(self) -> None:
+        self.push()
+        self.db.set_conductor_namespace(HOST, STORE, "a", None, None, no_prune=True)
+        self.push(NOW + timedelta(minutes=1))
+        self.assertNotIn(emergency.job_id(STORE, "a"), self.fake.jobs["prune"])
+        self.assertIn(emergency.job_id(STORE, "a/b"), self.fake.jobs["prune"])  # the child is its own
+        open_ns = {r["original"]["ns"] for r in self.db.list_takeover(HOST, STORE)}
+        self.assertEqual(open_ns, {"", "a/b"})
+
+    def test_stop_skips_the_push_and_pause_and_maintenance_do_not(self) -> None:
+        self.db.set_switch("global", "", "stop", None, "alice@example.com")
+        self.push()
+        self.assertEqual(self.fake.jobs["prune"], {})
+        self.db.clear_switch("global", "")
+        self.db.set_switch("global", "", "pause", NOW + timedelta(hours=1), "alice@example.com")
+        self.db.set_switch("pbs", HOST, "maintenance", NOW + timedelta(hours=1), "alice@example.com")
+        self.push()
+        self.assertEqual(len(self.fake.jobs["prune"]), 3)
+
+    def test_nothing_happens_for_a_datastore_that_is_not_active(self) -> None:
+        self.db.set_conductor_datastore(HOST, STORE, mode="dry_run")
+        self.push()
+        self.assertEqual(self.fake.calls, [])
+
+    def test_a_job_whose_mark_was_removed_is_left_alone(self) -> None:
+        self.push()
+        self.job("a")["comment"] = "the operator took this one"
+        self.sync_configs()
+        emergency.reset()
+        self.fake.calls.clear()
+        self.push(NOW + timedelta(days=1))
+        self.assertEqual(self.job("a")["schedule"], "2026-12-07 03:00")
+        self.assertNotIn(f"/config/prune/{emergency.job_id(STORE, 'a')}", {p for _m, p, _d in self.writes()})
+
+    # --- takeover and hand-back ---
+
+    def test_ensure_creates_the_jobs_before_the_switch(self) -> None:
+        self.db.set_conductor_datastore(HOST, STORE, mode="dry_run")
+        emergency.ensure(HOST, STORE, NOW)
+        self.assertEqual(len(self.fake.jobs["prune"]), 3)
+
+    def test_ensure_never_raises(self) -> None:
+        with mock.patch.object(emergency, "_datastore", side_effect=RuntimeError("boom")):
+            self.assertIsNone(emergency.ensure(HOST, STORE, NOW))
+
+    def test_hand_back_removes_only_marked_jobs(self) -> None:
+        self.push()
+        self.fake.add_job("prune", "s-12345678-0001", store=STORE, schedule="daily", comment="the operator's job",
+                          **{"keep-last": 3})  # fmt: skip
+        unmarked = emergency.job_id(STORE, "zz")
+        self.fake.add_job("prune", unmarked, store=STORE, schedule="daily", comment="looks like ours, is not")
+        self.job("a/b")["comment"] = "edited by a human"
+        emergency.remove(HOST, STORE)
+        self.assertEqual(set(self.fake.jobs["prune"]), {"s-12345678-0001", unmarked, emergency.job_id(STORE, "a/b")})
+        self.assertEqual(self.db.list_takeover(HOST, STORE), [])  # all closed
+        self.assertFalse(any(p.endswith(("s-12345678-0001", unmarked)) for m, p, _d in self.writes() if m == "DELETE"))
+
+    def test_a_job_that_cannot_be_deleted_stays_remembered(self) -> None:
+        self.push()
+        self.fake.deny("/config/prune/", method="DELETE")
+        emergency.remove(HOST, STORE)
+        self.assertEqual(len(self.db.list_takeover(HOST, STORE)), 3)
+        self.fake._denied.clear()
+        emergency.remove(HOST, STORE)
+        self.assertEqual(self.fake.jobs["prune"], {})
+        self.assertEqual(self.db.list_takeover(HOST, STORE), [])
+
+    # --- return from an emergency ---
+
+    def emergency_run(self, started: datetime) -> None:
+        self.db.upsert_pbs_tasks(
+            self.pid,
+            [{"upid": f"UPID:pbs-frankfurt:00000001:00000002:00000003:{int(started.timestamp()):08X}:prunejob:"
+                      f"nas\\x2da:root@pam:", "kind": "prune", "store": STORE, "ns": "", "group": "",
+              "started": started, "ended": started + timedelta(minutes=3), "ok": True}],
+        )  # fmt: skip
+
+    def test_an_emergency_run_is_notified_once(self) -> None:
+        from app.services import notifications
+
+        self.push()
+        self.sync_configs()
+        self.emergency_run(NOW + timedelta(hours=1))
+        sent = []
+        with mock.patch.object(notifications, "send_gotify", side_effect=lambda **kw: sent.append(kw)):
+            self.push(NOW + timedelta(hours=2))
+            self.push(NOW + timedelta(hours=3))
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0]["notification_type"], "conductor_emergency_ran")
+        self.assertIn(f"{HOST}/{STORE}", sent[0]["title"])
+        self.assertIn("2026-11-29 13:00", sent[0]["message"])
+
+    def test_a_prune_job_run_with_a_foreign_job_enabled_or_before_the_takeover_is_no_emergency(self) -> None:
+        from app.services import notifications
+
+        self.push()
+        self.emergency_run(NOW - timedelta(days=2))  # before active_since
+        self.fake.add_job("prune", "s-12345678-0001", store=STORE, schedule="daily", comment="the operator's job",
+                          **{"keep-last": 3})  # fmt: skip
+        self.sync_configs()
+        self.emergency_run(NOW + timedelta(hours=1))
+        sent = []
+        with mock.patch.object(notifications, "send_gotify", side_effect=lambda **kw: sent.append(kw)):
+            self.push(NOW + timedelta(hours=2))
+        self.assertEqual(sent, [])

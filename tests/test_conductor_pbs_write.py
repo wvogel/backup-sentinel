@@ -753,3 +753,31 @@ def test_abort_refuses_a_verify_started_by_another_user(fake: FakePbs) -> None:
     assert pbs_write.upid_auth_id(upid) == "root@pam"
     with pytest.raises(TypeError):
         pbs_write.abort_task(CONN, upid)  # auth_id is required
+
+
+def test_set_own_prune_retention_sets_first_then_removes_one_option_per_call(fake: FakePbs) -> None:
+    fake.add_job("prune", "bs-emg-1", store="nas-a", schedule="daily", comment=f"{MARK} emergency",
+                 **{"keep-last": 2, "keep-weekly": 4, "max-depth": 3})  # fmt: skip
+    pbs_write.set_own_prune_retention(CONN, "bs-emg-1", {"keep-daily": 30, "keep-monthly": 6}, max_depth=0)
+    assert writes(fake) == [
+        ("PUT", "/config/prune/bs-emg-1", {"keep-daily": "30", "keep-monthly": "6", "max-depth": "0"}),
+        ("PUT", "/config/prune/bs-emg-1", {"delete": "keep-last"}),
+        ("PUT", "/config/prune/bs-emg-1", {"delete": "keep-weekly"}),
+    ]
+    job = fake.jobs["prune"]["bs-emg-1"]
+    assert {k: job[k] for k in ("keep-daily", "keep-monthly", "max-depth")} == {
+        "keep-daily": 30, "keep-monthly": 6, "max-depth": 0,
+    }  # fmt: skip
+    assert "keep-last" not in job and "keep-weekly" not in job
+    # every write went with the digest of a read just before it
+    assert [m for m, _p, _d in fake.calls] == ["GET", "PUT", "GET", "PUT", "GET", "PUT"]
+
+
+def test_set_own_prune_retention_refuses_a_foreign_job_and_an_empty_retention(fake: FakePbs) -> None:
+    fake.add_job("prune", "s-12345678-0001", store="nas-a", schedule="daily", comment="the operator's job")
+    with pytest.raises(ValueError, match="not Sentinel's own"):
+        pbs_write.set_own_prune_retention(CONN, "s-12345678-0001", {"keep-last": 1}, max_depth=0)
+    fake.add_job("prune", "bs-emg-1", store="nas-a", schedule="daily", comment=f"{MARK} emergency")
+    with pytest.raises(ValueError):
+        pbs_write.set_own_prune_retention(CONN, "bs-emg-1", {}, max_depth=0)
+    assert writes(fake) == []

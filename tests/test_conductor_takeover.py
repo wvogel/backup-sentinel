@@ -32,6 +32,7 @@ class TakeoverTestCase(unittest.TestCase):
     def setUp(self) -> None:
         readiness.reset()
         executor.reset()
+        emergency.reset()
         with db.connect() as conn, conn.cursor() as cur:
             cur.execute(
                 "TRUNCATE clusters, conductor_route, conductor_datastore, conductor_namespace, conductor_pbs,"
@@ -546,7 +547,19 @@ class TakeoverTestCase(unittest.TestCase):
             takeover.hand_back(HOST, STORE, BY, NOW)
             remove.assert_called_once_with(HOST, STORE)
 
-    def test_the_emergency_hooks_are_no_ops_until_task_10(self) -> None:
-        self.assertIsNone(emergency.ensure(HOST, STORE, NOW))
-        self.assertIsNone(emergency.remove(HOST, STORE))
-        self.assertEqual(self.writes(), [])
+    def test_take_creates_the_emergency_prune_jobs_and_hand_back_removes_them(self) -> None:
+        self.jobs()
+        self.fake.add_snapshot(STORE, "vm", "100", NOW - timedelta(days=1), ns="a")
+        db.replace_pbs_snapshots(
+            self.conn["id"],
+            {(STORE, "a"): [{"backup_type": "vm", "backup_id": "100", "backup_time": int(NOW.timestamp()) - 86400}]},
+        )
+        self.assertTrue(self.take().ok)
+        emergency_id = emergency.job_id(STORE, "a")
+        job = self.fake.jobs["prune"][emergency_id]
+        self.assertEqual((job["ns"], job["max-depth"], job["comment"]), ("a", 0, emergency.COMMENT))
+        self.assertIs(self.fake.jobs["prune"]["daily-prune"]["disable"], True)  # the old one stays, disabled
+        takeover.hand_back(HOST, STORE, BY, NOW)
+        self.assertNotIn(emergency_id, self.fake.jobs["prune"])
+        self.assertIn("daily-prune", self.fake.jobs["prune"])
+        self.assertEqual(db.list_takeover(HOST, STORE), [])

@@ -436,6 +436,25 @@ def set_job_schedule(conn: Mapping[str, Any], kind: Literal["prune", "verify"], 
     _send(conn, "PUT", path, f"set {kind} job schedule {value!r}", job_id, {"schedule": value, "digest": digest})
 
 
+def set_own_prune_retention(conn: Mapping[str, Any], job_id: str, keep: Mapping[str, int], *, max_depth: int) -> None:
+    """Make the retention of a prune job of Sentinel's own exactly `keep` (a valid one) and its `max-depth`
+    `max_depth` (refused for any other job, like `set_job_schedule`).
+
+    One PUT sets every wanted keep option and the depth; each option the job has but `keep` lacks is removed
+    afterwards by a PUT of its own (`delete` is one property per call), each after a fresh read and with its
+    digest. Every state in between keeps at least what `keep` keeps (options are only added or changed
+    first, then removed), so a failure half-way leaves a job that deletes less, never more."""
+    path = _job_path("prune", job_id)
+    wanted = _keep(keep)
+    depth = str(_whole("max-depth", max_depth, 0, 7))
+    job, digest = _own_job(conn, "prune", job_id)
+    _send(conn, "PUT", path, "set own prune job retention", job_id, {**wanted, "max-depth": depth, "digest": digest})
+    for key in KEEP_KEYS:
+        if key in job and key not in wanted:
+            _, digest = _own_job(conn, "prune", job_id)
+            _send(conn, "PUT", path, f"remove {key} of own prune job", job_id, {"delete": key, "digest": digest})
+
+
 def delete_own_job(conn: Mapping[str, Any], kind: Literal["prune", "verify"], job_id: str) -> None:
     """Delete a job Sentinel created (refused unless id and comment say so). Never a foreign job. The digest of
     the read goes in the query of the DELETE."""

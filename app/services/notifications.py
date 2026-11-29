@@ -440,9 +440,11 @@ CONDUCTOR_KINDS = {
     "verify_failed": 6,
     "provenance_mismatch": 6,
     "gc_overdue": 6,
+    "emergency_ran": 7,
 }
-# A corrupt snapshot is announced once per snapshot (its time is the detail, part of the key): kept 30 days.
-_CONDUCTOR_PER_DETAIL = {"verify_corrupt"}
+# A corrupt snapshot is announced once per snapshot (its time is the detail, part of the key), an emergency
+# prune run once per run (its period is the detail): kept 30 days.
+_CONDUCTOR_PER_DETAIL = {"verify_corrupt", "emergency_ran"}
 _CONDUCTOR_ONCE_S = 30 * 86400
 
 

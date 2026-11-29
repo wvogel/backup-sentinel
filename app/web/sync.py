@@ -22,7 +22,7 @@ from app.i18n import ts
 from app.services import email_assets, pbs_space, topology_store, weekly_report
 from app.services.backup_location import CachedLookups, assign_pbs_servers, match_pbs_connection
 from app.services.backup_status import assess_slow_backup
-from app.services.conductor import engine, executor, proposal_store
+from app.services.conductor import emergency, engine, executor, proposal_store
 from app.services.conductor.settings import HISTORY_DAYS
 from app.services.job_inventory import normalise_pve_jobs
 from app.services.notifications import (
@@ -842,15 +842,27 @@ async def restore_queue_loop() -> None:
 
 
 _conductor_failure: str | None = None
+_emergency_failure: str | None = None
 
 
 def conductor_tick() -> None:
-    """One cycle of the conductor: the executor carries out what a datastore switched to `active` needs,
+    """One cycle of the conductor: first the emergency prune jobs are pushed forward (in a try of their own:
+    neither stops the other), then the executor carries out what a datastore switched to `active` needs,
     the dry run records the rest. A failure is logged once (with its traceback) and again only when it
     changes; it never reaches the loop."""
-    global _conductor_failure
+    global _conductor_failure, _emergency_failure
+    now = datetime.now(UTC)
     try:
-        engine.tick(datetime.now(UTC), act=executor.act)
+        emergency.push(now)
+    except Exception as exc:
+        failure = f"{type(exc).__name__}: {exc}"
+        if failure != _emergency_failure:
+            logger.exception("Conductor: pushing the emergency prune jobs failed")
+        _emergency_failure = failure
+    else:
+        _emergency_failure = None
+    try:
+        engine.tick(now, act=executor.act)
     except Exception as exc:
         failure = f"{type(exc).__name__}: {exc}"
         if failure != _conductor_failure:

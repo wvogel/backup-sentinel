@@ -124,6 +124,16 @@ past, replace it with the daily expression (`*-*-* HH:MM`, or `daily` for
 rule evaluated each cycle. PBS checks all schedules once a minute.
 Examples from the docs: `sat 03:00`, `mon..fri 02:00`, `*-*-* 02:00`, `Sat *-1..7 15:00`.
 
+**Sentinel's emergency prune job (Task 10, A5)** uses the date form only: `YYYY-MM-DD 03:00`, the first 03:00 at
+least 7 days after the last sign of life, pushed forward once a day while Sentinel runs (the string changes once
+a day, at 03:00). One job per namespace of an active datastore, `max-depth=0`, id `bs-emg-<24 hex>` (a hash of
+store and namespace), comment `backup-sentinel emergency prune — do not edit`, keep = per option the most
+generous value of every retention in force in that namespace. Accepted limitations: without Sentinel it fires
+ONCE, 7 days after the last sign of life, not daily; a calendar event has no timezone, so the date is computed in
+the app's timezone (`BSENTINEL_DEFAULT_TIMEZONE`) on the assumption that PBS and Sentinel share it (a few hours
+off at most against a 7-day margin). A run shows as `prunejob` with the store as worker id; Sentinel attributes
+it through the job configuration and announces it (`conductor_emergency_ran`).
+
 **(e) Privileges, one line each** (ACL path `/datastore/{store}` unless said):
 GC start `Datastore.Modify`; GC status `Datastore.Audit`; verify
 `Datastore.Verify` (or `Datastore.Backup` + owner; the namespace path

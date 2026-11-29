@@ -87,6 +87,16 @@ def list_scheduled_jobs(cluster_id: int) -> list[dict[str, Any]]:
         return list(cur.fetchall())
 
 
+def list_pbs_jobs(kind: str) -> list[dict[str, Any]]:
+    """The stored job configurations of one kind (prune, verify, sync, gc) of every registered PBS, as the
+    hourly job-config sync last read them (`owner_id` = the PBS connection)."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT * FROM scheduled_jobs WHERE owner_kind = 'pbs' AND kind = %s ORDER BY owner_id, job_id", (kind,)
+        )
+        return list(cur.fetchall())
+
+
 def upsert_pbs_tasks(pbs_id: int, tasks: list[dict[str, Any]]) -> None:
     """Tasks of a PBS; one seen running is updated when it has ended."""
     with connect() as conn, conn.cursor() as cur:
@@ -720,6 +730,18 @@ def list_pbs_snapshots(pbs_ids: Collection[int]) -> list[dict[str, Any]]:
         cur.execute(
             "SELECT pbs_id, store, ns, backup_type, backup_id, backup_time, finished, verify_state, verify_upid,"
             " encrypted, verify_listed FROM pbs_snapshots WHERE pbs_id = ANY(%s)",
+            (list(pbs_ids),),
+        )
+        return list(cur.fetchall())
+
+
+def list_snapshot_groups(pbs_ids: Collection[int]) -> list[dict[str, Any]]:
+    """The groups (store, namespace, type, id) the last syncs listed on these PBS connections, one row each."""
+    if not pbs_ids:
+        return []
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT DISTINCT pbs_id, store, ns, backup_type, backup_id FROM pbs_snapshots WHERE pbs_id = ANY(%s)",
             (list(pbs_ids),),
         )
         return list(cur.fetchall())

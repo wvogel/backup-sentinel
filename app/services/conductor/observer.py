@@ -1585,7 +1585,9 @@ def _observe(now: datetime) -> Observation:
             )
         )
 
-    last_prune, not_before, verify_est = _group_history(merged["prune"] + merged["verify"], snaps)
+    last_prune, not_before, verify_est = _group_history(
+        merged["prune"] + merged["verify"], snaps, enabled_prune_jobs(hosts)
+    )
     for key, rows in gc_rows.items():
         if (until := backoff_until((r["started"], r["ended"], r["ok"]) for r in rows)) is not None:
             not_before[("gc", (*key, "", ""))] = until
@@ -1685,28 +1687,68 @@ def _route(r: Mapping[str, Any], now: datetime, tz: ZoneInfo, app: Mapping[str, 
     )
 
 
+def enabled_prune_jobs(hosts: Mapping[int, str]) -> dict[DsKey, list[Mapping[str, Any]]]:
+    """Datastore -> the configurations of its enabled prune jobs (a schedule, no `disable`), as the hourly
+    job-config sync stored them; one PBS registered twice lists each job once."""
+    found: dict[DsKey, dict[str, Mapping[str, Any]]] = {}
+    for row in db.list_pbs_jobs("prune"):
+        host = hosts.get(row["owner_id"])
+        if not host or not row["enabled"] or not str(row["schedule"] or "").strip():
+            continue
+        found.setdefault((host, row["store"]), {})[row["job_id"]] = dict(row.get("raw") or {"ns": row["ns"]})
+    return {key: list(jobs.values()) for key, jobs in found.items()}
+
+
+def prune_job_covers(job: Mapping[str, Any], ns: str) -> bool:
+    """Whether a prune job prunes namespace `ns`: its `ns` (none = the root) and the namespaces below it down
+    to `max-depth` levels (none = full depth, 7; 0 = that namespace only)."""
+    base = str(job.get("ns") or "").strip("/")
+    raw = job.get("max-depth")
+    try:
+        depth = 7 if raw in (None, "") else int(raw)
+    except (TypeError, ValueError):
+        depth = 7
+    if ns == base:
+        return True
+    if base and not ns.startswith(base + "/"):
+        return False
+    return len((ns[len(base) + 1 :] if base else ns).split("/")) <= depth
+
+
 def _group_history(
-    rows: list[Mapping[str, Any]], snaps: Mapping[GroupKey, tuple[Snap, ...]]
+    rows: list[Mapping[str, Any]],
+    snaps: Mapping[GroupKey, tuple[Snap, ...]],
+    prune_jobs: Mapping[DsKey, list[Mapping[str, Any]]] | None = None,
 ) -> tuple[dict[GroupKey, datetime], dict[tuple[str, GroupKey], datetime], dict[GroupKey, int]]:
     """From the prune and verify rows (the history with own tasks merged in):
     last_prune (start of the last successful prune: what is written during
     it is not covered), back-off after failed prunes and verifies, and the
     duration of each group's last successful verify.
 
-    Accepted approximation: a prune JOB names no group (its worker id is the
-    datastore), so a successful one counts as a prune of every group of that
-    datastore; a namespace filter on the job is not visible."""
+    A prune JOB run (`prunejob`) names no group and no job: its worker id is the store only (seen live). It
+    is attributed through the job configuration (A5): when the store has exactly ONE enabled prune job
+    (`prune_jobs`, the stored configuration), the run marks as pruned the groups of the namespaces that job
+    covers (`prune_job_covers`: its `ns` and `max-depth`); with none or several it marks nothing.
+    Accepted approximation: the configuration is the current one, not the one at the time of the run."""
     groups_of_store: dict[DsKey, list[GroupKey]] = {}
     for key in snaps:
         groups_of_store.setdefault((key[0], key[1]), []).append(key)
+    prune_jobs = prune_jobs or {}
     last_prune: dict[GroupKey, datetime] = {}
     runs: dict[tuple[str, GroupKey], list[tuple[datetime, datetime | None, bool | None]]] = {}
     verify_est: dict[GroupKey, int] = {}
     for row in sorted(rows, key=lambda r: r["started"]):
         if row["group"]:
             keys = [(row["host"], row["store"], row["ns"], row["group"])]
-        else:  # a job for the whole datastore (prune job, verification job)
-            keys = groups_of_store.get((row["host"], row["store"]), []) if row["kind"] == "prune" else []
+        elif row["kind"] == "prune":  # a prune job run: attributed through the one enabled job's namespaces
+            jobs = prune_jobs.get((row["host"], row["store"]), [])
+            keys = (
+                [k for k in groups_of_store.get((row["host"], row["store"]), []) if prune_job_covers(jobs[0], k[2])]
+                if len(jobs) == 1
+                else []
+            )
+        else:  # a verification job: names no group
+            keys = []
         for key in keys:
             if row["kind"] == "prune" and row["ok"]:
                 last_prune[key] = max(last_prune.get(key, row["started"]), row["started"])
