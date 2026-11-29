@@ -175,3 +175,20 @@ async def confirm_target(request: Request, cluster_slug: str, vmid: int) -> Redi
         return _back(cluster_slug)
 
     return await _run(handle)
+
+
+@router.post("/clusters/{cluster_slug}/conductor/takeover-item")
+async def takeover_item(request: Request, cluster_slug: str) -> RedirectResponse:
+    """R4: a job a hand-back left alone - switch it on anyway, or mark it as dealt with (audited)."""
+    form = await request.form()
+
+    def handle() -> RedirectResponse:
+        cluster = _cluster(cluster_slug)
+        row_id = validate.number(str(form.get("takeover_id") or ""), 1, 2**62, "takeover_id")
+        action = validate.choice(str(form.get("action") or ""), ("enable", "dismiss"), "action")
+        why = cluster_takeover.resolve_item(cluster["id"], row_id, action, settings_actor(request), datetime.now(UTC))
+        if why:
+            raise Invalid(f"takeover_id: {why}")
+        return _back(cluster_slug)
+
+    return await _run(handle)

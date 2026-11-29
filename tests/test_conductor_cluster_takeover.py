@@ -210,6 +210,23 @@ class Take(TakeCase):
 
 
 class HandBack(TakeCase):
+    def test_a_changed_job_switched_on_again_is_closed(self) -> None:
+        self.fake.jobs["backup-a"]["schedule"] = "22:00"
+        self.fake.jobs["backup-a"]["enabled"] = "1"
+        result = ct.hand_back(self.cid, BY, NOW + timedelta(hours=1))
+        self.assertIn("backup-a (on, changed by someone)", result.restored)
+        self.assertEqual(db.list_cluster_takeover(self.cid, kind="pve_backup_job"), [])
+
+    def test_a_changed_job_still_off_can_be_switched_on_or_dismissed(self) -> None:
+        self.fake.jobs["backup-a"]["schedule"] = "22:00"  # changed while off
+        ct.hand_back(self.cid, BY, NOW + timedelta(hours=1))
+        (item,) = ct.page_view(self.cid, NOW)["items"]
+        self.assertEqual(ct.resolve_item(self.cid, item["id"], "enable", BY, NOW), "")
+        self.assertEqual(str(self.fake.jobs["backup-a"]["enabled"]), "1")
+        self.assertEqual(db.list_cluster_takeover(self.cid, kind="pve_backup_job"), [])
+        self.assertTrue(ct.page_view(self.cid, NOW)["can_take"])
+        self.assertIn("backup-a: enable", self.audits("conductor.cluster_hand_back_item")[0])
+
     def setUp(self) -> None:
         super().setUp()
         self.assertTrue(self.take().done)

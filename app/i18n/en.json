@@ -1895,5 +1895,7 @@
   "conductor_backup.refused_guests_title": "Needs attention: PVE refused the start - these guests are left for tonight",
   "conductor_backup.refused_guest_row": "Guest {guest}: {reason}",
   "conductor_backup.reason.guest_refused": "PVE refused this guest's start; it is left for tonight.",
+  "conductor_backup.item_enable": "switch on anyway",
+  "conductor_backup.item_dismiss": "mark as done",
   "readiness.foreign_duties_clean": "No foreign prune/verify jobs or GC schedules."
 }

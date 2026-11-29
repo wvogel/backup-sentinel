@@ -519,6 +519,10 @@ def _hand_back(cluster_id: int, by: str, now: datetime) -> HandBackResult:
             db.mark_restored(row["id"], now)
             result.restored.append(f"{jid} (already on)")
             continue
+        if diff and enabled(now_job):  # R4: on again (changed by someone): nothing left to restore
+            db.mark_restored(row["id"], now)
+            result.restored.append(f"{jid} (on, changed by someone)")
+            continue
         if diff:
             why = f"changed ({', '.join(diff)})"
             db.update_takeover_original(row["id"], {**original, "skipped": why})
@@ -578,6 +582,8 @@ def page_view(cluster_id: int, now: datetime) -> dict[str, Any]:
     skipped = [
         f"{r['job_id']}: {(r['original'] or {}).get('skipped')}" for r in rows if (r["original"] or {}).get("skipped")
     ]
+    items = [{"id": r["id"], "job": r["job_id"], "why": (r["original"] or {}).get("skipped")} for r in rows
+             if (r["original"] or {}).get("skipped")]  # fmt: skip
     return {
         "mode": mode,
         "active_since": settings.get("active_since"),
@@ -585,6 +591,7 @@ def page_view(cluster_id: int, now: datetime) -> dict[str, Any]:
         "can_hand_back": mode == "active" or bool(rows),
         "undo": [r["job_id"] for r in rows],
         "skipped": skipped,
+        "items": items if mode != "active" else [],
         "switch": switch_view.cluster_switch(db.list_switches(), cluster_id, now) if mode == "active" else None,
         "refused": last_outcome(cluster_id) if mode != "active" else None,
         "held": _backups_held(cluster_id, now) if mode == "active" else None,
@@ -612,3 +619,24 @@ def expected_from_conductor(cluster_id: int, vms: list[dict[str, Any]]) -> bool:
             vm["backup_kind"] = "weekly" if plan.cadence == "weekly" else "daily"
             vm["backup_storages"] = [plan.storage]
     return True
+
+
+def resolve_item(cluster_id: int, row_id: int, action: str, by: str, now: datetime) -> str:
+    """R4: a job a hand-back left alone (changed while off): `enable` switches it on (the writer reads first) and
+    closes its row, `dismiss` only closes it (the admin dealt with it). Only while the cluster is not active.
+    Returns "" or why not."""
+    if db.get_conductor_cluster(cluster_id).get("mode") == "active":
+        return "active"
+    row = next((r for r in db.list_cluster_takeover(cluster_id, kind=KIND) if r["id"] == row_id), None)
+    if row is None:
+        return "no_such_item"
+    if action == "enable":
+        try:
+            pve_write.set_backup_job_enabled(_cluster(cluster_id), row["job_id"], True)
+        except (APIError, ValueError) as exc:
+            return str(exc)[:200]
+    elif action != "dismiss":
+        return "bad_action"
+    db.mark_restored(row_id, now)
+    _audit(by, "conductor.cluster_hand_back_item", cluster_id, f"{row['job_id']}: {action}")
+    return ""

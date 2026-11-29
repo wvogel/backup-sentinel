@@ -1895,5 +1895,7 @@
   "conductor_backup.refused_guests_title": "Braucht Aufmerksamkeit: PVE hat den Start abgelehnt – diese Gäste bleiben heute Nacht liegen",
   "conductor_backup.refused_guest_row": "Gast {guest}: {reason}",
   "conductor_backup.reason.guest_refused": "PVE hat den Start dieses Gasts abgelehnt; er bleibt für diese Nacht liegen.",
+  "conductor_backup.item_enable": "trotzdem einschalten",
+  "conductor_backup.item_dismiss": "als erledigt markieren",
   "readiness.foreign_duties_clean": "Keine fremden Prune-/Verify-Jobs oder GC-Zeitpläne."
 }

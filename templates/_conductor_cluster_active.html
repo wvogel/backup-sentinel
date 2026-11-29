@@ -47,6 +47,18 @@
   {%- endif %}
   {%- if ca.skipped %}
   <p class="conductor-takeover-warn">{{ t('conductor_backup.left_off', list=ca.skipped|join('; ')) }}</p>
+  {%- if role == 'admin' and ca.items %}
+  <ul class="conductor-take-list">
+    {%- for item in ca.items %}
+    <li><strong>{{ item.job }}</strong> <span class="muted">{{ item.why }}</span>
+      <form action="/clusters/{{ cluster.slug }}/conductor/takeover-item" method="post" class="sw-inline">
+        <input type="hidden" name="takeover_id" value="{{ item.id }}">
+        <button type="submit" name="action" value="enable" class="button-secondary">{{ t('conductor_backup.item_enable') }}</button>
+        <button type="submit" name="action" value="dismiss" class="button-secondary">{{ t('conductor_backup.item_dismiss') }}</button>
+      </form></li>
+    {%- endfor %}
+  </ul>
+  {%- endif %}
   {%- endif %}
   {%- if role == 'admin' %}
   <div class="conductor-takeover-actions">
