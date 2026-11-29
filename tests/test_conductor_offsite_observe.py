@@ -1,0 +1,84 @@
+"""Stage 4: the observation sees Sentinel's own pulls (offsite_observe.apply, pure; observer._sync_history)."""
+
+from dataclasses import replace
+from datetime import timedelta
+
+from conductor_factories import DS_A, DS_B, NOW, guest, state
+
+from app.services.conductor import observer, offsite_observe
+from app.services.conductor.model import Task
+
+JOB = "bs-pull-0123456789abcdef-0"
+GROUP = (*DS_B, "", "vm/100")
+TOKENS = frozenset({"backup-sentinel@pbs!main-collector"})
+
+
+def own(**kw):
+    row = {"id": 1, "kind": "sync", "pbs_host": DS_B[0], "store": DS_B[1], "ns": "", "grp": "vm/100",
+           "upid": "UPID:own:1", "started_at": NOW - timedelta(hours=1), "ended_at": None, "ok": None,
+           "detail": "", "route_id": 1, "job_id": JOB}  # fmt: skip
+    row.update(kw)
+    return row
+
+
+def slot(**kw):
+    row = {"job_id": JOB, "route_id": 1, "pbs_host": DS_B[0], "store": DS_B[1], "slot": 0, "ns": "",
+           "remote_ns": "", "grp": "vm/100", "owner": "root@pam", "prepared_at": NOW - timedelta(minutes=10),
+           "created_at": NOW - timedelta(days=1)}  # fmt: skip
+    row.update(kw)
+    return row
+
+
+def running(upid, *, job_id=JOB, started=NOW - timedelta(minutes=5), ours=False, group="", ns=""):
+    return Task("sync", DS_B, ns, group, "", DS_A, started, ours, upid=upid, job_id=job_id)
+
+
+def test_an_own_pull_that_just_ended_counts_for_the_cycle() -> None:
+    ended = NOW - timedelta(minutes=2)
+    s = offsite_observe.apply(state([]), [own(ended_at=ended, ok=True)], [], TOKENS, NOW)  # history empty
+    assert s.last_sync[GROUP] == ended
+    later = replace(state([]), last_sync={GROUP: NOW - timedelta(days=3)})
+    assert offsite_observe.apply(later, [own(ended_at=ended, ok=True)], [], TOKENS, NOW).last_sync[GROUP] == ended
+
+
+def test_a_running_own_pull_names_its_group() -> None:
+    s = state([], tasks=[running("UPID:own:1", ours=True)])
+    (t,) = offsite_observe.apply(s, [own()], [], TOKENS, NOW).tasks
+    assert (t.group, t.ns, t.ours) == ("vm/100", "", True)
+
+
+def test_an_unrecorded_run_of_a_slot_job_is_mapped_to_the_slots_group_and_stays_foreign() -> None:
+    s = state([], tasks=[running("UPID:lost:9")])
+    (t,) = offsite_observe.apply(s, [], [slot()], TOKENS, NOW).tasks
+    assert (t.group, t.ours) == ("vm/100", False)
+    # a run that started long before the slot was prepared, or of another job, is not the slot's
+    early = state([], tasks=[running("UPID:lost:9", started=NOW - timedelta(hours=1))])
+    assert offsite_observe.apply(early, [], [slot()], TOKENS, NOW).tasks[0].group == ""
+    other = state([], tasks=[running("UPID:x", job_id="s-1234abcd-0001")])
+    assert offsite_observe.apply(other, [], [slot()], TOKENS, NOW).tasks[0].group == ""
+
+
+def test_failed_own_pulls_back_off_and_a_success_gives_the_estimate() -> None:
+    rows = [
+        own(id=1, upid="UPID:a", started_at=NOW - timedelta(days=2), ended_at=NOW - timedelta(days=2) +
+            timedelta(minutes=40), ok=True),
+        own(id=2, upid="UPID:b", started_at=NOW - timedelta(hours=3), ended_at=NOW - timedelta(hours=2), ok=False),
+    ]  # fmt: skip
+    s = offsite_observe.apply(state([]), rows, [], TOKENS, NOW)
+    assert s.sync_est_s[GROUP] == 40 * 60
+    expected = observer.backoff_until([(r["started_at"], r["ended_at"], r["ok"]) for r in rows])
+    assert expected is not None and s.not_before[("sync", GROUP)] == expected
+
+
+def test_runs_of_own_pull_jobs_never_count_for_the_whole_namespace() -> None:
+    g = guest(100, ds=DS_A, offsite=DS_B, route_id=1)
+    end = NOW - timedelta(hours=1)
+    rows = [
+        {"host": DS_B[0], "store": DS_B[1], "ns": "", "group": "", "kind": "sync", "upid": "UPID:p",
+         "started": end - timedelta(minutes=30), "ended": end, "ok": True, "job_id": JOB},
+        {"host": DS_B[0], "store": DS_B[1], "ns": "", "group": "", "kind": "sync", "upid": "UPID:old",
+         "started": NOW - timedelta(days=3), "ended": NOW - timedelta(days=3), "ok": True,
+         "job_id": "s-1234abcd-0001"},
+    ]  # fmt: skip
+    last, _failures = observer._sync_history(observer._History(rows), [g])
+    assert last[g.offsite] == NOW - timedelta(days=3)  # the old job's run counts, the own slot job's does not

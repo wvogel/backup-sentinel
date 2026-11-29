@@ -77,26 +77,42 @@ def real_state(state: State) -> State:
     switch is not `active` off. A dry-run cluster's due guest then takes no
     slot in the real plan; backups and syncs started by the existing PVE/PBS
     jobs still occupy theirs as observed running tasks."""
-    return replace(state, clusters=tuple(c if c.mode == "active" else replace(c, mode="off") for c in state.clusters))
+    return replace(
+        state,
+        clusters=tuple(c if c.mode == "active" else replace(c, mode="off") for c in state.clusters),
+        # --- stage 4: offsite --- a route whose own switch is not `active` pulls nothing real
+        routes=tuple(r if r.mode == "active" else replace(r, mode="off") for r in state.routes),
+        # --- end stage 4 ---
+    )
 
 
 def active_actions(actions: Iterable[Action], state: State) -> list[Action]:
     """The actions of a real plan that the executor may carry out: verify, GC,
     prune and protect/unprotect on a datastore in mode `active`, and an abort of an own verify
-    (a real UPID observed in `state`) on such a datastore. Backups and syncs
-    never (stage 2)."""
+    (a real UPID observed in `state`) on such a datastore. Stage 4: a pull of a route in mode `active` and
+    an abort of an own pull. Backups never."""
     active = {d.key for d in state.datastores if d.mode == "active"}
+    active_routes = {r.id for r in state.routes if r.mode == "active"}  # stage 4
     real_tasks = {t.upid: t for t in state.tasks if t.upid and not t.upid.startswith(dryrun.VIRTUAL_PREFIX)}
     chosen: list[Action] = []
     for action in actions:
         if action.kind in _DATASTORE_KINDS:
             if action.ds in active:
                 chosen.append(action)
+        # --- stage 4: offsite --- a pull of a route switched to active
+        elif action.kind == "start_sync":
+            if action.route_id is not None and action.route_id in active_routes:
+                chosen.append(action)
+        # --- end stage 4 ---
         elif action.kind == "abort":
             task = real_tasks.get(action.upid)
             # Only an own verify: GC is never aborted; an own sync joins in stage 4.
             if task is not None and task.ours and task.kind == "verify" and task.ds in active:
                 chosen.append(action)
+            # --- stage 4: offsite --- an own pull (any route: window end ends what Sentinel started)
+            elif task is not None and task.ours and task.kind == "sync":
+                chosen.append(action)
+            # --- end stage 4 ---
     return chosen
 
 
@@ -109,7 +125,7 @@ def tick(now: datetime, act: Act | None = None) -> None:
     global _lock_busy_logged, _lock_lost_logged
     with _lock:
         dry_run = db.conductor_dry_run_active()
-        if not (dry_run or db.conductor_active()):
+        if not (dry_run or db.conductor_active() or db.conductor_routes_active()):  # stage 4: routes
             return
         with db.advisory_lock(CONDUCTOR_LOCK_ID) as lock:
             if not lock.acquired:

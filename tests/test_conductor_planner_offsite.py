@@ -1,0 +1,156 @@
+"""Stage 4: a route's own switch decides whether its pulls are real; the plans see what blocks a group's pull
+(pure)."""
+
+from dataclasses import replace
+from datetime import timedelta
+
+from conductor_factories import (
+    CYCLE_START,
+    DAY_START,
+    DS_A,
+    DS_B,
+    NOW,
+    cluster,
+    ds,
+    guest,
+    kinds,
+    route,
+    state,
+    task,
+    vsnap,
+)
+
+from app.services.conductor import dryrun
+from app.services.conductor.engine import active_actions, real_state
+from app.services.conductor.model import Action, Task
+from app.services.conductor.planner import plan
+
+DONE = DAY_START + timedelta(minutes=30)
+
+
+def sguest(vmid, *, route_id=1, cluster_id=1, ns=""):
+    return guest(vmid, ds=DS_A, ns=ns, offsite=DS_B, route_id=route_id, cluster_id=cluster_id)
+
+
+def pullable(*guests):
+    return {g.target: (vsnap(DONE - timedelta(days=1)), vsnap(DONE, verified=None)) for g in guests}
+
+
+def sstate(guests, *, routes=(), clusters=None, snaps=None, **kw):
+    return state(
+        list(guests),
+        datastores=[ds(DS_A, mode="off"), ds(DS_B, mode="off")],
+        snaps=pullable(*guests) if snaps is None else snaps,
+        routes=tuple(routes or (route(),)),
+        clusters=clusters,
+        **kw,
+    )
+
+
+def pulls(actions):
+    return [a.group for a in kinds(actions, "start_sync")]
+
+
+def test_an_active_route_pulls_a_guest_of_a_dry_run_cluster_in_the_real_plan() -> None:
+    s = real_state(sstate([sguest(100)], clusters=[cluster(mode="dry_run")], routes=(route(mode="active"),)))
+    actions = plan(s)
+    assert pulls(actions) == ["vm/100"]
+    assert [a.group for a in active_actions(actions, s) if a.kind == "start_sync"] == ["vm/100"]
+
+
+def test_a_dry_run_route_starts_nothing_real_and_is_recorded_as_dry_run() -> None:
+    s = sstate([sguest(100)], clusters=[cluster(mode="active")], routes=(route(mode="dry_run"),))
+    real = real_state(s)
+    assert pulls(plan(real)) == []
+    (action,) = kinds(plan(s), "start_sync")
+    assert dryrun._in_dry_run(action, s, {1: "dry_run"})
+    assert not dryrun._in_dry_run(action, s, {1: "active"})
+
+
+def test_a_route_left_off_follows_its_clusters_dry_run_in_the_dry_run_plan_only() -> None:
+    s = sstate([sguest(100)], clusters=[cluster(mode="dry_run")], routes=(route(mode="off"),))
+    assert pulls(plan(s)) == []  # off pulls nothing by itself
+    assert pulls(plan(real_state(s))) == []
+    as_dry = replace(s, routes=(route(mode="dry_run"),))
+    (action,) = kinds(plan(as_dry), "start_sync")
+    assert dryrun._in_dry_run(action, as_dry, {1: "off"})  # the cluster is in dry run
+    active_cluster = replace(as_dry, clusters=(cluster(mode="active"),))
+    assert not dryrun._in_dry_run(action, active_cluster, {1: "off"})
+
+
+def test_cluster_pause_and_stop_hold_its_guests_pulls_on_an_active_route() -> None:
+    soon = NOW + timedelta(hours=1)
+    for clusters, extra in (
+        ([cluster(mode="dry_run", pause_until=soon)], {}),
+        ([cluster(mode="dry_run", stopped=True)], {}),
+        ([cluster(mode="dry_run")], {"global_stopped": True}),
+        ([cluster(mode="dry_run")], {"global_pause_until": soon}),
+        ([], {}),  # the guest's cluster is not observed
+    ):
+        s = sstate([sguest(100)], clusters=clusters or [cluster(2)], routes=(route(mode="active"),), **extra)
+        assert pulls(plan(real_state(s))) == []
+
+
+def test_many_backups_a_day_still_one_pull_per_cycle_copying_the_newest() -> None:
+    g = sguest(100)
+    snaps = {g.target: tuple(vsnap(DAY_START + timedelta(hours=h)) for h in range(0, 24, 4) if DAY_START
+                             + timedelta(hours=h) < NOW)}  # fmt: skip
+    s = sstate(
+        [g], routes=(route(mode="active"),), snaps=snaps, last_sync={g.offsite: CYCLE_START + timedelta(hours=1)}
+    )
+    assert kinds(plan(real_state(s)), "start_sync") == []
+    s = replace(s, last_sync={g.offsite: CYCLE_START - timedelta(hours=1)})
+    assert pulls(plan(real_state(s))) == ["vm/100"]
+
+
+def test_nothing_new_to_copy_is_no_pull() -> None:
+    g = sguest(100)
+    newest = vsnap(DONE - timedelta(days=1))
+    snaps = {g.target: (newest, vsnap(DONE, verified=None)), g.offsite: (newest,)}
+    assert pulls(plan(real_state(sstate([g], routes=(route(mode="active"),), snaps=snaps)))) == []
+
+
+def test_a_running_job_into_the_namespace_holds_the_groups_pull() -> None:
+    g = sguest(100)
+    s = sstate([g], routes=(route(mode="active"),), tasks=[task("sync", ds_key=DS_B, ns="", src=DS_A, ours=False)])
+    s = replace(s, pulls_per_direction={"pbs-a": 3, "pbs-b": 3})  # the line is free: only the namespace rule holds it
+    assert kinds(plan(real_state(s)), "start_sync") == []
+    # a sync into another namespace does not hold it
+    s = replace(s, tasks=(task("sync", ds_key=DS_B, ns="other", src=DS_A, ours=False),))
+    assert pulls(plan(real_state(s))) == ["vm/100"]
+
+
+def test_a_sync_into_a_parent_namespace_holds_and_one_of_another_group_does_not() -> None:
+    g = guest(100, ds=DS_A, offsite=DS_B, offsite_ns="site-a/inner", route_id=1)
+    s = sstate([g], routes=(route(mode="active", dst_ns="site-a"),), pulls_per_direction={"pbs-a": 3, "pbs-b": 3})
+    held = replace(s, tasks=(task("sync", ds_key=DS_B, ns="site-a", src=DS_A, ours=False),))
+    assert pulls(plan(real_state(held))) == []
+    other = replace(s, tasks=(task("sync", 101, ds_key=DS_B, ns="site-a/inner", src=DS_A, ours=False),))
+    assert pulls(plan(real_state(other))) == ["vm/100"]
+
+
+def test_start_sync_names_the_source_namespace() -> None:
+    g = sguest(100, ns="site-src")
+    (action,) = kinds(plan(real_state(sstate([g], routes=(route(mode="active"),)))), "start_sync")
+    assert action.src_ns == "site-src" and action.src == DS_A and action.route_id == 1
+
+
+def test_active_actions_pass_syncs_of_active_routes_and_own_sync_aborts_only() -> None:
+    s = sstate([], routes=(route(1, mode="active"), route(2, mode="dry_run")))
+    own = Task("sync", DS_B, "", "vm/100", "", DS_A, NOW, True, upid="UPID:own")
+    foreign = Task("sync", DS_B, "", "vm/101", "", DS_A, NOW, False, upid="UPID:foreign")
+    s = replace(s, tasks=(own, foreign))
+    actions = [
+        Action("start_sync", DS_B, group="vm/100", route_id=1),
+        Action("start_sync", DS_B, group="vm/101", route_id=2),
+        Action("start_sync", DS_B, group="vm/102"),
+        Action("abort", DS_B, group="vm/100", upid="UPID:own", reason="window_end"),
+        Action("abort", DS_B, group="vm/101", upid="UPID:foreign", reason="window_end"),
+    ]
+    chosen = active_actions(actions, s)
+    assert [(a.kind, a.group) for a in chosen] == [("start_sync", "vm/100"), ("abort", "vm/100")]
+
+
+def test_real_state_switches_every_route_not_active_off() -> None:
+    s = sstate([], routes=(route(1, mode="active"), route(2, mode="dry_run"), route(3, mode="off")))
+    assert [r.mode for r in real_state(s).routes] == ["active", "off", "off"]

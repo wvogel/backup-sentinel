@@ -104,6 +104,7 @@ def route(
     window_end=NOW + timedelta(hours=10),
     cycle_start=CYCLE_START,
     longest_window_s=None,
+    mode="dry_run",  # stage 4: the route's own switch (the model's default)
 ):
     return Route(
         id=rid,
@@ -113,6 +114,7 @@ def route(
         window_end=window_end,
         cycle_start=cycle_start,
         longest_window_s=longest_window_s,
+        mode=mode,
     )
 
 

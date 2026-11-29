@@ -31,7 +31,15 @@ from app.config import DEFAULT_TIMEZONE
 from app.services import job_view
 from app.services.api_client import APIError, quiet_reads
 from app.services.backup_location import connection_location
-from app.services.conductor import app_defaults, job_retention, page, planner, proposal_store
+from app.services.conductor import (
+    app_defaults,
+    job_retention,
+    offsite_ids,
+    offsite_observe,
+    page,
+    planner,
+    proposal_store,
+)
 from app.services.conductor import settings as chain
 from app.services.conductor.model import (
     Cluster,
@@ -924,6 +932,7 @@ def _pbs_task(t: Mapping[str, Any], host: str, routes: list[Mapping[str, Any]]) 
         started=t["started"],
         ours=False,
         upid=t["upid"],
+        job_id=t.get("job_id") or "",  # stage 4: the sync job a `syncjob` runs
     )
 
 
@@ -1800,6 +1809,15 @@ def _observe(now: datetime) -> Observation:
         own_unknown=own_unknown,
         copies=copies,
     )
+    # --- stage 4: offsite --- Sentinel's own pulls: their groups, last pulls, back-off and estimates
+    state = offsite_observe.apply(
+        state,
+        own_rows,
+        db.list_pull_slots(),
+        frozenset(str(c.get("api_token_id") or "") for c in connections),
+        now,
+    )
+    # --- end stage 4 ---
     _log_ambiguous(state)
     global _not_ready, _observed
     _not_ready = frozenset(not_ready)
@@ -1849,6 +1867,7 @@ def _route(r: Mapping[str, Any], now: datetime, tz: ZoneInfo, app: Mapping[str, 
         window_end=end,
         cycle_start=cycle_start(now, tz, chain.resolve_route_value("cycle_start", r, app).value),
         longest_window_s=longest_window_s(windows),
+        mode=r.get("mode") or "off",  # stage 4: the route's own switch
     )
 
 
@@ -1942,6 +1961,11 @@ def _sync_history(history: _History, guests: list[Guest]) -> tuple[dict[GroupKey
         for row in history.sync_by_store.get((key[0], key[1]), ()):
             if not _under(key[2], row["ns"]):
                 continue
+            # --- stage 4: offsite --- a run of an own pull slot job pulled ONE group: counted per group
+            # through the own task (offsite_observe), never for the whole namespace
+            if offsite_ids.is_own_pull_job(row.get("job_id") or ""):
+                continue
+            # --- end stage 4 ---
             runs.setdefault(key, []).append((row["started"], row["ended"], row["ok"]))
             if row["ok"] and row["ended"] is not None:
                 last[key] = max(last.get(key, row["ended"]), row["ended"])

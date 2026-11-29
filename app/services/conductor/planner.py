@@ -441,6 +441,52 @@ def _sync_due(ctx: _Ctx, g: Guest, r: Route) -> bool:
     return last is None or last < r.cycle_start
 
 
+# --- stage 4: offsite ---
+
+
+def _pull_may_start(ctx: _Ctx, g: Guest, r: Route) -> bool:
+    """A route's pull: the ROUTE's switch makes it real (D2). On an `active` route the guest's cluster holds it
+    only by pause and stop (its mode is not consulted: a dry-run cluster's guests are pulled for real); on a
+    route in dry run the cluster's switches gate it as in stage 1. A route `off` pulls nothing. The global
+    switches hold everything."""
+    if r.mode == "active":
+        c = ctx.clusters.get(g.cluster_id)
+        return (
+            c is not None
+            and not c.stopped
+            and not _active(c.pause_until, ctx.state.now)
+            and not _globally_held(ctx.state)
+        )
+    return r.mode == "dry_run" and _cluster_may_start(ctx.clusters.get(g.cluster_id), ctx.state)
+
+
+def _ns_covers(parent: str, ns: str) -> bool:
+    return parent == "" or ns == parent or ns.startswith(parent + "/")
+
+
+def _namespace_pull_running(ctx: _Ctx, key: GroupKey) -> bool:
+    """A sync runs into the group's namespace or above it without naming a group (a job's depth and filter are
+    unknown, so above counts): the group's pull waits, never runs beside it."""
+    return any(
+        t.kind == "sync" and t.group == "" and t.ds == (key[0], key[1]) and _ns_covers(t.ns, key[2])
+        for t in ctx.state.tasks
+    )
+
+
+def _newest_pullable(snaps: Iterable[Snap] | None) -> Snap | None:
+    return max((s for s in finished(snaps) if s.verified is not None and s.encrypted), key=lambda s: s.time,
+               default=None)  # fmt: skip
+
+
+def _nothing_new(ctx: _Ctx, g: Guest) -> bool:
+    """The newest pullable source snapshot already has a copy (same time) offsite: a pull would copy nothing."""
+    newest = _newest_pullable(ctx.state.snaps.get(g.target))
+    return newest is not None and any(s.time == newest.time for s in ctx.state.snaps.get(g.offsite, ()))
+
+
+# --- end stage 4 ---
+
+
 def _sync_candidates(ctx: _Ctx) -> list[tuple[Guest, Route]]:
     routes = {r.id: r for r in ctx.state.routes}
     out = []
@@ -450,12 +496,16 @@ def _sync_candidates(ctx: _Ctx) -> list[tuple[Guest, Route]]:
         r = routes.get(g.route_id)
         if r is None or not _window_open(r, ctx.state.now):
             continue
-        if not _cluster_may_start(ctx.clusters.get(g.cluster_id), ctx.state):
+        # --- stage 4: offsite ---
+        if not _pull_may_start(ctx, g, r):
             continue
         if ctx.occ.has_group("sync", g.offsite):  # its pull is running right now
             continue
         if _held_back(ctx, "sync", g.offsite):
             continue
+        if _namespace_pull_running(ctx, g.offsite) or _nothing_new(ctx, g):
+            continue
+        # --- end stage 4 ---
         if _sync_due(ctx, g, r) and _pullable(ctx.state.snaps.get(g.target)):
             out.append((g, r))
     return out
@@ -531,6 +581,7 @@ def _plan_syncs(ctx: _Ctx) -> None:
                 route_id=r.id,
                 reason=_sync_reason(ctx, g, r),
                 src=src,
+                src_ns=g.target[2],  # stage 4: the source namespace the pull reads
             )
         )
 
