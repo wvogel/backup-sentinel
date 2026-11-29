@@ -310,6 +310,16 @@ class ConductorBootstrapTests(unittest.TestCase):
             self.assertEqual(r.returncode, 1, bad)
             self.assertEqual(self.updates(), [], bad)
 
+    def test_conductor_remote_alone_revokes_only_the_remote_lines(self):
+        self.set_acl([acl("/datastore/nas-off", "DatastoreAdmin", USER), acl("/datastore/nas-off", "DatastoreAdmin", TOKEN),
+                      acl("/remote/berlin/nas-a", "RemoteSyncOperator", USER),
+                      acl("/remote/berlin/nas-a", "RemoteSyncOperator", TOKEN)])  # fmt: skip
+        r = self.run_script("--conductor-remote", "berlin/nas-a", "--cluster-slug", "pve-berlin", "--revoke")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(sorted(self.updates()), sorted(
+            f"acl update /remote/berlin/nas-a RemoteSyncOperator --auth-id {who} --delete 1" for who in (USER, TOKEN)
+        ))  # fmt: skip
+
     # --- end stage 4 ---
 
 

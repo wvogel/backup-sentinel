@@ -1837,7 +1837,7 @@
   "conductor_offsite.notice_handed_back_title": "Zurückgegeben",
   "conductor_offsite.notice_handed_back": "Route {route} ist im Dry-Run; die gemerkten Sync-Jobs haben ihren Zeitplan zurück.",
   "conductor_offsite.notice_handed_back_skipped_title": "Zurückgegeben – nicht alles",
-  "conductor_offsite.notice_handed_back_skipped": "Route {route} ist im Dry-Run. Ein Sync-Job war gelöscht oder wieder eingeplant und blieb, wie er ist (Änderungsprotokoll).",
+  "conductor_offsite.notice_handed_back_skipped": "Route {route} ist im Dry-Run. Ein Sync-Job war seit der Übernahme gelöscht, wieder eingeplant oder sonst geändert: gelöschte und wieder eingeplante blieben, wie sie sind; geänderte bekamen ihren Zeitplan zurück (Änderungsprotokoll).",
   "conductor_offsite.notice_hand_back_partial_title": "Nicht alles zurückgegeben",
   "conductor_offsite.notice_hand_back_partial": "Route {route} ist im Dry-Run, aber nicht jeder Sync-Job hat seinen Zeitplan zurück. „Zurückgeben …“ erneut versuchen; der Notfall-Sync-Job bleibt so lange und wird weiter vorgeschoben.",
   "notify.conductor_offsite_hand_back_incomplete_title": "Route nicht vollständig zurückgegeben: {subject}",

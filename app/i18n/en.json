@@ -1837,7 +1837,7 @@
   "conductor_offsite.notice_handed_back_title": "Handed back",
   "conductor_offsite.notice_handed_back": "Route {route} is in Dry-Run; the remembered sync jobs have their schedule back.",
   "conductor_offsite.notice_handed_back_skipped_title": "Handed back – not everything",
-  "conductor_offsite.notice_handed_back_skipped": "Route {route} is in Dry-Run. A sync job was deleted or scheduled again and was left as it is (change log).",
+  "conductor_offsite.notice_handed_back_skipped": "Route {route} is in Dry-Run. A sync job was deleted, scheduled again or otherwise changed since the takeover: deleted and rescheduled ones were left as they are; changed ones got their schedule back (change log).",
   "conductor_offsite.notice_hand_back_partial_title": "Not everything handed back",
   "conductor_offsite.notice_hand_back_partial": "Route {route} is in Dry-Run, but not every sync job has its schedule back. Try “Hand back …” again; the emergency sync job stays until then and keeps being pushed.",
   "notify.conductor_offsite_hand_back_incomplete_title": "Route not completely handed back: {subject}",

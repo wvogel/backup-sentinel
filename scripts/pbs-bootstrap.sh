@@ -8,6 +8,7 @@ Usage:
                    [--api-url URL] [--namespace NS]
   pbs-bootstrap.sh --conductor STORE [STORE ...] [--conductor-remote REMOTE/STORE ...] --cluster-slug SLUG
                    [--revoke] [--dry-run]
+  pbs-bootstrap.sh --conductor-remote REMOTE/STORE [...] --cluster-slug SLUG [--revoke] [--dry-run]
 
 Run this script on a Proxmox Backup Server node (as root).
 --namespace limits the cluster to that namespace and its children, e.g. the
@@ -60,7 +61,7 @@ while [[ $# -gt 0 ]]; do
       done
       ;;
     --conductor-remote)
-      shift
+      CONDUCTOR=1; shift
       while [[ $# -gt 0 && "$1" != --* ]]; do
         CONDUCTOR_REMOTES+=("$1"); shift
       done
@@ -73,7 +74,8 @@ done
 
 if [[ "$CONDUCTOR" == 1 ]]; then
   # Conductor mode needs the stores and the cluster slug (it names the token); it sends nothing to the server.
-  if [[ ${#CONDUCTOR_STORES[@]} -eq 0 || -z "$CLUSTER_SLUG" ]]; then
+  # --conductor-remote alone (e.g. to revoke only the Remote.Read lines) is allowed: DatastoreAdmin stays.
+  if [[ ( ${#CONDUCTOR_STORES[@]} -eq 0 && ${#CONDUCTOR_REMOTES[@]} -eq 0 ) || -z "$CLUSTER_SLUG" ]]; then
     usage
     exit 1
   fi
@@ -98,7 +100,7 @@ if [[ "$CONDUCTOR" == 1 ]]; then
   CONDUCTOR_ROLE="DatastoreAdmin"
   CONDUCTOR_TOKEN_ID="${API_USER}!${TOKEN_NAME}"
 
-  for STORE in "${CONDUCTOR_STORES[@]}"; do
+  for STORE in "${CONDUCTOR_STORES[@]+"${CONDUCTOR_STORES[@]}"}"; do
     # A PBS datastore id: never a path, never "/" (the role must not reach other datastores).
     if [[ ! "$STORE" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; then
       echo "Not a datastore name: '${STORE}'" >&2
@@ -167,7 +169,7 @@ if [[ "$CONDUCTOR" == 1 ]]; then
     fi
   }
 
-  for STORE in "${CONDUCTOR_STORES[@]}"; do
+  for STORE in "${CONDUCTOR_STORES[@]+"${CONDUCTOR_STORES[@]}"}"; do
     for AUTH_ID in "$API_USER" "$CONDUCTOR_TOKEN_ID"; do
       apply_line "/datastore/${STORE}" "$CONDUCTOR_ROLE" "$AUTH_ID"
     done

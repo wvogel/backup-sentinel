@@ -232,3 +232,8 @@ def test_coverage_is_unknown_without_a_recent_observation(w) -> None:
     assert checks["route_dry_run"].ok is True  # no minimum time
     ready(w)
     assert by_key(rr.check_route(w.route_id, now=NOW + timedelta(hours=1)))["route_coverage"].ok is None  # stale
+
+
+def test_the_fix_names_the_slug_of_the_checked_token() -> None:
+    assert rr.token_slug("backup-sentinel@pbs!pve-berlin-collector") == "pve-berlin"
+    assert rr.token_slug("sentinel@pbs!conductor") == "<slug>"

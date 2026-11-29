@@ -344,7 +344,7 @@ def check_route(route_id: int, *, now: datetime | None = None) -> list[Check]:
         )
         has_modify = ("Datastore.Modify", ds_path) not in missing
         command = (f"pbs-bootstrap.sh --conductor {route['dst_store']} --conductor-remote"
-                   f" {route['remote_name']}/{route['src_store']} --cluster-slug <slug>")  # fmt: skip
+                   f" {route['remote_name']}/{route['src_store']} --cluster-slug {token_slug(token)}")  # fmt: skip
         fix = t("conductor_offsite.fix.rights", command=command)
         checks.append(_row("route_rights", not missing, readiness._list_missing(missing) if missing else token,
                            fix if missing else ""))  # fmt: skip
@@ -479,6 +479,13 @@ def drift(route: Mapping[str, Any], live: tuple[list[dict], list[dict], list[dic
         subject = "/".join(p for p in (route["dst_host"], route["dst_store"], route["dst_ns"]) if p)
         executor._notify("offsite_foreign_job", subject, "; ".join(problems)[:400])
     return _row("route_drift", not problems, "; ".join(problems) or t("conductor_offsite.detail.no_drift"))
+
+
+def token_slug(token_id: str) -> str:
+    """The cluster slug in Sentinel's token id `backup-sentinel@pbs!<slug>-collector` (`<slug>` when another
+    form): the bootstrap command names exactly the token the check used."""
+    name = token_id.rpartition("!")[2]
+    return name.removesuffix("-collector") if name.endswith("-collector") and name != "-collector" else "<slug>"
 
 
 def blocking(checks: Iterable[Check], confirmed: bool) -> list[Check]:
