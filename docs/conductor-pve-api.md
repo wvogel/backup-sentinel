@@ -71,3 +71,59 @@ privileges back to the base list (`pveum role modify` without `--append`): run `
 
 The box asks `GET /access/permissions?path=/storage`, `?path=/storage/<id>` (storage) and `?path=/` (job), at
 most once a minute per cluster.
+
+## Stage 3: backups
+
+From stage 3 on Sentinel starts each guest's backup itself on a cluster an admin switched to *active*, takes over
+(disables) the cluster's backup jobs and creates its own emergency backup jobs. The writer is still
+`app/services/conductor/pve_write.py` (its users: `backup_exec.py`, `cluster_takeover.py`, `emergency_backup.py`);
+the reads are in `app/services/pve_tasks.py` (GET only, one try, 8 s). Marks: *schema* (the API viewer data,
+PVE 9.x), *source* (pve-manager `PVE/API2/VZDump.pm`, `PVE/VZDump.pm`, `PVE/API2/Backup.pm`, `PVE/Jobs.pm`,
+`pve-docs` `pve_cal.adoc`, read 2026-11-28), *seen live* (four PVE 9.2 clusters, 2026-11-29; names invented here).
+
+| Call | Parameters | Privilege | Answer |
+|---|---|---|---|
+| **Start a backup** `POST /nodes/{node}/vzdump` | Sentinel sends exactly `vmid`, `storage`, `remove=0`, `lockwait=1`, `mode`, and where the guest's job had them `notes-template`, `performance`, `bwlimit`, `fleecing`; `notification-mode=none` from PVE 9.0 on. Never `job-id` (root only, *source*), `prune-backups` (needs `Datastore.Allocate` on the storage, *source*), `all`, `pool`, `stop`, `ionice`, `script`, `dumpdir`, `tmpdir` | `VM.Backup` on the guest, `Datastore.AllocateSpace` on the storage (and on the fleecing storage); `bwlimit`/`performance`/`ionice` need **`Sys.Modify` on `/`** (*source* `assert_param_permission_common`) | a UPID `UPID:<node>:<pid>:<pstart>:<start>:vzdump:<vmid>:<user>:` - the id is the VMID for ONE guest (*source* `$taskid = $local_vmids->[0]`). **`"OK"` and no task** when the guest is on another node (*source*: "silent exit if specified VMs run on other nodes") |
+| **Running / finished tasks** `GET /nodes/{node}/tasks` | `source=active\|archive\|all`, `typefilter`, `vmid`, `since`, `limit`, `start`, `userfilter` | own tasks, or all with `Sys.Audit` on `/nodes/{node}` | rows `upid, node, pid, pstart, starttime, type, id, user` (+ `endtime, status` once finished). *Seen live*: a scheduled job's run has `id ""`, UPID `…:vzdump::root@pam:`, user `root@pam`; statuses `OK`, `WARNINGS: <n>`, `job errors` |
+| **One task** `GET /nodes/{node}/tasks/{upid}/status` | - | as above | *seen live*: `{status: "stopped", exitstatus: "OK" \| "WARNINGS: 2" \| "job errors", id, type, node, user, starttime, pid, pstart, upid}`; `status: "running"` while it runs (schema) |
+| **Abort a task** `DELETE /nodes/{node}/tasks/{upid}` | - | the task's owner, else `Sys.Modify` on `/nodes/{node}` (schema) | `null`; the task ends `interrupted by signal` (*source* the worker's signal handler) |
+| **Guests** `GET /cluster/resources?type=vm` | `type` | `VM.Audit` per guest | rows `vmid, node, type, name, status`, `template` 1 (only a template), `lock` (only while set) - **[fact 4]** field values not seen live yet |
+| **Node clock** `GET /nodes/{node}/time` | - | `Sys.Audit` on `/nodes/{node}` | *seen live* `{localtime, time, timezone: "Europe/Berlin"}` |
+| **Version** `GET /version` | - | any | `{version: "9.2.18", release, repoid}` |
+| **Backup jobs** `GET /cluster/backup`, `GET /cluster/backup/{id}` | - | `Sys.Audit` on `/` | *seen live*: ids `backup-<hex>-<hex>` and bare UUIDs; `enabled` 0/1 (a disabled job keeps `next-run`); `all: 1` + `exclude: "1401,1105"` or `vmid: "114,115"` (comma strings); `fleecing` and `performance` as JSON OBJECTS (`{"enabled": 1, "storage": "local-lvm"}`, `{"max-workers": "4"}`); `prune-backups` an object with string values; `notes-template`, `notification-mode`, `mailnotification`, `mailto`, `compress`, `bwlimit`, `repeat-missed`, `comment`, `next-run` |
+| **Switch a job on/off** `PUT /cluster/backup/{id}` | Sentinel sends only `enabled=0\|1` (merge, see stage 2) | `Sys.Modify` on `/`, `Datastore.Allocate` on the job's storage (*source*) | `null` |
+| **Create a job** `POST /cluster/backup` | the job properties; Sentinel always sends `id` (PVE would make one up) | **`Sys.Modify` on `/` and `Datastore.Allocate` on the storage** (*source* `assert_param_permission_create`) | `null` (*source*); an existing id: `Job '<id>' already exists` |
+| **Delete a job** `DELETE /cluster/backup/{id}` | - | as create | `null`; Sentinel deletes only its own (`bs-emg-` and the comment mark) |
+| **Calendar check** `GET /cluster/jobs/schedule-analyze` | `schedule`, `starttime`, `iterations` | any | `[{timestamp, utc}]` - the next events after `starttime` |
+
+**Facts from the source the executor relies on:**
+
+- vzdump takes the node's lock `/var/run/vzdump.lock` and waits `lockwait` minutes for it (the node default is
+  180, seen live also as the string "360"); then it fails `can't acquire lock '/var/run/vzdump.lock' - got
+  timeout` (*source* `getlock`). Sentinel sends `lockwait=1`: a node a foreign vzdump holds ends Sentinel's run
+  within a minute as **node busy** - not a failed attempt.
+- A guest that fails makes the task end `job errors` (*source* `die "job errors\n" if $errcount`).
+- **The node's vzdump defaults carry `remove: 1` and the storage's `prune-backups`** (*seen live*
+  `/nodes/{node}/vzdump/defaults?storage=…`): without `remove=0` PVE prunes the group after the backup by the
+  storage's rule, and a failed PVE prune marks a good backup as failed (*seen live*: `error pruning backups` after
+  `missing Datastore.Modify|Datastore.Prune`). Sentinel always sends `remove=0` (pruning is Sentinel's, stage 2).
+- A token's task carries `user@realm!token` in `user` and in the UPID (schema; not seen live yet: **[fact 3]**).
+- `notification-mode` is in the PVE 9 schema (`auto | legacy-sendmail | notification-system | none`); Sentinel's
+  own runs send `none` (Sentinel reports), on a cluster below 9.0 it is left out.
+
+**Today's token rights (seen live, four clusters):** `VM.Backup`, `Datastore.AllocateSpace`, `Datastore.Audit`,
+`Sys.Audit`, … - **not** `Sys.Modify`, **not** `Datastore.Allocate`. `proxmox-bootstrap.sh --conductor` adds exactly
+these two; until it ran, the takeover checklist blocks (creating the emergency jobs needs both, `performance` /
+`bwlimit` need `Sys.Modify`).
+
+**Emergency backup jobs** (Sentinel's own, `bs-emg-<d|w>-<sha1(storage)[:10]>`, comment `backup-sentinel
+emergency backup — do not edit`): a schedule `YYYY-MM-DD..<last day of month> HH:MM` (weekly
+`<wkd> YYYY-MM-DD..<last> HH:MM`) in the node's time zone, checked with `schedule-analyze` before every write.
+
+**Open (built against the default named, to be checked live, `live-facts-needed.md`):**
+[fact 2] the exit text of a vzdump that gave up on the node lock (default: contains `can't acquire lock` = node
+busy); [fact 3] a token task's `user` (default: both `user@realm` and `user@realm!token` with the connection's
+token); [fact 4] `/cluster/resources` field values (default: `node`, `template` 1, any `lock` = do not start);
+[fact 5] which calendar forms PVE accepts for the emergency jobs (default: the day range, verified every write;
+refused → nothing written, readiness says so); [fact 6] whether `notification-mode=notification-system` reaches a
+person (default: readiness asks the admin to check).
