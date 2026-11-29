@@ -897,6 +897,10 @@ def load_night_detail(cluster_id: int, settings: Mapping[str, Any], now: datetim
     for vmid in due:
         if vmid in others and states.get(vmid, ("open",))[0] in ("open", "failed"):
             states[vmid] = ("done", states.get(vmid, ("", []))[1])
+    attention = attention_guests(cluster_id, now)  # L1: a marked guest is in the failed list (PVE refused it: too)
+    for vmid in due:
+        if vmid in attention and states.get(vmid, ("open",))[0] == "open":
+            states[vmid] = ("failed", states.get(vmid, ("", []))[1])
     counts = dict.fromkeys(NIGHT_KEYS, 0)
     for state, _mine in states.values():
         counts["due"] += 1
@@ -928,7 +932,10 @@ def load_night_detail(cluster_id: int, settings: Mapping[str, Any], now: datetim
             vm = by_vmid.get(vmid, {})
             entry = {"vmid": vmid, "name": str(vm.get("name") or vmid)}
             if state == "failed":
-                failed_list.append({**entry, "reason": _failed_reason(mine)})
+                reason = attention[vmid] if vmid in attention and not _attempts(mine) else _failed_reason(mine)
+                if vmid in attention and _attempts(mine):
+                    reason = f"{reason} – {t('conductor_backup.attention')}"
+                failed_list.append({**entry, "reason": reason, "attention": vmid in attention})
             else:
                 plan = plans.get(vmid)
                 reason = (
@@ -1305,6 +1312,45 @@ def _night_or_none(cluster_id: int, settings: Mapping[str, Any], now: datetime) 
 
         logging.getLogger(__name__).exception("The night summary of cluster %s could not be read", cluster_id)
         return None
+
+
+ATTENTION_DAYS = 14  # how far back a double failure keeps the mark (until acknowledged)
+
+
+def attention_guests(cluster_id: int, now: datetime) -> dict[int, str]:
+    """L1: vmid -> why the guest needs attention ("braucht Aufmerksamkeit"), from the database and the executor's
+    memory, until an admin acknowledges it (`vm_policies.c_attention_ack_at`): two own backups that failed as an
+    attempt in one backup night (within ATTENTION_DAYS) after the acknowledgement, or PVE refused its start
+    tonight (`backup_exec.refused_guests`) and nobody acknowledged it since the night began."""
+    from app.services.conductor import app_defaults
+    from app.services.conductor import settings as chain
+
+    settings = db.get_conductor_cluster(cluster_id)
+    if settings.get("mode") != "active":
+        return {}
+    app = app_defaults.load()
+    start = observer._hhmm(chain.resolve_cluster_value("start_time", settings, app).value)
+    end = observer._hhmm(chain.resolve_cluster_value("night_end", settings, app).value)
+    tz = ZoneInfo(DEFAULT_TIMEZONE)
+    acks = db.attention_acks(cluster_id)
+    nights: dict[tuple[int, datetime], int] = {}
+    for row in _attempts(db.list_own_backups(now - timedelta(days=ATTENTION_DAYS), cluster_id)):
+        vmid = int(row["vmid"])
+        if row["ok"] is not False or (acks.get(vmid) and row["started_at"] <= acks[vmid]):
+            continue
+        begun = observer.day_start(row["started_at"], tz, start)
+        if row["started_at"] >= observer.night_end_after(begun, tz, end):  # a daytime (hourly) run: not the night's
+            continue
+        nights[(vmid, begun)] = nights.get((vmid, begun), 0) + 1
+    out: dict[int, str] = {}
+    for (vmid, begun), count in sorted(nights.items()):
+        if count >= 2:
+            out[vmid] = t("conductor_backup.attention_failed_twice", day=begun.astimezone(tz).strftime("%d.%m.%Y"))
+    tonight = observer.day_start(now, tz, start)
+    for vmid, why in backup_exec.refused_guests(cluster_id, now).items():
+        if not (acks.get(vmid) and acks[vmid] >= tonight):
+            out.setdefault(vmid, t("conductor_backup.attention_refused", reason=why))
+    return out
 
 
 def gone_box(cluster_id: int) -> list[dict[str, Any]]:

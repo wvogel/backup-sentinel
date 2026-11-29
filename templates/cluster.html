@@ -243,6 +243,7 @@
             <span class="conductor-full">
               {%- if not plan.backup %}{{ warn }}<span class="muted">{{ t('conductor.no_backup') }}</span>
               {%- else %}<span class="conductor-plan{% if plan.muted %} muted{% endif %}"><span class="conductor-line">{{ warn }}{{ plan.storage or '–' }}{% if plan.weekly %}&nbsp;·&nbsp;{{ t('conductor.weekly') }}{% endif %}{% if plan.hourly %}&nbsp;·&nbsp;{{ t('conductor_backup.every_short', n=plan.hourly) }}{% endif %}</span>{% if plan.offsite %}<span class="conductor-line">→&nbsp;{{ plan.offsite }}</span>{% endif %}</span>{% endif -%}
+              {%- if plan.attention %}<span class="conductor-line"><span class="conductor-attention" data-tooltip="{{ plan.attention }}">{{ t('conductor_backup.attention') }}</span></span>{% endif %}
               {{ off.line(osync) }}
             </span>
             {#- Compact form: no backup = crossed circle, offsite copy = arrow into a target, else the plain target. #}
@@ -250,7 +251,7 @@
               {%- if not plan.backup %}<circle cx="12" cy="12" r="8"/><path d="M6.5 17.5 17.5 6.5"/>
               {%- elif plan.offsite %}<path d="M3 12h9M9 8l4 4-4 4"/><circle cx="18" cy="12" r="3.5"/>
               {%- else %}<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/>{% endif -%}
-            </svg>{{ off.icon("offsite-sync-mini-icon") }}{{ warn }}</span>
+            </svg>{{ off.icon("offsite-sync-mini-icon") }}{{ warn }}{% if plan.attention %}<span class="conductor-attention-dot" role="img" aria-label="{{ t('conductor_backup.attention') }}: {{ plan.attention }}"></span>{% endif %}</span>
             {%- if conductor.admin %}</button>{% endif %}
           </td>
           {%- endif %}

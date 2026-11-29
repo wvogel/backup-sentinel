@@ -1955,5 +1955,9 @@
   "conductor_backup.notify_hourly_missed_title": "No hourly run succeeded: {subject}",
   "conductor_backup.notify_hourly_missed_message": "No hourly run of {subject} succeeded in today's whole daytime window. Single missed runs are neither reported nor caught up.",
   "conductor_backup.type_conductor_hourly_missed": "Hourly runs failed",
+  "conductor_backup.attention": "needs attention",
+  "conductor_backup.attention_ack": "Seen",
+  "conductor_backup.attention_failed_twice": "Sentinel's backup failed twice in the night of {day}.",
+  "conductor_backup.attention_refused": "PVE refused the start tonight: {reason}",
   "readiness.foreign_duties_clean": "No foreign prune/verify jobs or GC schedules."
 }

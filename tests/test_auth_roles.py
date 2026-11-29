@@ -90,6 +90,7 @@ def test_admin_wins_over_operator():
         ("POST", "/clusters/main/conductor/stop", "admin"),
         ("POST", "/clusters/main/conductor/continue", "admin"),
         ("POST", "/clusters/main/conductor/guest/100/confirm-target", "admin"),
+        ("POST", "/clusters/main/conductor/guest/100/acknowledge", "admin"),
         ("POST", "/clusters/main/conductor/takeover-item", "admin"),
         ("POST", "/restore/vm/7/policy", "admin"),
         ("POST", "/settings/restore-server", "admin"),

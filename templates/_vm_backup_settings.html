@@ -6,6 +6,16 @@
 <p class="muted">{{ t('conductor.guest_box_error') }}</p>
 {%- elif settings and settings.admin %}
 {%- set guest = settings.guest %}
+{%- if settings.attention %}
+{#- L1: "braucht Aufmerksamkeit" until an admin acknowledges it (audited) -#}
+<div class="conductor-takeover-warn conductor-attention-box" role="status">
+  <p><strong>{{ t('conductor_backup.attention') }}:</strong> {{ settings.attention }}</p>
+  <form action="/clusters/{{ cluster.slug }}/conductor/guest/{{ settings.vmid }}/acknowledge" method="post" class="sw-inline">
+    <input type="hidden" name="vm_id" value="{{ settings.vm_id }}">
+    <button type="submit" class="button-secondary">{{ t('conductor_backup.attention_ack') }}</button>
+  </form>
+</div>
+{%- endif %}
 <form action="/clusters/{{ cluster.slug }}/conductor/guests" method="post" class="conductor-guest-form js-guest-form" data-retention="{{ settings.retention|tojson|forceescape }}" data-default-storage="{{ settings.default_storage or '' }}">
   <input type="hidden" name="vm_ids" value="{{ settings.vm_id }}">
   <input type="hidden" name="open" value="{{ settings.vm_id }}">
@@ -26,6 +36,7 @@
   <div class="conductor-guest-foot"><button type="submit" class="button-primary">{{ t('conductor.save') }}</button></div>
 </form>
 {%- elif settings %}
+{%- if settings.attention %}<p class="conductor-takeover-warn" role="status"><strong>{{ t('conductor_backup.attention') }}:</strong> {{ settings.attention }}</p>{% endif %}
 <p class="conductor-summary">
   {%- for item in settings.summary %}<span class="conductor-sum-item">{{ item.label }}: <strong>{{ item.value }}</strong></span>{% if not loop.last %} · {% endif %}{% endfor -%}
 </p>

@@ -5422,4 +5422,9 @@ button.topo-light:hover { transform: none; box-shadow: none; background: var(--p
 .conductor-hourly[hidden] { display: none; }
 .conductor-hourly > label:first-child { min-width: 9rem; }
 .conductor-hourly .conductor-hint { flex-basis: 100%; margin: 0; }
+/* L1: "braucht Aufmerksamkeit" in the guest table (until acknowledged): a red chip, a red dot in the compact form. */
+.conductor-attention { display: inline-block; padding: 0 6px; border: 1px solid var(--critical); border-radius: 999px; color: var(--critical); font-size: 0.75rem; font-weight: 600; white-space: nowrap; }
+.conductor-attention-dot { display: inline-block; width: 8px; height: 8px; margin-left: 4px; border-radius: 50%; background: var(--critical); vertical-align: middle; }
+.conductor-attention-box { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; }
+.conductor-attention-box p, .conductor-attention-box form { margin: 0; }
 /* --- end stage 3 --- */

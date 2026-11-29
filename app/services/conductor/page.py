@@ -593,6 +593,10 @@ def build(
     gone = {row["vmid"] for row in vm_rows if row.get("vm_gone") or row.get("gone")}  # L9: never "entscheiden"
     kinds = {vmid: k for vmid, k in kinds.items() if vmid in names and vmid not in gone}
     plans = _guest_plans(vm_rows, policies, settings, node_fleecing, storages, routes, kinds, proposal, pbs_names)
+    attention = _attention(cid) if settings["mode"] == "active" else {}  # L1: until an admin acknowledges it
+    for vmid, why in attention.items():
+        if vmid in plans:
+            plans[vmid]["attention"] = why
     conflicts = [
         {"vmid": vmid, "name": names[vmid], "storages": plan["conflict"]}
         for vmid, plan in plans.items()
@@ -816,7 +820,20 @@ def guest_settings(cluster: dict[str, Any], vm: Mapping[str, Any], admin: bool) 
         "placeholders": placeholder["keep"],
         "placeholder_title": placeholder["source"],
         "summary": _summary(guest, labels, routes),
+        "vmid": vm["vmid"],
+        "attention": _attention(cid).get(vm["vmid"]) if settings["mode"] == "active" else None,  # L1
     }
+
+
+def _attention(cluster_id: int) -> dict[int, str]:
+    """L1: the guests that need attention (`timeline_view.attention_guests`); never takes the page down."""
+    from app.services.conductor import timeline_view  # (it reaches the executor, which imports this module)
+
+    try:
+        return timeline_view.attention_guests(cluster_id, datetime.now(UTC))
+    except Exception:
+        logger.exception("Conductor: the guests that need attention could not be read")
+        return {}
 
 
 # --- the maintenance light of each registered PBS box --------------------------------------------

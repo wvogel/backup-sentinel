@@ -177,6 +177,30 @@ async def confirm_target(request: Request, cluster_slug: str, vmid: int) -> Redi
     return await _run(handle)
 
 
+@router.post("/clusters/{cluster_slug}/conductor/guest/{vmid}/acknowledge")
+async def acknowledge_attention(request: Request, cluster_slug: str, vmid: int) -> RedirectResponse:
+    """L1: the admin has seen why a guest needs attention (two failed attempts in one night, or PVE refused its
+    start): the mark goes until the next such case. Audited."""
+    form = await request.form()
+
+    def handle() -> RedirectResponse:
+        cluster = _cluster(cluster_slug)
+        if vmid not in {g["vmid"] for g in db.list_cluster_guests(cluster["id"])}:
+            raise HTTPException(status_code=404, detail="VM not found")
+        now = datetime.now(UTC)
+        db.ack_attention(cluster["id"], vmid, now)
+        _audit(request, "conductor.attention_acknowledged", cluster_slug, f"guest {vmid}")
+        raw = str(form.get("vm_id") or "")
+        target = (
+            f"/clusters/{cluster_slug}?vm={int(raw)}#overview"
+            if raw.isdigit()
+            else f"/clusters/{cluster_slug}#overview"
+        )
+        return RedirectResponse(url=target, status_code=status.HTTP_303_SEE_OTHER)
+
+    return await _run(handle)
+
+
 @router.post("/clusters/{cluster_slug}/conductor/takeover-item")
 async def takeover_item(request: Request, cluster_slug: str) -> RedirectResponse:
     """R4: a job a hand-back left alone - switch it on anyway, or mark it as dealt with (audited)."""

@@ -1955,5 +1955,9 @@
   "conductor_backup.notify_hourly_missed_title": "Kein stündlicher Lauf gelungen: {subject}",
   "conductor_backup.notify_hourly_missed_message": "Für {subject} ist im ganzen Tagesfenster heute kein stündlicher Lauf gelungen. Einzelne verpasste Läufe werden nicht gemeldet und nicht nachgeholt.",
   "conductor_backup.type_conductor_hourly_missed": "Stündliche Läufe ausgefallen",
+  "conductor_backup.attention": "braucht Aufmerksamkeit",
+  "conductor_backup.attention_ack": "Gesehen",
+  "conductor_backup.attention_failed_twice": "Sentinels Backup ist in der Nacht vom {day} zweimal fehlgeschlagen.",
+  "conductor_backup.attention_refused": "PVE hat den Start heute Nacht abgelehnt: {reason}",
   "readiness.foreign_duties_clean": "Keine fremden Prune-/Verify-Jobs oder GC-Zeitpläne."
 }
