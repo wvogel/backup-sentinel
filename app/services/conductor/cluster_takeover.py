@@ -185,7 +185,9 @@ def coverage_of(
             changes.append(Changed(g.vmid, g.name, "new", "", g.cadence))
             continue
         on_target = {job_options.job_cadence(j) for j in covering if str(j.get("storage")) == g.storage}
-        wanted = "weekly" if g.cadence == "weekly" else "daily"
+        # stage 3 (D1): no PVE job is hourly (`classify_schedule` knows daily/weekly) - an hourly guest always
+        # changes its cadence
+        wanted = g.cadence if g.cadence in ("weekly", "hourly") else "daily"
         if on_target and wanted not in on_target:
             changes.append(Changed(g.vmid, g.name, "cadence", sorted(on_target)[0], g.cadence))
     return Coverage(targets, sorted(dropped.values(), key=lambda d: (d.vmid, d.storage)), changes)
@@ -212,7 +214,8 @@ def _cluster(cluster_id: int) -> Mapping[str, Any]:
 
 
 def _plans(cluster_id: int) -> tuple[list[dict[str, Any]], dict[int, GuestPlan], dict[str, str]]:
-    vm_rows = db.list_cluster_guests(cluster_id)
+    # L9: a guest gone from PVE is neither backed up nor in any job's expansion - the preview leaves it out
+    vm_rows = [r for r in db.list_cluster_guests(cluster_id) if not r.get("gone")]
     plans, targets = page.load_plans(cluster_id, vm_rows)
     hosts = {c["id"]: c["name"] for c in db.list_pbs_connections()}
     places = {

@@ -482,3 +482,15 @@ class Rights(TakeCase):
         (row,) = readiness_backup._backup_rights(ctx, readiness._Reader())
         self.assertFalse(row.ok)
         self.assertIn("Sys.Modify", row.detail)
+
+
+class HourlyChangeTests(unittest.TestCase):
+    def test_a_guest_made_hourly_is_a_cadence_change(self) -> None:
+        """Stage 3 (D1): no PVE job is hourly - the preview's Takt detection lists daily -> hourly."""
+        jobs = [{"id": "a", "storage": "pbs-a", "vmid": "100,101", "schedule": "21:00", "enabled": 1}]
+        plans = {100: plan("pbs-a", cadence="hourly"), 101: plan("pbs-a")}
+        cov = ct.coverage_of(jobs, [g for g in GUESTS if g["vmid"] in (100, 101)], plans, {100, 101})
+        self.assertEqual(
+            [(c.vmid, c.kind, c.before, c.after) for c in cov.changes], [(100, "cadence", "daily", "hourly")]
+        )
+        self.assertEqual(cov.changes[0].token, "cadence:100:daily>hourly")

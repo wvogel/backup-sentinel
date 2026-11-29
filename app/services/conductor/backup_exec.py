@@ -40,7 +40,7 @@ from app.services.conductor import dryrun, job_options, observer, pve_write, rea
 from app.services.conductor.model import Action, DsKey, Guest
 from app.services.conductor.observer import LOST_PREFIX, Observation
 from app.services.conductor.planner import backup_slots
-from app.services.conductor.planner import is_due as planner_is_due
+from app.services.conductor.planner import night_due as planner_night_due
 from app.services.pbs import fetch_running_tasks, may_list_all_tasks
 
 logger = logging.getLogger(__name__)
@@ -52,7 +52,8 @@ STARTING = "starting"  # recorded, the POST not answered yet
 UNKNOWN = "outcome unknown"
 STOP_DETAIL = "aborted on stop"
 ABORT_PREFIX = "aborted"
-LOST_AFTER = timedelta(hours=24)
+LOST_AFTER = timedelta(hours=24)  # measured from the row's start (L5: survives a restart)
+NO_UPID_LOST_AFTER = timedelta(hours=2)  # a start without UPID whose node's tasks stay unreadable
 UNKNOWN_TICKS = 2
 PERMISSION_HOLD = timedelta(hours=1)
 _ADOPT_SLACK = timedelta(minutes=2)
@@ -294,12 +295,123 @@ def notify_state(obs: Observation, now: datetime) -> None:
             continue
         for g in obs.state.guests:
             if g.cluster_id == c.id and g.plan.backup and g.target is not None and not g.needs_attention and \
-                    not g.gone and planner_is_due(g, obs.state.snaps.get(g.target), c):  # fmt: skip
+                    not g.gone and planner_night_due(g, obs.state.snaps.get(g.target), c):  # fmt: skip
                 _notify("backup_missed", f"{names.get(c.id, c.id)}/{g.vmid}", f"{c.day_start:%Y-%m-%d}")
+    _notify_hourly_missed(obs, now, names)
+    _notify_emergency_runs(obs, now, names)
+    _notify_foreign_jobs(obs, now, names)
+    _notify_unreachable_targets(obs, now, names)
     for c in obs.state.clusters:
         if c.mode == MODE:
             for jid in emergency_backup.stale(c.id, now):
                 _notify("emergency_backup_stale", f"{names.get(c.id, c.id)}/{jid}")
+
+
+def _notify_emergency_runs(obs: Observation, now: datetime, names: Mapping[int, str]) -> None:
+    """L2: a finished run of one of Sentinel's emergency backup jobs on an active cluster's node (the scheduled
+    run, id "" and user root@pam, `emergency_backup.is_emergency_run`) - once per run. From the finished runs the
+    observer reads anyway (cached, `observer._recent_runs`)."""
+    from zoneinfo import ZoneInfo
+
+    from app.config import DEFAULT_TIMEZONE
+    from app.services.conductor import emergency_backup
+
+    tz = ZoneInfo(DEFAULT_TIMEZONE)
+    rows = None
+    for c in obs.state.clusters:
+        if c.mode != MODE:
+            continue
+        rows = rows if rows is not None else _clusters()
+        row = rows.get(c.id)
+        if row is None:
+            continue
+        for n in obs.state.nodes:
+            if n.cluster_id != c.id or not n.online:
+                continue
+            for run in observer._recent_runs(row, n.name, now):
+                if str(run.get("id") or "") or run.get("user") != "root@pam" or not run.get("endtime"):
+                    continue
+                started = _time(run.get("starttime"), now)
+                if not emergency_backup.is_emergency_run(c.id, started):
+                    continue
+                ended = _time(run["endtime"], now)
+                detail = f"{started.astimezone(tz):%Y-%m-%d %H:%M} – {ended.astimezone(tz):%H:%M}"
+                _notify("emergency_backup_ran", f"{names.get(c.id, c.id)}/{n.name}", detail,
+                        status=str(run.get("status") or ""))  # fmt: skip
+
+
+def _notify_foreign_jobs(obs: Observation, now: datetime, names: Mapping[int, str]) -> None:
+    """L2: an enabled PVE backup job that is not Sentinel's on an active cluster (the takeover switched them all
+    off: someone switched one on or made a new one) - from the stored job inventory, once per job and day."""
+    from app.services.conductor import emergency_backup
+
+    rows = None
+    for c in obs.state.clusters:
+        if c.mode != MODE:
+            continue
+        rows = rows if rows is not None else _clusters()
+        synced = (rows.get(c.id) or {}).get("last_pve_sync_success_at")
+        since = db.get_conductor_cluster(c.id).get("active_since")
+        if synced is None or (since is not None and synced <= since):  # the inventory is from before the takeover
+            continue
+        for job in db.list_scheduled_jobs(c.id):
+            if job.get("owner_kind") != "cluster" or job.get("kind") != "backup" or not job.get("enabled"):
+                continue
+            if str(job.get("job_id") or "").startswith(emergency_backup.JOB_PREFIX):  # (the sync stores none)
+                continue
+            _notify("foreign_backup_job", f"{names.get(c.id, c.id)}/{job['job_id']}", f"{now:%Y-%m-%d}",
+                    storage=str(job.get("storage") or ""))  # fmt: skip
+
+
+def _notify_unreachable_targets(obs: Observation, now: datetime, names: Mapping[int, str]) -> None:
+    """L2: in an active cluster's night a target datastore of its guests that is not reachable (not observed this
+    tick: its PBS does not answer, or the datastore is in maintenance) - once per target and night."""
+    known = {d.key: d.known for d in obs.state.datastores}
+    for c in obs.state.clusters:
+        if c.mode != MODE or not (c.day_start <= now and (c.night_end is None or now < c.night_end)):
+            continue
+        targets = {(g.target[0], g.target[1]) for g in obs.state.guests
+                   if g.cluster_id == c.id and g.plan.backup and g.target is not None and not g.gone}  # fmt: skip
+        for host, store in sorted(targets):
+            if not known.get((host, store), False):
+                _notify("backup_target_unreachable", f"{names.get(c.id, c.id)}/{host}/{store}",
+                        f"{c.day_start:%Y-%m-%d}")  # fmt: skip
+
+
+def _notify_hourly_missed(obs: Observation, now: datetime, names: Mapping[int, str]) -> None:
+    """D1: once today's daytime window has ended, an hourly guest of an active cluster that has NO backup ended
+    within it is announced once per guest and day (`hourly_missed`). A single skipped slot is not: the next slot
+    counts (missed slots are never caught up)."""
+    from zoneinfo import ZoneInfo
+
+    from app.config import DEFAULT_TIMEZONE
+    from app.services.conductor import app_defaults, cadence
+    from app.services.conductor import settings as chain
+
+    tz = ZoneInfo(DEFAULT_TIMEZONE)
+    app = None
+    for c in obs.state.clusters:
+        if c.mode != MODE:
+            continue
+        hourly = [g for g in obs.state.guests if g.cluster_id == c.id and g.plan.cadence == "hourly"
+                  and g.plan.backup and g.target is not None and not g.gone]  # fmt: skip
+        if not hourly:
+            continue
+        app = app if app is not None else app_defaults.load()
+        row = db.get_conductor_cluster(c.id)
+        start = chain.resolve_cluster_value("hourly_start", row, app).value
+        end = chain.resolve_cluster_value("hourly_end", row, app).value
+        day = now.astimezone(tz).date()
+        begin, finish = cadence.window(day, tz, start, end)
+        if now < finish:
+            continue
+        since = row.get("active_since")
+        if since is not None and since > begin:  # active only since the window began: not its miss
+            continue
+        for g in hourly:
+            ended = [s.ended for s in obs.state.snaps.get(g.target, ()) if s.ended is not None]
+            if not any(begin <= e <= finish for e in ended):
+                _notify("hourly_missed", f"{names.get(c.id, c.id)}/{g.vmid}", f"{day:%Y-%m-%d}")
 
 
 def _settle_one(row: Mapping[str, Any], cluster: Mapping[str, Any], now: datetime) -> None:
@@ -309,7 +421,8 @@ def _settle_one(row: Mapping[str, Any], cluster: Mapping[str, Any], now: datetim
         status = pve_tasks.task_status(cluster, node, upid)
     except Exception as exc:
         first = _unreadable_since.setdefault(row["id"], now)
-        if now - first >= LOST_AFTER:
+        # L5: measured from the row (it survives a restart; the memo only keeps the first warning to once)
+        if now - row["started_at"] >= LOST_AFTER:
             logger.warning("Conductor: status of own backup %s unreadable for 24 h; settled as lost", upid)
             db.finish_own_task(row["id"], ended_at=now, ok=None,
                                detail=f"{LOST_PREFIX} status unreadable for 24 h: {_short(exc)}"[:_DETAIL_MAX])  # fmt: skip
@@ -360,6 +473,12 @@ def _adopt_or_wait(row: Mapping[str, Any], cluster: Mapping[str, Any], now: date
         seen = pve_tasks.node_tasks(cluster, row["node"], running=True, vmid=row["vmid"])
         seen += pve_tasks.node_tasks(cluster, row["node"], running=False, vmid=row["vmid"], since=since)
     except Exception as exc:
+        if now - row["started_at"] >= NO_UPID_LOST_AFTER:  # L5: from the row - a restart does not reset it
+            db.finish_own_task(row["id"], ended_at=now, ok=None,
+                               detail=f"{LOST_PREFIX} no UPID and the node's tasks unreadable for 2 h: {_short(exc)}"[:_DETAIL_MAX])  # fmt: skip
+            _notify("backup_unknown", _subject(cluster, row), f"{now:%Y-%m-%d}")
+            logger.warning("Conductor: own backup %s without UPID closed as lost after 2 h", row["id"])
+            return
         logger.warning("Conductor: tasks of node %s unreadable (%s); own backup %s waits", row["node"], exc, row["id"])
         return
     candidates = sorted(
@@ -458,6 +577,41 @@ def night_now(cluster_id: int, now: datetime) -> bool:
     tz = ZoneInfo(DEFAULT_TIMEZONE)
     begun = observer.day_start(now, tz, start)
     return now < observer.night_end_after(begun, tz, end)
+
+
+def _window_end(cluster_id: int, now: datetime) -> datetime:
+    """The end of today's daytime window of the hourly cadence (at least an hour from now)."""
+    from zoneinfo import ZoneInfo
+
+    from app.config import DEFAULT_TIMEZONE
+    from app.services.conductor import app_defaults, cadence
+    from app.services.conductor import settings as chain
+
+    stored = db.get_conductor_cluster(cluster_id)
+    app = app_defaults.load()
+    tz = ZoneInfo(DEFAULT_TIMEZONE)
+    _begin, finish = cadence.window(now.astimezone(tz).date(), tz,
+                                    chain.resolve_cluster_value("hourly_start", stored, app).value,
+                                    chain.resolve_cluster_value("hourly_end", stored, app).value)  # fmt: skip
+    return max(finish, now + timedelta(hours=1))
+
+
+def hourly_window_now(cluster_id: int, now: datetime) -> bool:
+    """Read fresh from the settings: whether `now` lies in the cluster's daytime window of the hourly cadence (D1) -
+    an hourly guest's run may start there outside the night window."""
+    from zoneinfo import ZoneInfo
+
+    from app.config import DEFAULT_TIMEZONE
+    from app.services.conductor import app_defaults, cadence
+    from app.services.conductor import settings as chain
+
+    stored = db.get_conductor_cluster(cluster_id)
+    app = app_defaults.load()
+    tz = ZoneInfo(DEFAULT_TIMEZONE)
+    begin, finish = cadence.window(now.astimezone(tz).date(), tz,
+                                   chain.resolve_cluster_value("hourly_start", stored, app).value,
+                                   chain.resolve_cluster_value("hourly_end", stored, app).value)  # fmt: skip
+    return begin <= now < finish
 
 
 # --- 2. abort on stop ---
@@ -610,7 +764,7 @@ class _Run:
             _versions[cid] = asked
         return asked[1] is not None and asked[1] >= (9, 0)
 
-    def switch_reason(self, cid: int, node: str, host: str) -> str | None:
+    def switch_reason(self, cid: int, node: str, host: str, *, hourly: bool = False) -> str | None:
         try:
             mode = db.get_conductor_cluster(cid).get("mode")
             pause, stopped, maintenance, clusters, nodes = _fresh_switches(self.now)
@@ -619,7 +773,7 @@ class _Run:
             return RECHECK_FAILED
         if mode != MODE:
             return SWITCHED_OFF
-        if not night_now(cid, self.now):
+        if not night_now(cid, self.now) and not (hourly and hourly_window_now(cid, self.now)):  # D1: the exception
             return OUTSIDE_NIGHT
         c_pause, c_stopped = clusters.get(cid, (None, False))
         held = [u for u in (pause, c_pause, nodes.get((cid, node)), maintenance.get(host)) if u and u > self.now]
@@ -674,7 +828,7 @@ class _Run:
         busy = sum(1 for t in writers if t.get("kind") == "backup" and t.get("store") == store)
         if busy + self.started_on.get(action.ds, 0) >= slots:
             return SLOT_FULL
-        return self.switch_reason(cid, node, host)
+        return self.switch_reason(cid, node, host, hourly=guest is not None and guest.plan.cadence == "hourly")
 
     def start(self, action: Action) -> None:
         cid = int(action.cluster_id or 0)
@@ -736,6 +890,8 @@ class _Run:
                 until = (
                     cluster_row.night_end if cluster_row and cluster_row.night_end else self.now + timedelta(hours=12)
                 )
+                if until <= self.now:  # D1: refused in the day (an hourly run): left for the rest of the window
+                    until = self.now + timedelta(hours=12) if cluster_row is None else _window_end(cid, self.now)
                 _guest_refused[(cid, vmid)] = (until, detail[:_DETAIL_MAX])
             _permission_held[cid] = self.now + PERMISSION_HOLD
             _held_why[cid] = (self.now, detail[:_DETAIL_MAX])

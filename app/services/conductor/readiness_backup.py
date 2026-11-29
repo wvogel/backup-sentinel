@@ -5,6 +5,7 @@
   no setting of its own: the guest table's "entscheiden");
 - `cluster_jobs`: in dry run one note listing every enabled PVE backup job (all are switched off by the
   takeover), a legacy `vzdump.cron` job ✗; when active ✗ per enabled job that is not Sentinel's own (drift);
+- `hourly_retention` (D3): every hourly guest's resolved retention keeps hourly snapshots (keep-hourly);
 - `emergency_backup`: when active ✗ per wanted emergency job missing on PVE, per job not pushed for two days, per
   schedule text PVE did not confirm; in dry run a note listing the jobs the takeover will create, and that
   PVE's notifications must reach the admin (fact 6).
@@ -53,7 +54,7 @@ def undecided(cluster_id: int) -> list[tuple[int, str]]:
     from app.services.conductor import page
 
     settings = db.get_conductor_cluster(cluster_id)
-    vm_rows = db.list_cluster_guests(cluster_id)
+    vm_rows = [r for r in db.list_cluster_guests(cluster_id) if not r.get("gone")]  # L9: gone from PVE: no target
     targets = db.list_pve_pbs_targets(cluster_id)
     storages = {x["storage_id"] for x in targets}
     proposal = proposal_store.build(cluster_id, vm_rows, targets)
@@ -185,7 +186,7 @@ def _targets(ctx: Context) -> list[dict]:
     """The PVE storages (target rows) the cluster's backed-up guests go to."""
     from app.services.conductor import page
 
-    vm_rows = db.list_cluster_guests(ctx.cluster["id"])
+    vm_rows = [r for r in db.list_cluster_guests(ctx.cluster["id"]) if not r.get("gone")]  # L9
     plans, targets = page.load_plans(ctx.cluster["id"], vm_rows)
     used = {p.storage for p in plans.values() if p.backup and p.storage and not p.problem}
     return [x for x in targets if x["storage_id"] in used]
@@ -289,7 +290,7 @@ def _backup_rights(ctx: Context, rd: _Reader) -> list[Check]:
     from app.services.conductor.readiness import _list_missing, _missing_rights
 
     title = _title("backup_rights")
-    vm_rows = db.list_cluster_guests(ctx.cluster["id"])
+    vm_rows = [r for r in db.list_cluster_guests(ctx.cluster["id"]) if not r.get("gone")]  # L9
     plans, _t = page.load_plans(ctx.cluster["id"], vm_rows)
     targets = sorted({x["storage_id"] for x in _targets(ctx)})
     fleecing = sorted({p.fleecing for p in plans.values() if p.backup and p.fleecing} - set(targets))
@@ -310,17 +311,51 @@ def _backup_rights(ctx: Context, rd: _Reader) -> list[Check]:
     return [Check("backup_rights", True, title, t("conductor_backup.readiness_rights_ok"), "")]
 
 
+def hourly_without_keep(cluster_id: int) -> list[tuple[int, str]]:
+    """(vmid, name) of every hourly guest (backed up, still in PVE) whose resolved retention keeps no hourly
+    snapshots (D3: no keep-hourly >= 1)."""
+    from app.services.conductor import page
+
+    vm_rows = [r for r in db.list_cluster_guests(cluster_id) if not r.get("gone")]
+    plans, _t = page.load_plans(cluster_id, vm_rows)
+    hourly = [r for r in vm_rows if plans[r["vmid"]].cadence == "hourly" and plans[r["vmid"]].backup]
+    if not hourly:
+        return []
+    resolve = page.keep_resolver(cluster_id)
+    return [
+        (r["vmid"], str(r.get("name") or ""))
+        for r in hourly
+        if int(resolve(plans[r["vmid"]].storage, plans[r["vmid"]].retention_override).get("keep-hourly") or 0) < 1
+    ]
+
+
+def _hourly_retention(ctx: Context, rd: _Reader) -> list[Check]:
+    """D3: an hourly guest's retention must keep hourly snapshots, or the prune after each run leaves one of the
+    day's. ✗ in dry run and when active (the guest form refuses it; this catches a namespace changed since)."""
+    title = _title("hourly_retention")
+    found = hourly_without_keep(ctx.cluster["id"])
+    if not found:
+        return [Check("hourly_retention", True, title, t("conductor_backup.readiness_hourly_ok"), "")]
+    names = ", ".join(f"{n} ({v})" if n else str(v) for v, n in found[:10]) + (
+        f" +{len(found) - 10}" if len(found) > 10 else ""
+    )
+    return [Check("hourly_retention", False, title, t("conductor_backup.readiness_hourly_missing", count=len(found),
+                  names=names), t("conductor_backup.readiness_fix_hourly"))]  # fmt: skip
+
+
+CHECKS["hourly_retention"] = _hourly_retention
 CHECKS["backup_rights"] = _backup_rights
 CHECKS["target_pbs"] = _target_pbs
 CHECKS["target_keep"] = _target_keep
-KINDS = (*KINDS, "backup_rights", "target_pbs", "target_keep")
+KINDS = (*KINDS, "backup_rights", "target_pbs", "target_keep", "hourly_retention")
 
 # The cluster's activation gate blocks ONLY on these (an explicit allow-list: a row of any other kind - offsite
 # pulls, PBS rights for prune/GC/verify, foreign duties, PBS versions, the stage-2 storage keep row, the stage-2
 # `pve_rights` (it asks Datastore.Allocate on every PBS storage) - is shown but never refuses). `versions` blocks
 # only by its PVE row.
 GATE_KINDS = frozenset({"backup_rights", "pve_running", "cluster_dry_run", "target_conflicts", "guest_targets",
-                        "cluster_jobs", "target_pbs", "target_keep", "emergency_backup"})  # fmt: skip
+                        "cluster_jobs", "target_pbs", "target_keep", "emergency_backup",
+                        "hourly_retention"})  # fmt: skip
 GATE_KEYS = frozenset({"versions:pve"})
 
 

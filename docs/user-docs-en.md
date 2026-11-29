@@ -119,6 +119,14 @@ How an admin sets it up, with the rights it needs, is in the admin guide, *Activ
 
 **Offsite routes (experimental):** a route has a switch of its own, *Off / Dry-Run / Active* (in the datastore's window). While it is active, Sentinel pulls each guest of the route once per cycle itself, inside the windows, through sync jobs of its own without schedule (`bs-pull-…`); the route's old sync jobs have no schedule then, and an emergency sync job (`bs-esync-…`) fires once if Sentinel fails. In the timeline own pulls show on the offsite datastore's lane as solid bars with an *S*. Details: admin guide, *Pulling offsite routes itself*.
 
+### Cadence "every N hours" (hourly backups in the day)
+
+Important guests can be backed up more often in the day. To set it up (admins only): expand the guest's row (or select several guests and *Set cadence…*), choose **every N hours (daytime)** as *Cadence*, the **interval** (every 1 to 12 hours) and whether the guest is **also backed up at night** (default: yes). The daytime window is the whole cluster's: *Hourly from* / *Hourly until* in the *Run* box (default 07:00–19:00). The guest's (or its namespace's) retention must keep **hourly** snapshots (keep-hourly) – otherwise the form refuses the cadence.
+
+What it does: Sentinel backs the guest up from the window start at the chosen interval (07:00, 09:00, … with "every 2 h"), only inside the window and only when the cluster is active. What it does not do: a missed run is not caught up (the next one counts) and not reported – only when no run succeeded all day does a notification come. Offsite copies are not pulled hourly, the emergency backup jobs back the guest up daily, and monitoring still expects a daily backup. The night line on the *Run* tab counts the night only; below it stands *In the day: X of Y hourly runs backed up, Z failed.*
+
+**Needs attention:** when Sentinel's backup of a guest failed twice in one night or PVE refused its start, the guest carries the red mark *needs attention* in the table. An admin acknowledges it with *Seen* in the expanded row.
+
 ### Stat Tiles
 
 Interactive stat tiles show node count, VM count, critical/warning counts, encryption percentage and restore-due count. Click a tile to filter the VM table below to matching rows only (from the *Run* tab it switches to *Overview* first).

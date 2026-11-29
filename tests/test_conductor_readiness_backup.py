@@ -68,6 +68,27 @@ class ReadinessBackup(unittest.TestCase):
         (row,) = readiness_backup._cluster_dry_run(self.ctx("active"), Reader([]))
         self.assertTrue(row.ok)
 
+    def test_hourly_retention_is_a_cross_in_dry_run_and_active(self) -> None:
+        """D3: an hourly guest whose resolved retention lacks keep-hourly; a gone guest does not count."""
+        with db.connect() as conn, conn.cursor() as cur:
+            for vmid in (100, 101):
+                cur.execute("INSERT INTO vms (cluster_id, node_name, vmid, name, backup_kind) VALUES"
+                            " (%s, 'pve-node-1', %s, %s, 'daily')", (self.cid, vmid, f"vm{vmid}"))  # fmt: skip
+            conn.commit()
+        db.replace_pve_pbs_targets(self.cid, [{"storage_id": "pbs-a", "server": "pbs-frankfurt.example.com",
+                                               "fingerprint": "x", "datastore": "store-a", "namespace": ""}])  # fmt: skip
+        ids = {g["vmid"]: g["id"] for g in db.list_cluster_guests(self.cid)}
+        db.upsert_guest_conductor(ids[100], c_cadence="hourly", c_hourly_every=2)
+        for mode in ("dry_run", "active"):
+            (row,) = readiness_backup._hourly_retention(self.ctx(mode), Reader([]))
+            self.assertFalse(row.ok)
+            self.assertFalse(row.info)
+            self.assertIn("vm100 (100)", row.detail)
+            self.assertTrue(readiness_backup.blocks_activation(row))
+        db.upsert_guest_conductor(ids[100], c_retention={"keep-hourly": 8, "keep-daily": 14})
+        (row,) = readiness_backup._hourly_retention(self.ctx("active"), Reader([]))
+        self.assertTrue(row.ok)
+
     def test_target_conflicts(self) -> None:
         with mock.patch.object(readiness_backup, "undecided", return_value=[(101, "mail")]):
             (row,) = readiness_backup._target_conflicts(self.ctx("dry_run"), Reader([]))

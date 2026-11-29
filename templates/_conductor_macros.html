@@ -44,8 +44,25 @@
     {%- endif %}
     <option value="daily"{% if current == 'daily' %} selected{% endif %}>{{ t('conductor.cadence_daily') }}</option>
     <option value="weekly"{% if current == 'weekly' %} selected{% endif %}>{{ t('conductor.cadence_weekly') }}</option>
+    <option value="hourly"{% if current == 'hourly' %} selected{% endif %}>{{ t('conductor_backup.cadence_hourly_option') }}</option>
   </select>
 </label>
+{%- endmacro %}
+
+{#- stage 3 (D1/D2): N and the nightly backup of the hourly cadence; shown while "hourly" is chosen (conductor.js).
+    Outside the fields' grid (its own row). -#}
+{% macro hourly_fields(guest) -%}
+<div class="conductor-hourly js-hourly"{% if not guest or guest.cadence != 'hourly' %} hidden{% endif %}>
+  <label><span>{{ t('conductor_backup.hourly_every') }}</span>
+    <select name="hourly_every">
+      {%- for n in range(1, 13) %}
+      <option value="{{ n }}"{% if (guest.hourly_every if guest else 1) == n %} selected{% endif %}>{{ t('conductor_backup.every_short', n=n) }}</option>
+      {%- endfor %}
+    </select>
+  </label>
+  <label class="conductor-checkline"><input type="checkbox" name="hourly_nightly" value="1"{% if not guest or guest.hourly_nightly %} checked{% endif %}><span>{{ t('conductor_backup.hourly_nightly') }}</span></label>
+  <p class="muted conductor-hint">{{ t('conductor_backup.hourly_hint') }}</p>
+</div>
 {%- endmacro %}
 
 {% macro offsite_field(view, guest) -%}

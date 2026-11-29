@@ -5330,8 +5330,11 @@ button.topo-light:hover { transform: none; box-shadow: none; background: var(--p
 .sw-paused .sw-mark { background: linear-gradient(90deg, var(--warn) 0 3px, transparent 3px 7px, var(--warn) 7px 10px); border-radius: 0; }
 .sw-stopped .sw-mark { background: var(--critical); border-radius: 2px; }
 .sw-scope { font-size: 0.8rem; }
-.sw-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
-.sw-buttons form { margin: 0; }
+.sw-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+/* The duration select and "Pause" stay together (one form, never split): at narrow widths the whole group wraps
+   below the state, and "Stopp" follows on the next line - "Pause" never ends up alone under "Stopp". */
+.sw-buttons form { margin: 0; display: flex; flex-wrap: nowrap; align-items: center; gap: 8px; }
+.sw-buttons label { margin: 0; }
 .sw-dialog { width: min(520px, calc(100vw - 32px)); }
 .sw-dialog label { display: flex; flex-direction: column; gap: 4px; font-weight: 600; font-size: 0.85rem; }
 .sw-dialog:not(.sw-custom-on) .js-sw-custom { display: none; }
@@ -5426,3 +5429,14 @@ button.topo-light:hover { transform: none; box-shadow: none; background: var(--p
 .conductor-route-mode-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; margin: 0 0 6px; }
 .conductor-route-mode-form label { display: flex; flex-direction: column; gap: 2px; }
 /* --- end stage 4 --- */
+/* --- stage 3: the hourly cadence's fields (N, the nightly backup) in a row of their own --- */
+.conductor-hourly { display: flex; flex-wrap: wrap; align-items: end; gap: 8px 16px; }
+.conductor-hourly[hidden] { display: none; }
+.conductor-hourly > label:first-child { min-width: 9rem; }
+.conductor-hourly .conductor-hint { flex-basis: 100%; margin: 0; }
+/* L1: "braucht Aufmerksamkeit" in the guest table (until acknowledged): a red chip, a red dot in the compact form. */
+.conductor-attention { display: inline-block; padding: 0 6px; border: 1px solid var(--critical); border-radius: 999px; color: var(--critical); font-size: 0.75rem; font-weight: 600; white-space: nowrap; }
+.conductor-attention-dot { display: inline-block; width: 8px; height: 8px; margin-left: 4px; border-radius: 50%; background: var(--critical); vertical-align: middle; }
+.conductor-attention-box { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; }
+.conductor-attention-box p, .conductor-attention-box form { margin: 0; }
+/* --- end stage 3 --- */

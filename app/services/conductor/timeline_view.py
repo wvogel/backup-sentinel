@@ -83,6 +83,7 @@ class Info:
     active_since: datetime | None = None  # the earliest switch to active among the shown datastores
     night: Mapping[str, int] | None = None  # an active cluster's night so far (`night_counts`)
     night_lists: list[dict[str, Any]] = field(default_factory=list)  # its open and failed guests (`night_lists`)
+    day: Mapping[str, int] | None = None  # stage 3 (D1): today's hourly runs (`day_counts`)
 
 
 def _pct(moment: datetime, since: datetime, until: datetime) -> float:
@@ -855,8 +856,8 @@ def _failed_reason(mine: list[Mapping[str, Any]]) -> str:
 def load_night_detail(cluster_id: int, settings: Mapping[str, Any], now: datetime) -> dict[str, Any] | None:
     """An active cluster's night from the database (no call to PVE or PBS): `counts` (`night_counts` of its due
     guests - daily ones; weekly ones on the night the backup week begins - and its own backups since the night
-    began), `open` and `failed` (every such guest by name with its reason, oldest vmid first, no cap), `gone`
-    (`load_gone`: never due) and `day_start`. None for another mode."""
+    began), `open` and `failed` (every such guest by name with its reason, oldest vmid first, no cap), `day_start` and
+    `day` (`day_counts`: today's hourly runs). None for another mode."""
     if settings.get("mode") != "active":
         return None
     from app.services.conductor import app_defaults, page
@@ -865,7 +866,10 @@ def load_night_detail(cluster_id: int, settings: Mapping[str, Any], now: datetim
     app = app_defaults.load()
     effective = {
         **settings,
-        **{f: chain.resolve_cluster_value(f, settings, app).value for f in ("start_time", "night_end", "weekly_day")},
+        **{
+            f: chain.resolve_cluster_value(f, settings, app).value
+            for f in ("start_time", "night_end", "weekly_day", "hourly_start", "hourly_end")
+        },
     }
     tz = ZoneInfo(DEFAULT_TIMEZONE)
     cluster = observer._cluster_settings({"id": cluster_id}, effective, tz, now)
@@ -881,14 +885,32 @@ def load_night_detail(cluster_id: int, settings: Mapping[str, Any], now: datetim
         and plan.backup
         and plan.storage
         and not plan.problem
-        and (plan.cadence == "daily" or weekly_night)
+        and (plan.cadence == "daily" or (plan.cadence == "hourly" and plan.hourly_nightly) or weekly_night)
     ]
+    # stage 3 (D1): the NIGHT only - an own backup started after the night window ended is an hourly guest's
+    # daytime run (`load_day`), and an hourly guest without its nightly backup has no night at all
+    day_only = {vmid for vmid, p in plans.items() if p.cadence == "hourly" and not p.hourly_nightly}
+    midnight = datetime.combine(now.astimezone(tz).date(), datetime.min.time(), tzinfo=tz).astimezone(UTC)
+    own_rows = db.list_own_backups(min(cluster.day_start, midnight), cluster_id)  # (today's window: `day_counts`)
     rows = [
         r
-        for r in db.list_own_backups(cluster.day_start, cluster_id)
-        if (r["started_at"] >= cluster.day_start or r["ended_at"] is None) and int(r["vmid"]) not in gone
+        for r in own_rows
+        if (r["started_at"] >= cluster.day_start or r["ended_at"] is None)
+        and int(r["vmid"]) not in gone
+        and int(r["vmid"]) not in day_only
+        and (cluster.night_end is None or r["started_at"] < cluster.night_end)
     ]
     states = night_states(due, rows)
+    # L8: an OK backup of a due guest since the night began counts as backed up, whoever ran it (an emergency job,
+    # a PVE job, a manual run) - from the database (`backup_events`)
+    others = db.ok_backup_vmids(cluster_id, cluster.day_start, cluster.night_end)
+    for vmid in due:
+        if vmid in others and states.get(vmid, ("open",))[0] in ("open", "failed"):
+            states[vmid] = ("done", states.get(vmid, ("", []))[1])
+    attention = attention_guests(cluster_id, now)  # L1: a marked guest is in the failed list (PVE refused it: too)
+    for vmid in due:
+        if vmid in attention and states.get(vmid, ("open",))[0] == "open":
+            states[vmid] = ("failed", states.get(vmid, ("", []))[1])
     counts = dict.fromkeys(NIGHT_KEYS, 0)
     for state, _mine in states.values():
         counts["due"] += 1
@@ -920,7 +942,10 @@ def load_night_detail(cluster_id: int, settings: Mapping[str, Any], now: datetim
             vm = by_vmid.get(vmid, {})
             entry = {"vmid": vmid, "name": str(vm.get("name") or vmid)}
             if state == "failed":
-                failed_list.append({**entry, "reason": _failed_reason(mine)})
+                reason = attention[vmid] if vmid in attention and not _attempts(mine) else _failed_reason(mine)
+                if vmid in attention and _attempts(mine):
+                    reason = f"{reason} – {t('conductor_backup.attention')}"
+                failed_list.append({**entry, "reason": reason, "attention": vmid in attention})
             else:
                 plan = plans.get(vmid)
                 reason = (
@@ -933,9 +958,53 @@ def load_night_detail(cluster_id: int, settings: Mapping[str, Any], now: datetim
         "counts": counts,
         "open": open_list,
         "failed": failed_list,
-        "gone": load_gone(vm_rows),
         "day_start": cluster.day_start,
+        "day": day_counts(vm_rows, plans, effective, own_rows, tz, now),
     }
+
+
+def day_counts(
+    vm_rows: Iterable[Mapping[str, Any]],
+    plans: Mapping[int, Any],
+    settings: Mapping[str, Any],
+    rows: Iterable[Mapping[str, Any]],
+    tz: ZoneInfo,
+    now: datetime,
+) -> dict[str, int] | None:
+    """Today's hourly runs (D1) from the database: `due` the slots of today's window up to now over the hourly
+    guests (backed up, still in PVE), `done` those an own backup ended OK in (from the slot to the next one),
+    `failed` the others in which an own attempt failed. None without an hourly guest or before the window."""
+    from app.services.conductor import cadence
+
+    start = settings.get("hourly_start") or "07:00"
+    end = settings.get("hourly_end") or "19:00"
+    start, end = (v.strftime("%H:%M") if hasattr(v, "strftime") else str(v)[:5] for v in (start, end))
+    day = now.astimezone(tz).date()
+    by_guest: dict[int, list[Mapping[str, Any]]] = {}
+    for r in rows:
+        by_guest.setdefault(int(r["vmid"]), []).append(r)
+    counts = {"due": 0, "done": 0, "failed": 0}
+    hourly = False
+    for vm in vm_rows:
+        plan = plans.get(vm["vmid"])
+        if plan is None or plan.cadence != "hourly" or not plan.backup or vm.get("gone") or plan.problem:
+            continue
+        hourly = True
+        slots = [x for x in cadence.slots(day, tz, plan.hourly_every or 1, start, end) if x <= now]
+        mine = by_guest.get(vm["vmid"], [])
+        for k, slot in enumerate(slots):
+            following = slots[k + 1] if k + 1 < len(slots) else None
+            inside = [r for r in mine if r["started_at"] >= slot and (following is None or r["started_at"] < following)]
+            counts["due"] += 1
+            if any(r["ok"] is True and r["ended_at"] is not None for r in inside):
+                counts["done"] += 1
+            elif any(r in _attempts(inside) and r["ok"] is False for r in inside):
+                counts["failed"] += 1
+    return counts if hourly and counts["due"] else None
+
+
+def day_text(counts: Mapping[str, int] | None) -> str:
+    return t("conductor_backup.rt_day", **counts) if counts else ""
 
 
 def load_night(cluster_id: int, settings: Mapping[str, Any], now: datetime) -> dict[str, int] | None:
@@ -999,9 +1068,10 @@ def load_gone(vm_rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
         for row in rows:
             shown, server, store, ns = _backup_place(str(row["place"] or ""))
             size = size_of(server, store, ns, backup_type, vm["vmid"]) if server else None
-            text = t("conductor.rt_gone_place", place=shown, count=row["snapshots"])
+            one = "_one" if row["snapshots"] == 1 else ""  # "1 Snapshot" / "N Snapshots"
+            text = t(f"conductor.rt_gone_place{one}", place=shown, count=row["snapshots"])
             if size:
-                text = t("conductor.rt_gone_place_size", place=shown, count=row["snapshots"],
+                text = t(f"conductor.rt_gone_place_size{one}", place=shown, count=row["snapshots"],
                          size=human_format.format_size_coarse(size))  # fmt: skip
             where.append(text)
         latest = max((r["latest"] for r in rows), default=None)
@@ -1181,6 +1251,7 @@ def build(
         "decisions_more": t("conductor.rt_more_not_shown", count=table_more) if table_more else "",
         "night": night_text(info.night) if info.night is not None and info.cluster_mode == "active" else "",
         "night_lists": info.night_lists if info.night is not None and info.cluster_mode == "active" else [],
+        "day": day_text(info.day) if info.cluster_mode == "active" else "",  # stage 3 (D1)
         "has_bars": bool(used_kinds),
         "jobs": jobs,
         "jobs_more": t("conductor.rt_more_not_shown", count=jobs_more) if jobs_more else "",
@@ -1299,6 +1370,7 @@ def load(cluster: Mapping[str, Any], now: datetime | None = None) -> dict[str, A
         active_since=min(active_marks) if active_marks else None,
         night=night["counts"] if night else None,
         night_lists=night_lists(night),
+        day=night.get("day") if night else None,
     )
     display = pbs_topology.display_names(connections)
     data["restore"] = restore_timeline.load(cid, now - BACK, now + AHEAD, now, display)  # stage 5
@@ -1313,6 +1385,45 @@ def _night_or_none(cluster_id: int, settings: Mapping[str, Any], now: datetime) 
 
         logging.getLogger(__name__).exception("The night summary of cluster %s could not be read", cluster_id)
         return None
+
+
+ATTENTION_DAYS = 14  # how far back a double failure keeps the mark (until acknowledged)
+
+
+def attention_guests(cluster_id: int, now: datetime) -> dict[int, str]:
+    """L1: vmid -> why the guest needs attention ("braucht Aufmerksamkeit"), from the database and the executor's
+    memory, until an admin acknowledges it (`vm_policies.c_attention_ack_at`): two own backups that failed as an
+    attempt in one backup night (within ATTENTION_DAYS) after the acknowledgement, or PVE refused its start
+    tonight (`backup_exec.refused_guests`) and nobody acknowledged it since the night began."""
+    from app.services.conductor import app_defaults
+    from app.services.conductor import settings as chain
+
+    settings = db.get_conductor_cluster(cluster_id)
+    if settings.get("mode") != "active":
+        return {}
+    app = app_defaults.load()
+    start = observer._hhmm(chain.resolve_cluster_value("start_time", settings, app).value)
+    end = observer._hhmm(chain.resolve_cluster_value("night_end", settings, app).value)
+    tz = ZoneInfo(DEFAULT_TIMEZONE)
+    acks = db.attention_acks(cluster_id)
+    nights: dict[tuple[int, datetime], int] = {}
+    for row in _attempts(db.list_own_backups(now - timedelta(days=ATTENTION_DAYS), cluster_id)):
+        vmid = int(row["vmid"])
+        if row["ok"] is not False or (acks.get(vmid) and row["started_at"] <= acks[vmid]):
+            continue
+        begun = observer.day_start(row["started_at"], tz, start)
+        if row["started_at"] >= observer.night_end_after(begun, tz, end):  # a daytime (hourly) run: not the night's
+            continue
+        nights[(vmid, begun)] = nights.get((vmid, begun), 0) + 1
+    out: dict[int, str] = {}
+    for (vmid, begun), count in sorted(nights.items()):
+        if count >= 2:
+            out[vmid] = t("conductor_backup.attention_failed_twice", day=begun.astimezone(tz).strftime("%d.%m.%Y"))
+    tonight = observer.day_start(now, tz, start)
+    for vmid, why in backup_exec.refused_guests(cluster_id, now).items():
+        if not (acks.get(vmid) and acks[vmid] >= tonight):
+            out.setdefault(vmid, t("conductor_backup.attention_refused", reason=why))
+    return out
 
 
 def gone_box(cluster_id: int) -> list[dict[str, Any]]:

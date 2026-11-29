@@ -447,6 +447,22 @@ MIGRATIONS: list[tuple[int, str, list[str]]] = [
             "ALTER TABLE vm_policies ADD COLUMN IF NOT EXISTS c_attention_ack_at TIMESTAMPTZ",
         ],
     ),
+    (
+        33,
+        "Conductor: hourly cadence; guests missing from an incomplete inventory",
+        # A guest of cadence `hourly` is backed up every N hours (1..12) within its cluster's daytime window and,
+        # unless switched off, also at night (its daily backup). The window is the cluster's (NULL = the built-in
+        # 07:00-19:00). A guest that went missing in a sync where suspiciously many did (`missing_unconfirmed`) is
+        # not "gone" until the next sync confirms it. Additive; running it again changes nothing.
+        [
+            "ALTER TABLE vms ADD COLUMN IF NOT EXISTS missing_unconfirmed BOOLEAN NOT NULL DEFAULT FALSE",
+            "ALTER TABLE vm_policies ADD COLUMN IF NOT EXISTS c_hourly_every SMALLINT"
+            " CHECK (c_hourly_every BETWEEN 1 AND 12)",
+            "ALTER TABLE vm_policies ADD COLUMN IF NOT EXISTS c_hourly_nightly BOOLEAN NOT NULL DEFAULT TRUE",
+            "ALTER TABLE conductor_cluster ADD COLUMN IF NOT EXISTS hourly_start TIME",
+            "ALTER TABLE conductor_cluster ADD COLUMN IF NOT EXISTS hourly_end TIME",
+        ],
+    ),
     # --- stage 4: offsite ---
     (
         35,
@@ -501,7 +517,7 @@ MIGRATIONS: list[tuple[int, str, list[str]]] = [
         ],
     ),
     # --- end stage 4 ---
-    # --- stage 5 (restore tests, reports): 38 (33, 34, 37 unused) ---
+    # --- stage 5 (restore tests, reports): 38 (34, 37 unused) ---
     (
         38,
         "Conductor: decisions per day for the reports",

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
@@ -179,7 +180,23 @@ def finalize_cluster_registration(payload: dict[str, str]) -> None:
         conn.commit()
 
 
-def sync_cluster_inventory(cluster_id: int, nodes: list[dict[str, str]], vms: list[dict[str, Any]]) -> None:
+# L4: more than this many guests AND more than this share of a cluster's guests missing in ONE sync looks like an
+# incomplete answer (a narrowed token ACL, a pool the token cannot see): not "gone" until the next sync confirms it.
+SUSPECT_MISSING_COUNT = 3
+SUSPECT_MISSING_SHARE = 0.2
+
+
+@dataclass(frozen=True)
+class InventoryChange:
+    """What a sync changed about guests missing from PVE: `confirmed` the vm ids whose absence counts from this
+    sync on (newly missing, or missing again after an unconfirmed sync), `unconfirmed` the vm ids that went missing
+    in a sync where suspiciously many did (not gone before the next sync)."""
+
+    confirmed: tuple[int, ...] = ()
+    unconfirmed: tuple[int, ...] = ()
+
+
+def sync_cluster_inventory(cluster_id: int, nodes: list[dict[str, str]], vms: list[dict[str, Any]]) -> InventoryChange:
     now = datetime.now(UTC)
     with connect() as conn, conn.cursor() as cur:
         cur.execute("DELETE FROM nodes WHERE cluster_id = %s", (cluster_id,))
@@ -205,7 +222,8 @@ def sync_cluster_inventory(cluster_id: int, nodes: list[dict[str, str]], vms: li
                     last_backup_at = COALESCE(EXCLUDED.last_backup_at, vms.last_backup_at),
                     memory_bytes = COALESCE(EXCLUDED.memory_bytes, vms.memory_bytes),
                     disk_bytes = COALESCE(EXCLUDED.disk_bytes, vms.disk_bytes),
-                    missing_since = NULL
+                    missing_since = NULL,
+                    missing_unconfirmed = FALSE
                 RETURNING id
                 """,
                 (
@@ -257,14 +275,42 @@ def sync_cluster_inventory(cluster_id: int, nodes: list[dict[str, str]], vms: li
         # VMs we still know but PVE no longer reports have been deleted (or
         # moved to another cluster). Keep the rows so their remaining backups
         # stay visible, but flag them from the first sync they went missing.
+        listed = [vm["vmid"] for vm in vms]
+        cur.execute(
+            "SELECT id, missing_since IS NULL AS newly, missing_unconfirmed FROM vms"
+            " WHERE cluster_id = %s AND NOT (vmid = ANY(%s))",
+            (cluster_id, listed),
+        )
+        absent = cur.fetchall()
+        newly = [r["id"] for r in absent if r["newly"]]
+        suspect = len(newly) > SUSPECT_MISSING_COUNT and len(newly) > SUSPECT_MISSING_SHARE * (len(listed) + len(newly))
+        # L4: a newly missing guest is unconfirmed in a suspicious sync; one missing already is confirmed now
         cur.execute(
             """
-            UPDATE vms SET missing_since = COALESCE(missing_since, %s)
+            UPDATE vms SET missing_since = COALESCE(missing_since, %s),
+                           missing_unconfirmed = (missing_since IS NULL AND %s)
             WHERE cluster_id = %s AND NOT (vmid = ANY(%s))
             """,
-            (now, cluster_id, [vm["vmid"] for vm in vms]),
+            (now, suspect, cluster_id, listed),
         )
         conn.commit()
+    confirmed = [
+        r["id"] for r in absent if (r["newly"] and not suspect) or (not r["newly"] and r["missing_unconfirmed"])
+    ]
+    return InventoryChange(tuple(confirmed), tuple(newly) if suspect else ())
+
+
+def gone_guests(vm_ids: list[int]) -> list[dict[str, Any]]:
+    """Of these guests the ones gone from PVE by `gone_sql` (id, vmid, name, missing_since)."""
+    if not vm_ids:
+        return []
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            f"SELECT v.id, v.vmid, v.name, v.missing_since FROM vms v WHERE v.id = ANY(%s) AND {gone_sql('v')}"
+            " ORDER BY v.vmid",
+            (vm_ids,),
+        )
+        return [dict(row) for row in cur.fetchall()]
 
 
 def gone_sql(alias: str = "v") -> str:
@@ -274,10 +320,11 @@ def gone_sql(alias: str = "v") -> str:
 
     - its last known node is not in the cluster's node list as offline/unknown (PVE lists an offline node's
       guests all the same, but a node being away must never make its guests "gone"), and
-    - that sync listed at least one guest of the cluster (an empty answer is no evidence: nothing is gone).
+    - that sync listed at least one guest of the cluster (an empty answer is no evidence: nothing is gone), and
+    - its absence is confirmed (L4: one of suspiciously many missing in one sync counts after the next sync only).
     """
     return (
-        f"({alias}.missing_since IS NOT NULL"
+        f"({alias}.missing_since IS NOT NULL AND NOT {alias}.missing_unconfirmed"
         f" AND NOT EXISTS (SELECT 1 FROM nodes gone_n WHERE gone_n.cluster_id = {alias}.cluster_id"
         f" AND gone_n.name = {alias}.node_name AND gone_n.status <> 'online')"
         f" AND EXISTS (SELECT 1 FROM vms gone_v WHERE gone_v.cluster_id = {alias}.cluster_id"

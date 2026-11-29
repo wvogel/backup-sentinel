@@ -37,6 +37,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
+from app.services.conductor import cadence as hourly_cadence
 from app.services.conductor import planner
 from app.services.conductor.model import (
     Action,
@@ -72,6 +73,8 @@ class SimCluster:
     weekly_day: int = 4  # Friday: start of the backup week
     mode: str = "active"
     night_end: str | None = None  # stage 3: the night window's end ("07:00"); None = no window
+    hourly_start: str = "07:00"  # stage 3 (D1): the daytime window of the hourly cadence
+    hourly_end: str = "19:00"
     pause_until: datetime | None = None
     stopped: bool = False
 
@@ -95,6 +98,8 @@ class SimGuest:
     cadence: str = "daily"
     backup: bool = True
     offsite: GroupKey | None = None
+    hourly_every: int | None = None  # stage 3 (D1): N of an hourly guest
+    hourly_nightly: bool = True
     route_id: int | None = None
     sync_s: int = 3600  # real duration of a pull
     encrypted: bool = True
@@ -427,6 +432,14 @@ class World:
                 fleecing="",
                 retention_override=None,
                 problem=None if g.target else "no_default_target",
+                hourly_every=g.hourly_every if g.cadence == "hourly" else None,
+                hourly_nightly=g.hourly_nightly,
+            )
+            c = self.clusters[g.cluster_id]
+            slot = (
+                hourly_cadence.hourly_slot(now, self.tz, g.hourly_every or 1, c.hourly_start, c.hourly_end)
+                if g.cadence == "hourly"
+                else None
             )
             guests.append(
                 Guest(
@@ -443,6 +456,7 @@ class World:
                     bitmap_intact=g.bitmap_intact,
                     attempts=attempts,
                     needs_attention=attempts >= 2,
+                    hourly_slot=slot,
                 )
             )
         datastores = tuple(

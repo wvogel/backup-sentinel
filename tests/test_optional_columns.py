@@ -28,7 +28,7 @@ class OptionalColumns(unittest.TestCase):
         # No backup, an offsite copy and the plain plan look different at a glance.
         self.assertIn("{%- if not plan.backup %}<circle", template)
         self.assertIn("{%- elif plan.offsite %}", template)
-        self.assertIn("{{ warn }}</span>", template)
+        self.assertIn("{{ warn }}{% if plan.attention %}", template)  # (then the "braucht Aufmerksamkeit" dot)
 
     def test_autosizer_ladder_compact_dense_stacked_hide_days(self):
         script = (ROOT / "static" / "js" / "tables.js").read_text()

@@ -214,7 +214,7 @@ class Applied:
 def apply(cluster_id: int) -> Applied:
     cluster = db.get_conductor_cluster(cluster_id)
     stored = db.has_conductor_cluster(cluster_id)
-    guests = {g["vmid"]: g for g in db.list_cluster_guests(cluster_id)}
+    guests = {g["vmid"]: g for g in db.list_cluster_guests(cluster_id) if not g.get("gone")}  # L9
     targets = db.list_pve_pbs_targets(cluster_id)
     storages = {t["storage_id"] for t in targets}
     proposal = build(cluster_id, list(guests.values()), targets)

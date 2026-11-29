@@ -506,7 +506,10 @@ class ConductorPageTestCase(unittest.TestCase):
                 (f"route:{self.route}", "pbs-a/store-a → pbs-c.example.de/store-c"),
             ],
         )
-        self.assertEqual([o[:2] for o in self.options(dialog, "cadence")], [("daily", "daily"), ("weekly", "weekly")])
+        self.assertEqual(
+            [o[:2] for o in self.options(dialog, "cadence")],
+            [("daily", "daily"), ("weekly", "weekly"), ("hourly", "every N hours (daytime)")],
+        )
         self.assertEqual(
             [o[:2] for o in self.options(dialog, "fleecing")],
             [

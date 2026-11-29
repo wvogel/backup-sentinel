@@ -372,6 +372,32 @@ class StartAndSettle(ExecCase):
         self.act(now=NOW + timedelta(hours=25))
         assert self.own()["ok"] is None and self.own()["detail"].startswith("lost:")
 
+    def test_the_lost_timer_survives_restarts(self) -> None:
+        """L5: measured from the row's start, not from memory - every deploy used to start the 24 h again."""
+        self.act(self.action(100))
+        del self.fake.tasks[self.own()["upid"]]
+        for hours in (1, 10, 20):  # a restart before each tick: the memo is gone
+            backup_exec.reset()
+            self.act(now=NOW + timedelta(hours=hours))
+            assert self.own()["ended_at"] is None
+        sent = []
+        self.mp.setattr(backup_exec.notifications, "notify_conductor", lambda k, s, d="", **p: sent.append(k))
+        backup_exec.reset()
+        self.act(now=NOW + timedelta(hours=24, minutes=1))
+        assert self.own()["ok"] is None and self.own()["detail"].startswith("lost:")
+        assert sent == ["backup_unknown"]
+
+    def test_a_start_without_upid_on_an_unreadable_node_is_lost_after_two_hours(self) -> None:
+        self.fake.fail_next["POST"] = observer.APIError("PVE API request failed for POST: timed out")
+        self.act(self.action(100))
+        self.mp.setattr(backup_exec.pve_tasks, "node_tasks", mock.Mock(side_effect=observer.APIError("timed out")))
+        backup_exec.reset()
+        self.act(now=NOW + timedelta(minutes=30))
+        assert self.own()["ended_at"] is None  # waits while the node cannot be read
+        backup_exec.reset()
+        self.act(now=NOW + timedelta(hours=2, minutes=1))
+        assert self.own()["ok"] is None and self.own()["detail"].startswith("lost:")
+
 
 class StopAndPause(ExecCase):
     def test_stop_aborts_own_running_backups_once_and_never_a_foreign_one(self) -> None:
@@ -553,6 +579,21 @@ class NightWindow(EndToEnd):
         self.mp.setattr(backup_exec.notifications, "notify_conductor", lambda k, s, d="", **p: sent.append((k, s)))
         assert self.tick_at(self.at("07:05", day=30)) == []
         assert ("backup_missed", "pve-berlin/101") in sent
+
+    def test_an_hourly_guest_starts_in_its_daytime_window_and_daily_ones_wait(self) -> None:
+        """D1: the hourly run is the exception to the night window (planner and the executor's own check); its
+        daytime run is no "backup missed" of the night and the daily guests still wait."""
+        db.set_conductor_cluster(self.cid, active_since=self.at("12:00", day=28))
+        vm_id = {g["vmid"]: g["id"] for g in db.list_cluster_guests(self.cid)}[101]
+        db.upsert_guest_conductor(vm_id, c_cadence="hourly", c_hourly_every=2, c_hourly_nightly=False)
+        sent = []
+        self.mp.setattr(backup_exec.notifications, "notify_conductor", lambda k, s, d="", **p: sent.append((k, s)))
+        assert self.tick_at(self.at("07:01", day=30)) == ["101"]  # the 07:00 slot; 100 and 102 wait for the night
+        assert ("backup_missed", "pve-berlin/101") not in sent
+        self.fake.finish(self.own(101)["upid"])
+        assert self.tick_at(self.at("07:02", day=30)) == []  # settles it
+        assert self.tick_at(self.at("08:30", day=30)) == []  # done for the 07:00 slot
+        assert self.tick_at(self.at("09:00", day=30)) == ["101"]  # the 09:00 slot
 
     def test_the_executor_checks_the_window_itself(self) -> None:
         backup_exec.act([self.action(101)], self.obs(), self.at("12:00"))

@@ -276,6 +276,34 @@ def notify_size_anomaly(
     )
 
 
+def notify_guest_gone(cluster_name: str, vm_name: str, vmid: int, vm_id: int, missing_since: datetime) -> None:
+    """L4: a guest no longer in PVE (`db_clusters.gone_sql`) - no longer backed up, its backups stay. Once per
+    guest and absence (vm id + missing_since)."""
+    if not _should_send(f"guest-gone:{vm_id}:{missing_since.isoformat()}", None):
+        return
+    send_gotify(
+        title=ts("notify.guest_gone_title", vm=vm_name, vmid=vmid, cluster=cluster_name),
+        message=f"Cluster: {cluster_name}\n{ts('notify.guest_gone_message', vm=vm_name, vmid=vmid)}",
+        priority=6,
+        notification_type="guest_gone",
+        cluster_name=cluster_name,
+    )
+
+
+def notify_inventory_incomplete(cluster_name: str, count: int) -> None:
+    """L4: suspiciously many guests missing from PVE's answer in one sync - not treated as gone before the next
+    sync confirms it. Once a day per cluster."""
+    if not _should_send(f"inventory-incomplete:{cluster_name}"):
+        return
+    send_gotify(
+        title=ts("notify.inventory_incomplete_title", cluster=cluster_name, count=count),
+        message=f"Cluster: {cluster_name}\n{ts('notify.inventory_incomplete_message', count=count)}",
+        priority=7,
+        notification_type="inventory_incomplete",
+        cluster_name=cluster_name,
+    )
+
+
 def notify_sync_failed(cluster_name: str, detail: str) -> None:
     key = f"sync-failed:{cluster_name}"
     if not _should_send(key):
@@ -452,6 +480,10 @@ CONDUCTOR_KINDS = {
     "backup_refused": 8,
     "backup_guest_locked": 7,
     "emergency_backup_firing": 8,
+    "hourly_missed": 7,  # D1: no hourly run of a guest succeeded in the whole daytime window
+    "emergency_backup_ran": 7,  # one of Sentinel's emergency backup jobs fired (once per run)
+    "foreign_backup_job": 6,  # an enabled PVE backup job not Sentinel's on an active cluster (once a day)
+    "backup_target_unreachable": 6,  # a target PBS of an active cluster not reachable at night (once a night)
     # --- end stage 3 ---
     # --- stage 4: offsite ---
     "offsite_pull_failed": 6,
@@ -468,7 +500,8 @@ CONDUCTOR_KINDS = {
 # prune run once per run (its period is the detail): kept 30 days.
 _CONDUCTOR_PER_DETAIL = {
     "verify_corrupt", "emergency_ran", "backup_failed", "backup_unknown", "backup_failed_twice", "backup_missed",
-    "backup_refused", "backup_guest_locked", "emergency_backup_firing",
+    "backup_refused", "backup_guest_locked", "emergency_backup_firing", "hourly_missed", "emergency_backup_ran",
+    "foreign_backup_job", "backup_target_unreachable",
     "offsite_emergency_ran",  # stage 4: offsite
 }  # fmt: skip
 _CONDUCTOR_BACKUP = {
@@ -480,6 +513,10 @@ _CONDUCTOR_BACKUP = {
     "backup_refused",
     "backup_guest_locked",
     "emergency_backup_firing",
+    "hourly_missed",
+    "emergency_backup_ran",
+    "foreign_backup_job",
+    "backup_target_unreachable",
 }  # stage 3
 _CONDUCTOR_ONCE_S = 30 * 86400
 # Snapshots protected at the source without an offsite copy are announced once per offsite group and newest

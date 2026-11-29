@@ -70,6 +70,23 @@ sync_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="sync")
 # the sync workers and enforces "one active restore at a time" (spec §15).
 restore_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="restore")
 _restore_future: Any = None
+
+
+def _announce_missing(cluster: dict, change: Any) -> None:
+    """L4: a guest that is gone from PVE from this sync on is announced once (its backups stay); suspiciously many
+    missing at once (an incomplete inventory?) are not gone yet - one alert instead. Never fails the sync."""
+    from app.services import notifications
+
+    try:
+        if change.unconfirmed:
+            notifications.notify_inventory_incomplete(cluster["name"], len(change.unconfirmed))
+        for vm in db.gone_guests(list(change.confirmed)):
+            notifications.notify_guest_gone(cluster["name"], vm["name"] or str(vm["vmid"]), vm["vmid"], vm["id"],
+                                            vm["missing_since"])  # fmt: skip
+    except Exception:
+        logger.exception("The guests missing from cluster %s could not be announced", cluster["name"])
+
+
 RESTORE_QUEUE_TICK_SECONDS = 45  # short-cadence queue self-heal (auto-sync is hourly)
 CONDUCTOR_TICK_SECONDS = 60  # the conductor's dry run looks once a minute
 
@@ -198,7 +215,8 @@ def sync_cluster_backups(cluster: dict) -> None:
         inventory.backup_jobs = [j for j in inventory.backup_jobs if not sentinel_own_job(j)]
         # --- end stage 3 ---
         with step(ts("synclog.step_database")):
-            db.sync_cluster_inventory(cluster["id"], inventory.nodes, inventory.vms)
+            change = db.sync_cluster_inventory(cluster["id"], inventory.nodes, inventory.vms)
+            _announce_missing(cluster, change)  # L4
             try:
                 db.replace_scheduled_jobs(
                     ("cluster", cluster["id"]), normalise_pve_jobs(inventory.backup_jobs, inventory.vms)

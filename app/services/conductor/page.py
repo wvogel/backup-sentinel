@@ -5,7 +5,7 @@ fixed number of queries; no per-guest queries)."""
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -14,7 +14,7 @@ from app import db
 from app.i18n import t
 from app.services import pbs_topology, topology_store
 from app.services.backup_status import format_duration
-from app.services.conductor import app_defaults, light, planner, proposal_store, restore_timeline, switch_view, validate
+from app.services.conductor import app_defaults, light, planner, proposal_store, restore_timeline, switch_view
 from app.services.conductor import settings as chain
 from app.services.conductor.prefill import KEEP_KEYS
 from app.services.conductor.settings import GuestPlan, resolve_guest
@@ -170,6 +170,7 @@ def _guest_plans(
             "backup": plan.backup,
             "storage": plan.storage,
             "weekly": plan.cadence == "weekly",
+            "hourly": (plan.hourly_every or chain.HOURLY_EVERY) if plan.cadence == "hourly" else None,  # stage 3
             "offsite": offsite,
             "problem": plan.problem,
             "conflict": conflict,
@@ -190,6 +191,9 @@ def _plan_tip(plan: Any, offsite: str | None, conflict: list[str]) -> str:
     parts = [plan.storage or "–"]
     if plan.cadence == "weekly":
         parts.append(t("conductor.weekly"))
+    elif plan.cadence == "hourly":  # stage 3 (D1)
+        parts.append(cadence_text({"cadence": "hourly", "hourly_every": plan.hourly_every,
+                                   "hourly_nightly": plan.hourly_nightly}))  # fmt: skip
     first = t("conductor.tip_backup", target=" · ".join(parts))
     if plan.problem:
         first += f" · {t('conductor.problem_' + plan.problem)}"
@@ -390,6 +394,8 @@ def _guest_values(policy: Mapping[str, Any] | None) -> dict[str, Any]:
         if backup == "storage" and policy.get("c_storage")
         else ("default" if backup == "storage" else backup),
         "cadence": policy.get("c_cadence") or "daily",
+        "hourly_every": policy.get("c_hourly_every") or chain.HOURLY_EVERY,  # stage 3 (D1/D2)
+        "hourly_nightly": policy.get("c_hourly_nightly") is not False,
         "offsite": f"route:{policy['c_route_id']}"
         if offsite == "route" and policy.get("c_route_id")
         else ("default" if offsite == "route" else offsite),
@@ -436,7 +442,7 @@ def _retention_defaults(
     def kinds(host: str, key: tuple[str, str, str] | None) -> dict[str, dict[str, Any]]:
         pull = key in pulled_into
         result = {}
-        for kind in ("daily", "weekly"):
+        for kind in ("daily", "weekly", "hourly"):  # an hourly guest resolves like a daily one (D3)
             found = chain.resolve_retention_sourced(
                 None, kind, inh.ns.get(key) if key else None, inh.pbs.get(host), inh.app, pull_target=pull
             )
@@ -449,6 +455,32 @@ def _retention_defaults(
         key = (host, target["datastore"], target.get("namespace") or "")
         result[target["storage_id"]] = kinds(host, key)
     return result
+
+
+def keep_resolver(cluster_id: int) -> Callable[[str | None, Mapping[str, int] | None], dict[str, int]]:
+    """(target storage, the guest's own retention or None) -> the retention the guest's group gets (the chain, as
+    the observer resolves it; an unknown or no storage: the daily default). For D3: an hourly guest needs
+    keep-hourly in it."""
+    connections = db.list_pbs_connections()
+    hosts = proposal_store.pbs_hosts(connections)
+    inh = load_inherit(pbs_topology.display_names(connections))
+    pulled = proposal_store.pull_targets(db.list_conductor_routes(), hosts=hosts)
+    places = {
+        t["storage_id"]: (proposal_store.target_host(t, hosts), t["datastore"], t.get("namespace") or "")
+        for t in db.list_pve_pbs_targets(cluster_id)
+    }
+
+    def resolve(storage: str | None, override: Mapping[str, int] | None) -> dict[str, int]:
+        key = places.get(storage or "")
+        host = key[0] if key else ""
+        return dict(
+            chain.resolve_retention(
+                dict(override) if override else None, "hourly", inh.ns.get(key) if key else None,
+                inh.pbs.get(host), inh.app, pull_target=key in pulled,
+            ) or {}
+        )  # fmt: skip
+
+    return resolve
 
 
 def _places(
@@ -575,8 +607,13 @@ def build(
     )
     kinds = proposal_store.classify(proposal, policies, storages, chosen.storage, chosen.route, route_ids)
     names = {row["vmid"]: row["vm_name"] for row in vm_rows}
-    kinds = {vmid: k for vmid, k in kinds.items() if vmid in names}
+    gone = {row["vmid"] for row in vm_rows if row.get("vm_gone") or row.get("gone")}  # L9: never "entscheiden"
+    kinds = {vmid: k for vmid, k in kinds.items() if vmid in names and vmid not in gone}
     plans = _guest_plans(vm_rows, policies, settings, node_fleecing, storages, routes, kinds, proposal, pbs_names)
+    attention = _attention(cid) if settings["mode"] == "active" else {}  # L1: until an admin acknowledges it
+    for vmid, why in attention.items():
+        if vmid in plans:
+            plans[vmid]["attention"] = why
     conflicts = [
         {"vmid": vmid, "name": names[vmid], "storages": plan["conflict"]}
         for vmid, plan in plans.items()
@@ -621,10 +658,13 @@ def build(
             **settings,
             "start_time": _hhmm(settings["start_time"]) if settings["start_time"] is not None else "",
             "night_end": _hhmm(settings["night_end"]) if settings["night_end"] is not None else "",
+            # stage 3 (D1): the hourly cadence's daytime window
+            "hourly_start": _hhmm(settings["hourly_start"]) if settings.get("hourly_start") is not None else "",
+            "hourly_end": _hhmm(settings["hourly_end"]) if settings.get("hourly_end") is not None else "",
         },
         "inherit": {
             field: {"value": found.value, "title": inh.label(found.source)}
-            for field in ("start_time", "night_end", "weekly_day")
+            for field in ("start_time", "night_end", "weekly_day", "hourly_start", "hourly_end")
             for found in [chain.resolve_cluster_value(field, None, inh.app)]
         },
         "storages": sorted(storages),
@@ -672,7 +712,10 @@ def _guest_form(
     override = (policy or {}).get("backup_policy_override")
     # "Automatic" (what the jobs say) is chosen unless the guest has an explicit expected kind.
     detected = _inferred_kind(vm)
-    cadence = override if override in validate.CADENCES else "inferred"
+    if (policy or {}).get("c_cadence") == "hourly":  # stage 3: its own cadence (monitoring expects it daily)
+        cadence = "hourly"
+    else:
+        cadence = override if override in ("daily", "weekly") else "inferred"
     node = vm["node_name"]
     online = {n["name"] for n in nodes if n.get("status") == "online"}
     options = fleecing_candidates(pve_storages, node if node in online else None)  # as the route accepts them
@@ -722,16 +765,23 @@ def _summary(guest: Mapping[str, Any], labels: Mapping[str, Any], routes: list[d
     keep = ", ".join(f"{t('conductor.' + key)} {guest['keep'][key]}" for key in KEEP_KEYS if key in guest["keep"])
     return [
         {"label": t("conductor.target"), "value": target_text},
-        {
-            "label": t("conductor.cadence"),
-            "value": t(
-                "conductor.cadence_" + (guest["detected"] if guest["cadence"] == "inferred" else guest["cadence"])
-            ),
-        },
+        {"label": t("conductor.cadence"), "value": cadence_text(guest)},
         {"label": t("conductor.offsite"), "value": offsite_text},
         {"label": t("conductor.fleecing"), "value": fleecing_text},
         {"label": t("conductor.retention"), "value": keep or t("conductor.retention_default")},
     ]
+
+
+def cadence_text(guest: Mapping[str, Any]) -> str:
+    """The cadence in words; an hourly one with N and whether the nightly backup stays (stage 3, D1/D2)."""
+    if guest["cadence"] == "hourly":
+        key = (
+            "conductor_backup.cadence_every"
+            if guest.get("hourly_nightly", True)
+            else "conductor_backup.cadence_every_day_only"
+        )
+        return t(key, n=guest.get("hourly_every") or chain.HOURLY_EVERY)
+    return t("conductor.cadence_" + (guest["detected"] if guest["cadence"] == "inferred" else guest["cadence"]))
 
 
 def guest_settings(cluster: dict[str, Any], vm: Mapping[str, Any], admin: bool) -> dict[str, Any] | None:
@@ -787,7 +837,20 @@ def guest_settings(cluster: dict[str, Any], vm: Mapping[str, Any], admin: bool) 
         "placeholders": placeholder["keep"],
         "placeholder_title": placeholder["source"],
         "summary": _summary(guest, labels, routes),
+        "vmid": vm["vmid"],
+        "attention": _attention(cid).get(vm["vmid"]) if settings["mode"] == "active" else None,  # L1
     }
+
+
+def _attention(cluster_id: int) -> dict[int, str]:
+    """L1: the guests that need attention (`timeline_view.attention_guests`); never takes the page down."""
+    from app.services.conductor import timeline_view  # (it reaches the executor, which imports this module)
+
+    try:
+        return timeline_view.attention_guests(cluster_id, datetime.now(UTC))
+    except Exception:
+        logger.exception("Conductor: the guests that need attention could not be read")
+        return {}
 
 
 # --- the maintenance light of each registered PBS box --------------------------------------------

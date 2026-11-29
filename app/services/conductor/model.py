@@ -91,6 +91,9 @@ class Guest:
     # v3.43.11: no longer in PVE (`db_clusters.gone_sql`: missing at the last PVE sync, not merely on an offline
     # node). Never due, never started; its groups stay observed (retention, verify, copies).
     gone: bool = False
+    # Stage 3 (D1): the latest slot of the hourly cadence at or before now while now lies in the cluster's daytime
+    # window (`cadence.hourly_slot`); None outside it and for a guest that is not hourly.
+    hourly_slot: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -202,6 +205,9 @@ class State:
     # Groups of an own backup still open in conductor_tasks that occupies nothing more (stage 3): the planner
     # starts no backup of that guest (the executor's `own_open` is the guard); node and slots are free.
     open_backup_groups: frozenset[GroupKey] = frozenset()
+    # L6: datastore -> when an own verify there was last aborted for a backup (`aborted: backup_due`; its end, else
+    # its start): on a slow datastore no new verify starts for the rest of that night while a guest is still due.
+    verify_aborted_for_backup: Mapping[DsKey, datetime] = field(default_factory=dict)
     # Stage 5: the queued restore tests the observer knows (queue order); the
     # planner judges each one (`planner.restore_verdicts`) and emits no action.
     restore_queue: tuple[RestoreWant, ...] = ()
