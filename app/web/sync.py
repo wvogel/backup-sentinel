@@ -22,7 +22,7 @@ from app.i18n import ts
 from app.services import email_assets, pbs_space, topology_store, weekly_report
 from app.services.backup_location import CachedLookups, assign_pbs_servers, match_pbs_connection
 from app.services.backup_status import assess_slow_backup
-from app.services.conductor import emergency, engine, executor, proposal_store
+from app.services.conductor import emergency, emergency_backup, engine, executor, proposal_store
 from app.services.conductor.settings import HISTORY_DAYS
 from app.services.job_inventory import normalise_pve_jobs
 from app.services.notifications import (
@@ -850,6 +850,7 @@ async def restore_queue_loop() -> None:
 
 _conductor_failure: str | None = None
 _emergency_failure: str | None = None
+_emergency_backup_failure: str | None = None  # stage 3
 
 
 def conductor_tick() -> None:
@@ -857,7 +858,7 @@ def conductor_tick() -> None:
     neither stops the other), then the executor carries out what a datastore switched to `active` needs,
     the dry run records the rest. A failure is logged once (with its traceback) and again only when it
     changes; it never reaches the loop."""
-    global _conductor_failure, _emergency_failure
+    global _conductor_failure, _emergency_failure, _emergency_backup_failure
     now = datetime.now(UTC)
     try:
         emergency.push(now)
@@ -868,6 +869,17 @@ def conductor_tick() -> None:
         _emergency_failure = failure
     else:
         _emergency_failure = None
+    # --- stage 3: Sentinel's emergency backup jobs on PVE (a try of its own) ---
+    try:
+        emergency_backup.push(now)
+    except Exception as exc:
+        failure = f"{type(exc).__name__}: {exc}"
+        if failure != _emergency_backup_failure:
+            logger.exception("Conductor: pushing the emergency backup jobs failed")
+        _emergency_backup_failure = failure
+    else:
+        _emergency_backup_failure = None
+    # --- end stage 3 ---
     try:
         engine.tick(now, act=executor.act)
     except Exception as exc:
