@@ -6,6 +6,7 @@
 {% import "_storage_icons.html" as sicons with context %}
 {% import "_volume_bar.html" as vol with context %}
 {% import "_probe_countdown.html" as pc with context %}
+{% import "_conducted_marks.html" as conducted_marks with context %}
 {#- The operator's switch, only while a datastore is conducted or a switch holds: "Weiter" is one click from here. -#}
 {% if switch %}{% from "_conductor_switch.html" import line as switch_line with context %}{{ switch_line(switch, '/') }}{% endif %}
 
@@ -86,7 +87,7 @@
   <a class="hero-card cluster-row" href="/clusters/{{ cluster.cluster_slug }}">
     <div class="cluster-hero-main">
       <div class="cluster-row-title">
-        <h3>{% if cluster.conducted %}<span class="conducted-shield" role="img" aria-label="{{ t('dashboard.conducted') }}" data-tooltip="{{ t('dashboard.conducted') }}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path class="conducted-shield-body" d="M12 3l7 3v5c0 4.6-2.9 8.3-7 10-4.1-1.700-7-5.400-7-10V6l7-3z"/><path class="conducted-shield-check" d="M8.800 12.200l2.300 2.300 4.200-4.600"/></svg></span>{% endif %}{{ cluster.cluster_name }}</h3>
+        <h3>{{ conducted_marks.marks(cluster.conducted, cluster.maintenance) }}{{ cluster.cluster_name }}</h3>
         {#- One symbol for PVE and one per PBS, coloured by how current its
             sync is; one shared tooltip for all of them. #}
         {%- set sync_lines -%}

@@ -548,6 +548,19 @@ class CrashAndAbortTests(ExecutorTestCase):
         self.assertTrue(own_verify["detail"].startswith("aborted: backup_starts"))
         self.assertEqual(self.notified, [])  # an aborted verify is no corrupt snapshot
 
+    def test_an_own_verify_pbs_reports_aborted_is_no_failure(self) -> None:
+        # Not aborted by Sentinel (e.g. in the PBS GUI): PBS's word for it is matched generously, no failure.
+        self.snapshot()
+        self.act([verify()])
+        upid = self.fake.tasks[-1]["upid"]
+        self.fake.finish(upid, ok=False, status="abort requested - aborting task")
+        self.act([])
+        row = next(t for t in self.own() if t["upid"] == upid)
+        self.assertIsNone(row["ok"])
+        self.assertIsNotNone(row["ended_at"])
+        self.assertIn("abort", row["detail"])
+        self.assertEqual(self.notified, [])
+
     def test_abort_goes_through_the_connection_that_started_the_task(self) -> None:
         self.snapshot()
         self.act([verify()])
@@ -784,21 +797,27 @@ class EndToEndTests(ExecutorTestCase):
         self.assertEqual(len(self.own()), 2)
         self.fake.advance(minutes=8)
         self.fake.finish(verify_upid)
-        # the verify ended: settled OK, its group pruned now; the GC still waits for that prune
+        # the verify ended: settled OK in this tick, but this tick's plan was made before the settle and the
+        # ended verify still occupies its slot (v3.43.7: no second start on the state before its result)
         self.tick(NOW + timedelta(minutes=10))
         self.assertTrue(self.own()[0]["ok"])
+        self.assertEqual(self.new(2), [])
+        # its result known: its group pruned now; the GC still waits for that prune
+        self.tick(NOW + timedelta(minutes=11))
         self.assertEqual(self.new(2), [("prune", "vm/100")])
         # nothing heavy runs and no prune is due: the GC, and no verify next to it
-        self.tick(NOW + timedelta(minutes=11))
+        self.tick(NOW + timedelta(minutes=12))
         self.assertEqual(self.new(3), [("gc", "")])
         gc_upid = self.own()[3]["upid"]
-        self.tick(NOW + timedelta(minutes=12))
+        self.tick(NOW + timedelta(minutes=13))
         self.assertEqual(self.new(4), [])
         self.fake.advance(minutes=30)
         self.fake.finish(gc_upid)
-        # the GC ended: settled, then the next group's verify
+        # the GC ended: settled (its slot held for that tick's plan), then the next group's verify
         self.tick(NOW + timedelta(minutes=45))
         self.assertTrue(self.own()[3]["ok"])
+        self.assertEqual(self.new(4), [])
+        self.tick(NOW + timedelta(minutes=46))
         self.assertEqual(self.new(4), [("verify", "vm/101")])
         starts = [p for m, p in self.writes() if m == "POST"]
         self.assertEqual(

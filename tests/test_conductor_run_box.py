@@ -375,6 +375,52 @@ class RunBoxTest(ClusterPageCase):
             timeline_view.lines_by_cluster(self.now), {self.cid: "Sentinel is running right now: 1 verify run."}
         )
 
+    def test_the_dashboard_line_of_an_active_cluster_with_its_datastore_in_dry_run(self) -> None:
+        # The cluster's backups are real, the datastore's duties a dry run: the line says which is which.
+        from app.services.conductor import timeline_view
+
+        db.set_conductor_cluster(self.cid, mode="active")
+        db.set_conductor_datastore(HOST, "store-a", mode="dry_run")
+        db.record_own_backup(cluster_id=self.cid, node="pve-node-1", vmid=100, pbs_host=HOST, store="store-a",
+                             ns="", grp="vm/100", upid="UPID:pve-node-1:x", started_at=self.now - timedelta(minutes=3))  # fmt: skip
+        self.decide(decision(None, "start_verify", self.now - timedelta(minutes=5), self.now + timedelta(hours=1)))
+        line = timeline_view.lines_by_cluster(self.now)[self.cid]
+        self.assertEqual(
+            line, "Sentinel is running right now: 1 backup. Dry run: Sentinel would now be running 1 verify run."
+        )
+        box = self.box()
+        self.assertIn("Sentinel is running right now: 1 backup.", box)
+        # the reverse: the cluster in dry run, its datastore active with an own verify running
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute("TRUNCATE conductor_decisions, conductor_tasks RESTART IDENTITY")
+            conn.commit()
+        db.set_conductor_cluster(self.cid, mode="dry_run")
+        db.set_conductor_datastore(HOST, "store-a", mode="active")
+        self.own_task("verify", self.now - timedelta(minutes=5), None, ok=None)
+        self.decide(decision(self.cid, "start_backup", self.now - timedelta(minutes=5), self.now + timedelta(hours=1)))
+        self.assertEqual(
+            timeline_view.lines_by_cluster(self.now)[self.cid],
+            "Sentinel is running right now: 1 verify run. Dry run: Sentinel would now be running 1 backup.",
+        )
+
+    def test_an_active_cluster_shows_its_night_in_one_line(self) -> None:
+        from app.services.conductor import timeline_view
+
+        db.set_conductor_cluster(self.cid, mode="active")
+        settings = db.get_conductor_cluster(self.cid)
+        night = timeline_view.load_night(self.cid, settings, self.now)
+        self.assertIsNotNone(night)
+        due = night["due"]
+        self.assertEqual(night, {"due": due, "done": 0, "running": 0, "open": due, "failed": 0})
+        start = self.now - timedelta(minutes=1)  # inside every backup night
+        db.record_own_backup(cluster_id=self.cid, node="pve-node-1", vmid=990, pbs_host=HOST, store="store-a",
+                             ns="", grp="vm/990", upid="UPID:a", started_at=start)  # fmt: skip
+        night = timeline_view.load_night(self.cid, settings, self.now)
+        self.assertEqual((night["due"], night["running"]), (due + 1, 1))
+        self.assertIn(timeline_view.night_text(night), self.box())
+        db.set_conductor_cluster(self.cid, mode="dry_run")
+        self.assertIsNone(timeline_view.load_night(self.cid, db.get_conductor_cluster(self.cid), self.now))
+
     def test_a_dry_run_datastore_still_draws_hatched_bars(self) -> None:
         db.set_conductor_datastore(HOST, "store-a", mode="dry_run")
         start = self.now - timedelta(hours=1)

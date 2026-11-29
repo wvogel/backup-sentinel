@@ -15,6 +15,7 @@ from conductor_factories import (
     ds,
     guest,
     kinds,
+    node,
     route,
     snap,
     started,
@@ -730,3 +731,59 @@ def test_on_a_pull_namespace_a_recent_failure_is_not_open():
 def test_an_empty_retention_is_not_pruned():
     snaps = {key(100): (vsnap(NOW - timedelta(hours=1)),)}
     assert plan(maint(snaps, retention={key(100): {}})) == []
+
+
+NIGHT = replace(cluster(), night_end=NOW + timedelta(hours=8))
+TO_VERIFY = {key(200): (unverified(NOW - timedelta(days=1)),)}
+SLOW = [ds(slow=True, last_gc_end=RECENT_GC), ds(DS_B, last_gc_end=RECENT_GC)]
+# pve-node-1 backs a guest up to DS_B: guest 100 (due, to the slow DS_A) waits this minute
+NODE_BUSY = backup_task(900, "pve-node-1", ds_key=DS_B)
+
+
+def night_verifies(*, ended_ago=timedelta(minutes=10), guests=None, clusters=None, datastores=None, tasks=None,
+                   **kw):  # fmt: skip
+    """The verifies planned on DS_A in the backup night: guest 101's backup into it ended `ended_ago`."""
+    snaps = {**TO_VERIFY, key(101): (snap(NOW - ended_ago),)}
+    state_ = maint(snaps, guests=[guest(100), guest(101)] if guests is None else guests,
+                   datastores=datastores or SLOW, clusters=clusters or [NIGHT],
+                   tasks=[NODE_BUSY] if tasks is None else tasks, last_prune=pruned_now(snaps), **kw)  # fmt: skip
+    return [a.group for a in plan(state_) if a.kind == "start_verify" and a.ds == DS_A]
+
+
+def test_no_new_verify_on_a_slow_store_while_the_nights_backups_flow_there():
+    """Seen live (v3.43.8): a verify started on a slow datastore between two backups and was aborted a minute
+    later for the next one, again and again."""
+    assert night_verifies() == []
+    assert night_verifies(datastores=[ds(last_gc_end=RECENT_GC), ds(DS_B, last_gc_end=RECENT_GC)]) == ["vm/200"]
+
+
+def test_the_slow_store_verify_rule_needs_backups_flowing_into_it():
+    assert night_verifies(ended_ago=timedelta(minutes=19)) == []
+    assert night_verifies(ended_ago=timedelta(minutes=21)) == ["vm/200"]  # nothing flowing: no starvation
+
+
+def test_the_slow_store_verify_rule_ends_with_the_nights_due_guests_or_its_window():
+    done = {"guests": [guest(101)]}  # the guests of DS_A are through
+    assert night_verifies(**done) == ["vm/200"]
+    assert night_verifies(clusters=[replace(cluster(), night_end=NOW - timedelta(minutes=1))]) == ["vm/200"]
+    assert night_verifies(clusters=[cluster()]) == ["vm/200"]  # no night window: never this rule
+    paused = replace(NIGHT, pause_until=NOW + timedelta(hours=1))
+    assert night_verifies(clusters=[paused]) == ["vm/200"]
+
+
+def test_a_guest_that_cannot_start_does_not_hold_the_slow_store_verifies():
+    assert night_verifies(nodes=[node(online=False)]) == ["vm/200"]
+    assert night_verifies(nodes=[node(maintenance_until=NOW + timedelta(hours=1))]) == ["vm/200"]
+    retry = [guest(100, attempts=1), guest(101)]
+    gap = {("backup", key(100)): NOW + timedelta(minutes=10)}
+    assert night_verifies(guests=retry, not_before=gap) == ["vm/200"]
+    assert night_verifies(open_backup_groups=frozenset({key(100)})) == ["vm/200"]
+    assert night_verifies(guests=[guest(100, needs_attention=True), guest(101)]) == ["vm/200"]
+
+
+def test_a_running_own_verify_on_a_slow_store_is_still_aborted_for_a_backup():
+    ours = task("verify", 200, upid="UPID:ours")
+    snaps = {**TO_VERIFY}
+    actions = plan(maint(snaps, guests=[guest(100)], datastores=SLOW, clusters=[NIGHT], tasks=[ours],
+                         last_prune=pruned_now(snaps)))  # fmt: skip
+    assert [a.kind for a in actions] == ["start_backup", "abort"]

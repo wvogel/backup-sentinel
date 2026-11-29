@@ -403,12 +403,26 @@ def cluster_detail(request: Request, cluster_slug: str) -> HTMLResponse:
     except Exception:
         logger.exception("The active operation of cluster %s could not be read", cluster_slug)
         cluster_active = None
+    try:  # the shield and the datastore symbol beside the sync button (for every role; database only)
+        from app.web.routes_dashboard import _maintenance
+
+        conducted = db.get_conductor_cluster(cluster["id"])["mode"] == "active"
+        maintenance = _maintenance(cluster["id"]) if conducted else None
+    except Exception:
+        logger.exception("The conductor marks of cluster %s could not be read", cluster_slug)
+        conducted, maintenance = False, None
     try:  # PVE prunes by itself (task 9c): from stored data; the box for admins and operators, a marker for all
         pve_box = pve_prune.box(cluster, admin=getattr(request.state, "role", "admin") == "admin")
     except Exception:
         logger.exception("The PVE retention of cluster %s could not be read", cluster_slug)
         pve_box = None
     role = getattr(request.state, "role", "admin")
+    run_on = _dry_run_on(cluster, topology)
+    gone_box: list[dict] = []
+    if run_on:  # v3.43.11: the guests no longer in PVE (database only)
+        from app.services.conductor import timeline_view
+
+        gone_box = timeline_view.gone_box(cluster["id"])
     context = {
         "cluster": cluster,
         "pve_box": pve_box if role in ("admin", "operator") else None,
@@ -417,7 +431,10 @@ def cluster_detail(request: Request, cluster_slug: str) -> HTMLResponse:
         "lights": lights,
         "switch": switch,
         "cluster_active": cluster_active,  # stage 3
-        "run": _dry_run_on(cluster, topology),
+        "conducted": conducted,
+        "maintenance": maintenance,
+        "run": run_on,
+        "gone_box": gone_box,
         "nodes": nodes,
         "vm_rows": vm_rows,
         "running_backups": running_backups,

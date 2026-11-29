@@ -88,6 +88,9 @@ class Guest:
     bitmap_intact: bool
     attempts: int  # failures in the current backup day
     needs_attention: bool
+    # v3.43.11: no longer in PVE (`db_clusters.gone_sql`: missing at the last PVE sync, not merely on an offline
+    # node). Never due, never started; its groups stay observed (retention, verify, copies).
+    gone: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -196,6 +199,9 @@ class State:
     own_unknown: frozenset[tuple[GroupKey, datetime]] = frozenset()
     # Every guest's group with an offsite copy (see `Copy`); the protection duty works on these.
     copies: tuple[Copy, ...] = ()
+    # Groups of an own backup still open in conductor_tasks that occupies nothing more (stage 3): the planner
+    # starts no backup of that guest (the executor's `own_open` is the guard); node and slots are free.
+    open_backup_groups: frozenset[GroupKey] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)

@@ -433,6 +433,7 @@ def timeline(
                 "ours": True,
                 "detail": own["detail"],
                 "task_id": own["id"],
+                "cluster_id": own.get("cluster_id"),  # an own backup's cluster (its count is the cluster's)
             }
         )
 

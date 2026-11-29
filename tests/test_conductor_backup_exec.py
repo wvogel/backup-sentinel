@@ -176,12 +176,8 @@ class StartAndSettle(ExecCase):
         self.act(self.action(100))
         ((_m, path, params),) = self.posts()
         assert path == "/nodes/pve-node-1/vzdump"
-        assert (params["vmid"], params["storage"], params["remove"], params["notification-mode"]) == (
-            "100",
-            "pbs-a",
-            "0",
-            "none",
-        )
+        assert (params["vmid"], params["storage"], params["remove"]) == ("100", "pbs-a", "0")
+        assert "notification-mode" not in params  # PVE 9.2 refuses `none` for vzdump (seen live)
         row = self.own()
         assert row["upid"].startswith("UPID:pve-node-1:") and row["ended_at"] is None and row["detail"] == ""
         assert self.decisions() == [("vm/100", "due_daily", "UPID:")]
@@ -605,6 +601,10 @@ class Refusals(ExecCase):
         self.fake.calls.clear()
         self.act(self.action(102), now=NOW + timedelta(minutes=5))
         assert self.posts() == [] and ("vm/102", "permission_hold", "") in self.decisions()
+        # the held row names the refused start's own task: the Run tab shows PVE's refusal with it
+        held_row = next(r for r in db.list_conductor_decisions(NOW - timedelta(days=1), "active")
+                        if r["grp"] == "vm/102")  # fmt: skip
+        assert held_row["task_id"] == row["id"]
 
     def test_a_5xx_or_proxy_error_is_an_unknown_outcome(self) -> None:
         for status in (500, 596):

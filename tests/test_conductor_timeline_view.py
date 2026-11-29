@@ -423,13 +423,18 @@ class LargeClusterTests(ViewTestCase):
             if lane["kind"] == "node":  # 30 per node: nothing is cut
                 self.assertTrue(all(row["more"] == "" for row in lane["rows"]))
         self.assertEqual(len(view["decisions"]), tv.LATEST_DECISIONS)  # the tables keep their own caps
+        self.assertRegex(view["decisions_more"], r"^Older entries not shown \(\d+ more\)\.$")  # said under it
 
     def test_the_real_jobs_are_capped_at_100_with_a_note_and_listed_once(self) -> None:
         view = build(self.fixture())
         self.assertEqual(len(view["jobs"]), tv.MAX_JOBS)
         self.assertEqual(
-            view["jobs_more"], f"{self.GUESTS - tv.MAX_JOBS} more are not listed."
+            view["jobs_more"], f"Older entries not shown ({self.GUESTS - tv.MAX_JOBS} more)."
         )  # node duplicates folded
+
+    def test_no_cut_line_when_everything_is_shown(self) -> None:
+        view = build(data(decisions=[decision(1, "gc", NOW - timedelta(hours=1), NOW + timedelta(hours=1))]))
+        self.assertEqual((view["decisions_more"], view["jobs_more"]), ("", ""))
 
     def test_the_rendered_fragment_stays_under_its_size_bound(self) -> None:
         import time
@@ -490,6 +495,25 @@ class EmptyStateTests(ViewTestCase):
         self.assertIn(
             "The cluster is off; only the datastores in dry run are planned.", [n["text"] for n in view["notes"]]
         )
+
+    def test_the_note_of_an_active_cluster_says_sentinel_runs_its_backups(self) -> None:
+        # Seen live (v3.43.8): an active cluster's box said "The cluster is off; ...".
+        expected = {
+            ("active",): "Sentinel runs this cluster's backups and the tasks on the active datastores.",
+            ("dry_run",): "Sentinel runs this cluster's backups; the datastores in dry run are only planned.",
+            ("active", "dry_run"): "Sentinel runs this cluster's backups and the tasks on the active datastores;"
+            " the datastores in dry run are only planned.",
+        }
+        lane_b = {"id": f"ds:{HOST}/store-b", "kind": "datastore", "label": f"{HOST}/store-b", "host": HOST,
+                  "store": "store-b"}  # fmt: skip
+        for modes, text in expected.items():
+            ds_modes = dict(zip([(HOST, "store-a"), (HOST, "store-b")], modes, strict=False))
+            view = build(data(lanes=[*LANES, lane_b]), cluster_mode="active", ds_modes=ds_modes)
+            notes = [n["text"] for n in view["notes"]]
+            self.assertIn(text, notes, modes)
+            self.assertFalse(any("off" in n for n in notes), (modes, notes))
+        notes = [n["text"] for n in build(data(), cluster_mode="off", ds_modes={(HOST, "store-a"): "active"})["notes"]]
+        self.assertIn("The cluster is off; Sentinel only conducts the active datastores.", notes)
 
     def test_an_unreadable_pbs_is_named_with_its_reason(self) -> None:
         for why, text in (
@@ -663,6 +687,29 @@ class ActiveLaneTests(ViewTestCase):
         self.assertIn("aborted on stop", aborted["tip"])
         self.assertIn("outcome unknown", unknown["tip"])
         self.assertTrue(view["legend_muted"])
+
+    def test_an_own_task_sentinel_aborted_is_listed_as_aborted_with_its_reason(self) -> None:
+        # Seen live (v3.43.8): an own verify Sentinel aborted for a backup was listed as "outcome unknown".
+        start = NOW - timedelta(hours=5)
+        view = self.view(
+            [
+                own("verify", start, start + timedelta(minutes=2), ok=None, group="vm/1",
+                    detail="aborted: backup_due: abort requested - aborting task"),
+                own("verify", start + timedelta(hours=1), start + timedelta(hours=2), ok=None, group="vm/2",
+                    detail="aborted on stop"),
+                own("verify", start + timedelta(hours=3), start + timedelta(hours=3, minutes=5), ok=None,
+                    group="vm/3", detail="abort requested - aborting task"),
+                own("gc", start + timedelta(hours=4), start + timedelta(hours=4), ok=None, detail="outcome unknown"),
+            ]
+        )  # fmt: skip
+        results = {j["group"] or j["guest"]: j["result"] for j in view["jobs"]}
+        self.assertEqual(results["vm/1"], "aborted by Sentinel: A backup takes precedence on a slow datastore.")
+        self.assertEqual(results["vm/2"], "aborted by Sentinel: Stopped by the operator: an own run was aborted.")
+        self.assertEqual(results["vm/3"], "aborted")
+        self.assertEqual(results[""], "outcome unknown")
+        bars = {b["tip"].splitlines()[0]: b for b in row_bars(view, DS, False)}
+        tip = next(b["tip"] for k, b in bars.items() if "vm/1" in k)
+        self.assertIn("aborted by Sentinel: A backup takes precedence on a slow datastore.", tip)
 
     def test_prune_and_protect_are_ticks(self) -> None:
         at = NOW - timedelta(hours=3)
@@ -993,6 +1040,62 @@ class FixRoundTests(ViewTestCase):
         self.assertEqual(rows[3]["state"], "not started")
         self.assertEqual(rows[4]["state"], "not carried out")
 
+    def test_a_held_backup_row_is_not_started_with_its_reason(self) -> None:
+        # Seen live (v3.43.8): "Backup vm/100 | carried out – result not recorded | conductor.reason.own_open".
+        at = NOW - timedelta(hours=1)
+        rows = {r["id"]: r for r in self.view(active=[
+            active_row(1, "backup", "own_open", at, None, group="vm/100"),
+            active_row(2, "backup", "guest_refused", at, None, group="vm/101"),
+            active_row(3, "backup", "due_daily", at, {"end": at, "ok": True, "detail": ""}, group="vm/102"),
+            active_row(4, "backup", "outcome_unknown", at, {"end": None, "ok": None, "detail": "outcome unknown"},
+                       group="vm/103"),
+        ])["decisions"]}  # fmt: skip
+        self.assertEqual(rows[1]["state"], "not started")
+        self.assertEqual(rows[1]["reason"], "A backup of this guest by Sentinel is still open.")
+        self.assertIn("not started: A backup of this guest by Sentinel is still open.", rows[1]["tip"])
+        self.assertEqual(rows[2]["state"], "not started")
+        self.assertIn("PVE refused this guest's start", rows[2]["reason"])
+        self.assertEqual(rows[3]["state"], "carried out: done")
+        self.assertEqual(rows[4]["state"], "carried out: running")
+
+    def test_a_backup_held_after_a_pve_refusal_names_pve_and_its_refusal(self) -> None:
+        at = NOW - timedelta(minutes=30)
+        refused = {"end": at, "ok": False, "detail": "not_started: refused by PVE, HTTP 400: parameter verification"
+                   " failed.; notification-mode: value 'none' does not have a value in the enumeration"}  # fmt: skip
+        rows = {r["id"]: r for r in self.view(active=[
+            active_row(1, "backup", "permission_hold", at, refused, group="vm/100"),
+            active_row(2, "backup", "permission_hold", at, None, group="vm/101"),
+            active_row(3, "backup", "start_refused", at, refused, group="vm/102"),
+        ])["decisions"]}  # fmt: skip
+        for i in (1, 2, 3):
+            self.assertEqual(rows[i]["state"], "not started")
+            self.assertIn("PVE", rows[i]["reason"])
+            self.assertNotIn("PBS", rows[i]["reason"])
+            self.assertNotIn("rights", rows[i]["reason"])
+        self.assertIn("HTTP 400: parameter verification failed.", rows[1]["reason"])
+        self.assertIn("within the last hour", rows[2]["reason"])
+        self.assertIn("HTTP 400: parameter verification failed.", rows[3]["reason"])
+
+    def test_every_reason_the_executors_can_write_has_a_text_in_both_languages(self) -> None:
+        from app.i18n import t as tr
+        from app.services.conductor import backup_exec, executor
+
+        kinds = ("backup", "sync", "verify", "gc", "prune", "protect", "unprotect", "abort")
+        for lang in ("de", "en"):
+            set_language(lang)
+            for reason in backup_exec.REASONS:
+                key = f"conductor_backup.reason.{reason}"
+                self.assertNotEqual(tr(key), key, (lang, reason))
+                text = tv.reason_text("backup", reason, active=True)
+                self.assertFalse(text.startswith("conductor"), (lang, reason, text))
+            for reason in executor.REASONS:
+                for kind in kinds:
+                    text = tv.reason_text(kind, reason, active=True)
+                    self.assertFalse(text.startswith("conductor"), (lang, kind, reason, text))
+        set_language("en")
+        executed = {backup_exec.OUTCOME_UNKNOWN, backup_exec.GLOBAL_STOP, backup_exec.CLUSTER_STOP}
+        self.assertEqual(set(backup_exec.REASONS) - tv.HELD_REASONS, executed)
+
     def test_titles(self) -> None:
         dry = build(data(decisions=[decision(1, "gc", NOW - timedelta(hours=1), NOW + timedelta(hours=1))]))
         self.assertEqual(dry["title"], "Dry run")
@@ -1009,3 +1112,39 @@ class FixRoundTests(ViewTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def own_backup_row(i: int, vmid: int, started: datetime, ended=None, ok=None, detail="") -> dict:
+    return {"id": i, "vmid": vmid, "started_at": started, "ended_at": ended, "ok": ok, "detail": detail}
+
+
+class NightSummaryTests(unittest.TestCase):
+    def setUp(self) -> None:
+        set_language("en")
+        self.addCleanup(set_language, "de")  # (the default: other modules' tests expect it)
+
+    def test_the_nights_counts_per_guest(self) -> None:
+        at = NOW - timedelta(hours=2)
+        rows = [
+            own_backup_row(1, 100, at, at + timedelta(minutes=5), True),
+            own_backup_row(2, 101, at, at + timedelta(minutes=5), False, "job errors"),
+            own_backup_row(3, 101, at + timedelta(hours=1), at + timedelta(hours=1, minutes=3), True),  # retry OK
+            own_backup_row(4, 102, at, at + timedelta(minutes=5), False, "job errors"),
+            own_backup_row(5, 103, at, None),
+            own_backup_row(6, 104, at, at + timedelta(minutes=1), False, "node_busy: can't acquire lock"),
+            own_backup_row(7, 109, at, at + timedelta(minutes=5), True),  # not counted as due: due all the same
+        ]
+        counts = tv.night_counts([100, 101, 102, 103, 104, 105], rows)
+        self.assertEqual(counts, {"due": 7, "done": 3, "running": 1, "open": 2, "failed": 1})
+        self.assertEqual(tv.night_text(counts),
+                         "Tonight: 3 of 7 due guests backed up, 1 running, 2 open, 1 failed.")  # fmt: skip
+        set_language("de")
+        self.assertEqual(tv.night_text(counts), "Heute Nacht: 3 von 7 fälligen Gästen gesichert, 1 laufen, 2 offen,"
+                         " 1 fehlgeschlagen.")  # fmt: skip
+
+    def test_the_summary_line_is_shown_for_an_active_cluster_only(self) -> None:
+        night = {"due": 2, "done": 1, "running": 1, "open": 0, "failed": 0}
+        active = build(data(), cluster_mode="active", ds_modes={(HOST, "store-a"): "active"}, night=night)
+        self.assertEqual(active["night"], "Tonight: 1 of 2 due guests backed up, 1 running, 0 open, 0 failed.")
+        dry = build(data(), cluster_mode="dry_run", night=night)
+        self.assertEqual(dry["night"], "")

@@ -1243,6 +1243,133 @@ class ObserverTestCase(unittest.TestCase):
         self.assertEqual(obs.verify_mismatch, frozenset())
         self.assertIn("start_verify", [a.kind for a in plan(obs.state)])
 
+    # --- v3.43.7: the evidence of the double start (PBS 4.2, a group of 30 snapshots) ---
+
+    def evidence_group(self) -> tuple:
+        """30 snapshots of ct/9100: the oldest verified 40 days ago (outdated after 30), 27 verified by older
+        tasks 1-27 days ago (recent), the two newest never verified. Returns (key, times, older upids)."""
+        key = (*self.verify_setup()[:3], "ct/9100")
+        times = [NOW - timedelta(days=30, hours=-i) for i in range(30)]
+        older = {}
+        for i, at in enumerate(times):
+            if i == 0:
+                older[at] = self.upid("pbsa", "verificationjob", NOW - timedelta(days=40), "store-a:v-1")
+            elif i < 28:
+                older[at] = self.upid("pbsa", "verificationjob", NOW - timedelta(days=1 + (i % 27)), "store-a:v-1")
+            if at in older:
+                self.snapshot(self.pbs_a, "store-a", "ct/9100", at, verify_state="ok", verify_upid=older[at])
+            else:
+                self.snapshot(self.pbs_a, "store-a", "ct/9100", at)
+        return key, times, older
+
+    def own_group_verify(self, started: datetime, minutes: int | None, ok: bool = True) -> tuple[int, str]:
+        mine = self.upid("pbsa", "verify_group", started, "store-a:ct/9100")
+        task_id = self.own("verify", started, minutes, ok=ok, ns="", grp="ct/9100", upid=mine)
+        return task_id, mine
+
+    def verifies_of(self, state, key) -> list:
+        return [a for a in plan(state) if a.kind == "start_verify" and (a.ds, a.ns, a.group) == (key[:2], *key[2:])]
+
+    def test_an_own_verify_that_ended_but_is_not_settled_yet_is_not_started_again(self) -> None:
+        key, _times, _older = self.evidence_group()
+        self.assertEqual(len(self.verifies_of(observer.observe_full(NOW - timedelta(minutes=2)).state, key)), 1)
+        # Started a minute ago, ended on PBS since (no longer running), the executor settles it only AFTER
+        # this tick's plan: the plan must not start the group's verify a second time.
+        self.own_group_verify(NOW - timedelta(minutes=1), None)
+        obs = observer.observe_full(NOW)
+        self.assertEqual(self.verifies_of(obs.state, key), [])
+        self.assertNotIn("start_verify", [a.kind for a in plan(obs.state)])  # one verify per datastore
+
+    def test_after_the_settle_the_group_is_done_as_pbs_says(self) -> None:
+        key, times, older = self.evidence_group()
+        task_id, first = self.own_group_verify(NOW - timedelta(minutes=2), None)
+        db.finish_own_task(task_id, ended_at=NOW - timedelta(minutes=1), ok=True)
+        self.fresh[key] = [
+            self.answer(at, "ok", first if at in (times[0], times[28], times[29]) else older[at]) for at in times
+        ]
+        obs = observer.observe_full(NOW)
+        self.assertEqual(self.verifies_of(obs.state, key), [])
+        self.assertEqual(obs.verify_mismatch, frozenset())
+        self.assertNotIn(("verify", key), obs.state.not_before)
+
+    def test_a_verify_pbs_skipped_entirely_as_recently_verified_holds_silently_and_never_alarms(self) -> None:
+        """The production case: the second (double) start found every snapshot recently verified. No alarm and
+        no 24 h hold; the group is held back silently for 6 h after it (no no-op verify every other tick)."""
+        key, times, older = self.evidence_group()
+        task_id, first = self.own_group_verify(NOW - timedelta(minutes=3), None)
+        db.finish_own_task(task_id, ended_at=NOW - timedelta(minutes=2), ok=True)
+        _second_id, _second = self.own_group_verify(NOW - timedelta(minutes=2), 1)
+        self.fresh[key] = [
+            self.answer(at, "ok", first if at in (times[0], times[28], times[29]) else older[at]) for at in times
+        ]
+        quiet_until = NOW - timedelta(minutes=1) + timedelta(hours=6)
+        with self.assertNoLogs(observer.logger, "WARNING"):
+            obs = observer.observe_full(NOW)
+        self.assertEqual(obs.verify_mismatch, frozenset())
+        self.assertEqual(obs.state.not_before[("verify", key)], quiet_until)
+        # Also after a restart (recomputed every tick from the own task and PBS's answer).
+        observer.reset()
+        obs = observer.observe_full(NOW + timedelta(minutes=1))
+        self.assertEqual(obs.verify_mismatch, frozenset())
+        self.assertEqual(obs.state.not_before[("verify", key)], quiet_until)
+        self.assertNotIn(("verify", key), observer.observe_full(NOW + timedelta(hours=6)).state.not_before)
+
+    def test_a_newer_foreign_verify_pbs_reports_wins_over_the_stored_one(self) -> None:
+        key = self.verify_setup()
+        at = NOW - timedelta(days=3)
+        stored = self.upid("pbsa", "verify_group", NOW - timedelta(days=2))
+        self.snapshot(self.pbs_a, "store-a", "vm/100", at, verify_state="ok", verify_upid=stored)
+        self.own_verify(NOW - timedelta(hours=2), 5)
+        newer = self.upid("pbsa", "verify_group", NOW - timedelta(minutes=20))  # a foreign verify on this PBS
+        self.fresh[key] = [self.answer(at, "ok", newer)]
+        (snap,) = observer.observe_full(NOW).state.snaps[key]
+        self.assertEqual(snap.verified, NOW - timedelta(minutes=20))
+        # an unparsable verification UPID keeps the stored judgement (not the snapshot's time)
+        observer.reset()
+        self.fresh[key] = [self.answer(at, "ok", "UPID:pbsa:garbled")]
+        (snap,) = observer.observe_full(NOW + timedelta(minutes=1)).state.snaps[key]
+        self.assertEqual(snap.verified, NOW - timedelta(days=2))
+
+    def test_a_verify_that_left_a_due_snapshot_unverified_still_holds(self) -> None:
+        key, times, older = self.evidence_group()
+        _task_id, _mine = self.own_group_verify(NOW - timedelta(hours=2), 60)
+        # PBS lists the two newest still unverified (and the outdated oldest as before): PBS should have
+        # verified them (no verification at all), it did not - that is the provenance mismatch.
+        self.fresh[key] = [self.answer(at, "ok", older[at]) if at in older else self.answer(at) for at in times]
+        with self.assertLogs(observer.logger, "WARNING"):
+            obs = observer.observe_full(NOW)
+        self.assertEqual(obs.verify_mismatch, frozenset({key}))
+        self.assertEqual(obs.state.not_before[("verify", key)], NOW - timedelta(hours=1) + timedelta(hours=24))
+
+    def test_an_own_gc_that_ended_but_is_not_settled_yet_is_not_started_again(self) -> None:
+        db.set_conductor_cluster(self.cid, mode="off")
+        db.set_conductor_datastore(*self.A, mode="dry_run")
+        self.history(self.pbs_a, "gc", "store-a", "", NOW - timedelta(days=8), 10, True)
+        self.assertIn("start_gc", [a.kind for a in plan(observer.observe_full(NOW - timedelta(minutes=5)).state)])
+        gc = self.upid("pbsa", "garbage_collection", NOW - timedelta(minutes=4), "store-a")
+        self.own("gc", NOW - timedelta(minutes=4), None, upid=gc)  # ended on PBS, not settled yet
+        self.assertNotIn("start_gc", [a.kind for a in plan(observer.observe_full(NOW).state)])
+        # its settle keeps failing: after five minutes it no longer holds the datastore (the executor's live
+        # guards stand), and a restart starts that clock once more, at most five minutes
+        self.assertNotIn("start_gc", [a.kind for a in plan(observer.observe_full(NOW + timedelta(minutes=5)).state)])
+        self.assertIn("start_gc", [a.kind for a in plan(observer.observe_full(NOW + timedelta(minutes=6)).state)])
+        observer.reset()
+        self.assertNotIn("start_gc", [a.kind for a in plan(observer.observe_full(NOW + timedelta(minutes=7)).state)])
+        self.assertIn("start_gc", [a.kind for a in plan(observer.observe_full(NOW + timedelta(minutes=13)).state)])
+
+    def test_a_snapshot_that_arrived_after_the_verify_started_is_not_expected_of_it(self) -> None:
+        key = self.verify_setup()
+        old = NOW - timedelta(days=2)
+        recent = self.upid("pbsa", "verify_group", NOW - timedelta(days=1))
+        self.snapshot(self.pbs_a, "store-a", "vm/100", old, verify_state="ok", verify_upid=recent)
+        late = NOW - timedelta(minutes=20)
+        self.snapshot(self.pbs_a, "store-a", "vm/100", late)
+        self.own_verify(NOW - timedelta(minutes=30), 5)
+        self.fresh[key] = [self.answer(old, "ok", recent), self.answer(late)]
+        obs = observer.observe_full(NOW)
+        self.assertEqual(obs.verify_mismatch, frozenset())
+        self.assertNotIn(("verify", key), obs.state.not_before)
+
     def test_a_named_snapshot_verify_changes_only_that_snapshot(self) -> None:
         key = self.verify_setup()
         first, second = NOW - timedelta(days=3), NOW - timedelta(days=2)

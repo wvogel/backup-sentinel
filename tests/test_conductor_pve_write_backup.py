@@ -46,8 +46,7 @@ def test_start_vzdump_sends_exactly_these_parameters(fake):
             "POST",
             "/nodes/pve-node-1/vzdump",
             {"vmid": "100", "storage": "pbs-a", "mode": "snapshot", "remove": "0", "lockwait": "1",
-             "fleecing": "1,storage=local-lvm", "notes-template": "{{guestname}}", "performance": "max-workers=4",
-             "notification-mode": "none"},
+             "fleecing": "1,storage=local-lvm", "notes-template": "{{guestname}}", "performance": "max-workers=4"},
         )
     ]  # fmt: skip
     assert upid in fake.running("pve-node-1")

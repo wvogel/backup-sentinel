@@ -4,6 +4,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from app.config import BACKUP_DAY_OFFSET_HOURS, DEFAULT_TIMEZONE
+from app.db_clusters import gone_sql
 from app.db_core import connect
 from app.services.backup_location import server_name
 from app.services.backup_status import (
@@ -58,6 +59,7 @@ def vm_governance_rows(cluster_id: int | None = None) -> list[dict[str, Any]]:
             v.is_template,
             v.backup_kind,
             v.missing_since,
+            {gone} AS gone,
             v.disk_bytes,
             (
                 SELECT COALESCE(
@@ -179,7 +181,7 @@ def vm_governance_rows(cluster_id: int | None = None) -> list[dict[str, Any]]:
             LIMIT 1
         ) rt ON TRUE
         WHERE (v.missing_since IS NULL OR be_latest.started_at IS NOT NULL)
-    """
+    """.replace("{gone}", gone_sql("v"))
     params: list[Any] = []
     if cluster_id is not None:
         query += " AND v.cluster_id = %s"
@@ -200,7 +202,8 @@ def vm_governance_rows(cluster_id: int | None = None) -> list[dict[str, Any]]:
             status_backup_kind = "unconfigured"
         # Deleted VMs only linger for their remaining backups — no new backups
         # or restore tests are expected, so they never raise warnings.
-        row["vm_gone"] = row["missing_since"] is not None
+        # One rule with the conductor (`db_clusters.gone_sql`): a guest on an offline node is never gone.
+        row["vm_gone"] = bool(row["gone"])
         if row["vm_gone"]:
             status_backup_kind = "none"
         row["status_backup_kind"] = status_backup_kind

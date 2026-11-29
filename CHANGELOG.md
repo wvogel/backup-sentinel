@@ -24,6 +24,67 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Pulls beside the backups of v3.43.0:** a cluster's pause holds its guests' pulls (read again right before each write), a cluster's stop aborts Sentinel's own pulls of its guests' groups; the night window gates only backups, pulls follow their route's windows; a running pull never holds a backup (two backup writers also on a slow datastore), a backup or verify on a slow end holds a pull.
 - Texts that said Sentinel starts no syncs yet now name the route's switch (the *Run* box, the timeline, the user and admin guides, ADR-0006); the readiness row on an offsite group owned by someone other than Sentinel's token says how pulls handle it (as the group's owner, never changed).
 
+## [v3.43.11] - 2026-11-29
+
+### Added
+- **The night line names its open and failed guests:** under "Heute Nacht: …" on the Run tab of an active cluster stand "Offen: <name> (<vmid>) – <reason>; …" and "Fehlgeschlagen: …", all of them, wrapped, no cap. The reason comes from the database: the executor's last hold (node busy, slot full, held by a switch, …), how the last own run ended, the node being offline, the night window being over, a weekly guest due tonight, or "noch nicht an der Reihe".
+- **Box "In PVE nicht mehr vorhanden" on the Run tab:** guests deleted in PVE whose backups remain, with the last backup, where the backups lie (PBS / datastore / namespace, snapshots, space where counted), and the note that Sentinel keeps these backups and never deletes them – to free the space remove the backup group in PBS by hand; prune no longer shrinks them.
+
+### Changed
+- **A guest no longer in PVE is not due.** One rule, from what the PVE sync stores: missing from the cluster's resources at the last successful sync, its node not offline, and that sync listed any guest at all. The planner no longer plans it (it was planned every night and held with "Der Gast existiert in PVE nicht mehr"), the night line does not count it as due or open, no emergency job covers it and the monitoring raises no "backup too old". A guest on an offline node is never "gone"; one that reappears with the same vmid is a normal guest again.
+- **The Run tab shows the most important boxes first:** the status line and "Aktiver Betrieb", then the settings ("Ablauf"), then the timeline with the night summary; below them "Bereitschaft", "PVE prunt selbst", "In PVE nicht mehr vorhanden" and last the old jobs ("Geplante Jobs" with the collisions). "PVE prunt selbst" no longer stands above the settings. Only the order changed.
+
+## [v3.43.10] - 2026-11-29
+
+### Fixed
+- The deploy step of the release pipeline no longer fails at random with "No DEPLOY_WEBHOOK variable" although the variable is set (a `grep -q` in a pipe under `pipefail`). No change to the application.
+
+## [v3.43.9] - 2026-11-29
+
+### Added
+- **The Run tab says when its lists are cut:** under the decisions and the task list a line "Ältere Einträge nicht gezeigt (N weitere)" appears when the list is capped.
+- **One line per night for an active cluster** above the decisions: "Heute Nacht: X von Y fälligen Gästen gesichert, Z laufen, W offen, F fehlgeschlagen" – nobody has to count rows.
+
+### Fixed
+- The progress ring of a running restore test stays round (it was squeezed into an ellipse beside long content).
+- **No second plan of a guest right after its backup.** In the minute after a backup Sentinel had started ended, the plan was made before Sentinel had collected its result and planned the guest again; the guard held it ("Ein Backup dieses Gasts von Sentinel ist noch offen"), so nothing ran twice, but the Run tab showed an extra row. A backup that just ended now keeps its guest until its result is in; once it ended OK the guest counts as backed up tonight.
+- **Held backup rows on the Run tab** read "nicht gestartet: <reason>" with their text instead of "ausgeführt – Ergebnis nicht erfasst" and a raw text key (such as `conductor.reason.own_open`).
+- **A cluster held after PVE refused a start** names PVE and PVE's refusal, no longer "Der PBS hat dies in der letzten Stunde mangels Rechten abgelehnt".
+- **An own verify Sentinel aborted** is listed as "von Sentinel abgebrochen" with the reason (for example "Ein Backup hat Vorrang auf einem langsamen Datastore"), not "Ausgang unbekannt". A task PBS reports aborted is no failure.
+- **The Run box of an active cluster** says that Sentinel runs the cluster's backups, no longer "Der Cluster ist aus".
+- **The start page line** counts an active cluster's own backups as real also when their datastore is in Dry-Run, beside the Dry-Run's part.
+- **A backup or verify whose result Sentinel cannot collect** (its status unreadable, a start without answer) holds its node and a datastore slot for five minutes at most and is never counted twice beside PBS's own writer; after that only the guest itself waits for the result.
+- **No no-op verify every other minute.** When PBS reports a newer verification of a snapshot than Sentinel had stored (or one it cannot read), the newer one counts. A verify PBS skipped entirely as recently verified holds the group back for 6 hours, without a notification.
+
+### Changed
+- **No verify start on a slow datastore during the backup night.** While a cluster backing up into a slow datastore is inside its night window and still has guests due there, Sentinel starts no new verify on it (it would be aborted for the next backup a minute later); verifies run once the night's backups there are through, or after the window. A running verify still yields to a backup as before. The rule holds only while backups are actually flowing into that datastore (one running, or one ended within 20 minutes) and only for guests that could start now (node online and not in maintenance, no retry pause); a cluster without a night window never triggers it.
+
+## [v3.43.8] - 2026-11-29
+
+### Fixed
+- **PVE refused every backup start of an active cluster** ("notification-mode: value 'none' does not have a value in the enumeration"): PVE 9.2 does not accept `notification-mode=none` for a single backup. Sentinel no longer sends the parameter; PVE's own notification system reports these runs as it does for any backup.
+
+## [v3.43.7] - 2026-11-29
+
+### Fixed
+- **No second verify right after the first.** When a verify (or GC) Sentinel had started ended, the next minute's plan was made before Sentinel had collected its result and started the same verify again; PBS then skipped every snapshot as recently verified, and Sentinel reported "Verify ohne Wirkung" and held the group back for 24 hours. A task that just ended now keeps its place until its result is in.
+- **"Verify ohne Wirkung" only for a real no-op.** A verify where PBS rightly skipped every snapshot as recently verified no longer holds the group back and no longer notifies; the hold and the notification stay for a verify that ended OK yet left a snapshot unverified that PBS had to verify. Groups held back by today's double starts are free again after the update.
+
+## [v3.43.6] - 2026-11-29
+
+### Added
+- In the diagram, a datastore Sentinel maintains itself (switched to active) carries the shield before its name.
+
+## [v3.43.5] - 2026-11-29
+
+### Added
+- The shield and the datastore symbol of a cluster switched to active also stand in the cluster page's header, beside the sync button.
+
+## [v3.43.4] - 2026-11-29
+
+### Added
+- **Beside the shield, a datastore symbol** on the start page shows whether Sentinel also maintains the datastores of the cluster's diagram (prune, GC, verify): in the logo's colours with a check when all of them are switched to active, dashed with an exclamation mark while some are still left to the PBS jobs; the tooltip names them and where to switch them.
+
 ## [v3.43.3] - 2026-11-29
 
 ### Changed
