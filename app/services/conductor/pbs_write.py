@@ -15,8 +15,12 @@ docs/conductor-pbs-api.md. The rules this module enforces by construction:
   and nothing else of it is touched; a job is changed or deleted only when its
   comment carries `settings.MARK`.
 - A refusal of the module itself is a `ValueError` and nothing is sent; PBS's
-  refusal is an `APIError` (with `.status`). One try, no retry: a write is not
-  blindly repeatable (the next cycle observes and decides again).
+  refusal is an `APIError` with `.status`. An `APIError` WITHOUT `.status` (timeout, connection lost)
+  means "unknown: the PBS may have done it" - observe, do not repeat. One try, no retry: a write is
+  not blindly repeatable (the next cycle observes and decides again).
+- A job of Sentinel's own has an id starting with `bs-` AND a comment starting with `MARK`. Edits of any
+  job read its configuration first and send that read's `digest`, so a change made in between is
+  refused by PBS instead of overwritten.
 
 The connection `conn` is the dict the readers of app.services.pbs take
 (`api_url`, `api_token_id`, `api_token_secret`).
@@ -34,39 +38,51 @@ from urllib import parse
 from app.services.api_client import APIError, api_send
 from app.services.conductor.prefill import KEEP_KEYS
 from app.services.conductor.settings import MARK
-from app.services.pbs import PBSSyncError, _pbs_get_payload, pbs_auth_header
+from app.services.pbs import _pbs_get_payload, pbs_auth_header
 
 logger = logging.getLogger(__name__)
 
 TIMEOUT = 20.0
 _API = "/api2/json"
-_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._\-]*$")
-_GROUP = re.compile(r"^(vm|ct|host)/([A-Za-z0-9_][A-Za-z0-9._\-]*)$")
+_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._\-]*")  # always re.fullmatch: no trailing newline gets through
+_GROUP = re.compile(r"(vm|ct|host)/([A-Za-z0-9_][A-Za-z0-9._\-]*)")
+# The UPID as the PBS schema has it (whole string).
+_UPID = re.compile(
+    r"UPID:(?P<node>[a-zA-Z0-9]([a-zA-Z0-9\-]*[a-zA-Z0-9])?):(?P<pid>[0-9A-Fa-f]{8}):(?P<pstart>[0-9A-Fa-f]{8,9})"
+    r":(?P<task_id>[0-9A-Fa-f]{8,16}):(?P<starttime>[0-9A-Fa-f]{8}):(?P<wtype>[^:\s]+):(?P<wid>[^:\s]*)"
+    r":(?P<authid>[^:\s]+):"
+)
+# The only tasks Sentinel aborts: a verify it started (a verify through the API is `verify` for a store or
+# namespace, `verify_group`, `verify_snapshot`; source admin/datastore.rs). Everything else - a GC (a half
+# swept chunk store costs days), a backup, a sync, a prune, a verification JOB - is never aborted by Sentinel.
+_ABORTABLE = {"verify", "verify_group", "verify_snapshot"}
 _JOB_KINDS = ("prune", "verify")
-_GC_TASK = "garbage_collection"
+OWN_JOB_PREFIX = "bs-"
+MAX_COMMENT = 128
+_NS_MAX_DEPTH = 8  # segments: the namespace tree is 8 levels deep at most (max-depth 0..7 below the root)
 
 
 # ----- validation (a refusal here sends nothing) -----------------------------------------
 
 
 def _name(what: str, value: str) -> str:
-    if not isinstance(value, str) or not 3 <= len(value) <= 32 or not _NAME.match(value):
+    if not isinstance(value, str) or not 3 <= len(value) <= 32 or not _NAME.fullmatch(value):
         raise ValueError(f"{what} {value!r} is not a valid PBS name")
     return value
 
 
 def _ns(ns: str) -> str:
     """The namespace path ("" = root); each segment a PBS name."""
-    if not isinstance(ns, str):
-        raise ValueError(f"namespace {ns!r} is not a string")
-    for part in ns.split("/") if ns else []:
-        if not part or not _NAME.match(part):
-            raise ValueError(f"namespace {ns!r} is not a valid PBS namespace path")
+    if not isinstance(ns, str) or len(ns) > 256:
+        raise ValueError(f"namespace {ns!r} is not a string of at most 256 characters")
+    parts = ns.split("/") if ns else []
+    if len(parts) > _NS_MAX_DEPTH or any(not _NAME.fullmatch(part) for part in parts):
+        raise ValueError(f"namespace {ns!r} is not a valid PBS namespace path")
     return ns
 
 
 def _group(group: str) -> tuple[str, str]:
-    found = _GROUP.match(group) if isinstance(group, str) else None
+    found = _GROUP.fullmatch(group) if isinstance(group, str) else None
     if not found:
         raise ValueError(f"group {group!r} is not of the form vm/100, ct/7 or host/name")
     return found.group(1), found.group(2)
@@ -103,13 +119,21 @@ def _keep(keep: Mapping[str, int]) -> dict[str, str]:
 
 
 def _upid_type(upid: str) -> str:
-    """The worker TYPE of a UPID ("garbage_collection", "verify_group", ...): field 7. The worker id is never read."""
-    if not isinstance(upid, str) or not upid.startswith("UPID:"):
+    """The worker TYPE of a UPID (the whole string must match the schema's UPID pattern). The worker id is
+    never read."""
+    found = _UPID.fullmatch(upid) if isinstance(upid, str) else None
+    if not found:
         raise ValueError(f"not a UPID: {upid!r}")
-    fields = upid.split(":")
-    if len(fields) < 9 or not fields[6]:
-        raise ValueError(f"not a UPID: {upid!r}")
-    return fields[6]
+    return found.group("wtype")
+
+
+def _comment(text: str) -> str:
+    """The comment of a job of ours: the mark first, at most 128 characters, no control characters."""
+    text = str(text or "").strip()
+    full = text if text.startswith(MARK) else f"{MARK} {text}".strip()
+    if len(full) > MAX_COMMENT or any(ord(c) < 32 or ord(c) == 127 for c in full):
+        raise ValueError(f"a job comment is at most {MAX_COMMENT} characters without control characters")
+    return full
 
 
 # ----- sending --------------------------------------------------------------------------
@@ -122,6 +146,7 @@ def _host(conn: Mapping[str, Any]) -> str:
 def _send(
     conn: Mapping[str, Any], method: str, path: str, what: str, target: str, data: dict[str, str] | None = None
 ) -> Any:
+    # (A DELETE carries its digest in the path's query: PBS reads the query of every method.)
     """One logged write. The log line carries the host and the target, never the token."""
     logger.info("conductor write: %s %s/%s", what, _host(conn), target)
     return api_send(
@@ -135,6 +160,19 @@ def _send(
     )
 
 
+def _read_config(conn: Mapping[str, Any], path: str) -> tuple[dict[str, Any], str]:
+    """A configuration entry and its `digest` (PBS puts it at the top level of the answer; it covers the
+    whole config file). No digest means no guard: refused. An HTTP error propagates as an APIError with
+    `.status`, nothing has been sent then."""
+    payload = _pbs_get_payload(dict(conn), _API + path, retries=0, timeout=TIMEOUT)
+    data, digest = payload.get("data"), payload.get("digest")
+    if not isinstance(data, dict):
+        raise APIError(f"PBS answered {path} with something that is no configuration")
+    if not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest):
+        raise APIError(f"PBS answered {path} without a configuration digest; not changing it unguarded")
+    return data, digest
+
+
 def _upid(answer: Any, what: str) -> str:
     if not isinstance(answer, str) or not answer.startswith("UPID:"):
         raise APIError(f"PBS answered {what} without a task id: {answer!r}")
@@ -145,41 +183,43 @@ def _job_path(kind: str, job_id: str) -> str:
     return f"/config/{_kind(kind)}/{parse.quote(_name('job id', job_id), safe='')}"
 
 
-def _own_job(conn: Mapping[str, Any], kind: str, job_id: str) -> dict[str, Any]:
-    """The job's configuration; refuses (ValueError) unless its comment carries MARK. Only a GET goes out."""
+def _own_job(conn: Mapping[str, Any], kind: str, job_id: str) -> tuple[dict[str, Any], str]:
+    """(configuration, digest) of a job of Sentinel's own; refuses (ValueError) unless the id starts with `bs-`
+    and the comment starts with MARK. Only a GET goes out; any error of it (a 400, 403, 404, 500 alike) means
+    "cannot confirm it is ours" and propagates as the APIError of that GET."""
     path = _job_path(kind, job_id)
-    try:
-        payload = _pbs_get_payload(dict(conn), _API + path, retries=0, timeout=TIMEOUT)
-    except PBSSyncError as exc:  # keep the status of the refusal (a 404 is not a 403)
-        failure = APIError(str(exc))
-        failure.status = exc.status
-        raise failure from exc
-    job = payload.get("data")
-    if not isinstance(job, dict):
-        raise APIError(f"PBS answered {kind} job {job_id} with something that is no configuration")
-    if MARK not in str(job.get("comment") or ""):
-        raise ValueError(f"{kind} job {job_id} is not Sentinel's own (its comment lacks {MARK!r}); left alone")
-    return job
+    if not job_id.startswith(OWN_JOB_PREFIX):
+        raise ValueError(f"{kind} job {job_id} is not Sentinel's own (its id does not start with {OWN_JOB_PREFIX!r})")
+    job, digest = _read_config(conn, path)
+    if not str(job.get("comment") or "").startswith(MARK):
+        raise ValueError(f"{kind} job {job_id} is not Sentinel's own (its comment does not start with {MARK!r})")
+    return job, digest
 
 
 # ----- garbage collection ---------------------------------------------------------------
 
 
 def start_gc(conn: Mapping[str, Any], store: str) -> str:
-    """Start a garbage collection; returns its UPID. A second start while one runs is PBS's 400."""
+    """Start a garbage collection; returns its UPID. A second start while one runs is PBS's 400.
+
+    An `APIError` without `.status` (timeout, connection lost) means "unknown": the PBS may have started it.
+    Observe the task list; do not start again."""
     _name("datastore", store)
     answer = _send(conn, "POST", f"/admin/datastore/{parse.quote(store, safe='')}/gc", "start GC", store)
     return _upid(answer, "the GC start")
 
 
 def set_gc_schedule(conn: Mapping[str, Any], store: str, schedule: str | None) -> None:
-    """Set the datastore's GC schedule, or remove it (None). Removing does not touch a running GC."""
+    """Set the datastore's GC schedule, or remove it (None). Removing does not touch a running GC.
+    The datastore config is read first and its digest sent: a concurrent edit makes PBS refuse."""
     _name("datastore", store)
     path = f"/config/datastore/{parse.quote(store, safe='')}"
-    if schedule is None:
-        _send(conn, "PUT", path, "remove GC schedule", store, {"delete": "gc-schedule"})
+    value = None if schedule is None else _schedule(schedule)
+    _, digest = _read_config(conn, path)
+    if value is None:
+        _send(conn, "PUT", path, "remove GC schedule", store, {"delete": "gc-schedule", "digest": digest})
     else:
-        _send(conn, "PUT", path, f"set GC schedule {_schedule(schedule)!r}", store, {"gc-schedule": schedule.strip()})
+        _send(conn, "PUT", path, f"set GC schedule {value!r}", store, {"gc-schedule": value, "digest": digest})
 
 
 # ----- verify ---------------------------------------------------------------------------
@@ -200,7 +240,10 @@ def start_verify(
 
     `ignore-verified` is always sent explicitly. PBS's filter applies at every scope, a named snapshot
     included: with `ignore-verified=1` a snapshot with any stored state is skipped silently and the task still
-    ends OK (see the fact sheet), so the caller decides, and on a sync target it must pass False."""
+    ends OK (see the fact sheet), so the caller decides, and on a sync target it must pass False.
+
+    An `APIError` without `.status` (timeout, connection lost) means "unknown": the PBS may have started the
+    verify. Observe the task list; do not start again."""
     _name("datastore", store)
     backup_type, backup_id = _group(group)
     data: dict[str, str] = {"backup-type": backup_type, "backup-id": backup_id}
@@ -239,7 +282,10 @@ def prune_group(
 
     Refuses (ValueError, nothing sent) an empty retention, an unknown option and a value below 1: without a
     keep option PBS would keep everything and a prune with a wrong key would do something else than meant.
-    `dry_run=True` is the only way `dry-run` is sent (the preview of a checklist): nothing is deleted."""
+    `dry_run=True` is the only way `dry-run` is sent (the preview of a checklist): nothing is deleted.
+
+    An `APIError` without `.status` (timeout, connection lost) means "unknown": the PBS may have pruned. Observe
+    (the next snapshot listing, the task list); do not repeat."""
     _name("datastore", store)
     backup_type, backup_id = _group(group)
     data = {"backup-type": backup_type, "backup-id": backup_id}
@@ -268,11 +314,14 @@ def prune_group(
 
 
 def abort_task(conn: Mapping[str, Any], upid: str) -> None:
-    """Ask PBS to stop a task. A garbage collection is never aborted: refused here, by construction.
+    """Ask PBS to stop a VERIFY task (worker type `verify`, `verify_group` or `verify_snapshot`; the UPID must
+    match the schema's pattern as a whole). Every other task is refused (ValueError, nothing sent): a garbage
+    collection is never aborted, nor are backups, syncs, prunes or verification jobs.
 
     PBS lets only the auth-id that started a task abort it (without Sys.Modify): use the connection that started it."""
-    if _upid_type(upid) == _GC_TASK:
-        raise ValueError("a garbage collection is never aborted")
+    wtype = _upid_type(upid)
+    if wtype not in _ABORTABLE:
+        raise ValueError(f"only a verify is aborted, not a {wtype!r} task")
     _send(conn, "DELETE", f"/nodes/localhost/tasks/{parse.quote(upid, safe='')}", "abort task", upid)
 
 
@@ -317,9 +366,11 @@ def set_job_disabled(
     *,
     schedule: str | None,
 ) -> None:
-    """Disable a job, or restore it, of any owner; no other property is touched.
+    """Disable a job, or restore it, of any owner; no other property is touched. The config is read first and
+    its digest sent, so an edit made in between is refused by PBS.
 
-    prune: `disable=1`; restored by `delete=disable` (the exact state of a job that had no `disable` key).
+    prune: `disable=1`; restored by `delete=disable` (the exact state of a job that had no `disable` key). The
+    caller must NOT restore a job that was already disabled before the takeover: restoring removes the flag.
     verify: it has no `disable` flag; disabled by `delete=schedule`, restored by `schedule=<the remembered
     expression>` (`schedule` is required then, ValueError without)."""
     path = _job_path(kind, job_id)
@@ -333,7 +384,8 @@ def set_job_disabled(
         if schedule is None:
             raise ValueError("restoring a verify job needs the remembered schedule")
         data = {"schedule": _schedule(schedule)}
-    _send(conn, "PUT", path, f"{'disable' if disabled else 'restore'} {kind} job", f"{job_id}", data)
+    _, digest = _read_config(conn, path)
+    _send(conn, "PUT", path, f"{'disable' if disabled else 'restore'} {kind} job", job_id, {**data, "digest": digest})
 
 
 def create_prune_job(
@@ -344,29 +396,37 @@ def create_prune_job(
     schedule: str,
     keep: Mapping[str, int],
     comment: str,
+    *,
+    max_depth: int,
 ) -> None:
-    """Create a prune job of Sentinel's own: its comment always carries MARK, its retention is a valid one."""
+    """Create a prune job of Sentinel's own: its id starts with `bs-`, its comment with MARK, its retention is
+    a valid one, and `max-depth` is always sent (0 = this namespace only; without it PBS would prune every
+    namespace below `ns`, which is why it is a required keyword)."""
     _name("job id", job_id)
+    if not job_id.startswith(OWN_JOB_PREFIX):
+        raise ValueError(f"the id of a job of Sentinel's own starts with {OWN_JOB_PREFIX!r}: {job_id!r}")
     _name("datastore", store)
     data = {"id": job_id, "store": store, "schedule": _schedule(schedule)}
     if _ns(ns):
         data["ns"] = ns
+    data["max-depth"] = str(_whole("max-depth", max_depth, 0, 7))
     data.update(_keep(keep))
-    text = str(comment or "").strip()
-    data["comment"] = text if MARK in text else f"{MARK} {text}".strip()
+    data["comment"] = _comment(comment)
     _send(conn, "POST", "/config/prune", "create prune job", f"{store}/{job_id}", data)
 
 
 def set_job_schedule(conn: Mapping[str, Any], kind: Literal["prune", "verify"], job_id: str, schedule: str) -> None:
-    """Change the schedule of a job of Sentinel's own (refused for a foreign one: its comment lacks MARK)."""
+    """Change the schedule of a job of Sentinel's own (refused for any other: id without `bs-` or a comment not
+    starting with MARK). The digest of the read goes with the write."""
     path = _job_path(kind, job_id)
     value = _schedule(schedule)
-    _own_job(conn, kind, job_id)
-    _send(conn, "PUT", path, f"set {kind} job schedule {value!r}", job_id, {"schedule": value})
+    _, digest = _own_job(conn, kind, job_id)
+    _send(conn, "PUT", path, f"set {kind} job schedule {value!r}", job_id, {"schedule": value, "digest": digest})
 
 
 def delete_own_job(conn: Mapping[str, Any], kind: Literal["prune", "verify"], job_id: str) -> None:
-    """Delete a job Sentinel created (refused unless its comment carries MARK). Never a foreign job."""
+    """Delete a job Sentinel created (refused unless id and comment say so). Never a foreign job. The digest of
+    the read goes in the query of the DELETE."""
     path = _job_path(kind, job_id)
-    _own_job(conn, kind, job_id)
-    _send(conn, "DELETE", path, f"delete own {kind} job", job_id)
+    _, digest = _own_job(conn, kind, job_id)
+    _send(conn, "DELETE", f"{path}?{parse.urlencode({'digest': digest})}", f"delete own {kind} job", job_id)

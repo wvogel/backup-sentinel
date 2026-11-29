@@ -373,7 +373,9 @@ def test_valid_schedules_and_digests_pass(fake: FakePbs) -> None:
         fake.request(
             "PUT", "/api2/json/config/datastore/nas-a", {"gc-schedule": text.lower() if text[0] == "S" else text}
         )
-    fake.request("PUT", "/api2/json/config/datastore/nas-a", {"digest": "a" * 64})
+    fake.request("PUT", "/api2/json/config/datastore/nas-a", {"digest": fake.digest("datastore")})
+    with pytest.raises(APIError, match="does not match the regex"):
+        fake.request("PUT", "/api2/json/config/datastore/nas-a", {"digest": "nothex"})
     fake.request(
         "POST", "/api2/json/config/verify", {"id": "vv1", "store": "nas-a", "read-threads": "32", "max-depth": "0"}
     )
@@ -505,3 +507,82 @@ def test_protection_put_and_get_follow_the_source(fake: FakePbs) -> None:
     assert snapshot_rows(fake)[stamp]["protected"] is True
     with pytest.raises(APIError):  # protected is required
         fake.request("PUT", "/api2/json/admin/datastore/nas-a/protected", params)
+
+
+def test_config_answers_carry_a_top_level_digest_that_changes_with_the_file(fake: FakePbs) -> None:
+    fake.add_job("prune", "s-1234abcd-0001", store="nas-a", schedule="daily")
+    path = "/api2/json/config/prune/s-1234abcd-0001"
+    first = pbs._pbs_get_payload(CONN, path)
+    assert set(first) == {"data", "digest"} and len(first["digest"]) == 64
+    fake.request("PUT", path, {"disable": "1"})
+    assert pbs._pbs_get_payload(CONN, path)["digest"] != first["digest"]
+    assert pbs._pbs_get_payload(CONN, "/api2/json/config/datastore/nas-a")["digest"] == fake.digest("datastore")
+
+
+def test_a_stale_digest_is_refused_with_the_sources_text_on_put_and_delete(fake: FakePbs) -> None:
+    fake.add_job("prune", "s-1234abcd-0001", store="nas-a", schedule="daily")
+    old = fake.digest("prune")
+    fake.request("PUT", "/api2/json/config/prune/s-1234abcd-0001", {"comment": "x", "digest": old})
+    for call in (
+        lambda: fake.request("PUT", "/api2/json/config/prune/s-1234abcd-0001", {"disable": "1", "digest": old}),
+        lambda: fake.request("DELETE", f"/api2/json/config/prune/s-1234abcd-0001?digest={old}"),
+        lambda: fake.request("PUT", "/api2/json/config/datastore/nas-a", {"comment": "y", "digest": "0" * 64}),
+    ):
+        with pytest.raises(APIError, match="detected modified configuration") as caught:
+            call()
+        assert caught.value.status == 400
+    assert "disable" not in fake.jobs["prune"]["s-1234abcd-0001"]
+
+
+def test_a_missing_job_is_a_400_like_a_plain_config_error(fake: FakePbs) -> None:
+    with pytest.raises(APIError) as caught:
+        fake.request("GET", "/api2/json/config/prune/s-1234abcd-0009")
+    assert caught.value.status == 400
+
+
+def _job_fixture(fake: FakePbs, **job) -> dict[str, list[int]]:
+    found = {}
+    for ns in ("", "berlin", "berlin/web"):
+        found[ns] = [fake.add_snapshot("nas-a", "vm", "100", T0 - timedelta(days=d), ns=ns) for d in (1, 2, 3)]
+    fake.add_job("prune", "s-1234abcd-0001", store="nas-a", schedule="daily", **job)
+    return found
+
+
+def _remaining(fake: FakePbs) -> dict[str, int]:
+    out: dict[str, int] = {}
+    for snap in fake.datastores["nas-a"]["snapshots"]:
+        out[snap["ns"]] = out.get(snap["ns"], 0) + 1
+    return out
+
+
+def test_a_prune_job_run_prunes_its_namespace_and_below_down_to_max_depth(fake: FakePbs) -> None:
+    _job_fixture(fake, **{"keep-last": 1, "max-depth": 0})
+    fake.finish(fake.run_job("prune", "s-1234abcd-0001"))
+    assert _remaining(fake) == {"": 1, "berlin": 3, "berlin/web": 3}  # depth 0: the root namespace only
+
+
+def test_a_prune_job_without_max_depth_covers_every_namespace_and_one_with_ns_only_its_subtree(fake: FakePbs) -> None:
+    _job_fixture(fake, **{"keep-last": 1})
+    fake.finish(fake.run_job("prune", "s-1234abcd-0001"))
+    assert _remaining(fake) == {"": 1, "berlin": 1, "berlin/web": 1}
+
+
+def test_a_prune_job_with_ns_and_depth_one(fake: FakePbs) -> None:
+    _job_fixture(fake, **{"keep-last": 1, "ns": "berlin", "max-depth": 1})
+    fake.finish(fake.run_job("prune", "s-1234abcd-0001"))
+    assert _remaining(fake) == {"": 3, "berlin": 1, "berlin/web": 1}
+
+
+def test_a_prune_job_without_keep_prunes_nothing_and_protected_snapshots_stay(fake: FakePbs) -> None:
+    found = _job_fixture(fake)
+    fake.finish(fake.run_job("prune", "s-1234abcd-0001"))
+    assert _remaining(fake) == {"": 3, "berlin": 3, "berlin/web": 3}
+    fake.jobs["prune"]["s-1234abcd-0001"]["keep-last"] = 1
+    old = found[""][2]
+    fake.request(
+        "PUT",
+        "/api2/json/admin/datastore/nas-a/protected",
+        {"backup-type": "vm", "backup-id": "100", "backup-time": str(old), "protected": "1"},
+    )
+    fake.finish(fake.run_job("prune", "s-1234abcd-0001"))
+    assert _remaining(fake) == {"": 2, "berlin": 1, "berlin/web": 1}

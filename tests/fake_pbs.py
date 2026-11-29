@@ -19,6 +19,8 @@ escaping and the worker types and ids are seen live (PBS 4.2).
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 import sys
 from collections.abc import Callable
@@ -267,6 +269,7 @@ class FakePbs:
         self.version = {"version": "4.0", "release": "1", "repoid": "0000000000000000000000000000000000000000"}
         self._denied: list[tuple[str, str | None]] = []
         self._seq = 0
+        self._answer_digest: str | None = None  # the top-level `digest` of the last config answer
         self._routes: list[tuple[re.Pattern[str], str, Callable[..., Any]]] = []
         self._route("GET", r"/version", self._version)
         self._route("GET", r"/access/permissions", self._permissions)
@@ -344,10 +347,45 @@ class FakePbs:
         worker id (no job id, no namespace), a verify job run `verificationjob` with `store:job-id`."""
         config = self.jobs[kind][job_id]
         if kind == "prune":
-            return self._new_task("prunejob", config["store"])["upid"]
+            return self._new_task("prunejob", config["store"], lambda task, ok: ok and self._run_prune_job(config))[
+                "upid"
+            ]
         if kind == "verify":
             return self._new_task("verificationjob", f"{config['store']}:{job_id}")["upid"]
         raise ValueError(f"no run helper for {kind} jobs")
+
+    def _run_prune_job(self, config: dict[str, Any]) -> None:
+        """What a prune job does when its task ends OK: every group of its namespace `ns` and of the namespaces
+        below it down to `max-depth` (absent = full depth, 7) is pruned by the job's keep values; a job without any
+        keep-* prunes nothing; protected snapshots stay."""
+        keep = {k: int(config[k]) for k in KEEP_KEYS if k in config}
+        if not keep:
+            return
+        base = str(config.get("ns") or "")
+        depth = int(config["max-depth"]) if "max-depth" in config else 7
+        entry = self.datastores[config["store"]]
+
+        def covered(ns: str) -> bool:
+            if ns == base:
+                return True
+            if base and not ns.startswith(base + "/"):
+                return False
+            below = (ns[len(base) + 1 :] if base else ns).split("/")
+            return len(below) <= depth
+
+        groups = {(s["ns"], s["backup-type"], s["backup-id"]) for s in entry["snapshots"] if covered(s["ns"])}
+        doomed = set()
+        for key in groups:
+            rows = sorted(
+                (s for s in entry["snapshots"] if (s["ns"], s["backup-type"], s["backup-id"]) == key),
+                key=lambda s: s["backup-time"],
+                reverse=True,
+            )
+            marks = self._marks(rows, keep)
+            doomed |= {(*key, t) for t, kept in marks.items() if not kept}
+        entry["snapshots"] = [
+            s for s in entry["snapshots"] if (s["ns"], s["backup-type"], s["backup-id"], s["backup-time"]) not in doomed
+        ]
 
     def deny(self, path_prefix: str, method: str | None = None) -> None:
         """Every call at or below `path_prefix` (any method, or only `method`) answers 403."""
@@ -385,14 +423,13 @@ class FakePbs:
 
     def request(self, method: str, path: str, data: dict[str, Any] | None = None) -> Any:
         norm, _, raw_query = self._strip(path).partition("?")
+        self._answer_digest = None
+        query = dict(parse.parse_qsl(raw_query, keep_blank_values=True))  # PBS reads the query of every method
         if method == "GET":
-            params = {
-                k: str(v)
-                for k, v in {**dict(parse.parse_qsl(raw_query, keep_blank_values=True)), **(data or {})}.items()
-            }
+            params = {k: str(v) for k, v in {**query, **(data or {})}.items()}
         else:
             # api_send form-encodes without doseq: a list becomes its repr, which PBS refuses.
-            params = dict(parse.parse_qsl(parse.urlencode(data or {}), keep_blank_values=True))
+            params = {**query, **dict(parse.parse_qsl(parse.urlencode(data or {}), keep_blank_values=True))}
         self.calls.append((method, norm, dict(params)))
         for prefix, only in self._denied:
             if (norm == prefix or norm.startswith(prefix.rstrip("/") + "/")) and only in (None, method):
@@ -425,6 +462,8 @@ class FakePbs:
         def payload_of(path: str, query: dict[str, str] | None) -> dict[str, Any]:
             data = fake.request("GET", path, dict(query or {}))
             body: dict[str, Any] = {"data": data}
+            if fake._answer_digest is not None:
+                body["digest"] = fake._answer_digest  # PBS puts it at the top level, next to `data`
             if isinstance(data, list) and "/tasks" in path:
                 body["total"] = len(data)
             return body
@@ -487,6 +526,22 @@ class FakePbs:
 
     def _route(self, method: str, pattern: str, handler: Callable[..., Any]) -> None:
         self._routes.append((re.compile(pattern), method, handler))
+
+    def digest(self, file: str) -> str:
+        """The SHA-256 of one configuration file as PBS reports it (`prune`, `verify`, `sync`, `datastore`):
+        it changes with every change of that file's content."""
+        if file == "datastore":
+            content: Any = {k: {a: b for a, b in v.items() if a not in _INTERNAL} for k, v in self.datastores.items()}
+        else:
+            content = self.jobs[file]
+        return hashlib.sha256(json.dumps(content, sort_keys=True, default=str).encode()).hexdigest()
+
+    def _expect_digest(self, file: str, params: dict[str, str]) -> None:
+        """A stale `digest` is refused with the source's text (detect_modified_configuration_file)."""
+        if "digest" in params:
+            _digest(params["digest"])
+            if params["digest"] != self.digest(file):
+                raise self._fail(400, "detected modified configuration - file changed by other user? Try again.")
 
     def _fail(self, status: int, detail: str) -> _Reject:
         return _Reject(status, detail)
@@ -871,16 +926,19 @@ class FakePbs:
         return {"name": store, **{k: v for k, v in entry.items() if k not in _INTERNAL}}
 
     def _ds_list(self, params: dict[str, str]) -> Any:
+        self._answer_digest = self.digest("datastore")
         return [self._ds_public(s) for s in self.datastores]
 
     def _ds_get(self, params: dict[str, str], store: str) -> Any:
         self._store(store, data=False)
+        self._answer_digest = self.digest("datastore")
         return self._ds_public(store)
 
     def _ds_put(self, params: dict[str, str], store: str) -> Any:
         entry = self._store(store, data=False)
         self._check(params, _DS_PARAMS | {"delete", "digest"})
         deletions = self._deletions(params, _DS_DELETABLE)
+        self._expect_digest("datastore", params)
         if "maintenance-mode" in params:
             kind = params["maintenance-mode"].split(",")[0].removeprefix("type=")
             if kind not in _MAINTENANCE_TYPES:
@@ -919,6 +977,7 @@ class FakePbs:
 
     def _job_list(self, params: dict[str, str], kind: str) -> Any:
         self._check(params, set())
+        self._answer_digest = self.digest(kind)
         return [dict(job) for job in self.jobs[kind].values()]
 
     def _job_create(self, params: dict[str, str], kind: str) -> Any:
@@ -933,18 +992,20 @@ class FakePbs:
 
     def _job(self, kind: str, job: str) -> dict[str, Any]:
         if job not in self.jobs[kind]:
-            raise self._fail(404, f"job '{job}' does not exist.")
+            # A plain error of the config lookup: HTTP 400, not 404 (the exact text is a guess).
+            raise self._fail(400, f"no such entry '{job}'")
         return self.jobs[kind][job]
 
     def _job_get(self, params: dict[str, str], kind: str, job: str) -> Any:
-        return dict(self._job(kind, job))
+        found = dict(self._job(kind, job))
+        self._answer_digest = self.digest(kind)
+        return found
 
     def _job_put(self, params: dict[str, str], kind: str, job: str) -> Any:
         config = self._job(kind, job)
         self._check(params, (_JOB_PARAMS[kind] - {"id"}) | {"delete", "digest"})
         deletions = self._deletions(params, _JOB_DELETABLE[kind])
-        if "digest" in params:
-            _digest(params["digest"])
+        self._expect_digest(kind, params)
         changes = {k: self._typed(k, v) for k, v in params.items() if k not in ("delete", "digest")}
         config.update(changes)
         for key in deletions:
@@ -954,5 +1015,6 @@ class FakePbs:
     def _job_delete(self, params: dict[str, str], kind: str, job: str) -> Any:
         self._job(kind, job)
         self._check(params, {"digest"})
+        self._expect_digest(kind, params)
         del self.jobs[kind][job]
         return None

@@ -53,7 +53,9 @@ class _Handler(BaseHTTPRequestHandler):
         super().setup()
 
     def do_GET(self) -> None:
-        status = 500 if self.path.startswith("/fail") else 200
+        status = {"/fail": 500, "/http403": 403, "/http404": 404, "/http400": 400}.get(self.path.split("?")[0], 200)
+        if self.path.startswith("/fail"):
+            status = 500
         body = json.dumps({"data": [{"path": self.path}]}).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
@@ -117,6 +119,24 @@ class KeepAliveTests(unittest.TestCase):
         # The connection stays usable after an error reply.
         self.assertEqual(api_client.api_get_json(self.base, "/ok", "x"), [{"path": "/ok"}])
         self.assertEqual(_Handler.connections, 1)
+
+    def test_get_http_errors_carry_their_status(self) -> None:
+        for path, code in (("/http404", 404), ("/http403", 403), ("/http400", 400), ("/fail", 500)):
+            for call in (api_client.api_get_payload, api_client.api_get, api_client.api_get_json):
+                with self.subTest(path=path, call=call.__name__), self.assertRaises(api_client.APIError) as ctx:
+                    call(self.base, path, "x", retries=0)
+                self.assertEqual(ctx.exception.status, code)
+
+    def test_pbs_reads_propagate_the_status(self) -> None:
+        from app.services import pbs
+
+        conn = {"api_url": self.base, "api_token_id": "u@pbs!t", "api_token_secret": "s"}
+        with self.assertRaises(pbs.PBSSyncError) as ctx:
+            pbs._pbs_get_payload(conn, "/http404", retries=0)
+        self.assertEqual(ctx.exception.status, 404)
+        with self.assertRaises(pbs.PBSSyncError) as ctx:
+            pbs._pbs_get_json(self.base, "/http403", "u@pbs!t", "s", retries=0)
+        self.assertEqual(ctx.exception.status, 403)
 
     def test_write_http_error_surfaces_response_body(self) -> None:
         # Regression: a write call's HTTPError was swallowed by the broad OSError

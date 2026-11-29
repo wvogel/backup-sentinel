@@ -302,7 +302,9 @@ def api_get_payload(
                 continue
             _log_read(logging.WARNING, "← %s %s%s → HTTP %d (%.1fs)", label, short_path, qs_short, exc.code, elapsed)
             detail = exc.read().decode("utf-8", errors="replace")
-            raise APIError(f"{label} API returned HTTP {exc.code} for {path}: {detail}") from exc
+            failure = APIError(f"{label} API returned HTTP {exc.code} for {path}: {detail}")
+            failure.status = exc.code
+            raise failure from exc
         except error.URLError as exc:
             elapsed = time.monotonic() - t0
             # SSL / cert errors are never transient — fail fast.

@@ -32,7 +32,9 @@ def _pbs_get_payload(conn: dict[str, Any], path: str, **kwargs: Any) -> dict[str
     try:
         return api_get_payload(conn["api_url"].rstrip("/"), path, auth_header, label="PBS", **kwargs)
     except APIError as exc:
-        raise PBSSyncError(str(exc)) from exc
+        failure = PBSSyncError(str(exc))
+        failure.status = exc.status  # a 403 and a 404 are told apart by the callers
+        raise failure from exc
 
 
 def _pbs_get_bytes(conn: dict[str, Any], path: str, **kwargs: Any) -> bytes:
@@ -53,11 +55,13 @@ def _pbs_get_json(
     token_secret: str,
     **kwargs: Any,
 ) -> list[dict[str, Any]]:
-    auth_header = f"PBSAPIToken={token_id}:{token_secret}"
+    auth_header = pbs_auth_header({"api_token_id": token_id, "api_token_secret": token_secret})
     try:
         return api_get_json(base_url, path, auth_header, label="PBS", **kwargs)
     except APIError as exc:
-        raise PBSSyncError(str(exc)) from exc
+        failure = PBSSyncError(str(exc))
+        failure.status = exc.status
+        raise failure from exc
 
 
 def _is_encrypted(files: list[dict[str, Any]] | None) -> bool | None:

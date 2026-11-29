@@ -146,6 +146,28 @@ slip); Sentinel never deletes a job.
 field carries the same end status for finished rows (`OK`, `WARNINGS: n`,
 errors as text); `fetch_pbs_task_history` already reads it.
 
+**(g) Prune job `max-depth` (schema).** `max-depth` is "how many levels of namespaces should be operated on:
+`0` = no recursion, empty = automatic full recursion" (0..7). A prune job with `ns` but without `max-depth`
+therefore prunes that namespace AND every namespace below it, and one without `ns` covers the whole store.
+Sentinel's own prune job always sends `max-depth` (`create_prune_job(..., max_depth=)` is a required keyword;
+the emergency job of a namespace passes 0). Comment: at most 128 characters, no control characters (schema).
+The fake's prune-job run (`run_job("prune", id)`, effect when the task finishes OK) follows this: the job's `ns`
+plus sub-namespaces down to `max-depth`, the job's own keep values, nothing without a keep, protected kept.
+
+**(h) `digest` (schema + source).** `GET /config/prune/{id}` (and verify, sync, datastore) return the digest at
+the TOP level of the answer, next to `data`: `{"data": {...}, "digest": "<64 hex>"}`; it covers the whole
+configuration FILE, so any change to any job of that kind changes it. `PUT` (and `DELETE` of a job) take
+`digest`; a stale one is refused with HTTP 400 `detected modified configuration - file changed by other user? Try
+again.` (*source*, `detect_modified_configuration_file`). Sentinel reads before every config edit and sends the
+digest of that read; `DELETE` carries it in the query string. A missing job answers as a plain config
+error (HTTP 400 in the fake; the status is not seen live and the code never branches on it).
+
+**(i) Which tasks Sentinel aborts (allow-list).** Only worker types `verify`, `verify_group`, `verify_snapshot`
+(source `admin/datastore.rs`: the worker type of a verify started through the API by scope). Refused by
+construction: `garbage_collection` (a half-swept chunk store costs days), backup/reader, sync, `prune`,
+`prunejob`, `verificationjob` and anything else. The UPID must match the schema pattern as a whole; the worker
+id is never read.
+
 ## Other facts worth knowing
 
 - **A pulled snapshot does not reliably carry the source's verification (seen live, PBS 4.2).** In one
