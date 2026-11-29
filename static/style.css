@@ -4918,7 +4918,7 @@ button.topo-gear svg { width: 13px; height: 13px; }
 
 /* — Offsite sync running (static/js/offsite-sync.js; read-only) —
    Not the colour of a running backup (teal, row fill) but the blue of the sync bars of the dry run, on
-   the offsite arrow: its shaft flows into the target. Always with a text, a tooltip and an aria-label. */
+   the sync arrows, which turn. Always with a text, a tooltip and an aria-label. */
 .offsite-sync-line,
 .offsite-sync-tag { color: var(--accent-fill); font-weight: 600; }
 .offsite-sync-line { display: flex; align-items: center; gap: 4px; }
@@ -4928,16 +4928,23 @@ button.topo-gear svg { width: 13px; height: 13px; }
 /* The tag under the guest's name, on its own line where the HA tag sits. */
 .offsite-sync-tag { display: flex; align-items: center; gap: 4px; margin-top: 3px; font-size: 0.72rem; line-height: 1.3; }
 .offsite-sync-icon { flex: none; width: 14px; height: 14px; }
-.is-offsite-sync .offsite-flow,
-.offsite-sync-line .offsite-flow,
-.offsite-sync-tag .offsite-flow,
-.offsite-state .offsite-flow { stroke-dasharray: 2.5 2.5; animation: offsite-flow 1s linear infinite; }
-@keyframes offsite-flow { to { stroke-dashoffset: -5; } }
+/* One rotation for all three places the sync-in-flight arrows show (the tag under the name, the plan
+   column's icon, a running volume of the expanded row): only the icon turns, in place, about its centre.
+   A hidden marker (display: none) does not animate. */
+.offsite-sync-icon,
+.offsite-sync-mini-icon,
+.offsite-state-icon {
+  overflow: visible;
+  transform-origin: center;
+  transform-box: fill-box;
+  will-change: transform;
+  animation: offsite-spin 1.6s linear infinite;
+}
+@keyframes offsite-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) {
-  .is-offsite-sync .offsite-flow,
-  .offsite-sync-line .offsite-flow,
-  .offsite-sync-tag .offsite-flow,
-  .offsite-state .offsite-flow { animation: none; stroke-dasharray: none; }
+  .offsite-sync-icon,
+  .offsite-sync-mini-icon,
+  .offsite-state-icon { animation: none; will-change: auto; }
 }
 @media (min-width: 641px) {
   /* The label never widens the plan column: the table's auto-sizer (tables.js) sizes it by the plan

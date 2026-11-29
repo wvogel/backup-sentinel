@@ -34,6 +34,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - **A prune job's run no longer counts as a prune of every group of the datastore.** It marks the groups of the namespaces the job covers (`ns` and `max-depth`); when several prune jobs are enabled on the datastore a run marks nothing, because it cannot be attributed.
 
+## [v3.41.2] - 2026-11-29
+
+### Added
+- **Start time and duration of the volume being copied offsite.** Hovering *offsite running* in the expanded row says since when and for how long ("Offsite running since 29.11. 08:04 (for 2 h 31 min)"), taken from the volume's `sync archive` line in the task log; a finished volume also shows how long it took. The marker's tooltip in the guest list says it as well ("volume 9 of 10 since 08:04 (2 h 31 min)"). Without timestamps in the log the guest's start time is shown.
+
+### Changed
+- **The offsite-sync arrows rotate.** The two chasing arrows (tag under the guest name, icon in the plan column, running volume in the expanded row) turn around their centre, one turn in about 1.6 s, instead of a flowing dash; no animation with *reduce motion*.
+
+## [v3.41.1] - 2026-11-29
+
+### Fixed
+- **The offsite-sync marker did not appear.** The task log as the PBS API returns it puts a timestamp in front of every line, which the parser did not expect, so no running group was ever found. Both forms now read alike. The marker also uses the group's own start time ("running since") and shows when each volume was finished.
+
 ## [v3.41.0] - 2026-11-29
 
 ### Added

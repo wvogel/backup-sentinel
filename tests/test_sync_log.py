@@ -3,7 +3,8 @@ which of its archives are done, running or not yet started."""
 
 import unittest
 
-from app.services.sync_log import SyncNow, parse_all
+from app.services import sync_log
+from app.services.sync_log import SyncNow
 
 LOG = """\
 Starting datastore sync job 'pbs-frankfurt:nas-a:nas-off:site-a:s-7de8551b-16a1'
@@ -31,6 +32,18 @@ Found 25 groups to sync (out of 26 total)
 [vm/112]: 2026-11-20T19:20:01Z: start sync
 [vm/112]: 2026-11-20T19:20:01Z/drive-scsi0.img.fidx: sync archive
 """
+
+
+MODE = {"prefix": False}  # the PBS API returns every log line behind a timestamp, the CLI prints none
+
+
+def with_timestamps(lines):
+    return [f"2026-11-28T07:22:{i % 60:02d}+01:00: {line}" for i, line in enumerate(lines)]
+
+
+def parse_all(lines, default_ns=None):
+    lines = list(lines)
+    return sync_log.parse_all(with_timestamps(lines) if MODE["prefix"] else lines, default_ns)
 
 
 def parse(lines, default_ns=None):
@@ -228,3 +241,81 @@ class GroupsThatEndWithoutDone(unittest.TestCase):
             "[vm/2]: 2026-11-20T19:05:00Z/drive-scsi0.img.fidx: sync archive",
         ]
         self.assertEqual([g.group for g in parse_all(text)], ["vm/2"])
+
+
+class Prefixed:
+    """Runs a whole test class again with a timestamp in front of every line: both forms parse alike."""
+
+    def setUp(self):
+        MODE["prefix"] = True
+        self.addCleanup(MODE.update, prefix=False)
+        super().setUp()
+
+
+class ParsePrefixed(Prefixed, Parse):
+    pass
+
+
+class SeveralGroupsAtOncePrefixed(Prefixed, SeveralGroupsAtOnce):
+    pass
+
+
+class GroupsThatEndWithoutDonePrefixed(Prefixed, GroupsThatEndWithoutDone):
+    pass
+
+
+API_LOG = """\
+2026-11-28T07:22:16+01:00: Starting datastore sync job 'r:nas-a:nas-off:site-a:s-1'
+2026-11-28T07:22:16+01:00: Syncing datastore 'nas-a', root namespace into datastore 'nas-off', namespace 'site-a'
+2026-11-28T07:22:16+01:00: Found 25 groups to sync (out of 26 total)
+2026-11-28T07:22:16+01:00: [vm/139]: vm/139: skipped: 5 snapshot(s) (2026-11-15T22:23:49Z .. 2026-11-20T19:23:54Z) - due to transfer-last
+2026-11-28T07:22:16+01:00: [vm/139]: 2026-11-21T19:34:52Z: start sync
+2026-11-28T07:22:16+01:00: [vm/139]: 2026-11-21T19:34:52Z/qemu-server.conf.blob: sync archive
+2026-11-28T07:22:16+01:00: [vm/139]: 2026-11-21T19:34:52Z/drive-scsi9.img.fidx: sync archive
+2026-11-28T10:08:37+01:00: [vm/139]: 2026-11-21T19:34:52Z/drive-scsi9.img.fidx: downloaded 574.099 GiB (58.904 MiB/s)
+2026-11-28T10:08:37+01:00: [vm/139]: 2026-11-21T19:34:52Z/drive-scsi8.img.fidx: sync archive
+2026-11-28T19:37:22+01:00: [vm/139]: 2026-11-21T19:34:52Z/drive-scsi8.img.fidx: downloaded 1.454 TiB (44.69 MiB/s)
+2026-11-28T19:37:22+01:00: [vm/139]: 2026-11-21T19:34:52Z/drive-scsi7.img.fidx: sync archive
+2026-11-28T19:37:45+01:00: [vm/139]: 2026-11-21T19:34:52Z/drive-scsi7.img.fidx: downloaded 20.606 MiB (904.186 KiB/s)
+2026-11-28T19:37:45+01:00: [vm/139]: 2026-11-21T19:34:52Z/drive-scsi6.img.fidx: sync archive
+2026-11-28T19:38:00+01:00: [vm/139]: 2026-11-21T19:34:52Z/drive-scsi6.img.fidx: downloaded 1.0 GiB (70 MiB/s)
+2026-11-28T19:38:00+01:00: [vm/139]: 2026-11-21T19:34:52Z/drive-scsi5.img.fidx: sync archive
+2026-11-28T19:38:10+01:00: [vm/139]: 2026-11-21T19:34:52Z/drive-scsi5.img.fidx: downloaded 2.0 GiB (70 MiB/s)
+2026-11-28T19:38:10+01:00: [vm/139]: 2026-11-21T19:34:52Z/drive-scsi4.img.fidx: sync archive
+2026-11-28T19:38:20+01:00: [vm/139]: 2026-11-21T19:34:52Z/drive-scsi4.img.fidx: downloaded 3.0 GiB (70 MiB/s)
+2026-11-28T19:38:20+01:00: [vm/139]: 2026-11-21T19:34:52Z/drive-scsi3.img.fidx: sync archive
+2026-11-28T19:38:30+01:00: [vm/139]: 2026-11-21T19:34:52Z/drive-scsi3.img.fidx: downloaded 4.0 GiB (70 MiB/s)
+2026-11-28T19:38:30+01:00: [vm/139]: 2026-11-21T19:34:52Z/drive-scsi2.img.fidx: sync archive
+2026-11-28T19:38:40+01:00: [vm/139]: 2026-11-21T19:34:52Z/drive-scsi2.img.fidx: downloaded 5.0 GiB (70 MiB/s)
+2026-11-29T08:04:24+01:00: [vm/139]: 2026-11-21T19:34:52Z/drive-scsi1.img.fidx: sync archive
+""".splitlines()
+
+
+class AsThePbsApiReturnsIt(unittest.TestCase):
+    def test_the_real_log_shape(self):
+        (now,) = sync_log.parse_all(API_LOG)
+        self.assertEqual((now.group, now.snapshot, now.complete), ("vm/139", "2026-11-21T19:34:52Z", True))
+        self.assertEqual(sorted(now.archives_done), [f"drive-scsi{n}.img.fidx" for n in range(2, 10)])
+        self.assertEqual(now.archives_done["drive-scsi8.img.fidx"], ("1.454 TiB", "44.69 MiB/s"))
+        self.assertEqual(now.archives_done["drive-scsi7.img.fidx"], ("20.606 MiB", "904.186 KiB/s"))
+        self.assertEqual(now.archive_running, "drive-scsi1.img.fidx")  # running for hours: still in flight
+        self.assertEqual((now.groups_total, now.source_ns), (25, ""))
+
+    def test_times_come_from_the_prefix_and_are_not_required(self):
+        from datetime import datetime, timedelta, timezone
+
+        (now,) = sync_log.parse_all(API_LOG)
+        tz = timezone(timedelta(hours=1))
+        self.assertEqual(now.started_at, datetime(2026, 11, 28, 7, 22, 16, tzinfo=tz))
+        self.assertEqual(now.archive_times["drive-scsi9.img.fidx"], datetime(2026, 11, 28, 10, 8, 37, tzinfo=tz))
+        # 25 hours after its start the group is still in flight with everything it has done
+        self.assertGreater(datetime(2026, 11, 29, 8, 4, 24, tzinfo=tz) - now.started_at, timedelta(hours=24))
+        bare = [line.split(": ", 1)[1] if line[:4] == "2026" and "+01:00: " in line[:30] else line for line in API_LOG]
+        (plain,) = sync_log.parse_all(bare)
+        self.assertEqual(plain.archives_done.keys(), now.archives_done.keys())
+        self.assertIsNone(plain.started_at)
+
+    def test_z_and_fraction_forms_of_the_timestamp(self):
+        for prefix in ("2026-11-28T06:22:16Z: ", "2026-11-28T06:22:16.123456+00:00: ", ""):
+            (now,) = sync_log.parse_all([prefix + "[vm/1]: 2026-11-21T19:34:52Z: start sync"])
+            self.assertEqual(now.group, "vm/1")

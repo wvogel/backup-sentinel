@@ -1723,5 +1723,8 @@
   "pve_retention.restore_confirm": "Comes back: {value}.",
   "pve_retention.restore_confirm_none_storage": "The storage had no retention of its own: it is removed again.",
   "pve_retention.restore_confirm_none_job": "The job had no retention of its own: afterwards the storage's rule applies again.",
-  "pve_retention.legacy_reason": "older job (vzdump.cron): please change it in PVE yourself."
+  "pve_retention.legacy_reason": "older job (vzdump.cron): please change it in PVE yourself.",
+  "offsite.vol_running_tip": "Offsite running since {since} (for {duration})",
+  "offsite.tip_volume_since": "volume {k} of {n} since {time} ({duration})",
+  "offsite.took": "took {duration}"
 }

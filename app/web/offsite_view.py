@@ -19,6 +19,20 @@ def _snapshot_time(snapshot: str) -> datetime | None:
         return None
 
 
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def duration_text(seconds: float) -> str:
+    """Whole minutes; hours and minutes from 60 min; days and hours from 24 h ("45 min", "2 h 31 min", "1 d 4 h")."""
+    minutes = max(0, int(seconds // 60))
+    if minutes >= 24 * 60:
+        return f"{minutes // 1440} d {minutes % 1440 // 60} h"
+    if minutes >= 60:
+        return f"{minutes // 60} h {minutes % 60} min"
+    return f"{minutes} min"
+
+
 def info(entry: dict[str, Any]) -> dict[str, Any]:
     """Texts and volume rows of one guest's offsite sync, for the JSON the page's poll reads."""
     now = entry["now"]
@@ -30,10 +44,27 @@ def info(entry: dict[str, Any]) -> dict[str, Any]:
     percent = None if now.percent is None else math.floor(now.percent)
     parts = [t("offsite.tip_snapshot", snapshot=snap_short)]
     tag = t("offsite.tag")
+    at = _now()
     if entry["claimed"] and listed:
         done = sum(1 for r in listed if r["state"] == "done")
         k = min(len(listed), done + 1)
-        parts.append(t("offsite.tip_volume", k=k, n=len(listed)))
+        running = next((r for r in listed if r["state"] == "running" and r.get("start")), None)
+        if running:
+            start = running["start"]
+            local = datetime_local(
+                start, "%H:%M" if datetime_local(start, "%d.%m.") == datetime_local(at, "%d.%m.") else "%d.%m. %H:%M"
+            )
+            parts.append(
+                t(
+                    "offsite.tip_volume_since",
+                    k=k,
+                    n=len(listed),
+                    time=local,
+                    duration=duration_text((at - start).total_seconds()),
+                )
+            )
+        else:
+            parts.append(t("offsite.tip_volume", k=k, n=len(listed)))
         tag += t("offsite.tag_volume", k=k, n=len(listed))
     if percent is not None:
         parts.append(t("offsite.tip_job", percent=percent))
@@ -48,14 +79,31 @@ def info(entry: dict[str, Any]) -> dict[str, Any]:
     volumes = []
     for row in rows:
         state = row["state"]
-        detail = " · ".join(x for x in (row["size"], row["rate"]) if x)
+        finished = datetime_local(row["at"], "%d.%m. %H:%M") if row.get("at") else ""
+        took = ""
+        if state == "done" and row.get("start") and row.get("at"):
+            took = t("offsite.took", duration=duration_text((row["at"] - row["start"]).total_seconds()))
+        detail = " · ".join(x for x in (row["size"], row["rate"], finished, took) if x)
+        if state == "running":
+            start = row.get("start")
+            tip_text = (
+                t(
+                    "offsite.vol_running_tip",
+                    since=datetime_local(start, "%d.%m. %H:%M"),
+                    duration=duration_text((at - start).total_seconds()),
+                )
+                if start
+                else since
+            )
+        else:
+            tip_text = t("offsite.vol_done_tip", detail=detail) if state == "done" and detail else ""
         volumes.append(
             {
                 "key": row["key"],
                 "extra": row["extra"],
                 "state": state,
                 "text": t(f"offsite.vol_{state}"),
-                "tip": t("offsite.vol_done_tip", detail=detail) if state == "done" and detail else "",
+                "tip": tip_text,
             }
         )
     return {
