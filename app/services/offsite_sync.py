@@ -140,6 +140,11 @@ def dev_of(archive: str) -> str | None:
     return match.group(1) if match else None
 
 
+def _done_at(now: SyncNow, names: tuple[str, ...]) -> datetime | None:
+    times = [now.archive_times[n] for n in names if n in now.archive_times]
+    return max(times) if times else None
+
+
 def volume_rows(
     guest_type: str, disks: list[dict[str, Any]], now: SyncNow, claim_pending: bool = True
 ) -> list[dict[str, Any]]:
@@ -157,7 +162,16 @@ def volume_rows(
         split_done = "root.mpxar.didx" in done and "root.ppxar.didx" in done
         if "root.pxar.didx" in done or split_done:
             size, rate = done.get("root.pxar.didx") or done["root.ppxar.didx"]
-            rows.append({"key": "root", "state": "done", "size": size, "rate": rate, "extra": False})
+            rows.append(
+                {
+                    "key": "root",
+                    "state": "done",
+                    "size": size,
+                    "rate": rate,
+                    "extra": False,
+                    "at": _done_at(now, ("root.pxar.didx", "root.ppxar.didx")),
+                }
+            )
         elif running in _ROOT_ARCHIVES or parts:
             rows.append({"key": "root", "state": "running", "size": "", "rate": "", "extra": False})
         elif claim:
@@ -170,7 +184,16 @@ def volume_rows(
             dev = disk["dev"]
             if dev in by_dev:
                 size, rate = by_dev[dev][1]
-                rows.append({"key": dev, "state": "done", "size": size, "rate": rate, "extra": False})
+                rows.append(
+                    {
+                        "key": dev,
+                        "state": "done",
+                        "size": size,
+                        "rate": rate,
+                        "extra": False,
+                        "at": now.archive_times.get(by_dev[dev][0]),
+                    }
+                )
                 known.add(by_dev[dev][0])
             elif running and dev_of(running) == dev:
                 rows.append({"key": dev, "state": "running", "size": "", "rate": "", "extra": False})
@@ -179,7 +202,16 @@ def volume_rows(
                 rows.append({"key": dev, "state": "pending", "size": "", "rate": "", "extra": False})
     for name, (size, rate) in done.items():
         if name not in known:
-            rows.append({"key": name, "state": "done", "size": size, "rate": rate, "extra": True})
+            rows.append(
+                {
+                    "key": name,
+                    "state": "done",
+                    "size": size,
+                    "rate": rate,
+                    "extra": True,
+                    "at": now.archive_times.get(name),
+                }
+            )
     if running and running not in known:
         rows.append({"key": running, "state": "running", "size": "", "rate": "", "extra": True})
     return rows
@@ -424,7 +456,7 @@ def _match(
         result[row["vmid"]] = {
             "group": guest_group(row),
             "now": now,
-            "started": run.started,
+            "started": now.started_at or run.started,
             "target": _side(names, run.pbs_host, run.job["store"], run.job.get("ns") or ""),
             "volumes": volume_rows(row.get("guest_type") or "qemu", row.get("disks") or [], now, not ambiguous),
             "ambiguous": ambiguous,

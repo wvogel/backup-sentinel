@@ -48,7 +48,8 @@ def info(entry: dict[str, Any]) -> dict[str, Any]:
     volumes = []
     for row in rows:
         state = row["state"]
-        detail = " · ".join(x for x in (row["size"], row["rate"]) if x)
+        finished = datetime_local(row["at"], "%d.%m. %H:%M") if row.get("at") else ""
+        detail = " · ".join(x for x in (row["size"], row["rate"], finished) if x)
         volumes.append(
             {
                 "key": row["key"],

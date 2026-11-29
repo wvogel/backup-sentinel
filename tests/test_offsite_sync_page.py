@@ -301,6 +301,31 @@ class OffsiteSyncPage(ClusterPageCase):
         self.assertIn('data-offsite-watch="1"', self.page(ADMIN))
         self.assertIs(self.status()["offsite_watch"], True)
 
+    def test_the_log_as_the_pbs_api_returns_it_marks_the_guest_with_the_real_numbers(self):
+        """Every line behind a timestamp, ten volumes, a 574 GiB volume done after hours, scsi1 running."""
+        from tests.test_sync_log import API_LOG
+
+        with db.connect() as conn, conn.cursor() as cur:
+            for n in range(3, 10):
+                cur.execute(
+                    "INSERT INTO vm_disks (vm_id, ordinal, dev, storage, size_bytes) VALUES (%s, %s, %s, 's', 1)",
+                    (self.ids[100], n, f"scsi{n}"),
+                )
+            cur.execute(
+                "UPDATE vm_disks SET in_backup = TRUE WHERE vm_id = %s", (self.ids[100],)
+            )  # scsi2 too: ten volumes
+            conn.commit()
+        self.log[:] = [line.replace("vm/139", "vm/100") for line in API_LOG]
+        info = self.status()["offsite_sync"]["100"]
+        self.assertEqual(info["tag"], "Offsite sync · volume 9/10")
+        states = {v["key"]: v["state"] for v in info["volumes"]}
+        self.assertEqual([k for k, v in states.items() if v == "pending"], ["scsi0"])
+        self.assertEqual(states["scsi1"], "running")
+        self.assertEqual(sum(v == "done" for v in states.values()), 8)
+        self.assertIn("28.11. 07:22", info["since"])  # the group's own start, not the job's
+        done = next(v for v in info["volumes"] if v["key"] == "scsi9")
+        self.assertEqual(done["tip"], "Copied offsite: 574.099 GiB · 58.904 MiB/s · 28.11. 10:08")
+
     # --- a container end to end ----------------------------------------------------------
 
     def test_a_container_is_marked_with_one_root_volume(self):

@@ -20,7 +20,10 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from datetime import datetime
 
+# The PBS API returns every log line behind a timestamp ("2026-11-28T07:22:16+01:00: "); the CLI prints none.
+_TIMESTAMP_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})): ")
 _BRACKET_RE = re.compile(r"^\[([^\]]+)\]:\s*(.*)$")
 _GROUP_RE = re.compile(r"(?:^|/)((?:vm|ct)/\d+|host/[^/\]\s]+)$")
 _SNAP = r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z)"
@@ -41,6 +44,17 @@ def is_volume(archive: str) -> bool:
     return archive.endswith(_VOLUME_SUFFIXES) and archive not in _NOT_VOLUMES
 
 
+def split_timestamp(text: str) -> tuple[datetime | None, str]:
+    """(the line's own timestamp, the line without it); both forms of a log line read alike."""
+    match = _TIMESTAMP_RE.match(text)
+    if not match:
+        return None, text
+    try:
+        return datetime.fromisoformat(match.group(1)), text[match.end() :]
+    except ValueError:
+        return None, text[match.end() :]
+
+
 @dataclass
 class SyncNow:
     """A group a sync job is copying."""
@@ -57,6 +71,9 @@ class SyncNow:
     # The source namespace of the last "Syncing datastore ..." header before the group ("" = root;
     # None: no header known for it, then only the job's own source namespace can be assumed).
     source_ns: str | None = None
+    # From the timestamps of the lines, when the log has them: the group's `start sync` and the end of each volume.
+    started_at: datetime | None = None
+    archive_times: dict[str, datetime] = field(default_factory=dict)
 
 
 _FAILED_RE = re.compile(r"\b(?:error|failed)\b", re.IGNORECASE)
@@ -84,7 +101,8 @@ def parse_all(lines: Iterable[str], default_ns: str | None = None) -> list[SyncN
         return SyncNow(group=group, snapshot=snapshot, complete=complete, source_ns=header)
 
     for raw in lines:
-        text = str(raw).strip()
+        stamp, text = split_timestamp(str(raw).strip())
+        text = text.strip()
         if not text:
             continue
         found_header = _HEADER_RE.match(text)
@@ -115,6 +133,7 @@ def parse_all(lines: Iterable[str], default_ns: str | None = None) -> list[SyncN
             continue
         if m := _START_RE.match(message):
             open_groups[group] = open_(group, m.group(1), True)
+            open_groups[group].started_at = stamp
         elif m := _END_RE.match(message):
             if current and current.snapshot == m.group(1):
                 del open_groups[group]
@@ -129,6 +148,8 @@ def parse_all(lines: Iterable[str], default_ns: str | None = None) -> list[SyncN
             name = m.group(2)
             if is_volume(name):
                 current.archives_done[name] = (m.group(3), m.group(4))
+                if stamp:
+                    current.archive_times[name] = stamp
             if current.archive_running == name:
                 current.archive_running = None
         elif _FAILED_RE.search(message):

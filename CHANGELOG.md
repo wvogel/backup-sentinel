@@ -5,6 +5,11 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v3.41.1] - 2026-11-29
+
+### Fixed
+- **The offsite-sync marker did not appear.** The task log as the PBS API returns it puts a timestamp in front of every line, which the parser did not expect, so no running group was ever found. Both forms now read alike. The marker also uses the group's own start time ("running since") and shows when each volume was finished.
+
 ## [v3.41.0] - 2026-11-29
 
 ### Added
