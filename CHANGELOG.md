@@ -5,6 +5,11 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v3.43.10] - 2026-11-29
+
+### Fixed
+- The deploy step of the release pipeline no longer fails at random with "No DEPLOY_WEBHOOK variable" although the variable is set (a `grep -q` in a pipe under `pipefail`). No change to the application.
+
 ## [v3.43.9] - 2026-11-29
 
 ### Added
