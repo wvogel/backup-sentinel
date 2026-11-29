@@ -4195,6 +4195,8 @@ html[data-theme="dark"] .space-dialog {
   border-radius: 50%;
   background: var(--panel);
 }
+/* a ring never gives up width in a flex row (it turned into an ellipse beside long content) */
+.store-ring { flex: none; aspect-ratio: 1 / 1; }
 .store-ring.ring-ok { --ring-color: var(--ok); }
 .store-ring.ring-warn { --ring-color: var(--warn); }
 .store-ring.ring-crit { --ring-color: var(--critical); }
