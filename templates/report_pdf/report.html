@@ -108,6 +108,7 @@ table.fixed td.wrap { white-space: normal; overflow: visible; }
 .cal td { border-top: 0; padding: .35mm 1.5mm .35mm 0; font-size: 7pt; overflow: hidden; text-overflow: ellipsis; }
 .cal td.d i { display: block; height: 2.8mm; border-radius: .5mm; }
 .method p { margin: 0 0 2.6mm; max-width: 165mm; }
+.conductor-activity td.wrap { overflow-wrap: anywhere; } /* a long target or label breaks, never overflows */
 .method h3 { font-size: 10pt; margin: 5mm 0 1.5mm; }
 /* Browser preview: sheets on a grey desk */
 {% if preview %}
