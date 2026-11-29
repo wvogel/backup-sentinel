@@ -98,6 +98,18 @@ class DrainGateTest(unittest.TestCase):
         self.assertEqual(db_restore.get_run(big)["status"], "queued")
         self.assertEqual(self.ran, [small])
 
+    def test_an_active_cluster_alone_gates_nothing(self):
+        # stage 3: Sentinel runs the cluster's backups, its source datastore stays off - the queue is as before
+        db.set_conductor_cluster(self.cid, mode="active")
+        self.tick_gc_on_ds1()
+        server = _TwoStoreServer(avail=10**6, size_by_vmid={100: 10, 101: 10})
+        first = db_restore.create_run(self.ids[100])
+        self.drain(server)
+        self.assertEqual(self.ran, [first])
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT count(*) AS n FROM conductor_decisions")
+            self.assertEqual(cur.fetchone()["n"], 0)  # nothing recorded either
+
     def test_the_gate_is_asked_last(self):
         db.set_conductor_datastore(*DS_1, mode="active")
         server = _TwoStoreServer(avail=100, size_by_vmid={100: 200, 101: 50})

@@ -12,7 +12,8 @@ operator's report rules):
   'active'); for restore tests: released (`restore_start`) and held (a wait);
 - percent: whole and truncated (`nis2_metrics.whole_pct`), never for restore tests;
 - events: every switch, activation, hand-back and change of mode, with its date only and without any
-  detail text (no failure text reaches a report).
+  detail text (no failure text reaches a report); a cluster's take and hand-back (stage 3) also list the
+  PVE backup jobs switched off/on and the emergency backup jobs created/removed, by id.
 """
 
 from __future__ import annotations
@@ -54,7 +55,27 @@ _EVENT_KEYS = {
     "conductor.cluster": "cluster_mode",
     "conductor.pve_retention_off": "pve_off",
     "conductor.pve_retention_restore": "pve_restore",
+    # stage 3: a cluster's own backups (target = the cluster's slug; see _cluster_events)
+    "conductor.cluster_activate": "cluster_activate",
+    "conductor.cluster_hand_back": "cluster_hand_back",
+    "conductor.cluster_hand_back_item": "pve_jobs_on",
+    "conductor.cluster_switch": "cluster_switch",
 }
+# Audit keys that are never an event: a refused take changed nothing on PVE.
+_NOT_EVENTS = frozenset({"conductor.cluster_activate_refused"})
+# Every event the report can list (labels nis2.conductor_event_<event>, de and en).
+EVENTS = (
+    "switch", "activate", "hand_back", "datastore_mode", "cluster_mode", "pve_off", "pve_restore",
+    "cluster_activate", "cluster_hand_back", "cluster_switch", "pve_jobs_off", "pve_jobs_on",
+    "emergency_backup_created", "emergency_backup_removed", "other_takeover",
+)  # fmt: skip
+# The job lists a cluster's take / hand-back names in its audit details ("<label>: a, b; ..."): only the job
+# ids are shown, never a reason or a failure (the "skipped" part is not read at all).
+_CLUSTER_LISTS = {
+    "cluster_activate": (("disabled", "pve_jobs_off"), ("emergency created", "emergency_backup_created")),
+    "cluster_hand_back": (("restored", "pve_jobs_on"), ("emergency removed", "emergency_backup_removed")),
+}
+_JOB_ID = re.compile(r"[\w.:-]+")
 _MODE = re.compile(r"(?:^|[,;]\s*)mode=(\w+)")
 _MODE_CHANGE = re.compile(r"\bmode (\w+) -> (\w+)")
 # A PVE write that did not take effect (refused, outcome unknown) is not an event of the report.
@@ -63,15 +84,22 @@ _PVE_NOT_DONE = ("NOT changed", "NOT restored", "UNKNOWN")
 
 def held_reasons() -> frozenset[str]:
     """Reasons of a decision that held something back on purpose: something else was running or chosen, a
-    switch held it, a guard limited it, and every wait of the restore gate except its own failure."""
-    from app.services.conductor import executor, planner, restore_gate
+    switch held it, a guard limited it, every wait of the restore gate except its own failure, and (stage 3)
+    a backup waiting for its node, a slot, its last run's result, the night window or PVE's lock. A backup
+    that cannot happen at all (guest gone, moved, no target, refused) is not a hold."""
+    from app.services.conductor import backup_exec, executor, planner, restore_gate
+
+    backup_waits = {
+        backup_exec.NODE_BUSY, backup_exec.SLOT_FULL, backup_exec.OWN_OPEN, backup_exec.OUTSIDE_NIGHT,
+        backup_exec.GUEST_LOCKED,
+    }  # fmt: skip
 
     waits = {
         executor.ALREADY_RUNNING, executor.GC_RUNNING, executor.VERIFY_RUNNING, executor.PRUNE_RUNNING,
         executor.HELD_BY_SWITCH, executor.SWITCHED_OFF, executor.GUARD_ONE_START, executor.GUARD_PRUNE_LIMIT,
         executor.GUARD_PROTECT_LIMIT,
     }  # fmt: skip
-    return frozenset(waits | set(planner.RESTORE_WAITS) | {restore_gate.WAIT_UNKNOWN})
+    return frozenset(waits | backup_waits | set(planner.RESTORE_WAITS) | {restore_gate.WAIT_UNKNOWN})
 
 
 def failed_reasons() -> frozenset[str]:
@@ -142,6 +170,63 @@ def _date(moment: datetime, tz: ZoneInfo) -> date:
 
 def _pbs_name(names: Mapping[str, str], host: str) -> str:
     return names.get(host) or names.get(host.lower()) or host
+
+
+def _job_ids(details: str, label: str) -> list[str]:
+    """The job ids of the part `<label>: a, b (note), ...` of a cluster's audit details ("-" = none)."""
+    for part in details.split(";"):
+        name, sep, items = part.strip().partition(": ")
+        if sep and name == label:
+            ids = [m.group(0) for item in items.split(",") if (m := _JOB_ID.match(item.strip()))]
+            return [i for i in ids if i != "-"]
+    return []
+
+
+def _cluster_events(row: Mapping[str, Any], event: str, tz: ZoneInfo) -> list[dict[str, Any]]:
+    """Stage 3's events of one cluster (target = its slug): the switch itself and, for a take or hand-back,
+    the PVE backup jobs switched off/on and the emergency backup jobs created/removed (their ids only)."""
+    key = str(row["key"])
+    slug = str(row.get("target") or "")
+    details = str(row.get("details") or "")
+    when = _date(row["created_at"], tz)
+
+    def one(name: str, change: str) -> dict[str, Any]:
+        return {"date": when, "event": name, "target": slug, "change": change, "slugs": [slug] if slug else None}
+
+    if event == "cluster_switch":
+        old, _sep, new = details.partition(" -> ")
+        return [one(event, f"{(old.split() or [''])[0]} → {(new.split() or [''])[0]}" if new else "")]
+    if event == "pve_jobs_on":  # conductor.cluster_hand_back_item: "<job>: enable" | "<job>: dismiss"
+        job, _sep, action = details.partition(": ")
+        return [one(event, job.strip())] if action.strip() == "enable" and job.strip() else []
+    found = _MODE_CHANGE.search(details)
+    if found is None:
+        return []  # a take refused half-way (undone): nothing changed
+    if key == "conductor.cluster_activate" and found.group(2) != "active":
+        return []
+    out = [one(event, f"{found.group(1)} → {found.group(2)}")]
+    for label, name in _CLUSTER_LISTS.get(event, ()):
+        ids = _job_ids(details, label)
+        if ids:
+            out.append(one(name, ", ".join(ids)))
+    return out
+
+
+def _events(
+    row: Mapping[str, Any],
+    names: Mapping[str, str],
+    slugs_by_store: Mapping[DsKey, list[str]],
+    cluster_slugs: Mapping[str, str],
+    tz: ZoneInfo,
+) -> list[dict[str, Any]]:
+    key = str(row["key"])
+    if key in _NOT_EVENTS:
+        return []
+    event = _EVENT_KEYS.get(key)
+    if event in ("cluster_activate", "cluster_hand_back", "cluster_switch", "pve_jobs_on"):
+        return _cluster_events(row, event, tz)
+    found = _event(row, names, slugs_by_store, cluster_slugs, tz)
+    return [found] if found is not None else []
 
 
 def _event(
@@ -256,7 +341,7 @@ def summarize(
     events = [
         e
         for row in sorted(audit, key=lambda r: r["created_at"])
-        if (e := _event(row, names, slugs_by_store, cluster_slugs, zone)) is not None
+        for e in _events(row, names, slugs_by_store, cluster_slugs, zone)
     ]
     if not datastores and not events:
         return None

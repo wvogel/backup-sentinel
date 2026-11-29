@@ -142,6 +142,28 @@ class ReportDb(unittest.TestCase):
         self.assertEqual(mine, [("switch", "running → stop")])
         self.assertIsNone(conductor_report.section(NOW - timedelta(days=60), NOW - timedelta(days=50), now=NOW, tz=TZ))
 
+    def test_section_lists_sentinels_own_backups_and_the_clusters_takeover(self) -> None:
+        # stage 3: an own backup in conductor_tasks (kind backup) and a node-busy hold of a start_backup
+        start = NOW - timedelta(days=3)
+        common = {"node": "pve1", "pbs_host": HOST, "store": "store-a", "ns": "", "grp": "vm/100"}
+        db.record_own_backup(cluster_id=1, vmid=100, started_at=start, ended_at=start + timedelta(minutes=9),
+                             ok=False, detail="vzdump failed", **common)  # fmt: skip
+        db.record_own_backup(cluster_id=1, vmid=100, started_at=start + timedelta(hours=1),
+                             ended_at=start + timedelta(hours=1, minutes=9), ok=True, **common)  # fmt: skip
+        db.insert_conductor_decisions([decision(start + timedelta(hours=2), kind="start_backup", reason="node_busy")])
+        marker = f"pve-{uuid.uuid4().hex[:8]}"
+        db.append_audit_event("alice@example.com", "conductor.cluster_activate", marker,
+                              "mode dry_run -> active; disabled: backup-aa; emergency created: -;"
+                              " confirmed dropped pairs: -")  # fmt: skip
+        section = conductor_report.section(start, datetime.now(UTC) + timedelta(minutes=1), now=NOW, tz=TZ)
+        (store,) = section["datastores"]
+        self.assertEqual(
+            [(r["kind"], r["ok"], r["failed"], r["held"], r["pct"]) for r in store["rows"]], [("backup", 1, 0, 1, 100)]
+        )
+        mine = [(e["event"], e["change"]) for e in section["events"] if e["target"] == marker]
+        self.assertEqual(mine, [("cluster_activate", "dry_run → active"), ("pve_jobs_off", "backup-aa")])
+        self.assertNotIn("vzdump failed", repr(section))
+
     def test_queries_take_the_half_open_period(self) -> None:
         start = NOW - timedelta(days=2)
         for at in (start - timedelta(seconds=1), start, NOW):

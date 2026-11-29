@@ -254,3 +254,130 @@ class Outcome(unittest.TestCase):
         self.assertEqual(cr.outcome(t("gc", ok=None, detail="aborted: window_end")), "aborted")
         self.assertEqual(cr.outcome(t("gc", ok=None)), "unknown")
         self.assertEqual(cr.outcome(t("gc", ended=False, ok=None)), "running")
+
+
+class StageThree(unittest.TestCase):
+    """Sentinel's own backups (stage 3) and the cluster's takeover events."""
+
+    def backup(self, **kw):
+        return t("backup", **kw)
+
+    def events(self, *rows):
+        return summarize(events=list(rows))["events"]
+
+    def test_own_backups_are_counted_and_a_failure_is_superseded_only_within_24h(self):
+        result = summarize([self.backup(ok=False, at=0), self.backup(at=2)])
+        self.assertEqual(rows_of(result)[0], {"kind": "backup", "ok": 1, "failed": 0, "aborted": 0, "unknown": 0,
+                                              "held": 0, "pct": 100})  # fmt: skip
+        result = summarize([self.backup(ok=False, at=0), self.backup(at=30)])
+        self.assertEqual(
+            (rows_of(result)[0]["ok"], rows_of(result)[0]["failed"], rows_of(result)[0]["pct"]), (1, 1, 50)
+        )
+        result = summarize([self.backup(ok=False, at=0), self.backup(at=2, grp="vm/101")])
+        self.assertEqual(rows_of(result)[0]["failed"], 1)  # another guest's success does not cancel it
+
+    def test_backups_come_first_in_the_kind_order(self):
+        result = summarize([t("gc"), self.backup(), t("verify")])
+        self.assertEqual([r["kind"] for r in rows_of(result)], ["backup", "verify", "gc"])
+
+    def test_backup_waits_count_as_held_and_starts_that_cannot_happen_do_not(self):
+        days = [
+            day("start_backup", "node_busy"),
+            day("start_backup", "slot_full", n=2),
+            day("start_backup", "own_open"),
+            day("start_backup", "outside_night"),
+            day("start_backup", "guest_locked"),
+            day("start_backup", "guest_gone", n=5),
+            day("start_backup", "due_daily", n=9),
+        ]
+        row = rows_of(summarize(days=days))[0]
+        self.assertEqual((row["kind"], row["held"], row["ok"], row["failed"]), ("backup", 6, 0, 0))
+
+    def test_cluster_activation_lists_the_switch_the_pve_jobs_off_and_the_emergency_jobs(self):
+        events = self.events(
+            audit(
+                "conductor.cluster_activate",
+                "pve-berlin",
+                "mode dry_run -> active; disabled: backup-aa, backup-bb; emergency created: sentinel-em-1;"
+                " confirmed dropped pairs: -",
+            )
+        )
+        self.assertEqual(
+            [(e["event"], e["target"], e["change"], e["slugs"]) for e in events],
+            [
+                ("cluster_activate", "pve-berlin", "dry_run → active", ["pve-berlin"]),
+                ("pve_jobs_off", "pve-berlin", "backup-aa, backup-bb", ["pve-berlin"]),
+                ("emergency_backup_created", "pve-berlin", "sentinel-em-1", ["pve-berlin"]),
+            ],
+        )
+
+    def test_a_refused_activation_is_no_event_and_its_text_never_reaches_the_report(self):
+        result = summarize(
+            events=[
+                audit("conductor.cluster_activate", "pve-berlin", "refused at backup-aa: HTTP 500 boom; undone: []"),
+                audit("conductor.cluster_activate_refused", "pve-berlin", "readiness: rights missing"),
+            ]
+        )
+        self.assertIsNone(result)
+
+    def test_hand_back_lists_the_switch_the_jobs_on_again_and_the_emergency_jobs_removed(self):
+        events = self.events(
+            audit(
+                "conductor.cluster_hand_back",
+                "pve-berlin",
+                "mode active -> dry_run; restored: backup-aa, backup-bb (already on); skipped: backup-cc: changed"
+                " (schedule); emergency removed: sentinel-em-1",
+            )
+        )
+        self.assertEqual(
+            [(e["event"], e["change"]) for e in events],
+            [
+                ("cluster_hand_back", "active → dry_run"),
+                ("pve_jobs_on", "backup-aa, backup-bb"),
+                ("emergency_backup_removed", "sentinel-em-1"),
+            ],
+        )
+        self.assertNotIn("schedule", repr(events))
+        self.assertNotIn("backup-cc", repr(events))
+        # nothing restored or removed: only the switch
+        events = self.events(audit("conductor.cluster_hand_back", "pve-berlin", "mode active -> dry_run; jobs"
+                                   " unreadable: HTTP 500"))  # fmt: skip
+        self.assertEqual([(e["event"], e["change"]) for e in events], [("cluster_hand_back", "active → dry_run")])
+        self.assertNotIn("HTTP", repr(events))
+
+    def test_a_job_left_alone_and_switched_on_later_is_an_event_a_dismissal_is_not(self):
+        events = self.events(
+            audit("conductor.cluster_hand_back_item", "pve-berlin", "backup-cc: enable"),
+            audit("conductor.cluster_hand_back_item", "pve-berlin", "backup-dd: dismiss", at=1),
+        )
+        self.assertEqual([(e["event"], e["change"]) for e in events], [("pve_jobs_on", "backup-cc")])
+
+    def test_pause_and_stop_per_cluster_are_events_of_that_cluster(self):
+        result = summarize(
+            events=[
+                audit("conductor.cluster_switch", "pve-berlin", "running -> pause until 2026-11-10T12:00:00+00:00"),
+                audit("conductor.cluster_switch", "pve-berlin", "pause -> stop", at=1),
+                audit("conductor.cluster_switch", "pve-berlin", "stop -> running", at=2),
+            ]
+        )
+        self.assertEqual(
+            [(e["event"], e["change"], e["slugs"]) for e in result["events"]],
+            [
+                ("cluster_switch", "running → pause", ["pve-berlin"]),
+                ("cluster_switch", "pause → stop", ["pve-berlin"]),
+                ("cluster_switch", "stop → running", ["pve-berlin"]),
+            ],
+        )
+        self.assertNotIn("2026-11-10T12", repr(result))
+        self.assertIsNone(cr.for_cluster(result, "pve-hamburg"))
+        self.assertEqual(len(cr.for_cluster(result, "pve-berlin")["events"]), 3)
+
+    def test_every_event_has_a_label_in_both_languages(self):
+        import json
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parents[1] / "app" / "i18n"
+        for lang in ("de", "en"):
+            words = json.loads((root / f"{lang}.json").read_text(encoding="utf-8"))
+            for event in cr.EVENTS:
+                self.assertIn(f"nis2.conductor_event_{event}", words, (lang, event))
