@@ -158,3 +158,20 @@ async def resume(request: Request, cluster_slug: str) -> RedirectResponse:
         return _back(cluster_slug)
 
     return await _run(handle)
+
+
+@router.post("/clusters/{cluster_slug}/conductor/guest/{vmid}/confirm-target")
+async def confirm_target(request: Request, cluster_slug: str, vmid: int) -> RedirectResponse:
+    """A6: the admin accepts that a guest is backed up to another target than its former job's (a full backup)."""
+    form = await request.form()
+
+    def handle() -> RedirectResponse:
+        from app.services.conductor import backup_exec
+
+        cluster = _cluster(cluster_slug)
+        storage = validate.storage_name(str(form.get("storage") or ""), "storage")
+        backup_exec.confirm_target(cluster["id"], vmid, storage)
+        _audit(request, "conductor.backup_target_confirmed", cluster_slug, f"guest {vmid} -> {storage}")
+        return _back(cluster_slug)
+
+    return await _run(handle)

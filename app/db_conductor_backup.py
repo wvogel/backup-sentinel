@@ -13,6 +13,7 @@ cluster's takeover disabled or created (migration 32).
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from typing import Any
 
@@ -26,8 +27,10 @@ __all__ = [
     "PVE_BACKUP_JOB",
     "OwnBackupOpen",
     "ack_attention",
+    "add_confirmed_targets",
     "attention_acks",
     "cluster_switch_rows",
+    "confirmed_targets",
     "list_cluster_takeover",
     "list_own_backups",
     "open_own_backups",
@@ -164,3 +167,25 @@ def cluster_switch_rows(now: datetime) -> list[dict[str, Any]]:
             (now,),
         )
         return [dict(row) for row in cur.fetchall()]
+
+
+_CONFIRMED = "conductor_backup.targets_confirmed."
+
+
+def confirmed_targets(cluster_id: int) -> set[str]:
+    """ "<vmid>@<storage>": a target an admin confirmed although the guest's former job wrote elsewhere (a full
+    backup on the new target)."""
+    from app.db_settings import get_settings_dict
+
+    raw = get_settings_dict(_CONFIRMED).get(f"{_CONFIRMED}{cluster_id}") or "[]"
+    try:
+        return {str(x) for x in json.loads(raw)}
+    except ValueError:
+        return set()
+
+
+def add_confirmed_targets(cluster_id: int, tokens: set[str] | list[str]) -> None:
+    from app.db_settings import save_settings
+
+    merged = sorted(confirmed_targets(cluster_id) | set(tokens))
+    save_settings({f"{_CONFIRMED}{cluster_id}": json.dumps(merged)})

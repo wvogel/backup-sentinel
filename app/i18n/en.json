@@ -1885,5 +1885,9 @@
   "conductor_backup.change_new": "new: no job so far - from now on {cadence}",
   "conductor_backup.change_cadence": "cadence: {before} → {after}",
   "conductor_backup.take_change_unconfirmed": "The change of guest {guest} is not confirmed.",
+  "conductor_backup.reason.target_differs_from_job": "The target differs from the former job's - that would be a full backup; confirm it or correct the target.",
+  "conductor_backup.target_held_title": "Held: the target differs from the former job's (the first backup would be a full one)",
+  "conductor_backup.target_held_row": "Guest {guest}: target {target}, so far {before}",
+  "conductor_backup.target_confirm": "Confirm the target",
   "readiness.foreign_duties_clean": "No foreign prune/verify jobs or GC schedules."
 }

@@ -441,6 +441,11 @@ def _take(cluster_id: int, by: str, now: datetime, confirmed: set[str], t: Any) 
                              undone=", ".join(undone) or "-")  # fmt: skip
             _audit(by, "conductor.cluster_activate", cluster_id, f"refused at {jid}: {exc}; undone: {undone}")
             return result
+    # A6: a guest whose (confirmed) dropped pair means its target is not where its job wrote: confirmed as well
+    differs = {f"{d.vmid}@{g.storage}" for d in cov.dropped if d.reason == "second_target"
+               for g in cov.targets if g.vmid == d.vmid and g.storage}  # fmt: skip
+    if differs:
+        db.add_confirmed_targets(cluster_id, differs)
     db.set_conductor_cluster(cluster_id, mode="active", active_since=now)
     readiness.reset()
     _audit(by, "conductor.cluster_activate", cluster_id,
@@ -542,6 +547,12 @@ def _hand_back(cluster_id: int, by: str, now: datetime) -> HandBackResult:
 # --- what the Run tab shows (database only) --------------------------------------------------------
 
 
+def _target_held(cluster_id: int) -> dict[int, tuple[str, list[str]]]:
+    from app.services.conductor import backup_exec
+
+    return backup_exec.target_held(cluster_id)
+
+
 def _backups_held(cluster_id: int, now: datetime) -> str | None:
     from app.services.conductor import backup_exec
 
@@ -568,6 +579,7 @@ def page_view(cluster_id: int, now: datetime) -> dict[str, Any]:
         "switch": switch_view.cluster_switch(db.list_switches(), cluster_id, now) if mode == "active" else None,
         "refused": last_outcome(cluster_id) if mode != "active" else None,
         "held": _backups_held(cluster_id, now) if mode == "active" else None,
+        "target_held": _target_held(cluster_id) if mode == "active" else {},
     }
 
 

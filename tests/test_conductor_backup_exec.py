@@ -103,6 +103,7 @@ class ExecCase(unittest.TestCase):
             )
             conn.commit()
         self.cid = self.add_cluster("pve-berlin", HOST)
+        db.delete_settings([k for k in db.get_settings_dict("conductor_backup.") if k.startswith("conductor_backup.")])
         db.upsert_pbs_connection(self.cid, {"name": "pbs-frankfurt", "api_url": f"https://{PBS}:8007",
                                             "api_token_id": "sentinel@pbs!conductor", "api_token_secret": "s"})  # fmt: skip
         self.mp = pytest.MonkeyPatch()
@@ -598,3 +599,27 @@ class Refusals(ExecCase):
             self.act(self.action(vmid))
             row = self.own(vmid)
             assert (row["ended_at"], row["detail"]) == (None, "outcome unknown")
+
+
+class TargetDiffers(ExecCase):
+    """A6: no taken-over job wrote the guest to its target, one wrote it elsewhere: held until confirmed."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        db.remember_cluster_takeover(self.cid, "pve_backup_job", "backup-b",
+                                     {"id": "backup-b", "storage": "pbs-b", "vmid": "100", "schedule": "21:00"}, NOW)  # fmt: skip
+
+    def test_a_target_switch_is_held_until_confirmed(self) -> None:
+        self.act(self.action(100))
+        assert self.posts() == [] and self.decisions() == [("vm/100", "target_differs_from_job", "")]
+        assert backup_exec.target_held(self.cid) == {100: ("pbs-a", ["pbs-b"])}
+        backup_exec.confirm_target(self.cid, 100, "pbs-a")
+        assert backup_exec.target_held(self.cid) == {}
+        self.act(self.action(100), now=NOW + timedelta(minutes=1))
+        assert len(self.posts()) == 1
+
+    def test_a_guest_its_job_wrote_to_the_target_is_not_held(self) -> None:
+        db.remember_cluster_takeover(self.cid, "pve_backup_job", "backup-a",
+                                     {"id": "backup-a", "storage": "pbs-a", "all": 1, "schedule": "21:00"}, NOW)  # fmt: skip
+        self.act(self.action(100))
+        assert len(self.posts()) == 1

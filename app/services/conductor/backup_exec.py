@@ -82,7 +82,8 @@ NOT_STARTED_REASON = "not_started"
 GLOBAL_STOP = "global_stop"
 CLUSTER_STOP = "cluster_stop"
 OUTSIDE_NIGHT = "outside_night"  # stage 3 A4: no new backup outside the cluster's night window
-REASONS = (OUTSIDE_NIGHT,
+TARGET_DIFFERS = "target_differs_from_job"  # A6: the target is not where the guest's job wrote (a full backup)
+REASONS = (OUTSIDE_NIGHT, TARGET_DIFFERS,
     OWN_OPEN, NO_CONNECTION, NO_TARGET, GUEST_GONE, GUEST_MOVED, GUEST_LOCKED, TEMPLATE, NODE_BUSY, SLOT_FULL,
     RECHECK_FAILED, GUARD_ONE_START, SWITCHED_OFF, HELD_BY_SWITCH, PERMISSION_HELD, OUTCOME_UNKNOWN, START_REFUSED,
     NOT_STARTED_REASON, GLOBAL_STOP, CLUSTER_STOP,
@@ -90,6 +91,7 @@ REASONS = (OUTSIDE_NIGHT,
 # Reasons whose row is written once per hold (the planner plans the held start again every minute).
 _HOLD_REASONS = {
     OUTSIDE_NIGHT,
+    TARGET_DIFFERS,
     OWN_OPEN, NO_CONNECTION, NO_TARGET, GUEST_GONE, GUEST_MOVED, GUEST_LOCKED, TEMPLATE, NODE_BUSY, SLOT_FULL,
     RECHECK_FAILED, GUARD_ONE_START, SWITCHED_OFF, HELD_BY_SWITCH, PERMISSION_HELD,
 }  # fmt: skip
@@ -108,6 +110,7 @@ _logged: dict[tuple, datetime] = {}  # (what, key) -> logged at (once a day)
 def reset() -> None:
     """Forget what is kept between ticks (tests)."""
     _held_why.clear()
+    _target_held.clear()
     for memo in (_unreadable_since, _unknown_ticks, _permission_held, _held_rows, _versions, _logged):
         memo.clear()
 
@@ -130,6 +133,17 @@ def _vmid(group: str) -> int | None:
 
 
 _held_why: dict[int, tuple[datetime, str]] = {}  # cluster id -> (when, PVE's refusal) while held
+_target_held: dict[int, dict[int, tuple[str, list[str]]]] = {}  # cluster -> vmid -> (target, the jobs' storages)
+
+
+def target_held(cluster_id: int) -> dict[int, tuple[str, list[str]]]:
+    """Guests held because their target is not where their job wrote (A6), until an admin confirms."""
+    return dict(_target_held.get(cluster_id, {}))
+
+
+def confirm_target(cluster_id: int, vmid: int, storage: str) -> None:
+    db.add_confirmed_targets(cluster_id, [f"{vmid}@{storage}"])
+    _target_held.get(cluster_id, {}).pop(vmid, None)
 
 
 def held(cluster_id: int, now: datetime) -> str | None:
@@ -476,6 +490,7 @@ class _Run:
         self._pbs_running: dict[str, list[dict[str, Any]] | None] = {}
         self._jobs: dict[int, list[dict[str, Any]]] = {}
         self._policies: dict[int, dict[int, dict[str, Any]]] = {}
+        self._confirmed: dict[int, set[str]] = {}
         self.started_nodes: set[tuple[int, str]] = set()
         self.started_on: dict[DsKey, int] = {}
 
@@ -517,6 +532,28 @@ class _Run:
                 logger.warning("Conductor: running tasks of PBS %s unreadable (%s); no backup started to it", host, exc)
             self._pbs_running[host] = value
         return self._pbs_running[host]
+
+    def target_differs(self, cid: int, vmid: int, storage: str, all_vmids: set[int]) -> bool:
+        """A6: no taken-over job wrote the guest to `storage`, but one wrote it elsewhere: a switch of target (a full
+        backup, the dirty bitmap is lost) - held until an admin confirms it."""
+        self._load_jobs(cid)
+        jobs = self._jobs[cid]
+        here = any(job_options.covers(j, vmid, all_vmids) and str(j.get("storage")) == storage for j in jobs)
+        elsewhere = [str(j.get("storage")) for j in jobs if job_options.covers(j, vmid, all_vmids)
+                     and str(j.get("storage")) != storage]  # fmt: skip
+        if here or not elsewhere:
+            return False
+        if cid not in self._confirmed:
+            self._confirmed[cid] = db.confirmed_targets(cid)
+        if f"{vmid}@{storage}" in self._confirmed[cid]:
+            return False
+        _target_held.setdefault(cid, {})[vmid] = (storage, sorted(set(elsewhere)))
+        return True
+
+    def _load_jobs(self, cid: int) -> None:
+        if cid not in self._jobs:
+            self._jobs[cid] = [dict(r["original"] or {}) for r in db.list_cluster_takeover(cid, kind="pve_backup_job")]
+            self._policies[cid] = db.list_guest_conductor(cid)
 
     def options(self, cid: int, vmid: int, guest: Guest, all_vmids: set[int]) -> job_options.VzdumpOptions:
         if cid not in self._jobs:
@@ -580,6 +617,8 @@ class _Run:
             return GUEST_LOCKED
         if str(live.get("template") or "0") not in ("0", "", "False", "false"):
             return TEMPLATE
+        if self.target_differs(cid, vmid, str(guest.plan.storage), set(resources)):
+            return TARGET_DIFFERS
         running = self.node_running(cid, cluster, node)
         if running is None:
             return RECHECK_FAILED

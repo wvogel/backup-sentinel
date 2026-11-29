@@ -84,6 +84,7 @@ class TakeCase(unittest.TestCase):
         db.finalize_cluster_registration({"cluster_slug": "pve-berlin", "api_user": "backup-sentinel@pve",
                                           "token_id": "sentinel", "token_secret": "s", "fingerprint": ""})  # fmt: skip
         self.cid = db.get_cluster_by_slug("pve-berlin")["id"]
+        db.delete_settings([k for k in db.get_settings_dict("conductor_backup.") if k.startswith("conductor_backup.")])
         db.sync_cluster_inventory(self.cid, [{"name": "pve-node-1", "status": "online"}],
                                   [{"node_name": "pve-node-1", "vmid": v, "name": f"g{v}", "backup_kind": "daily",
                                     "last_backup_at": None} for v in (100, 101, 102)])  # fmt: skip

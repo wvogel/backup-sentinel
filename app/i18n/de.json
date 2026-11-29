@@ -1885,5 +1885,9 @@
   "conductor_backup.change_new": "neu: bisher kein Job – künftig {cadence}",
   "conductor_backup.change_cadence": "Takt: {before} → {after}",
   "conductor_backup.take_change_unconfirmed": "Die Änderung bei Gast {guest} ist nicht bestätigt.",
+  "conductor_backup.reason.target_differs_from_job": "Ziel weicht vom bisherigen Job ab – das wäre ein Voll-Backup; im Gast-Dialog bestätigen oder Ziel korrigieren.",
+  "conductor_backup.target_held_title": "Angehalten: Ziel weicht vom bisherigen Job ab (das erste Backup wäre ein Voll-Backup)",
+  "conductor_backup.target_held_row": "Gast {guest}: Ziel {target}, bisher {before}",
+  "conductor_backup.target_confirm": "Ziel bestätigen",
   "readiness.foreign_duties_clean": "Keine fremden Prune-/Verify-Jobs oder GC-Zeitpläne."
 }

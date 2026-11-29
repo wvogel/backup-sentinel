@@ -12,6 +12,22 @@
   <p><strong>{{ t('conductor_backup.state_active') }}</strong>{% if ca.active_since %} <span class="muted">{{ t('conductor_backup.since', time=ca.active_since.strftime('%d.%m.%Y %H:%M')) }}</span>{% endif %}</p>
   <p class="muted conductor-hint">{{ t('conductor_backup.active_hint') }}</p>
   {% include "_conductor_cluster_switch.html" %}
+  {%- if ca.target_held %}
+  <div class="conductor-takeover-warn" role="status">
+    <p><strong>{{ t('conductor_backup.target_held_title') }}</strong></p>
+    <ul class="conductor-take-list">
+    {%- for vmid, held in ca.target_held|dictsort %}
+      <li>{{ t('conductor_backup.target_held_row', guest=vmid, target=held[0], before=held[1]|join(', ')) }}
+        {%- if role == 'admin' %}
+        <form action="/clusters/{{ cluster.slug }}/conductor/guest/{{ vmid }}/confirm-target" method="post" class="sw-inline">
+          <input type="hidden" name="storage" value="{{ held[0] }}">
+          <button type="submit" class="button-secondary">{{ t('conductor_backup.target_confirm') }}</button>
+        </form>
+        {%- endif %}</li>
+    {%- endfor %}
+    </ul>
+  </div>
+  {%- endif %}
   {%- if ca.held %}<p class="conductor-takeover-warn" role="status">{{ t('conductor_backup.held_by_pve', reason=ca.held) }}</p>{% endif %}
   {%- else %}
   <p>{{ t('conductor_backup.state_dry_run') }}</p>
