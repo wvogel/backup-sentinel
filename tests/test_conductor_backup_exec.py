@@ -623,3 +623,14 @@ class TargetDiffers(ExecCase):
                                      {"id": "backup-a", "storage": "pbs-a", "all": 1, "schedule": "21:00"}, NOW)  # fmt: skip
         self.act(self.action(100))
         assert len(self.posts()) == 1
+
+
+class LockInTheLog(ExecCase):
+    def test_a_lock_timeout_only_the_log_names_is_node_busy(self) -> None:
+        self.act(self.action(100))
+        self.fake.finish(self.own()["upid"], "unexpected status",
+                         log=["INFO: trying to get global lock - waiting...", "ERROR: can't acquire lock '/var/run/vzdump.lock' - got timeout"])  # fmt: skip
+        self.act(now=NOW + timedelta(minutes=1))
+        row = self.own()
+        assert row["ok"] is False and row["detail"].startswith("node_busy: unexpected status")
+        assert observer._own_failures([row], [], {self.cid: DAY_START}) == {}

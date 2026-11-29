@@ -58,6 +58,8 @@ PERMISSION_HOLD = timedelta(hours=1)
 _ADOPT_SLACK = timedelta(minutes=2)
 _DETAIL_MAX = 200
 _LOCK_TEXT = "can't acquire lock"
+# A3: a vzdump that gave up on the node lock may end "unexpected status" (the worker exits -1); its log says it.
+_LOCK_LOG = ("can't acquire lock", "trying to get global lock")
 _VERSION_TTL = timedelta(hours=1)
 # PVE source (VZDump.pm): a storage keep limit with remove=0 - the fix is keep-all=1 on the storage.
 KEEP_LIMIT_TEXT = "max backup limit"
@@ -301,13 +303,19 @@ def _settle_one(row: Mapping[str, Any], cluster: Mapping[str, Any], now: datetim
     ended = _time(status["endtime"], now) if status.get("endtime") else now
     attempt = ok is False and not detail.startswith((LOCK_DETAIL, NOT_STARTED))
     reason = ""
-    if attempt:  # the guest's reason is in the log only (the exit status says "job errors")
+    if attempt:  # the guest's reason is in the log only (the exit status says "job errors" or "unexpected status")
         try:
-            reason = pve_tasks.failure_reason(pve_tasks.task_log(cluster, node, upid))
+            lines = pve_tasks.task_log(cluster, node, upid)
         except Exception as exc:
             logger.debug("log of %s unreadable: %s", upid, exc)
-        if reason:
-            detail = f"{detail}: {reason}"[:_DETAIL_MAX]
+            lines = []
+        if any(text in line for line in lines[-20:] for text in _LOCK_LOG):  # A3: it waited for the node lock
+            attempt = False
+            detail = f"{LOCK_DETAIL}: {exitstatus} (the log says it waited for the node's lock)"[:_DETAIL_MAX]
+        else:
+            reason = pve_tasks.failure_reason(lines)
+            if reason:
+                detail = f"{detail}: {reason}"[:_DETAIL_MAX]
     db.finish_own_task(row["id"], ended_at=ended, ok=ok, detail=detail)
     if attempt and not detail.startswith("manual"):
         note = reason or str(exitstatus)
