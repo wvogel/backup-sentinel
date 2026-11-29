@@ -403,7 +403,7 @@ class RefusalTests(ExecutorTestCase):
                 self.act([abort])
         self.assertEqual(len([r for r in logs.records if r.levelno >= logging.ERROR]), 1)  # once per UPID
         self.assertEqual(self.own()[0]["detail"], "")  # not noted as aborted
-        self.assertEqual([r["reason"] for r in self.decisions()][1:], ["abort_failed", "prune_due", "abort_failed"])
+        self.assertEqual([r["reason"] for r in self.decisions()][1:], ["abort_failed", "prune_due"])  # one row per hold
 
     def test_a_verify_of_another_user_is_not_aborted_by_the_writer(self) -> None:
         self.snapshot()
@@ -740,3 +740,66 @@ class NoActiveTickTests(ExecutorTestCase):
             executor.act([], self.obs(mode="dry_run", last_gc_end=NOW - timedelta(days=60)), NOW)
         self.assertEqual(self.fake.calls[before:], [])
         self.assertEqual(self.notified, [])
+
+
+class HeldRowTests(ExecutorTestCase):
+    """A held action is planned again every minute: it leaves one row per hold, not one per tick."""
+
+    def ticks(self, actions, n=5, start=NOW, obs=None):
+        for i in range(n):
+            self.act(actions, obs, start + timedelta(minutes=i))
+
+    def test_a_lasting_permission_hold_leaves_one_row(self) -> None:
+        self.snapshot()
+        self.fake.deny(f"/admin/datastore/{STORE}/prune", "POST")
+        with mock.patch.object(executor.readiness, "reset"):
+            self.ticks([prune()], n=6)
+        self.assertEqual([r["reason"] for r in self.decisions()], ["prune_due", "permission_hold"])
+
+    def test_a_lasting_unreadable_recheck_leaves_one_row_per_action(self) -> None:
+        self.snapshot()
+        self.fake.deny("/nodes/localhost/tasks", "GET")
+        self.ticks([GC, prune()])
+        self.assertEqual([r["reason"] for r in self.decisions()], ["recheck_failed", "recheck_failed"])
+        self.assertEqual({r["kind"] for r in self.decisions()}, {"start_gc", "prune"})
+
+    def test_a_missing_connection_leaves_one_row(self) -> None:
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute("UPDATE pbs_connections SET api_token_secret = ''")
+            conn.commit()
+        self.ticks([GC])
+        self.assertEqual([r["reason"] for r in self.decisions()], ["no_connection"])
+
+    def test_a_changed_reason_writes_again_and_the_action_running_later_its_normal_row(self) -> None:
+        self.fake.deny("/nodes/localhost/tasks", "GET")
+        self.ticks([GC], n=3)
+        self.fake._denied.clear()
+        self.fake.request("POST", f"/api2/json/admin/datastore/{STORE}/gc")  # someone else's GC now runs
+        self.ticks([GC], n=3, start=NOW + timedelta(minutes=3))
+        self.fake.finish(self.fake.tasks[0]["upid"])
+        self.ticks([GC], n=1, start=NOW + timedelta(minutes=6))  # free: it starts
+        self.ticks([GC], n=2, start=NOW + timedelta(minutes=7))  # ours runs: held again, one row
+        self.assertEqual(
+            [r["reason"] for r in self.decisions()], ["recheck_failed", "already_running", "gc_due", "already_running"]
+        )
+        self.assertIsNotNone(self.decisions()[2]["task_id"])
+
+    def test_a_hold_is_written_again_after_a_day_and_forgotten_when_unseen(self) -> None:
+        self.fake.deny("/nodes/localhost/tasks", "GET")
+        self.act([GC], now=NOW)
+        self.act([GC], now=NOW + timedelta(hours=23, minutes=59))
+        self.act([GC], now=NOW + timedelta(hours=24))  # still held after a day: renewed
+        self.act([], now=NOW + timedelta(hours=25, minutes=1))  # not seen for an hour: forgotten
+        self.act([GC], now=NOW + timedelta(hours=25, minutes=2))
+        self.assertEqual(len(self.decisions()), 3)
+        self.assertEqual(executor._held_rows.keys(), {("start_gc", DS, "", "", "")})
+
+    def test_a_corrupt_snapshot_found_by_a_failed_verify_raises_only_the_corrupt_alarm(self) -> None:
+        when = self.snapshot()
+        self.act([verify()])
+        upid = self.fake.tasks[0]["upid"]
+        self.fake.finish(upid, ok=False, status="verification failed - please check the log")
+        key = (*DS, "", "vm/100")
+        self.act([], self.obs(corrupt=frozenset({(key, when)})))
+        self.assertEqual([k for k, _s, _d in self.notified], ["verify_corrupt"])
+        self.assertEqual(self.own()[0]["ok"], False)  # the task still settles as failed (back-off)

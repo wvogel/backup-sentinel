@@ -26,8 +26,10 @@ transaction. If that fails, the UPID is logged as an ERROR and the start is not 
 looks foreign, occupies its slot and is never aborted (the safe outcome). A refused start is recorded as
 a failed own task (the observer backs off from it next tick), a 403 also makes the readiness checklist
 read the rights again. Nothing sleeps or retries inside a tick, and one action's failure never stops the
-others. EVERY action received leaves one `conductor_decisions` row with mode "active" (a held or refused
-one with the reason why, see REASONS); the abort on stop leaves one per verify it aborted.
+others. Every action received leaves a `conductor_decisions` row with mode "active" (a held or refused
+one with the reason why, see REASONS) - a held action ONE row per hold, not one per tick: the planner plans
+it again every minute (memory per action and reason, forgotten after an hour unseen, renewed after 24 h);
+the abort on stop leaves one per verify it aborted.
 
 The connection of a physical PBS host is chosen deterministically (`connection_for`): its registration
 with the lowest id that has a token. Status and abort of a task go through the connection recorded with
@@ -99,6 +101,15 @@ _unreadable_since: dict[int, datetime] = {}  # own task id -> status first found
 _unknown_ticks: dict[int, int] = {}  # own task id of a start of unknown outcome -> ticks waited
 _permission_held: dict[tuple[str, DsKey], datetime] = {}  # (kind, datastore) -> held until
 _abort_logged: set[str] = set()  # UPIDs whose refused or repeated abort was logged
+# A held action leaves ONE row per hold: (kind, datastore, ns, group, upid) -> (reason, first row, last seen).
+_held_rows: dict[tuple, tuple[str, datetime, datetime]] = {}
+# The reasons whose row is written once per hold (the planner plans the held action again every minute).
+_HOLD_REASONS = {
+    NO_CONNECTION, ALREADY_RUNNING, RECHECK_FAILED, GC_RUNNING, PERMISSION_HELD, GUARD_ONE_START,
+    GUARD_PRUNE_LIMIT, NOT_ABORTABLE, ABORT_FAILED, ABORT_SENT, UNSUPPORTED,
+}  # fmt: skip
+_HELD_UNSEEN = timedelta(hours=1)  # an action not seen this long is forgotten
+_HELD_RENEW = timedelta(hours=24)  # a hold lasting this long gets its row again
 
 
 def reset() -> None:
@@ -107,6 +118,12 @@ def reset() -> None:
     _unknown_ticks.clear()
     _permission_held.clear()
     _abort_logged.clear()
+    _held_rows.clear()
+
+
+def _forget_held(now: datetime) -> None:
+    for key in [k for k, (_r, _first, seen) in _held_rows.items() if now - seen >= _HELD_UNSEEN]:
+        del _held_rows[key]
 
 
 def _unknown(exc: BaseException) -> bool:
@@ -170,6 +187,7 @@ def settle(obs: Observation, now: datetime, conns: list[Mapping[str, Any]] | Non
     conns = db.list_pbs_connections() if conns is None else conns
     by_id = {c["id"]: c for c in conns if _has_token(c)}
     running = {(t.ds[0], t.upid) for t in obs.state.tasks if t.upid}
+    corrupt = {key for key, _when in obs.verify_corrupt}  # these get the more precise alarm
     open_ids: set[int] = set()
     for row in db.open_own_tasks():
         open_ids.add(row["id"])
@@ -177,7 +195,7 @@ def settle(obs: Observation, now: datetime, conns: list[Mapping[str, Any]] | Non
             if not row["upid"] and row["detail"] == UNKNOWN:
                 _adopt_or_wait(row, obs, by_id, now)
             else:
-                _settle_one(row, running, by_id, now)
+                _settle_one(row, running, by_id, now, corrupt)
         except Exception:
             logger.exception("Conductor: settling own task %s (%s) failed", row["id"], row["upid"])
     for memo in (_unreadable_since, _unknown_ticks):
@@ -245,7 +263,11 @@ def _adopt_or_wait(
 
 
 def _settle_one(
-    row: Mapping[str, Any], running: set[tuple[str, str]], by_id: Mapping[int, Mapping[str, Any]], now: datetime
+    row: Mapping[str, Any],
+    running: set[tuple[str, str]],
+    by_id: Mapping[int, Mapping[str, Any]],
+    now: datetime,
+    corrupt: set | frozenset = frozenset(),
 ) -> None:
     upid = row["upid"]
     if not upid:
@@ -296,7 +318,12 @@ def _settle_one(
     db.finish_own_task(row["id"], ended_at=status["ended"] or now, ok=ok, detail=detail[:_DETAIL_MAX])
     if ok is False and row["kind"] == "gc":
         _notify("gc_failed", _label(row["pbs_host"], row["store"]), exit_text or "")
-    elif ok is False and row["kind"] == "verify":  # the task's end; a corrupt snapshot is `verify_corrupt`
+    elif (
+        ok is False
+        and row["kind"] == "verify"
+        and (row["pbs_host"], row["store"], row["ns"], row["grp"]) not in corrupt
+    ):
+        # the task's end; a corrupt snapshot of the group found in the same tick has its own, precise alarm
         _notify("verify_failed", _label(row["pbs_host"], row["store"], row["ns"], row["grp"]), exit_text or "")
 
 
@@ -338,6 +365,15 @@ class _Run:
 
     def row(self, action: Action, *, seconds: int = 0, upid: str = "", task_id: int | None = None,
             reason: str | None = None) -> None:  # fmt: skip
+        key = (action.kind, action.ds, action.ns, action.group, action.upid)
+        if reason in _HOLD_REASONS:
+            held = _held_rows.get(key)
+            if held is not None and held[0] == reason and self.now - held[1] < _HELD_RENEW:
+                _held_rows[key] = (reason, held[1], self.now)
+                return  # the same hold: its row is written already
+            _held_rows[key] = (reason, self.now, self.now)
+        else:
+            _held_rows.pop(key, None)  # it ran (or failed, or its outcome is unknown): the hold is over
         row = dryrun.decision_row(action, self.now, seconds, mode=MODE)
         row["upid"] = upid or action.upid
         row["task_id"] = task_id
@@ -613,6 +649,7 @@ def act(actions: list[Action], obs: Observation, now: datetime) -> None:
     except Exception:
         logger.exception("Conductor: notifications failed")
     try:
+        _forget_held(now)
         run = _Run(obs, now, conns)
     except Exception:
         logger.exception("Conductor: own tasks unreadable; nothing carried out")
