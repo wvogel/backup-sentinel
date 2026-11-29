@@ -111,6 +111,17 @@ class ReportDb(unittest.TestCase):
         self.assertIn((local, "store-a", "start_gc", "gc_running", 3), self.days())
         self.assertIn((old_day, "store-a", "start_gc", "gc_running", 4), self.days())
 
+    def test_concurrent_rollups_do_not_collide(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+
+        yesterday = NOW - timedelta(days=1)
+        db.insert_conductor_decisions([decision(yesterday + timedelta(seconds=i)) for i in range(20)])
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            for future in [pool.submit(conductor_report.rollup, NOW) for _ in range(12)]:
+                future.result()  # a primary-key violation would raise here
+        local = yesterday.astimezone(conductor_report.ZoneInfo(TZ)).date()
+        self.assertIn((local, "store-a", "start_gc", "gc_running", 20), self.days())
+
     def test_section_is_none_before_the_horizon(self) -> None:
         start = NOW - timedelta(days=conductor_report.REPORT_HORIZON_DAYS + 1)
         task_id = db.record_own_task(pbs_host=HOST, store="store-a", kind="gc", started_at=start + timedelta(hours=1))

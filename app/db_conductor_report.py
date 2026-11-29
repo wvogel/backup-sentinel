@@ -12,11 +12,16 @@ from typing import Any
 
 from app.db_core import connect
 
+_ROLLUP_LOCK = 0x42534344  # pg advisory lock key of the roll-up ("BSCD")
+
 
 def rollup_decision_days(since_day: date, tz: str) -> int:
     """Replace the rows of every local day >= `since_day` by a count over conductor_decisions (mode
     'active'), in one transaction; idempotent. Returns the number of rows written."""
     with connect() as conn, conn.cursor() as cur:
+        # One roll-up at a time (the hourly loop and a report being built): the delete and insert of another
+        # would otherwise collide on the primary key.
+        cur.execute("SELECT pg_advisory_xact_lock(%s)", (_ROLLUP_LOCK,))
         cur.execute("DELETE FROM conductor_decision_days WHERE day >= %s", (since_day,))
         cur.execute(
             "INSERT INTO conductor_decision_days (day, pbs_host, store, kind, reason, n)"

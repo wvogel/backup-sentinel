@@ -7,6 +7,7 @@ rendering lives in nis2_render.py.
 
 from __future__ import annotations
 
+import logging
 import re
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -21,6 +22,8 @@ from app.services import nis2_metrics as m
 from app.services.backup_status import format_duration
 from app.services.human_format import format_count
 from app.services.restore_probe import check_chips
+
+logger = logging.getLogger(__name__)
 
 TREND_MONTHS = 12
 DUE_LIST_LIMIT = 3
@@ -448,8 +451,17 @@ def build_nis2_report(
         "overall": overall,
         "clusters": cluster_details,
         # Stage 5: what Sentinel ran itself in the period (None: nothing, or older than the own tasks reach).
-        "conductor": conductor_report.section(period.start, period.end, now=now, tz=tz),
+        "conductor": _conductor_section(period, now, tz),
     }
+
+
+def _conductor_section(period: Period, now: datetime, tz: str) -> dict[str, Any] | None:
+    """Stage 5: the conductor's appendix; a failure to read it leaves the appendix out, never the report."""
+    try:
+        return conductor_report.section(period.start, period.end, now=now, tz=tz)
+    except Exception:
+        logger.exception("NIS2 report: the conductor's activity could not be read; the appendix is left out")
+        return None
 
 
 def cluster_view(report: dict[str, Any], slug: str) -> dict[str, Any] | None:

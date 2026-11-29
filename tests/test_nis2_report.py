@@ -4,6 +4,7 @@ import sys
 import unittest
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).parent))
 
@@ -343,6 +344,13 @@ class ConductorAppendixTest(unittest.TestCase):
         de = _appendix(nis2_render.render_html(build_with(_conductor(tasks, audit))))
         self.assertIn("Dry-Run → aktiv", de)
         self.assertIn("Pause → läuft", de)
+
+    def test_a_failing_conductor_section_does_not_fail_the_report(self):
+        fx = Nis2Fixture()
+        with fx.patch(), mock.patch.object(conductor_report, "section", side_effect=RuntimeError("db race")):
+            r = nis2_report.build_nis2_report(OCT, trigger="auto", lang="de", now=AFTER_OCT)
+        self.assertIsNone(r["conductor"])
+        self.assertTrue(r["clusters"])
 
     def test_cluster_view_narrows_the_section(self):
         tasks = [
