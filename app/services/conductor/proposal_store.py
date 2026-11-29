@@ -227,7 +227,8 @@ def apply(cluster_id: int) -> Applied:
         if not host:
             continue
         row = db.get_conductor_namespace(host, ns["store"], ns["ns"])
-        if row is None or not (row["retention_daily"] or row["retention_weekly"]):
+        # A namespace set to "do not prune" is a setting of its own: never filled in.
+        if row is None or not (row["retention_daily"] or row["retention_weekly"] or row.get("no_prune")):
             db.set_conductor_namespace(host, ns["store"], ns["ns"], ns["retention"], None)
 
     nodes = {n["name"]: n["id"] for n in db.list_nodes(cluster_id)}

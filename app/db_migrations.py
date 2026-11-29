@@ -356,6 +356,13 @@ MIGRATIONS: list[tuple[int, str, list[str]]] = [
         # auth-id abort without Sys.Modify). Additive only.
         ["ALTER TABLE conductor_tasks ADD COLUMN IF NOT EXISTS pbs_connection_id BIGINT"],
     ),
+    (
+        27,
+        "Conductor: a namespace that is not pruned",
+        # An explicit "do not prune" per namespace (a prune job without any keep-* is adopted as this at
+        # takeover): it resolves to no retention, never to a default. Additive only.
+        ["ALTER TABLE conductor_namespace ADD COLUMN IF NOT EXISTS no_prune BOOLEAN NOT NULL DEFAULT FALSE"],
+    ),
 ]
 
 

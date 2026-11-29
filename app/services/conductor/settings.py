@@ -253,7 +253,12 @@ def resolve_retention_sourced(
 ) -> Resolved:
     """The guest's own retention wins whole; then the namespace's, the PBS's and the app's (weekly or
     daily by cadence, an unknown guest counts as daily; a namespace a sync writes into has the
-    offsite retention for every guest); then the built-in."""
+    offsite retention for every guest); then the built-in.
+
+    A namespace set to "do not prune" (`no_prune`) has NO retention, for every group in it (a guest's own
+    retention included): the value is `{}` and the observer prunes nothing there. Never a default."""
+    if _get(ns_row, "no_prune"):
+        return Resolved({}, NAMESPACE)
     if guest_override:
         return Resolved(dict(guest_override), GUEST)
     field = "retention_offsite" if pull_target else ("retention_weekly" if cadence == "weekly" else "retention_daily")

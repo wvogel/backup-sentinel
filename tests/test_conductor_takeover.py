@@ -1,0 +1,407 @@
+"""Switching a datastore to active through a checked takeover, and handing it back, against the fake PBS
+and the database (gated: TRUNCATEs tables)."""
+
+import os
+import unittest
+from datetime import UTC, datetime, timedelta
+from unittest import mock
+
+import pytest
+
+if os.environ.get("BSENTINEL_DB_TESTS") != "1":
+    raise unittest.SkipTest("set BSENTINEL_DB_TESTS=1 to run database tests (they truncate all tables)")
+
+from fake_pbs import FakePbs, _error
+
+from app import db
+from app.services.conductor import emergency, executor, pbs_write, readiness, takeover
+
+HOST = "pbs-frankfurt.example.com"
+STORE = "nas-a"
+NOW = datetime(2026, 11, 29, 12, 0, tzinfo=UTC)
+AUTHID = "sentinel@pbs!conductor"
+BY = "alice@example.com"
+DAILY = {"keep-daily": 30, "keep-monthly": 6}
+
+
+def setUpModule() -> None:
+    db.init_db()
+
+
+class TakeoverTestCase(unittest.TestCase):
+    def setUp(self) -> None:
+        readiness.reset()
+        executor.reset()
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "TRUNCATE clusters, conductor_route, conductor_datastore, conductor_namespace, conductor_pbs,"
+                " conductor_decisions, conductor_tasks, conductor_takeover RESTART IDENTITY CASCADE"
+            )
+            conn.commit()
+        db.create_cluster("pve-berlin", "pve-berlin", "https://pve-berlin.example.de:8006", "secret")
+        self.cid = db.get_cluster_by_slug("pve-berlin")["id"]
+        db.upsert_pbs_connection(
+            self.cid,
+            {
+                "name": "pbs-frankfurt",
+                "api_url": f"https://{HOST}:8007",
+                "api_token_id": AUTHID,
+                "api_token_secret": "s",
+            },
+        )
+        self.conn = executor.connection_for(HOST)
+        self.fake = FakePbs(HOST)
+        self.fake.now = NOW
+        self.fake.add_datastore(STORE, **{"gc-schedule": "daily"})
+        self.fake.permissions[f"/datastore/{STORE}"] = {"Datastore.Modify": 1, "Datastore.Verify": 1}
+        patcher = pytest.MonkeyPatch()
+        self.addCleanup(patcher.undo)
+        self.fake.patch(patcher)
+        self.dry_run(hours=48)
+        self.audit_start = self.last_audit_id()
+
+    # --- helpers ---
+
+    def dry_run(self, hours: float) -> None:
+        db.set_conductor_datastore(HOST, STORE, mode="dry_run")
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "UPDATE conductor_datastore SET dry_run_since = %s WHERE pbs_host = %s AND store = %s",
+                (NOW - timedelta(hours=hours), HOST, STORE),
+            )
+            conn.commit()
+
+    def last_audit_id(self) -> int:
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT coalesce(max(id), 0) AS n FROM settings_audit_log")
+            return cur.fetchone()["n"]
+
+    def audits(self, event: str) -> list[dict]:
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT * FROM settings_audit_log WHERE key = %s AND id > %s ORDER BY id", (event, self.audit_start)
+            )
+            return [dict(r) for r in cur.fetchall()]
+
+    def writes(self) -> list[tuple[str, str, dict]]:
+        return [c for c in self.fake.calls if c[0] != "GET"]
+
+    def mode(self) -> str:
+        return db.get_conductor_datastore(HOST, STORE)["mode"]
+
+    def jobs(self) -> None:
+        self.fake.add_job("prune", "daily-prune", store=STORE, schedule="0:30", **{"keep-daily": 14, "keep-monthly": 3})
+        self.fake.add_job("verify", "v-1234abcd-0001", store=STORE, schedule="sat 1:00", **{"outdated-after": 30})
+
+    def take(self, **kw) -> takeover.TakeResult:
+        return takeover.take(HOST, STORE, BY, NOW, **kw)
+
+    # --- refusals ---
+
+    def test_take_refuses_on_a_missing_right(self) -> None:
+        self.jobs()
+        del self.fake.permissions[f"/datastore/{STORE}"]
+        result = self.take()
+        self.assertFalse(result.ok)
+        self.assertIn("ds_rights", [c.key for c in result.refused])
+        row = next(c for c in result.refused if c.key == "ds_rights")
+        self.assertIn("DatastoreAdmin", row.fix)
+        self.assertIn(f"/datastore/{STORE}", row.fix)
+        self.assertIn(AUTHID, row.fix)
+        self.assertEqual(self.writes(), [])
+        self.assertEqual(self.mode(), "dry_run")
+        self.assertEqual(db.list_takeover(HOST, STORE, open_only=False), [])
+        self.assertEqual(self.audits("conductor.activate"), [])
+
+    def test_take_refuses_after_less_than_24_hours_of_dry_run_and_when_off(self) -> None:
+        self.dry_run(hours=23)
+        self.assertIn("ds_dry_run", [c.key for c in self.take().refused])
+        db.set_conductor_datastore(HOST, STORE, mode="off")
+        self.assertIn("ds_dry_run", [c.key for c in self.take().refused])
+        self.assertEqual(self.writes(), [])
+
+    def test_take_refuses_when_the_pbs_is_unreachable_or_in_maintenance(self) -> None:
+        self.fake.datastores[STORE]["maintenance-mode"] = "read-only"
+        self.assertIn("ds_maintenance", [c.key for c in self.take().refused])
+        self.fake.deny("/version")
+        refused = self.take().refused
+        self.assertIn("ds_reachable", [c.key for c in refused])
+        self.assertEqual(self.writes(), [])
+
+    def test_a_namespace_list_that_cannot_be_read_refuses(self) -> None:
+        self.fake.deny(f"/admin/datastore/{STORE}/namespace")
+        result = self.take()
+        self.assertIn("ds_retention", [c.key for c in result.refused])
+        self.assertEqual(self.writes(), [])
+
+    # --- the takeover ---
+
+    def test_take_disables_remembers_and_switches(self) -> None:
+        self.jobs()
+        seen: list[tuple[str, int]] = []
+        real = db.remember_takeover
+
+        def remember(*args, **kwargs):
+            seen.append((args[2], len(self.writes())))  # (kind, writes sent before it)
+            return real(*args, **kwargs)
+
+        with mock.patch.object(db, "remember_takeover", side_effect=remember):
+            result = self.take()
+        self.assertTrue(result.ok, result)
+        # Each remember came before its own write: the k-th remember saw k-1 writes.
+        self.assertEqual(seen, [("prune_job", 0), ("verify_job", 1), ("gc_schedule", 2)])
+        self.assertEqual([(m, p) for m, p, _d in self.writes()], [
+            ("PUT", "/config/prune/daily-prune"),
+            ("PUT", "/config/verify/v-1234abcd-0001"),
+            ("PUT", f"/config/datastore/{STORE}"),
+        ])  # fmt: skip
+        self.assertIs(self.fake.jobs["prune"]["daily-prune"]["disable"], True)
+        self.assertNotIn("schedule", self.fake.jobs["verify"]["v-1234abcd-0001"])
+        self.assertNotIn("gc-schedule", self.fake.datastores[STORE])
+        row = db.get_conductor_datastore(HOST, STORE)
+        self.assertEqual((row["mode"], row["active_since"]), ("active", NOW))
+        remembered = db.list_takeover(HOST, STORE)
+        self.assertEqual([r["kind"] for r in remembered], ["prune_job", "verify_job", "gc_schedule"])
+        self.assertEqual(remembered[0]["original"]["schedule"], "0:30")
+        self.assertEqual(remembered[2]["original"], {"gc-schedule": "daily"})
+        (audit,) = self.audits("conductor.activate")
+        self.assertIn("dry_run -> active", audit["new_value"])
+        self.assertIn("prune job daily-prune", audit["new_value"])
+        self.assertIn("gc schedule 'daily'", audit["new_value"])
+
+    def test_a_job_already_off_is_neither_remembered_nor_touched(self) -> None:
+        self.fake.add_job("prune", "old-prune", store=STORE, schedule="sun 0:15", disable=True, **{"keep-last": 1})
+        self.fake.add_job("verify", "v-noschedule-0001", store=STORE)
+        self.fake.add_job("prune", "other-store", store="nas-b", schedule="daily", **{"keep-last": 1})
+        result = self.take()
+        self.assertTrue(result.ok, result)
+        self.assertEqual([i.kind for i in result.disabled], ["gc_schedule"])
+        self.assertEqual([r["kind"] for r in db.list_takeover(HOST, STORE)], ["gc_schedule"])
+        self.assertEqual([p for _m, p, _d in self.writes()], [f"/config/datastore/{STORE}"])
+
+    def test_sentinels_own_jobs_are_left_alone(self) -> None:
+        self.fake.add_job("prune", "bs-emergency-1", store=STORE, schedule="daily", comment="backup-sentinel emergency",
+                          **{"keep-last": 1})  # fmt: skip
+        self.assertTrue(self.take().ok)
+        self.assertNotIn("disable", self.fake.jobs["prune"]["bs-emergency-1"])
+
+    def test_take_adopts_the_prune_jobs_retention_only_where_none_is_set(self) -> None:
+        for ns in ("a", "b", "c/deep"):
+            self.fake.add_snapshot(STORE, "vm", "100", NOW - timedelta(days=1), ns=ns)
+        # A job without ns covers every namespace; a second one on "c" adds keep-weekly there.
+        self.fake.add_job("prune", "all", store=STORE, schedule="daily", **{"keep-daily": 30, "keep-monthly": 6})
+        self.fake.add_job(
+            "prune", "c-only", store=STORE, schedule="daily", ns="c", **{"keep-daily": 7, "keep-weekly": 4}
+        )
+        own_daily, own_weekly = {"keep-daily": 60, "keep-monthly": 12}, {"keep-daily": 30, "keep-monthly": 6}
+        db.set_conductor_namespace(HOST, STORE, "b", own_daily, own_weekly)
+        result = self.take()
+        self.assertTrue(result.ok, result)
+        for ns in ("", "a"):
+            row = db.get_conductor_namespace(HOST, STORE, ns)
+            self.assertEqual(
+                (row["retention_daily"], row["retention_weekly"], row["no_prune"]), (DAILY, DAILY, False), ns
+            )
+        b = db.get_conductor_namespace(HOST, STORE, "b")
+        self.assertEqual((b["retention_daily"], b["retention_weekly"]), (own_daily, own_weekly))
+        merged = {"keep-daily": 30, "keep-weekly": 4, "keep-monthly": 6}  # the most generous per option
+        for ns in ("c", "c/deep"):
+            row = db.get_conductor_namespace(HOST, STORE, ns)
+            self.assertEqual((row["retention_daily"], row["retention_weekly"]), (merged, merged), ns)
+        (audit,) = self.audits("conductor.activate")
+        self.assertIn("adopted", audit["new_value"])
+
+    def test_a_job_without_keep_and_a_namespace_no_job_covers_become_do_not_prune(self) -> None:
+        for ns in ("keep-all", "free", "deep/er"):
+            self.fake.add_snapshot(STORE, "vm", "100", NOW - timedelta(days=1), ns=ns)
+        self.fake.add_job("prune", "nothing", store=STORE, schedule="daily", ns="keep-all")
+        self.fake.add_job(
+            "prune", "shallow", store=STORE, schedule="daily", ns="deep", **{"keep-last": 3}, **{"max-depth": 0}
+        )
+        self.assertTrue(self.take().ok)
+        for ns in ("", "keep-all", "free", "deep/er"):
+            row = db.get_conductor_namespace(HOST, STORE, ns)
+            self.assertTrue(row["no_prune"], ns)
+            self.assertEqual(row["retention_daily"], None, ns)
+        deep = db.get_conductor_namespace(HOST, STORE, "deep")
+        self.assertEqual((deep["retention_daily"], deep["no_prune"]), ({"keep-last": 3}, False))
+
+    def test_a_stricter_retention_refuses_unless_confirmed_for_exactly_that_namespace(self) -> None:
+        for ns in ("a", "b"):
+            self.fake.add_snapshot(STORE, "vm", "100", NOW - timedelta(days=1), ns=ns)
+        self.fake.add_job("prune", "all", store=STORE, schedule="daily", **{"keep-daily": 30, "keep-monthly": 6})
+        # Weekly guests in "a" would keep only 5 weeklies: keep-daily absent there = stricter.
+        db.set_conductor_namespace(HOST, STORE, "a", {"keep-daily": 30, "keep-monthly": 6}, {"keep-weekly": 5})
+        result = self.take()
+        self.assertFalse(result.ok)
+        (row,) = [c for c in result.refused if c.key == "ds_retention:a"]
+        self.assertEqual(row.confirm, f"{STORE}/a")
+        self.assertEqual(self.writes(), [])
+        self.assertFalse(self.take(confirmed=[f"{STORE}/b"]).ok)  # another namespace's confirmation does not count
+        result = self.take(confirmed=[f"{STORE}/a"])
+        self.assertTrue(result.ok, result)
+        self.assertEqual(result.confirmed, [f"{STORE}/a"])
+        (audit,) = self.audits("conductor.activate")
+        self.assertIn(f"confirmed stricter retention: {STORE}/a", audit["new_value"])
+        a = db.get_conductor_namespace(HOST, STORE, "a")
+        self.assertEqual(a["retention_weekly"], {"keep-weekly": 5})  # Sentinel's own setting stays
+
+    def test_pruning_where_no_job_prunes_today_is_stricter(self) -> None:
+        db.set_conductor_namespace(HOST, STORE, "", {"keep-last": 10}, None)
+        refused = self.take().refused
+        self.assertEqual([c.key for c in refused], ["ds_retention:"])
+        db.set_conductor_namespace(HOST, STORE, "", None, None, no_prune=True)
+        self.assertTrue(self.take().ok)
+
+    def test_guest_overrides_are_counted_not_compared(self) -> None:
+        self.fake.add_snapshot(STORE, "vm", "100", NOW - timedelta(days=1), ns="a")
+        self.fake.add_job("prune", "all", store=STORE, schedule="daily", **{"keep-daily": 30})
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO vms (cluster_id, node_name, vmid, name, backup_kind) VALUES (%s, 'node-a', 100, 'vm100',"
+                " 'daily') RETURNING id",
+                (self.cid,),
+            )
+            vm_id = cur.fetchone()["id"]
+            conn.commit()
+        db.replace_pve_pbs_targets(
+            self.cid,
+            [{"storage_id": "pbs-a", "server": HOST, "fingerprint": "x", "datastore": STORE, "namespace": "a"}],
+        )
+        db.set_conductor_cluster(self.cid, default_storage="pbs-a")
+        db.upsert_guest_conductor(vm_id, c_retention={"keep-last": 1})  # far stricter, but the guest's own choice
+        insp = readiness.datastore_inspection(HOST, STORE, now=NOW)
+        (plan,) = [p for p in insp.namespaces if p.ns == "a"]
+        self.assertEqual(plan.overrides, 1)
+        self.assertFalse(plan.stricter)
+        self.assertTrue(self.take().ok)
+
+    # --- failures half-way ---
+
+    def test_take_stopping_half_way_can_be_handed_back(self) -> None:
+        self.jobs()
+        self.fake.add_job("prune", "weekly-prune", store=STORE, schedule="sat 18:15", **{"keep-weekly": 8})
+        self.fake.deny("/config/verify/", method="PUT")
+        result = self.take()
+        self.assertFalse(result.ok)
+        self.assertIn("verify job v-1234abcd-0001", result.failed)
+        self.assertEqual([i.job_id for i in result.disabled], ["daily-prune", "weekly-prune"])
+        self.assertEqual(self.mode(), "dry_run")
+        self.assertEqual(self.fake.datastores[STORE]["gc-schedule"], "daily")  # never reached
+        self.assertEqual([r["job_id"] for r in db.list_takeover(HOST, STORE)], ["daily-prune", "weekly-prune"])
+        (audit,) = self.audits("conductor.activate")
+        self.assertIn("dry_run -> dry_run (stopped", audit["new_value"])
+        back = takeover.hand_back(HOST, STORE, BY, NOW)
+        self.assertTrue(back.ok, back)
+        self.assertEqual(sorted(i.job_id for i in back.restored), ["daily-prune", "weekly-prune"])
+        for job_id in ("daily-prune", "weekly-prune"):
+            self.assertNotIn("disable", self.fake.jobs["prune"][job_id])
+        self.assertEqual(self.fake.jobs["verify"]["v-1234abcd-0001"]["schedule"], "sat 1:00")
+        self.assertEqual(db.list_takeover(HOST, STORE), [])
+
+    def test_a_write_without_answer_stays_remembered(self) -> None:
+        self.jobs()
+        unknown = takeover.APIError("timed out")
+        with mock.patch.object(pbs_write, "set_job_disabled", side_effect=unknown):
+            result = self.take()
+        self.assertFalse(result.ok)
+        self.assertEqual([r["job_id"] for r in db.list_takeover(HOST, STORE)], ["daily-prune"])
+
+    def test_a_changed_digest_is_read_again_and_retried_once(self) -> None:
+        self.jobs()
+        real = pbs_write.set_job_disabled
+        calls = []
+
+        def once_stale(*args, **kwargs):
+            calls.append(args[2])
+            if len(calls) == 1:
+                raise _error(400, "PUT", "/config/prune/daily-prune", "detected modified configuration - file changed")
+            return real(*args, **kwargs)
+
+        with mock.patch.object(pbs_write, "set_job_disabled", side_effect=once_stale):
+            self.assertTrue(self.take().ok)
+        self.assertEqual(calls[:2], ["daily-prune", "daily-prune"])
+
+        def always_stale(*args, **kwargs):
+            raise _error(400, "PUT", "/config/x", "detected modified configuration - file changed")
+
+        takeover.hand_back(HOST, STORE, BY, NOW)
+        self.dry_run(hours=48)
+        with mock.patch.object(pbs_write, "set_job_disabled", side_effect=always_stale) as stale:
+            result = self.take()
+        self.assertFalse(result.ok)
+        self.assertEqual(stale.call_count, 2)
+        self.assertEqual(self.mode(), "dry_run")
+
+    # --- hand back ---
+
+    def test_hand_back_restores_exactly_what_was_disabled(self) -> None:
+        self.jobs()
+        self.fake.add_job("prune", "old-prune", store=STORE, schedule="sun 0:15", disable=True, **{"keep-last": 1})
+        before = {k: {i: dict(j) for i, j in v.items()} for k, v in self.fake.jobs.items()}
+        self.assertTrue(self.take().ok)
+        self.fake.calls.clear()
+        back = takeover.hand_back(HOST, STORE, BY, NOW)
+        self.assertTrue(back.ok, back)
+        self.assertEqual(self.fake.jobs, before)
+        self.assertEqual(self.fake.datastores[STORE]["gc-schedule"], "daily")
+        self.assertEqual(self.mode(), "dry_run")
+        self.assertEqual(db.list_takeover(HOST, STORE), [])
+        self.assertNotIn("/config/prune/old-prune", [p for _m, p, _d in self.writes()])
+        (audit,) = self.audits("conductor.hand_back")
+        self.assertIn("active -> dry_run", audit["new_value"])
+        # A second hand-back has nothing left to do.
+        self.fake.calls.clear()
+        self.assertTrue(takeover.hand_back(HOST, STORE, BY, NOW).ok)
+        self.assertEqual(self.writes(), [])
+
+    def test_hand_back_reports_a_job_that_is_gone(self) -> None:
+        self.jobs()
+        self.fake.add_job("prune", "edited", store=STORE, schedule="8:00", **{"keep-last": 4})
+        self.assertTrue(self.take().ok)
+        del self.fake.jobs["prune"]["daily-prune"]
+        self.fake.jobs["prune"]["edited"]["keep-last"] = 9  # changed on the PBS since
+        back = takeover.hand_back(HOST, STORE, BY, NOW)
+        self.assertTrue(back.ok)
+        self.assertEqual(
+            sorted((i.job_id, why) for i, why in back.skipped), [("daily-prune", "gone"), ("edited", "changed")]
+        )
+        self.assertIs(self.fake.jobs["prune"]["edited"]["disable"], True)  # left as it is
+        self.assertEqual(self.fake.jobs["verify"]["v-1234abcd-0001"]["schedule"], "sat 1:00")
+        self.assertEqual(db.list_takeover(HOST, STORE), [])
+        (audit,) = self.audits("conductor.hand_back")
+        self.assertIn("skipped: prune job edited (changed), prune job daily-prune (gone)", audit["new_value"])
+
+    def test_hand_back_never_aborts_a_gc(self) -> None:
+        self.fake.add_snapshot(STORE, "vm", "100", NOW - timedelta(days=1))
+        self.assertTrue(self.take().ok)
+        gc = pbs_write.start_gc(self.conn, STORE)
+        verify = pbs_write.start_verify(self.conn, STORE, "", "vm/100", ignore_verified=False,
+                                        outdated_after_days=None, read_threads=None)  # fmt: skip
+        for kind, upid in (("gc", gc), ("verify", verify)):
+            db.record_own_task(pbs_host=HOST, store=STORE, grp="vm/100" if kind == "verify" else "", kind=kind,
+                               upid=upid, started_at=NOW, pbs_connection_id=self.conn["id"])  # fmt: skip
+        self.fake.calls.clear()
+        back = takeover.hand_back(HOST, STORE, BY, NOW)
+        self.assertEqual(back.aborted, [verify])
+        deletes = [p for m, p, _d in self.fake.calls if m == "DELETE"]
+        self.assertEqual(len(deletes), 1)
+        self.assertNotIn("garbage_collection", deletes[0])
+        own = {r["kind"]: r for r in db.open_own_tasks()}
+        self.assertEqual(own["verify"]["detail"], takeover.HAND_BACK_DETAIL)
+        self.assertEqual(own["gc"]["detail"] or "", "")
+        # The mode went to dry run BEFORE anything else (nothing new starts while restoring).
+        self.assertEqual(self.mode(), "dry_run")
+
+    def test_take_and_hand_back_call_the_emergency_hooks(self) -> None:
+        with mock.patch.object(emergency, "ensure") as ensure, mock.patch.object(emergency, "remove") as remove:
+            self.assertTrue(self.take().ok)
+            ensure.assert_called_once_with(HOST, STORE, NOW)
+            remove.assert_not_called()
+            takeover.hand_back(HOST, STORE, BY, NOW)
+            remove.assert_called_once_with(HOST, STORE)
+
+    def test_the_emergency_hooks_are_no_ops_until_task_10(self) -> None:
+        self.assertIsNone(emergency.ensure(HOST, STORE, NOW))
+        self.assertIsNone(emergency.remove(HOST, STORE))
+        self.assertEqual(self.writes(), [])

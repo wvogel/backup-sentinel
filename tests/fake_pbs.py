@@ -163,7 +163,7 @@ _INT_KEYS = {
 _RANGES = {"max-depth": (0, 7), "read-threads": (1, 32), "verify-threads": (1, 32), "outdated-after": (0, None)}
 _SCHEDULE_KEYS = {"schedule", "gc-schedule", "prune-schedule", "counter-reset-schedule"}
 _MAINTENANCE_TYPES = ("read-only", "offline", "delete", "unmount", "s3-refresh")
-_INTERNAL = {"snapshots", "groups", "gc"}
+_INTERNAL = {"snapshots", "groups", "gc", "namespaces"}
 _MAX_NS_DEPTH = 7  # PBS's MAX_NAMESPACE_DEPTH (pbs-api-types): a namespace path has at most 7 levels
 
 
@@ -286,6 +286,7 @@ class FakePbs:
         self._route("PUT", r"/admin/datastore/(?P<store>[^/]+)/protected", self._protection_put)
         self._route("GET", r"/admin/datastore/(?P<store>[^/]+)/groups", self._groups)
         self._route("GET", r"/admin/datastore/(?P<store>[^/]+)/snapshots", self._snapshots)
+        self._route("GET", r"/admin/datastore/(?P<store>[^/]+)/namespace", self._namespaces)
         self._route("GET", r"/config/datastore", self._ds_list)
         self._route("GET", r"/config/datastore/(?P<store>[^/]+)", self._ds_get)
         self._route("PUT", r"/config/datastore/(?P<store>[^/]+)", self._ds_put)
@@ -339,6 +340,10 @@ class FakePbs:
             snapshot["_verified_at"] = int((verified_at or self.now).timestamp())
         entry["snapshots"].append(snapshot)
         return stamp
+
+    def add_namespace(self, store: str, ns: str) -> None:
+        """An (empty) namespace; namespaces holding snapshots are listed anyway."""
+        self.datastores[store].setdefault("namespaces", set()).add(ns)
 
     def add_job(self, kind: str, job_id: str, **config: Any) -> None:
         self.jobs[kind][job_id] = {"id": job_id, **config}
@@ -921,6 +926,17 @@ class FakePbs:
                 continue
             out.append({k: v for k, v in snap.items() if k != "ns" and not k.startswith("_")})
         return out
+
+    def _namespaces(self, params: dict[str, str], store: str) -> Any:
+        """`GET /admin/datastore/{store}/namespace`: every namespace with its parents, the root included, as
+        rows `{"ns": ...}` (the shape app.services.pbs.fetch_pbs_namespaces reads)."""
+        entry = self._store(store)
+        self._check(params, {"parent", "max-depth"})
+        found = {""} | set(entry.get("namespaces", set())) | {ns for ns, _t, _i in entry["groups"]}
+        for ns in list(found):
+            parts = ns.split("/") if ns else []
+            found |= {"/".join(parts[:i]) for i in range(1, len(parts))}
+        return [{"ns": ns} for ns in sorted(found)]
 
     # -- configuration
 

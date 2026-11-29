@@ -211,7 +211,7 @@ _GUEST_FIELDS = {
     "backup_policy_override",
 }
 _GUEST_JSON = {"c_retention"}
-_DATASTORE_FIELDS = {"mode", "slow", "gc_interval_days", "verify_recheck_days"}
+_DATASTORE_FIELDS = {"mode", "slow", "gc_interval_days", "verify_recheck_days", "active_since"}
 _DATASTORE_DEFAULTS: dict[str, Any] = {
     "mode": "off",
     "slow": False,
@@ -242,7 +242,7 @@ def _upsert(table: str, key: dict[str, Any], fields: dict[str, Any]) -> None:
     values = ", ".join(["%s"] * len(columns))
     params = [*key.values(), *fields.values()]
     updates = [f"{c} = EXCLUDED.{c}" for c in fields]
-    if "mode" in fields and table == "conductor_datastore":
+    if "mode" in fields and table == "conductor_datastore" and "active_since" not in fields:
         columns.append("active_since")
         values += ", CASE WHEN %s = 'active' THEN now() END"
         params.append(fields["mode"])
@@ -383,15 +383,22 @@ def get_conductor_namespace(pbs_host: str, store: str, ns: str) -> dict[str, Any
 
 
 def set_conductor_namespace(
-    pbs_host: str, store: str, ns: str, retention_daily: dict | None, retention_weekly: dict | None
+    pbs_host: str,
+    store: str,
+    ns: str,
+    retention_daily: dict | None,
+    retention_weekly: dict | None,
+    *,
+    no_prune: bool | None = None,
 ) -> None:
+    """A namespace's retention rows; `no_prune` (None = leave as stored) is the explicit "do not prune"."""
+    fields: dict[str, Any] = {"retention_daily": retention_daily, "retention_weekly": retention_weekly}
+    if no_prune is not None:
+        fields["no_prune"] = bool(no_prune)
     _upsert(
         "conductor_namespace",
         {"pbs_host": pbs_host, "store": store, "ns": ns},
-        _wrap(
-            {"retention_daily": retention_daily, "retention_weekly": retention_weekly},
-            {"retention_daily", "retention_weekly"},
-        ),
+        _wrap(fields, {"retention_daily", "retention_weekly"}),
     )
 
 
@@ -680,6 +687,20 @@ def list_takeover(pbs_host: str, store: str, *, open_only: bool = True) -> list[
             (pbs_host, store),
         )
         return [dict(row) for row in cur.fetchall()]
+
+
+def list_open_takeovers() -> list[dict[str, Any]]:
+    """Every takeover row not restored yet, of every datastore (one query for a page)."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute("SELECT * FROM conductor_takeover WHERE restored_at IS NULL ORDER BY pbs_host, store, id")
+        return [dict(row) for row in cur.fetchall()]
+
+
+def update_takeover_original(takeover_id: int, original: dict[str, Any]) -> None:
+    """Replace what a takeover row remembers (the job was read again before its write was retried)."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute("UPDATE conductor_takeover SET original = %s WHERE id = %s", (Jsonb(original), takeover_id))
+        conn.commit()
 
 
 def mark_restored(takeover_id: int, at: datetime) -> None:

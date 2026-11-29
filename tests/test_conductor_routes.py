@@ -8,10 +8,17 @@ from urllib.parse import parse_qs, urlsplit
 if os.environ.get("BSENTINEL_DB_TESTS") != "1":
     raise unittest.SkipTest("set BSENTINEL_DB_TESTS=1 to run database tests (they truncate all tables)")
 
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from fake_pbs import FakePbs
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app import db
+from app.i18n import set_language
+from app.services.api_client import APIError
+from app.services.conductor import readiness
 from app.web import auth
 from app.web.routes_conductor import router
 
@@ -36,7 +43,7 @@ class ConductorRoutesTestCase(unittest.TestCase):
         with db.connect() as conn, conn.cursor() as cur:
             cur.execute(
                 "TRUNCATE clusters, scheduled_jobs, conductor_datastore, conductor_namespace, conductor_route,"
-                " conductor_pbs RESTART IDENTITY CASCADE"
+                " conductor_pbs, conductor_takeover, conductor_tasks RESTART IDENTITY CASCADE"
             )
             conn.commit()
         db.create_cluster("A", "a", "https://pve-a.example.de:8006", "secret")
@@ -1151,3 +1158,152 @@ class ConductorRoutesTestCase(unittest.TestCase):
         self.post(f"/conductor/route/{rid}", rows | {"inherit_windows": "1", "cycle_day": "", "cycle_time": ""})
         route = next(r for r in db.list_conductor_routes() if r["id"] == rid)
         self.assertEqual((route["windows"], route["cycle_start"]), (None, None))
+
+
+class TakeoverRoutesTestCase(unittest.TestCase):
+    """The takeover routes and the confirm box (the fake PBS answers for pbs-a.example.de). The set-up and
+    the helpers are those of ConductorRoutesTestCase (borrowed, so its tests do not run twice)."""
+
+    HOST, STORE = "pbs-a.example.de", "store-a"
+    storage = staticmethod(ConductorRoutesTestCase.storage)
+    post = ConductorRoutesTestCase.post
+    datastore = ConductorRoutesTestCase.datastore
+    audit_count = ConductorRoutesTestCase.audit_count
+
+    def setUp(self) -> None:
+        ConductorRoutesTestCase.setUp(self)
+        set_language("de")
+        readiness.reset()
+        self.fake = FakePbs(self.HOST, authid="t")
+        self.fake.add_datastore(self.STORE, **{"gc-schedule": "sat 18:15"})
+        self.fake.permissions[f"/datastore/{self.STORE}"] = {"Datastore.Modify": 1, "Datastore.Verify": 1}
+        self.fake.add_job(
+            "prune", "daily-prune", store=self.STORE, schedule="0:30", **{"keep-daily": 30, "keep-monthly": 6}
+        )
+        self.fake.add_job("verify", "v-1234abcd-0001", store=self.STORE, schedule="sat 1:00")
+        patcher = pytest.MonkeyPatch()
+        self.addCleanup(patcher.undo)
+        self.fake.patch(patcher)
+        db.set_conductor_datastore(self.HOST, self.STORE, mode="dry_run")
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute("UPDATE conductor_datastore SET dry_run_since = %s", (datetime.now(UTC) - timedelta(days=2),))
+            conn.commit()
+
+    def form(self, **extra) -> dict:
+        return {"pbs": self.HOST, "store": self.STORE, "next": "/clusters/a#overview", **extra}
+
+    def preview(self, headers: dict | None = None):
+        query = {"pbs": self.HOST, "store": self.STORE, "next": "/clusters/a#overview"}
+        return self.client.get("/conductor/datastore/activate-preview", params=query, headers=headers or ADMIN)
+
+    def audit_rows(self, event: str) -> list[dict]:
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT * FROM settings_audit_log WHERE key = %s ORDER BY id DESC LIMIT 1", (event,))
+            return [dict(r) for r in cur.fetchall()]
+
+    def test_the_takeover_routes_are_admin_only(self) -> None:
+        for headers in (VIEWER, OPERATOR):
+            self.assertEqual(self.post("/conductor/datastore/activate", self.form(), headers).status_code, 403)
+            self.assertEqual(self.post("/conductor/datastore/hand-back", self.form(), headers).status_code, 403)
+            self.assertEqual(self.preview(headers).status_code, 403)
+        self.assertEqual([c for c in self.fake.calls if c[0] != "GET"], [])
+        self.assertEqual(db.get_conductor_datastore(self.HOST, self.STORE)["mode"], "dry_run")
+
+    def test_the_datastore_form_cannot_set_active(self) -> None:
+        self.assertEqual(self.post("/conductor/datastore", self.datastore(mode="active")).status_code, 400)
+        self.assertEqual(db.get_conductor_datastore(self.HOST, self.STORE)["mode"], "dry_run")
+        db.set_conductor_datastore(self.HOST, self.STORE, mode="active")
+        for mode in ("dry_run", "off"):  # active is left only by the hand-back
+            self.assertEqual(self.post("/conductor/datastore", self.datastore(mode=mode)).status_code, 400, mode)
+        self.assertEqual(db.get_conductor_datastore(self.HOST, self.STORE)["mode"], "active")
+        # The dialog of an active datastore posts no mode: its other fields save.
+        response = self.post(
+            "/conductor/datastore", {"pbs_host": self.HOST, "store": self.STORE, "gc_interval_days": "5"}
+        )
+        self.assertEqual(response.status_code, 303)
+        row = db.get_conductor_datastore(self.HOST, self.STORE)
+        self.assertEqual((row["mode"], row["gc_interval_days"]), ("active", 5))
+
+    def test_activate_and_hand_back_through_the_routes(self) -> None:
+        response = self.post("/conductor/datastore/activate", self.form())
+        self.assertEqual(response.status_code, 303)
+        location = urlsplit(response.headers["location"])
+        self.assertEqual((location.path, location.fragment), ("/clusters/a", "overview"))
+        self.assertEqual(parse_qs(location.query)["takeover"], ["ok"])
+        self.assertEqual(db.get_conductor_datastore(self.HOST, self.STORE)["mode"], "active")
+        self.assertIs(self.fake.jobs["prune"]["daily-prune"]["disable"], True)
+        (audit,) = self.audit_rows("conductor.activate")
+        self.assertEqual(audit["actor"], "alice@example.com")
+        self.assertIn("dry_run -> active", audit["new_value"])
+        response = self.post("/conductor/datastore/hand-back", self.form())
+        self.assertEqual(parse_qs(urlsplit(response.headers["location"]).query)["takeover"], ["handed_back"])
+        self.assertEqual(db.get_conductor_datastore(self.HOST, self.STORE)["mode"], "dry_run")
+        self.assertNotIn("disable", self.fake.jobs["prune"]["daily-prune"])
+        (audit,) = self.audit_rows("conductor.hand_back")
+        self.assertIn("active -> dry_run", audit["new_value"])
+
+    def test_a_refused_activation_changes_nothing_and_says_so(self) -> None:
+        del self.fake.permissions[f"/datastore/{self.STORE}"]
+        response = self.post("/conductor/datastore/activate", self.form())
+        self.assertEqual(parse_qs(urlsplit(response.headers["location"]).query)["takeover"], ["refused"])
+        self.assertEqual([c for c in self.fake.calls if c[0] != "GET"], [])
+        self.assertEqual(db.get_conductor_datastore(self.HOST, self.STORE)["mode"], "dry_run")
+
+    def test_bad_requests(self) -> None:
+        self.assertEqual(
+            self.post("/conductor/datastore/activate", self.form(pbs="unknown.example.de")).status_code, 404
+        )
+        self.assertEqual(self.post("/conductor/datastore/activate", self.form(store="bad store")).status_code, 400)
+        self.assertEqual(
+            self.post("/conductor/datastore/hand-back", self.form(pbs="unknown.example.de")).status_code, 404
+        )
+
+    def test_the_confirm_box_lists_the_checklist_the_jobs_and_the_retention(self) -> None:
+        response = self.preview()
+        self.assertEqual(response.status_code, 200)
+        html = response.text
+        for text in ("Prüfliste", "Prune-Job daily-prune", "Verify-Job v-1234abcd-0001", "GC-Zeitplan", "sat 18:15",
+                     "Aufbewahrung je Namespace", "DatastoreAdmin", "/datastore/store-a",
+                     "übernimmt den Job"):  # fmt: skip
+            self.assertIn(text, html)
+        self.assertRegex(html, r'class="button-primary js-takeover-submit" data-blocked="0">')
+        self.assertEqual([c for c in self.fake.calls if c[0] != "GET"], [])
+
+    def test_the_confirm_box_asks_for_each_stricter_namespace(self) -> None:
+        db.set_conductor_namespace(self.HOST, self.STORE, "", {"keep-daily": 7}, None)
+        html = self.preview().text
+        self.assertIn("strenger als der heutige Job", html)
+        self.assertIn('name="confirm_stricter" value="store-a/"', html)
+        self.assertRegex(html, r'js-takeover-submit" data-blocked="0" disabled>')  # until the box is ticked
+        response = self.post("/conductor/datastore/activate", self.form())
+        self.assertEqual(parse_qs(urlsplit(response.headers["location"]).query)["takeover"], ["refused"])
+        response = self.post("/conductor/datastore/activate", self.form(confirm_stricter=["store-a/"]))
+        self.assertEqual(parse_qs(urlsplit(response.headers["location"]).query)["takeover"], ["ok"])
+
+    def test_the_confirm_box_of_a_missing_right_is_locked(self) -> None:
+        del self.fake.permissions[f"/datastore/{self.STORE}"]
+        html = self.preview().text
+        self.assertIn("DatastoreAdmin auf /datastore/store-a", html)
+        self.assertIn("Sicherungen und Gruppen löschen", html)
+        self.assertRegex(html, r'js-takeover-submit" data-blocked="1" disabled>')
+
+    def test_the_confirm_box_of_an_unreachable_pbs(self) -> None:
+        self.fake.request = lambda *a, **k: (_ for _ in ()).throw(APIError("Connection refused"))
+        html = self.preview().text
+        self.assertIn("PBS erreichbar", html)
+        self.assertIn("is-missing", html)
+        self.assertNotIn("Wird abgeschaltet", html)  # nothing is listed that could not be read
+        self.assertRegex(html, r'js-takeover-submit" data-blocked="1" disabled>')
+
+    def test_do_not_prune_is_saved_from_the_grid(self) -> None:
+        base = self.datastore(ns=[""]) | {"ret.0.no_prune_field": "1"}
+        self.post("/conductor/datastore", base | {"ret.0.no_prune": "1"})
+        self.assertTrue(db.get_conductor_namespace(self.HOST, self.STORE, "")["no_prune"])
+        self.post("/conductor/datastore", base | {"ret.0.daily.keep-daily": "9"})
+        row = db.get_conductor_namespace(self.HOST, self.STORE, "")
+        self.assertEqual((row["no_prune"], row["retention_daily"]), (False, {"keep-daily": 9}))
+        # A form without the box leaves it as it is.
+        self.post("/conductor/datastore", base | {"ret.0.no_prune": "1"})
+        self.post("/conductor/datastore", self.datastore(ns=[""]) | {"ret.0.daily.keep-daily": "8"})
+        self.assertTrue(db.get_conductor_namespace(self.HOST, self.STORE, "")["no_prune"])
+        self.assertEqual(self.post("/conductor/datastore", base | {"ret.0.no_prunes": "1"}).status_code, 400)

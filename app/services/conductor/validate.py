@@ -12,7 +12,10 @@ from collections.abc import Iterable, Mapping
 
 from app.services.conductor.prefill import KEEP_KEYS
 
-MODES = ("off", "dry_run")  # "active" does not exist in this stage
+MODES = ("off", "dry_run")  # a cluster's switch: "active" does not exist for a cluster in stage 2
+# A datastore's switch. "active" is reached only through the checked takeover (POST /conductor/datastore/activate)
+# and left only through the hand-back; the ordinary datastore form offers MODES alone.
+DATASTORE_MODES = ("off", "dry_run", "active")
 CADENCES = ("daily", "weekly")
 # What the guest form posts for the cadence: "inferred" = as the backup jobs say (no cadence of its own).
 CADENCE_CHOICES = (*CADENCES, "inferred")

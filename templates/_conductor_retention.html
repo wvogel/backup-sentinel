@@ -4,21 +4,26 @@
     (`row.title`, the tooltip). Used by the datastore dialog, the Run tab's retention block (both through
     `namespace_grid`, saved by one function: app/web/routes_conductor.py _grids) and the PBS dialog. -#}
 {% macro grid(g, prefix, keep_keys, caption) -%}
-<div class="conductor-keepgrid">
+<div class="conductor-keepgrid{% if g.no_prune %} is-no-prune{% endif %}">
   <span class="conductor-keepgrid-caption muted">{{ caption or t('conductor.keep_label') }}</span>
   {% for key in keep_keys %}<span class="conductor-keepgrid-head muted">{{ t('conductor.' ~ key) }}</span>{% endfor %}
   {% for row in g.rows %}
   <span class="conductor-keepgrid-kind">{{ row.label }}</span>
-  {% for key in keep_keys %}<label class="conductor-keepgrid-cell"><span class="conductor-keepgrid-cellhead">{{ t('conductor.' ~ key) }}</span><input type="number" min="0" max="999" name="{{ prefix }}.{{ row.kind }}.{{ key }}"{% if row.own.get(key) is not none %} value="{{ row.own[key] }}"{% endif %}{% if row.placeholders.get(key) is not none %} placeholder="{{ row.placeholders[key] }}" title="{{ row.title }}"{% endif %} aria-label="{{ row.label }}: {{ t('conductor.' ~ key) }}"></label>{% endfor %}
+  {% for key in keep_keys %}<label class="conductor-keepgrid-cell"><span class="conductor-keepgrid-cellhead">{{ t('conductor.' ~ key) }}</span><input type="number" min="0" max="999" name="{{ prefix }}.{{ row.kind }}.{{ key }}"{% if row.own.get(key) is not none %} value="{{ row.own[key] }}"{% endif %}{% if row.placeholders.get(key) is not none %} placeholder="{{ row.placeholders[key] }}" title="{{ row.title }}"{% endif %} aria-label="{{ row.label }}: {{ t('conductor.' ~ key) }}"{% if g.no_prune %} disabled{% endif %}></label>{% endfor %}
   {% endfor %}
   {%- if g.legacy %}<span class="conductor-keepgrid-hint muted">{{ g.legacy }}</span>{% endif %}
 </div>
 {%- endmacro %}
 
-{#- One namespace's grid with the fields that say which namespace it is (posted as parallel lists). -#}
+{#- One namespace's grid with the fields that say which namespace it is (posted as parallel lists) and its
+    box "do not prune" (with a marker, so an unticked box is told from an absent one). Ticked, the keep
+    inputs are disabled and greyed (static/js/conductor.js toggles them; disabled inputs post nothing, so
+    the stored values stay). -#}
 {% macro namespace_grid(g, index, keep_keys) -%}
 <input type="hidden" name="ns_host" value="{{ g.host }}">
 <input type="hidden" name="ns_store" value="{{ g.store }}">
 <input type="hidden" name="ns" value="{{ g.ns }}">
+<input type="hidden" name="ret.{{ index }}.no_prune_field" value="1">
+<label class="conductor-checkline conductor-noprune" title="{{ t('conductor.no_prune_hint') }}"><input type="checkbox" name="ret.{{ index }}.no_prune" value="1" class="js-conductor-no-prune"{% if g.no_prune %} checked{% endif %}><span>{{ t('conductor.no_prune') }}</span></label>
 {{ grid(g, 'ret.' ~ index, keep_keys) }}
 {%- endmacro %}

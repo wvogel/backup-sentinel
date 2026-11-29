@@ -17,7 +17,7 @@ from app.services import job_view, report_archive, sync_progress, topology_store
 from app.services.backup_status import RESTORE_CLASSES, assess_slow_backup, format_duration
 from app.services.bootstrap import slugify_cluster
 from app.services.conductor import page as conductor_page
-from app.services.conductor import proposal_store, readiness, timeline_view
+from app.services.conductor import proposal_store, readiness, takeover_view, timeline_view
 from app.services.human_format import format_rate, format_size, format_size_coarse
 from app.services.proxmox_progress import running_backup_progress_cached, running_backup_progress_peek
 from app.services.reporting import build_compliance_summary
@@ -378,6 +378,7 @@ def cluster_detail(request: Request, cluster_slug: str) -> HTMLResponse:
         "topology": sync_progress.with_live_progress(topology),
         "conductor": conductor,
         "conductor_notice": _proposal_notice(request),
+        "takeover_notice": takeover_view.notice(request.query_params),
         "saved_guest": _saved_guest(request, vm_rows),
         "jobs_view": job_view.load_safe(cluster, datetime.now(UTC)),
         "storages_by_vmid": db.job_storages_by_vmid(cluster["id"]),

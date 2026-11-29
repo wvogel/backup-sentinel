@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 
 PACKAGE = Path(__file__).resolve().parent.parent / "app" / "services" / "conductor"
-PURE = {"model.py", "planner.py", "settings.py", "prefill.py", "simulator.py", "validate.py"}
+PURE = {"model.py", "planner.py", "settings.py", "prefill.py", "simulator.py", "validate.py", "job_retention.py"}
 WRITE_NAMES = {"api_send", "api_upload"}
 # The ONE conductor module that writes to a PBS may use `api_send` (imported from the API client, nothing else
 # of the write names); every other module of the package is scanned for it.
@@ -322,7 +322,8 @@ class WholeAppScan(unittest.TestCase):
 # string) is reported everywhere in app/services and app/web except in these files.
 PBS_WRITE_USERS = {
     PACKAGE / "executor.py",  # stage 2, task 8: starts, prunes, aborts own verifies
-    # later tasks of stage 2 (not written yet): PACKAGE / "takeover.py", PACKAGE / "emergency.py"
+    PACKAGE / "takeover.py",  # stage 2, task 9: disables and restores the jobs it takes over
+    # later tasks of stage 2 (not written yet): PACKAGE / "emergency.py"
 }
 
 

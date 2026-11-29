@@ -1,30 +1,33 @@
 """Settings of the backup conductor, edited where they are shown (admin only:
 state-changing requests default to admin, see app.web.auth).
 
-Nothing here starts anything: the operator says what they want, the dry run
-(later) shows what would happen. `mode` therefore only knows `off` and `dry_run`.
+Nothing here starts anything by itself: the operator says what they want, the dry run shows what would
+happen. A cluster's `mode` knows only `off` and `dry_run`; a datastore reaches `active` only through the
+checked takeover (`/conductor/datastore/activate`, app.services.conductor.takeover) and leaves it only
+through the hand-back - the ordinary datastore form can do neither.
 """
 
 from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Collection
+from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 from starlette import status
 from starlette.datastructures import FormData
 
 from app import db
-from app.services.conductor import app_defaults, page, proposal_store, validate
+from app.services.conductor import app_defaults, page, proposal_store, takeover, takeover_view, validate
 from app.services.conductor import settings as chain
 from app.services.conductor.prefill import KEEP_KEYS
 from app.services.conductor.storages import fleecing_candidates
 from app.services.conductor.validate import Invalid
-from app.web.common import settings_actor
+from app.web.common import common_context, settings_actor, templates
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -321,11 +324,14 @@ def _known_fields(form: FormData, prefix: str, kinds: Collection[str], rows: int
             if not parts or not parts[0].isdigit() or int(parts[0]) >= rows:
                 raise Invalid(f"{field}: unknown field")
             parts = parts[1:]
+            if parts in (["no_prune"], ["no_prune_field"]):  # a namespace's "do not prune" box and its marker
+                continue
         if len(parts) != 2 or parts[0] not in kinds or parts[1] not in KEEP_KEYS:
             raise Invalid(f"{field}: unknown field")
 
 
-_Grid = tuple[str, str, str, dict[str, dict | None]]  # host, store, ns, {kind posted: keep}
+# host, store, ns, {kind posted: keep}, "do not prune" (None: the box was not in the form)
+_Grid = tuple[str, str, str, dict[str, dict | None], bool | None]
 
 
 def _grids(form: FormData, only: tuple[str, str] | None = None) -> list[_Grid]:
@@ -333,7 +339,9 @@ def _grids(form: FormData, only: tuple[str, str] | None = None) -> list[_Grid]:
     lists `ns_host`, `ns_store`, `ns` and the `ret.<index>.<daily|weekly|offsite>.<keep-*>` fields
     (templates/_conductor_retention.html, one macro for the Run tab and the datastore dialog). Only the
     kinds posted are in the dict. An offsite row (a namespace a sync writes into) is the retention of
-    every copy there: it is stored as both. `only` = the one (host, store) the form may name."""
+    every copy there: it is stored as both. The box "do not prune" (`ret.<index>.no_prune`, with its
+    marker `ret.<index>.no_prune_field` so an unticked box is told from an absent one) is the fifth part.
+    `only` = the one (host, store) the form may name."""
     columns = [form.getlist(k) for k in ("ns_host", "ns_store", "ns")]
     if only is not None and not columns[0] and not columns[1]:  # a datastore form may leave out the obvious
         columns[0], columns[1] = [only[0]] * len(columns[2]), [only[1]] * len(columns[2])
@@ -354,11 +362,12 @@ def _grids(form: FormData, only: tuple[str, str] | None = None) -> list[_Grid]:
             for kind in _NAMESPACE_KINDS
             if any(f.startswith(f"ret.{index}.{kind}.") for f in form)
         }
-        if not keep:
+        no_prune = bool(_text(form, f"ret.{index}.no_prune")) if f"ret.{index}.no_prune_field" in form else None
+        if not keep and no_prune is None:
             continue
         if "offsite" in keep:
             keep["daily"] = keep["weekly"] = keep["offsite"]
-        rows.append((host, store, ns, keep))
+        rows.append((host, store, ns, keep, no_prune))
     return rows
 
 
@@ -366,15 +375,18 @@ def _save_grids(rows: list[_Grid]) -> list[str]:
     """The one place retention of a namespace is written (Run tab and datastore dialog). A kind that was
     not posted keeps its stored value. Returns what was written, one text per namespace, for the audit."""
     written = []
-    for host, store, ns, keep in rows:
+    for host, store, ns, keep, no_prune in rows:
         stored = db.get_conductor_namespace(host, store, ns)
         daily = keep["daily"] if "daily" in keep else (stored or {}).get("retention_daily")
         weekly = keep["weekly"] if "weekly" in keep else (stored or {}).get("retention_weekly")
         # No row of nothing: it would keep apply-proposal from filling the namespace in.
-        if daily or weekly or stored is not None:
-            db.set_conductor_namespace(host, store, ns, daily, weekly)
+        if daily or weekly or no_prune or stored is not None:
+            db.set_conductor_namespace(host, store, ns, daily, weekly, no_prune=no_prune)
         place = f"{host}/{store}" + (f"/{ns}" if ns else "")
-        written.append(f"{place}: daily={daily or '-'}, weekly={weekly or '-'}")
+        text = f"{place}: daily={daily or '-'}, weekly={weekly or '-'}"
+        if no_prune is not None:
+            text += f", no_prune={no_prune}"
+        written.append(text)
     return written
 
 
@@ -394,6 +406,9 @@ async def update_datastore(request: Request) -> RedirectResponse:
             fields["slow"] = bool(_text(form, "slow"))
         if "mode" in form:
             fields["mode"] = validate.choice(_text(form, "mode"), validate.MODES, "mode")
+            # Active is left only by the hand-back (it restores the jobs the takeover disabled).
+            if db.get_conductor_datastore(host, store).get("mode") == "active":
+                raise Invalid("mode: an active datastore is switched back by handing it back")
         # Empty = inherit (PBS, app defaults, built-in constant): stored as NULL.
         if "gc_interval_days" in form:
             fields["gc_interval_days"] = _optional_number(form, "gc_interval_days", 1, chain.GC_INTERVAL_MAX_DAYS)
@@ -401,7 +416,7 @@ async def update_datastore(request: Request) -> RedirectResponse:
             fields["verify_recheck_days"] = _optional_number(form, "verify_recheck_days", 1, 365)
         grids = _grids(form, only=(host, store))
         pulled = proposal_store.pull_targets()
-        for g_host, g_store, g_ns, keep in grids:
+        for g_host, g_store, g_ns, keep, _no_prune in grids:
             if "offsite" in keep and (g_host, g_store, g_ns) not in pulled:
                 raise Invalid("ns: an offsite row needs a namespace a sync writes into")
         db.set_conductor_datastore(host, store, **fields)
@@ -433,7 +448,7 @@ async def update_retention(request: Request) -> RedirectResponse:
             raise Invalid("nothing to change")
         places = page.retention_places(cluster["id"])
         pulled = proposal_store.pull_targets()
-        for host, store, ns, keep in grids:
+        for host, store, ns, keep, _no_prune in grids:
             if (host, store, ns) not in places:
                 raise Invalid(f"ns: {host}/{store}/{ns} is not a namespace of this cluster")
             if "offsite" in keep and (host, store, ns) not in pulled:
@@ -509,5 +524,72 @@ async def update_route(request: Request, route_id: int) -> RedirectResponse:
             f"windows={shown}, cycle_start={fields['cycle_start'] or 'inherit'}, rate_in={fields['rate_in']}",
         )
         return _redirect(validate.relative_path(_text(form, "next")))
+
+    return await _run(handle)
+
+
+# --- takeover: switching a datastore to active, and handing it back ---------------------------------
+
+
+def _datastore_of(host: str, store: str) -> tuple[str, str]:
+    host = host.strip().lower()
+    validate.storage_name(store, "store")
+    if host not in proposal_store.pbs_hosts().values():
+        raise HTTPException(status_code=404, detail="PBS not found")
+    return host, store
+
+
+def _with_query(url: str, **params: str) -> str:
+    path, _, fragment = url.partition("#")
+    joiner = "&" if "?" in path else "?"
+    return f"{path}{joiner}{urlencode(params)}" + (f"#{fragment}" if fragment else "")
+
+
+@router.get("/conductor/datastore/activate-preview", response_class=HTMLResponse)
+def activate_preview(request: Request, pbs: str = "", store: str = "", next: str = "") -> HTMLResponse:
+    """The confirm box of a takeover (admins only; GET requests to the PBS only): the fresh checklist, the
+    jobs and the schedule that will be switched off, and the retention per namespace, today vs Sentinel."""
+    if getattr(request.state, "role", "admin") != "admin":
+        raise HTTPException(status_code=403, detail="Forbidden")
+    try:
+        host, store = _datastore_of(pbs, store)
+        back = validate.relative_path(next)
+    except Invalid as error:
+        raise _bad(error) from error
+    view = takeover_view.preview(host, store)
+    return templates.TemplateResponse(
+        request, "_conductor_takeover.html", common_context(request) | {"tv": view, "next": back}
+    )
+
+
+@router.post("/conductor/datastore/activate")
+async def activate_datastore(request: Request) -> RedirectResponse:
+    """The checked takeover (app.services.conductor.takeover.take). `confirm_stricter` lists the namespaces
+    ("store/ns") whose stricter retention the admin accepted explicitly."""
+    form = await request.form()
+
+    def handle() -> RedirectResponse:
+        host, store = _datastore_of(_text(form, "pbs"), _text(form, "store"))
+        back = validate.relative_path(_text(form, "next"))
+        confirmed = [str(v) for v in form.getlist("confirm_stricter") if isinstance(v, str)]
+        result = takeover.take(host, store, settings_actor(request), datetime.now(UTC), confirmed=confirmed)
+        outcome = "ok" if result.ok else ("stopped" if result.failed else "refused")
+        return _redirect(_with_query(back, takeover=outcome, ds=f"{host}/{store}"))
+
+    return await _run(handle)
+
+
+@router.post("/conductor/datastore/hand-back")
+async def hand_back_datastore(request: Request) -> RedirectResponse:
+    """Hand the datastore back to its own jobs (app.services.conductor.takeover.hand_back)."""
+    form = await request.form()
+
+    def handle() -> RedirectResponse:
+        host, store = _datastore_of(_text(form, "pbs"), _text(form, "store"))
+        back = validate.relative_path(_text(form, "next"))
+        result = takeover.hand_back(host, store, settings_actor(request), datetime.now(UTC))
+        return _redirect(
+            _with_query(back, takeover="handed_back" if result.ok else "hand_back_partial", ds=f"{host}/{store}")
+        )
 
     return await _run(handle)

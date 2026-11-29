@@ -173,3 +173,57 @@
   }
   updateBar();
 })();
+
+// ── A namespace's "do not prune" box and the takeover of a datastore ─────────
+// "Do not prune" disables (and greys) the keep fields of its grid: disabled fields post nothing, so the
+// stored values stay. The confirm box of "Aktiv schalten …" is loaded when it opens (a fresh checklist from
+// the PBS); its button is enabled only when nothing blocks and every stricter retention is confirmed (the
+// server checks the same).
+(function () {
+  function noPruneGrid(box) {
+    const label = box.closest("label");
+    let next = label && label.nextElementSibling;
+    while (next && !next.classList.contains("conductor-keepgrid")) next = next.nextElementSibling;
+    return next;
+  }
+  function applyNoPrune(box) {
+    const grid = noPruneGrid(box);
+    if (!grid) return;
+    grid.classList.toggle("is-no-prune", box.checked);
+    for (const input of grid.querySelectorAll("input")) input.disabled = box.checked;
+  }
+  function updateTakeSubmit(form) {
+    const submit = form && form.querySelector(".js-takeover-submit");
+    if (!submit) return;
+    const confirms = [...form.querySelectorAll(".js-takeover-confirm")];
+    submit.disabled = submit.dataset.blocked === "1" || !confirms.every((box) => box.checked);
+  }
+  async function openTakeover(button) {
+    const dialog = document.getElementById(button.dataset.takeoverOpen);
+    if (!dialog) return;
+    const body = dialog.querySelector(".js-takeover-body");
+    const loading = body.innerHTML;
+    dialog.showModal();
+    try {
+      const response = await fetch(button.dataset.takeoverUrl, { credentials: "same-origin" });
+      if (!response.ok) throw new Error(String(response.status));
+      body.innerHTML = await response.text();
+      updateTakeSubmit(body.querySelector(".js-takeover-form"));
+    } catch (error) {
+      body.replaceChildren(dialog.querySelector(".js-takeover-failed").content.cloneNode(true));
+    }
+    dialog.addEventListener("close", () => { body.innerHTML = loading; }, { once: true });
+  }
+  document.addEventListener("click", (event) => {
+    const opener = event.target.closest("[data-takeover-open]");
+    if (opener) {
+      event.preventDefault();
+      openTakeover(opener);
+    }
+  });
+  document.addEventListener("change", (event) => {
+    const el = event.target;
+    if (el.classList.contains("js-conductor-no-prune")) applyNoPrune(el);
+    else if (el.classList.contains("js-takeover-confirm")) updateTakeSubmit(el.form);
+  });
+})();

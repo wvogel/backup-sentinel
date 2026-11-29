@@ -1594,7 +1594,8 @@ button.sync-icon-btn svg { width: 16px; height: 16px; }
   white-space: nowrap;
 }
 /* The datastore dialog's headline may wrap (at its spaces, never inside a word). */
-.conductor-ds-dialog .log-dialog-head h3 { white-space: normal; }
+.conductor-ds-dialog .log-dialog-head h3,
+.conductor-take-dialog .log-dialog-head h3 { white-space: normal; }
 .log-dialog-head #sync-log-status { font-size: 0.82rem; white-space: nowrap; }
 /* The log takes the focus on open (arrow keys scroll it), without a ring. */
 .log-dialog .sync-log-pre:focus { outline: none; }
@@ -5095,3 +5096,40 @@ button.topo-light:hover { transform: none; box-shadow: none; background: var(--p
 .light-lines { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .light-lines li { display: flex; flex-direction: column; gap: 1px; overflow-wrap: anywhere; }
 .light-cost, .light-asof { font-size: 0.8rem; }
+
+/* — Backup conductor: switching a datastore to active (takeover) and handing it back —
+   The box in the datastore dialog and the two confirm boxes; headings in the border. */
+.conductor-takeover { margin: var(--gap) 0; box-shadow: none; }
+.conductor-takeover-state { margin: 0 0 4px; font-size: 0.85rem; }
+.conductor-takeover-warn { margin: 0 0 8px; color: var(--warn); font-size: 0.82rem; font-weight: 600; }
+.conductor-takeover-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.conductor-mode-fixed { display: flex; align-items: center; height: 32px; font-size: 0.85rem; font-weight: 600; }
+.conductor-noprune { margin: 0 0 6px; font-size: 0.8rem; }
+.conductor-keepgrid.is-no-prune { opacity: 0.45; }
+.conductor-take-dialog { width: min(860px, calc(100vw - 32px)); }
+.conductor-take-form { display: block; }
+.conductor-take-intro { margin: 0 0 10px; font-size: 0.85rem; }
+.conductor-take-section { margin: 0 0 var(--gap); box-shadow: none; min-width: 0; }
+.conductor-take-list { margin: 0; padding-left: 18px; font-size: 0.84rem; }
+.conductor-take-list > li { margin: 2px 0; overflow-wrap: anywhere; }
+.conductor-take-detail { display: block; color: var(--muted); font-size: 0.78rem; }
+.conductor-take-ns-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.conductor-take-ns { padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius-box); min-width: 0; }
+.conductor-take-ns.is-missing { border-color: var(--critical); }
+.conductor-take-ns-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 8px; }
+.conductor-take-ns-head .rd-state { font-size: 0.8rem; }
+.conductor-take-cmp { display: grid; grid-template-columns: minmax(0, 15rem) minmax(0, 1fr); gap: 2px 10px; margin: 6px 0 0; font-size: 0.82rem; }
+.conductor-take-cmp dt { color: var(--muted); }
+.conductor-take-cmp dd { margin: 0; overflow-wrap: anywhere; }
+.conductor-take-confirm { margin-top: 8px; font-size: 0.82rem; align-items: flex-start; }
+.conductor-take-confirm input { margin-top: 2px; }
+.conductor-take-role { margin: 0 0 4px; padding: 8px 10px; border-left: 3px solid var(--warn); font-size: 0.82rem; }
+.conductor-take-why { margin: 0 0 12px; text-align: right; }
+@media (max-width: 640px) {
+  .conductor-take-cmp { grid-template-columns: minmax(0, 1fr); }
+  .conductor-take-cmp dd { margin-bottom: 4px; }
+  .conductor-take-why { text-align: left; }
+}
+/* The confirm box's button while the checklist blocks it: visibly not clickable. */
+.conductor-take-form .js-takeover-submit:disabled,
+.conductor-take-form .js-takeover-submit:disabled:hover { opacity: 0.45; cursor: not-allowed; transform: none; box-shadow: none; }

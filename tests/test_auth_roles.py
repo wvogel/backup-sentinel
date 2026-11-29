@@ -63,6 +63,9 @@ def test_admin_wins_over_operator():
         ("POST", "/clusters/main/conductor/guests", "admin"),
         ("POST", "/clusters/main/conductor/apply-proposal", "admin"),
         ("POST", "/conductor/datastore", "admin"),
+        ("POST", "/conductor/datastore/activate", "admin"),
+        ("POST", "/conductor/datastore/hand-back", "admin"),
+        ("GET", "/conductor/datastore/activate-preview", "admin"),  # asks the PBS: admins only
         ("POST", "/conductor/retention", "admin"),
         ("POST", "/conductor/pbs", "admin"),
         ("POST", "/settings/conductor/retention", "admin"),

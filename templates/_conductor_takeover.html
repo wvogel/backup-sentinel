@@ -1,0 +1,81 @@
+{#- The confirm box of switching a datastore to active (loaded into its dialog when it opens; admins only).
+    `tv` is app/services/conductor/takeover_view.py preview_of: the fresh checklist, what will be switched
+    off, the retention per namespace (today's job vs Sentinel's) with a confirmation per stricter one.
+    The submit button stays disabled while a row other than a confirmed stricter retention is not ready
+    (static/js/conductor.js; the server refuses the same). -#}
+{% macro rows(list) %}
+  {% for row in list %}
+  <li class="rd-row is-{{ row.state }}">
+    <span class="rd-state is-{{ row.state }}"><span class="rd-mark" aria-hidden="true">{{ row.mark }}</span> <span class="rd-word">{{ row.word }}</span></span>
+    <span class="rd-text">
+      <strong class="rd-title">{{ row.title }}</strong>
+      <span class="rd-detail"{% if row.raw %} title="{{ row.raw }}"{% endif %}>{{ row.detail }}</span>
+      {% if row.fix %}<span class="rd-fix"><strong>{{ t('readiness.fix_label') }}</strong> {{ row.fix }}</span>{% endif %}
+    </span>
+  </li>
+  {% endfor %}
+{% endmacro %}
+<form action="/conductor/datastore/activate" method="post" class="conductor-take-form js-takeover-form">
+  <input type="hidden" name="pbs" value="{{ tv.host }}">
+  <input type="hidden" name="store" value="{{ tv.store }}">
+  <input type="hidden" name="next" value="{{ next }}">
+  <p class="conductor-take-intro">{{ t('takeover.intro') }}</p>
+
+  <fieldset class="dash-section conductor-take-section">
+    <legend>{{ t('takeover.checklist_title') }}</legend>
+    {% if tv.open %}<ul class="rd-list">{{ rows(tv.open) }}</ul>{% endif %}
+    {% if tv.done %}
+    <details class="rd-done"{% if not tv.open %} open{% endif %}>
+      <summary>{{ t('readiness.done_one' if tv.done|length == 1 else 'readiness.done_other', count=tv.done|length) }}</summary>
+      <ul class="rd-list">{{ rows(tv.done) }}</ul>
+    </details>
+    {% endif %}
+  </fieldset>
+
+  {% if tv.reachable %}
+  <fieldset class="dash-section conductor-take-section">
+    <legend>{{ t('takeover.jobs_title') }}</legend>
+    {% if tv.jobs %}
+    <ul class="conductor-take-list">
+      {% for job in tv.jobs %}
+      <li><strong>{{ job.what }}</strong> <span class="muted">{{ t('takeover.schedule', schedule=job.schedule) }}</span><span class="conductor-take-detail">{{ job.detail }}</span></li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="muted">{{ t('takeover.jobs_none') }}</p>
+    {% endif %}
+    {% if tv.left_off %}<p class="muted conductor-hint">{{ t('takeover.left_off', list=tv.left_off|join(', ')) }}</p>{% endif %}
+    <p class="muted conductor-hint">{{ t('takeover.jobs_hint') }}</p>
+  </fieldset>
+
+  {% if tv.namespaces %}
+  <fieldset class="dash-section conductor-take-section">
+    <legend>{{ t('takeover.retention_title') }}</legend>
+    <p class="muted conductor-hint">{{ t('takeover.retention_hint') }}</p>
+    <div class="conductor-take-ns-list">
+    {% for ns in tv.namespaces %}
+      <div class="conductor-take-ns is-{{ ns.state }}">
+        <div class="conductor-take-ns-head"><strong class="conductor-ns-name">{{ ns.ns }}</strong><span class="rd-state is-{{ ns.state }}">{{ ns.word }}</span></div>
+        <dl class="conductor-take-cmp">
+          <dt>{{ t('takeover.today') }}</dt><dd>{{ ns.today }}</dd>
+          {% for s in ns.sentinel %}<dt>{{ t('takeover.sentinel', kind=s.label) }}</dt><dd>{{ s.keep }}</dd>{% endfor %}
+        </dl>
+        {% if ns.overrides %}<p class="muted conductor-hint">{{ ns.overrides }}</p>{% endif %}
+        {% if ns.stricter %}
+        <label class="conductor-checkline conductor-take-confirm"><input type="checkbox" name="confirm_stricter" value="{{ ns.token }}" class="js-takeover-confirm"><span>{{ t('takeover.confirm_stricter', ns=ns.ns) }}</span></label>
+        {% endif %}
+      </div>
+    {% endfor %}
+    </div>
+  </fieldset>
+  {% endif %}
+
+  <p class="conductor-take-role">{{ t('takeover.role_note', role=tv.role, path=tv.path, token=tv.token) }}</p>
+  {% endif %}
+
+  <div class="conductor-dialog-foot">
+    <button type="button" class="button-secondary" data-close-dialog>{{ t('conductor.cancel') }}</button>
+    <button type="submit" class="button-primary js-takeover-submit" data-blocked="{{ '1' if tv.blocked else '0' }}"{% if tv.blocked or tv.stricter %} disabled{% endif %}>{{ t('takeover.take_submit') }}</button>
+  </div>
+  {% if tv.blocked %}<p class="muted conductor-hint conductor-take-why">{{ t('takeover.blocked') }}</p>{% elif tv.stricter %}<p class="muted conductor-hint conductor-take-why">{{ t('takeover.confirm_needed') }}</p>{% endif %}
+</form>

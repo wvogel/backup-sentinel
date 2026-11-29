@@ -23,14 +23,17 @@ import threading
 import time as _time
 from collections.abc import Callable, Iterable, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor, wait
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from typing import Any
+from urllib import parse
 
 from app import db
 from app.i18n import get_language, t
 from app.services import job_view, pbs_topology, topology_store
 from app.services.api_client import APIError, quiet_reads
-from app.services.conductor import page, proposal_store
+from app.services.conductor import app_defaults, job_retention, page, proposal_store
+from app.services.conductor import settings as chain
 from app.services.conductor.settings import MARK
 from app.services.pbs import _pbs_get_payload, may_list_all_tasks
 from app.services.proxmox import _pve_get_payload, build_token_header
@@ -64,6 +67,7 @@ class Check:
     fix: str  # what to do when it is missing ("" when nothing)
     raw: str = ""  # the server's own words behind a translated reason (shown as a tooltip)
     info: bool = False  # informational: when not ready it is a note, never "missing"
+    confirm: str = ""  # a missing row the admin may confirm explicitly ("store/ns" of a stricter retention)
 
     @property
     def kind(self) -> str:
@@ -796,6 +800,7 @@ def reset() -> None:
     with _lock:
         _cache.clear()
         _inflight.clear()
+        _ds_cache.clear()
 
 
 def check_cluster(cluster_id: int, *, fresh: bool = False) -> list[Check]:
@@ -878,3 +883,381 @@ def view(checks: list[Check]) -> dict[str, Any]:
         active_total=active["total"],
     )
     return {"groups": groups, "summary": summary}
+
+
+# --- one datastore: the checklist of its takeover (switching it to active) -------------------------
+
+MIN_DRY_RUN_HOURS = 24  # a datastore is in dry run at least this long before it may be switched to active
+OWN_JOB_PREFIX = "bs-"  # (pbs_write.OWN_JOB_PREFIX) a job of Sentinel's own: this id prefix AND the mark
+# The rows of a datastore's checklist, in the shown order.
+DATASTORE = (
+    "ds_reachable",
+    "ds_version",
+    "ds_tasks",
+    "ds_rights",
+    "ds_maintenance",
+    "ds_dry_run",
+    "ds_jobs",
+    "ds_retention",
+)
+# The token's privileges a conducted datastore needs, and the one built-in role that has them (A4).
+DS_PRIVILEGES = ("Datastore.Modify", "Datastore.Verify")
+TASK_PRIVILEGES = ("Sys.Audit",)
+DS_ROLE = "DatastoreAdmin"
+
+
+@dataclass(frozen=True)
+class NsPlan:
+    """One namespace of the datastore at takeover: what today's prune jobs keep there, what Sentinel would
+    keep (per cadence: daily and weekly guests, or the offsite copies of a namespace a sync writes into),
+    and what the takeover does (`adopt`: "keep" = the jobs' keep values become the daily and weekly rows,
+    "no_prune" = "do not prune", "" = Sentinel's own setting stays)."""
+
+    ns: str
+    pull: bool
+    today: job_retention.Today
+    sentinel: tuple[tuple[str, dict[str, int]], ...]  # (kind, resolved retention; {} = prunes nothing)
+    own: bool  # Sentinel has a setting of its own for the namespace
+    adopt: str
+    stricter: bool
+    overrides: int  # guests of the namespace with a retention of their own (not compared)
+    valid: bool = True  # every resolved retention is a valid keep set (or "do not prune")
+
+
+def confirm_token(store: str, ns: str) -> str:
+    """What the confirm box posts (`confirm_stricter`) to accept a stricter retention of exactly this namespace."""
+    return f"{store}/{ns}"
+
+
+@dataclass(frozen=True)
+class Inspection:
+    """What the takeover of one datastore needs, read in one go: the checklist and the inventory it was
+    computed from (the jobs that will be disabled, the GC schedule that will be removed, the namespaces)."""
+
+    host: str
+    store: str
+    checks: list[Check]
+    conn: Mapping[str, Any] | None = None
+    prune_jobs: tuple[dict[str, Any], ...] = ()  # enabled and scheduled foreign prune jobs of the store
+    verify_jobs: tuple[dict[str, Any], ...] = ()  # scheduled foreign verify jobs of the store
+    left_off: tuple[tuple[str, str], ...] = ()  # (kind, id) of foreign jobs already off: not touched
+    gc_schedule: str | None = None
+    namespaces: tuple[NsPlan, ...] = ()
+    mode: str = "off"
+    dry_run_since: datetime | None = None
+    active_since: datetime | None = None
+    open_takeover: tuple[dict[str, Any], ...] = field(default=())
+
+    def blocking(self, confirmed: Iterable[str] = ()) -> list[Check]:
+        """The rows that refuse the takeover: every ✗ and ? that is not a note, except a stricter retention
+        the admin confirmed for exactly that namespace."""
+        ok = set(confirmed)
+        return [c for c in self.checks if c.ok is not True and not c.info and not (c.confirm and c.confirm in ok)]
+
+
+def _own_job(job: Mapping[str, Any]) -> bool:
+    return str(job.get("id") or "").startswith(OWN_JOB_PREFIX) and str(job.get("comment") or "").startswith(MARK)
+
+
+def _disabled(job: Mapping[str, Any]) -> bool:
+    value = job.get("disable")
+    return value not in (None, False, 0, "0", "", "false")
+
+
+def _ns_label(ns: str) -> str:
+    return ns or t("conductor.ns_root")
+
+
+def keep_text(keep: Mapping[str, int] | None) -> str:
+    """A retention in words: "keep-daily 30, keep-monthly 6" as the grid labels say it."""
+    if not keep:
+        return t("readiness.ds_keeps_all")
+    return ", ".join(f"{t('conductor.' + k)} {v}" for k, v in keep.items())
+
+
+def today_text(now: job_retention.Today) -> str:
+    if now.kind == job_retention.NONE:
+        return t("readiness.ds_no_prune_job")
+    if now.kind == job_retention.ALL:
+        return t("readiness.ds_job_keeps_all", jobs=", ".join(now.jobs))
+    return f"{keep_text(now.keep)} ({', '.join(now.jobs)})"
+
+
+def _override_counts(host: str, store: str) -> dict[str, int]:
+    """ns -> guests (all clusters) that back up into (host, store, ns) with a retention of their own."""
+    counts: dict[str, int] = {}
+    hosts = proposal_store.pbs_hosts()
+    for cluster in db.list_clusters():
+        plans, targets = page.load_plans(cluster["id"], db.list_cluster_guests(cluster["id"]))
+        by_storage = {tg["storage_id"]: tg for tg in targets}
+        for plan in plans.values():
+            target = by_storage.get(plan.storage) if plan.backup and plan.storage else None
+            if not target or not plan.retention_override:
+                continue
+            if proposal_store.target_host(target, hosts) == host and target["datastore"] == store:
+                ns = str(target.get("namespace") or "")
+                counts[ns] = counts.get(ns, 0) + 1
+    return counts
+
+
+def _plan_namespace(
+    ns: str,
+    pull: bool,
+    jobs: list[dict[str, Any]],
+    ns_row: Mapping[str, Any] | None,
+    pbs_row: Mapping[str, Any] | None,
+    app: Mapping[str, Any],
+    overrides: int,
+) -> NsPlan:
+    now = job_retention.today(jobs, ns)
+    kinds = ("offsite",) if pull else ("daily", "weekly")
+    resolved = tuple(
+        (
+            kind,
+            dict(chain.resolve_retention(None, None if pull else kind, ns_row, pbs_row, app, pull_target=pull) or {}),
+        )
+        for kind in kinds
+    )
+    valid = all(
+        not keep or all(k in job_retention.KEEP_KEYS and isinstance(v, int) and v >= 1 for k, v in keep.items())
+        for _kind, keep in resolved
+    )
+    own = bool(ns_row and (ns_row.get("retention_daily") or ns_row.get("retention_weekly") or ns_row.get("no_prune")))
+    if not own:
+        adopt = "keep" if now.kind == job_retention.KEEP else "no_prune"
+        return NsPlan(ns, pull, now, resolved, False, adopt, False, overrides, valid)
+    strict = any(job_retention.stricter(now, keep) for _kind, keep in resolved)
+    return NsPlan(ns, pull, now, resolved, True, "", strict, overrides, valid)
+
+
+def _ns_check(store: str, plan: NsPlan) -> Check:
+    key = f"ds_retention:{plan.ns}"
+    title = t("readiness.ds_retention_title", ns=_ns_label(plan.ns))
+    today = today_text(plan.today)
+    mine = "; ".join(f"{t('conductor.ret_' + kind)}: {keep_text(keep)}" for kind, keep in plan.sentinel)
+    if not plan.valid:
+        return Check(
+            key, False, title, t("readiness.ds_retention_invalid", sentinel=mine), t("readiness.fix_retention")
+        )
+    if plan.adopt == "keep":
+        return Check(key, True, title, t("readiness.ds_adopt_keep", today=today), "")
+    if plan.adopt == "no_prune":
+        return Check(key, True, title, t("readiness.ds_adopt_no_prune", today=today), "")
+    if plan.stricter:
+        return Check(
+            key,
+            False,
+            title,
+            t("readiness.ds_stricter", today=today, sentinel=mine),
+            t("readiness.fix_stricter"),
+            confirm=confirm_token(store, plan.ns),
+        )
+    return Check(key, True, title, t("readiness.ds_retention_ok", today=today, sentinel=mine), "")
+
+
+def _rights_row(store: str, conn: Mapping[str, Any], rd: _Reader) -> Check:
+    title = t("readiness.ds_rights_title")
+    path = f"/datastore/{store}"
+    try:
+        missing = _missing_rights(
+            [(path, DS_PRIVILEGES), ("/system/tasks", TASK_PRIVILEGES)],
+            lambda p: rd.pbs(conn, "/access/permissions", {"path": p}),
+        )
+    except APIError as exc:
+        return _unknown("ds_rights", title, exc)
+    token = str(conn.get("api_token_id") or "?")
+    if missing:
+        return Check(
+            "ds_rights",
+            False,
+            title,
+            t("readiness.rights_missing", list=_list_missing(missing)),
+            t("readiness.fix_ds_role", role=DS_ROLE, path=path, token=token),
+        )
+    return Check("ds_rights", True, title, t("readiness.ds_rights_ok", path=path, token=token, role=DS_ROLE), "")
+
+
+def _dry_run_row(row: Mapping[str, Any], now: datetime) -> Check:
+    title = t("readiness.ds_dry_run_title", hours=MIN_DRY_RUN_HOURS)
+    mode = row.get("mode") or "off"
+    since = row.get("dry_run_since")
+    if mode == "active":
+        return Check("ds_dry_run", False, title, t("readiness.ds_already_active"), "")
+    if mode != "dry_run" or since is None:
+        return Check("ds_dry_run", False, title, t("readiness.ds_not_dry_run"), t("readiness.fix_dry_run"))
+    left = since + timedelta(hours=MIN_DRY_RUN_HOURS) - now
+    if left > timedelta(0):
+        hours = int(left.total_seconds() // 3600) + (1 if left.total_seconds() % 3600 else 0)
+        return Check("ds_dry_run", False, title, t("readiness.ds_dry_run_short", hours=hours), "")
+    return Check(
+        "ds_dry_run", True, title, t("readiness.ds_dry_run_ok", hours=int((now - since).total_seconds() // 3600)), ""
+    )
+
+
+def _store_rows(rows: Any, store: str) -> list[dict[str, Any]]:
+    return [
+        dict(r) for r in (rows if isinstance(rows, list) else []) if isinstance(r, dict) and r.get("store") == store
+    ]
+
+
+def inspect_datastore(pbs_host: str, store: str, now: datetime | None = None) -> Inspection:
+    """Read what the takeover of (pbs_host, store) needs and check it (GET requests only, each once, short
+    timeouts; a read that fails makes its row "could not be determined"). The checks are made through the
+    connection the executor will use (`executor.connection_for`)."""
+    from app.services.conductor import executor  # (executor imports this module)
+
+    now = now or datetime.now(UTC)
+    with quiet_reads():
+        return _inspect(pbs_host, store, now, executor.connection_for(pbs_host))
+
+
+def _inspect(host: str, store: str, now: datetime, conn: Mapping[str, Any] | None) -> Inspection:
+    rd = _Reader()
+    row = db.get_conductor_datastore(host, store)
+    base = {
+        "mode": row.get("mode") or "off",
+        "dry_run_since": row.get("dry_run_since"),
+        "active_since": row.get("active_since"),
+        "open_takeover": tuple(db.list_takeover(host, store)),
+    }
+    checks: list[Check] = []
+    title = t("readiness.ds_reachable_title")
+    if conn is None:
+        checks.append(Check("ds_reachable", False, title, t("readiness.no_pbs_token"), t("readiness.fix_pbs_reach")))
+        checks.append(_dry_run_row(row, now))
+        return Inspection(host, store, checks, **base)
+    try:
+        info = rd.pbs(conn, "/version")
+    except APIError as exc:
+        why = _why(exc)
+        checks.append(Check("ds_reachable", False, title, str(why), t("readiness.fix_pbs_reach"), why.raw))
+        checks.append(_dry_run_row(row, now))
+        return Inspection(host, store, checks, conn=conn, **base)
+    version = info.get("version") if isinstance(info, dict) else None
+    token = str(conn.get("api_token_id") or "?")
+    checks.append(
+        Check("ds_reachable", True, title, t("readiness.pbs_reachable_ok", version=version or "?", token=token), "")
+    )
+    checks.append(_version_row("ds_version", t("readiness.ds_version_title"), info, MIN_PBS, "readiness.version_pbs"))
+    tasks_title = t("readiness.ds_tasks_title")
+    try:
+        allowed = rd.tasks_allowed(conn)
+        checks.append(
+            Check("ds_tasks", True, tasks_title, t("readiness.pbs_tasks_ok"), "")
+            if allowed
+            else Check("ds_tasks", False, tasks_title, t("readiness.pbs_tasks_missing"), t("readiness.fix_audit_role"))
+        )
+    except APIError as exc:
+        checks.append(_unknown("ds_tasks", tasks_title, exc))
+    checks.append(_rights_row(store, conn, rd))
+
+    quoted = parse.quote(store, safe="")
+    maint_title = t("readiness.ds_maintenance_title")
+    gc_schedule: str | None = None
+    try:
+        config = rd.pbs(conn, f"/config/datastore/{quoted}")
+        if not isinstance(config, dict):
+            raise APIError(t("readiness.bad_answer"))
+        gc_schedule = str(config.get("gc-schedule") or "").strip() or None
+        maintenance = str(config.get("maintenance-mode") or "").strip()
+        checks.append(
+            Check("ds_maintenance", False, maint_title, t("readiness.ds_maintenance_on", mode=maintenance), "")
+            if maintenance
+            else Check("ds_maintenance", True, maint_title, t("readiness.ds_maintenance_off"), "")
+        )
+        config_ok = True
+    except APIError as exc:
+        checks.append(_unknown("ds_maintenance", maint_title, exc))
+        config_ok = False
+    checks.append(_dry_run_row(row, now))
+
+    jobs_title = t("readiness.ds_jobs_title")
+    try:
+        prune_rows = _store_rows(rd.pbs(conn, "/config/prune"), store)
+        verify_rows = _store_rows(rd.pbs(conn, "/config/verify"), store)
+    except APIError as exc:
+        checks.append(_unknown("ds_jobs", jobs_title, exc))
+        return Inspection(host, store, checks, conn=conn, gc_schedule=gc_schedule, **base)
+    foreign_prune = [j for j in prune_rows if not _own_job(j)]
+    foreign_verify = [j for j in verify_rows if not _own_job(j)]
+    prune = [j for j in foreign_prune if not _disabled(j) and str(j.get("schedule") or "").strip()]
+    verify = [j for j in foreign_verify if str(j.get("schedule") or "").strip()]
+    left_off = tuple(("prune", str(j["id"])) for j in foreign_prune if j not in prune) + tuple(
+        ("verify", str(j["id"])) for j in foreign_verify if j not in verify
+    )
+    if config_ok:
+        parts = [t("readiness.duties_prune", count=len(prune)), t("readiness.duties_verify", count=len(verify))]
+        if gc_schedule:
+            parts.append(t("readiness.ds_gc_schedule", schedule=gc_schedule))
+        checks.append(Check("ds_jobs", True, jobs_title, t("readiness.ds_jobs_ok", list=_join(parts)), ""))
+    else:
+        checks.append(_unk("ds_jobs", jobs_title, t("readiness.ds_gc_unread")))
+
+    ret_title = t("readiness.ds_namespaces_title")
+    try:
+        listed = rd.pbs(conn, f"/admin/datastore/{quoted}/namespace")
+        if not isinstance(listed, list):
+            raise APIError(t("readiness.bad_answer"))
+    except APIError as exc:
+        checks.append(_unknown("ds_retention", ret_title, exc))
+        return Inspection(
+            host, store, checks, conn=conn, prune_jobs=tuple(prune), verify_jobs=tuple(verify),
+            left_off=left_off, gc_schedule=gc_schedule, **base,
+        )  # fmt: skip
+    rows = {n["ns"]: n for n in db.list_conductor_namespaces() if (n["pbs_host"], n["store"]) == (host, store)}
+    names = {str(r.get("ns") or "") for r in listed if isinstance(r, dict)} | set(rows)
+    pulled = proposal_store.pull_targets()
+    pbs_row, app = db.get_conductor_pbs(host), app_defaults.load()
+    overrides = _override_counts(host, store)
+    plans = tuple(
+        _plan_namespace(ns, (host, store, ns) in pulled, prune, rows.get(ns), pbs_row, app, overrides.get(ns, 0))
+        for ns in sorted(names)
+    )
+    checks += [_ns_check(store, plan) for plan in plans]
+    return Inspection(
+        host, store, checks, conn=conn, prune_jobs=tuple(prune), verify_jobs=tuple(verify), left_off=left_off,
+        gc_schedule=gc_schedule, namespaces=plans, **base,
+    )  # fmt: skip
+
+
+_ds_cache: dict[tuple[str, str, str], tuple[float, Inspection]] = {}
+
+
+def check_datastore(pbs_host: str, store: str, *, fresh: bool = True) -> list[Check]:
+    """The checklist of switching one datastore to active (see `inspect_datastore`); `fresh=False` may
+    reuse an answer of the last minute."""
+    return datastore_inspection(pbs_host, store, fresh=fresh).checks
+
+
+def datastore_inspection(pbs_host: str, store: str, *, fresh: bool = True, now: datetime | None = None) -> Inspection:
+    key = (pbs_host, store, get_language())
+    with _lock:
+        hit = _ds_cache.get(key)
+    if hit and not fresh and _clock() - hit[0] < CACHE_TTL:
+        return hit[1]
+    found = inspect_datastore(pbs_host, store, now)
+    with _lock:
+        _ds_cache[key] = (_clock(), found)
+    return found
+
+
+def datastore_rows(checks: Iterable[Check]) -> list[dict[str, Any]]:
+    """The checklist rows as the confirm box shows them (state, mark, texts, and the confirmation)."""
+    rows = []
+    for check in checks:
+        state, mark = _INFO_STATE if check.info and check.ok is None else _STATE[check.ok]
+        rows.append(
+            {
+                "key": check.key,
+                "state": state,
+                "mark": mark,
+                "word": t(f"readiness.state_{state}"),
+                "title": check.title,
+                "detail": check.detail,
+                "fix": check.fix,
+                "raw": check.raw,
+                "confirm": check.confirm,
+                "blocking": check.ok is not True and not check.info and not check.confirm,
+            }
+        )
+    return rows

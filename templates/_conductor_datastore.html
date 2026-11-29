@@ -16,12 +16,17 @@
       <input type="hidden" name="store" value="{{ d.store }}">
       <input type="hidden" name="next" value="/clusters/{{ cluster.slug }}#overview">
       <div class="conductor-fields">
+        {%- if row.mode == 'active' %}
+        {#- Active is left only by the hand-back below: no mode field, so saving keeps it. #}
+        <label><span>{{ t('conductor.mode') }}</span><span class="conductor-mode-fixed">{{ t('conductor.mode_active') }}</span></label>
+        {%- else %}
         <label><span>{{ t('conductor.mode') }}</span>
           <select name="mode">
             <option value="off" {% if row.mode == 'off' %}selected{% endif %}>{{ t('conductor.mode_off') }}</option>
             <option value="dry_run" {% if row.mode == 'dry_run' %}selected{% endif %}>{{ t('conductor.mode_dry_run') }}</option>
           </select>
         </label>
+        {%- endif %}
         <label><span>{{ t('conductor.gc_days') }}</span><input type="number" name="gc_interval_days" min="1" max="30"{% if row.gc_interval_days is not none %} value="{{ row.gc_interval_days }}"{% endif %} placeholder="{{ d.gc.value }}"{% if row.gc_interval_days is none %} title="{{ d.gc.title }}"{% endif %}></label>
         <label><span>{{ t('conductor.verify_days') }}</span><input type="number" name="verify_recheck_days" min="1" max="365"{% if row.verify_recheck_days is not none %} value="{{ row.verify_recheck_days }}"{% endif %} placeholder="{{ d.verify.value }}"{% if row.verify_recheck_days is none %} title="{{ d.verify.title }}"{% endif %}></label>
         <input type="hidden" name="slow_field" value="1">
@@ -42,6 +47,31 @@
         <button type="submit" class="button-primary">{{ t('conductor.save') }}</button>
       </div>
     </form>
+
+    {%- set tk = d.takeover %}
+    <fieldset class="dash-section conductor-takeover" id="conductor-takeover-{{ dom_id }}">
+      <legend>{{ t('takeover.box_title') }}</legend>
+      {%- if tk.mode == 'active' %}
+      <p class="conductor-takeover-state"><strong>{{ t('takeover.active_since', since=tk.active_since) }}</strong></p>
+      <p class="muted conductor-hint">{{ t('takeover.active_hint') }}</p>
+      {%- elif tk.mode == 'dry_run' %}
+      <p class="conductor-takeover-state">{{ t('takeover.dry_run_since', since=tk.dry_run_since) }}</p>
+      <p class="muted conductor-hint">{{ t('takeover.take_hint', hours=tk.min_hours) }}</p>
+      {%- else %}
+      <p class="muted conductor-hint">{{ t('takeover.off_hint', hours=tk.min_hours) }}</p>
+      {%- endif %}
+      {%- if tk.undo and tk.mode != 'active' %}
+      <p class="conductor-takeover-warn">{{ t('takeover.half_way', count=tk.undo|length) }}</p>
+      {%- endif %}
+      <div class="conductor-takeover-actions">
+        {%- if tk.can_take and not tk.undo %}
+        <button type="button" class="button-primary" data-takeover-open="conductor-take-{{ dom_id }}" data-takeover-url="/conductor/datastore/activate-preview?{{ {'pbs': d.host, 'store': d.store, 'next': '/clusters/' ~ cluster.slug ~ '#overview'}|urlencode }}">{{ t('takeover.take_button') }}</button>
+        {%- endif %}
+        {%- if tk.can_hand_back %}
+        <button type="button" class="button-secondary" data-open-dialog="conductor-handback-{{ dom_id }}">{{ t('takeover.hand_back_button') }}</button>
+        {%- endif %}
+      </div>
+    </fieldset>
 
     <h4 class="conductor-sub">{{ t('conductor.routes_title') }}</h4>
     {% if not d.routes %}<p class="muted">{{ t('conductor.routes_none') }}</p>{% endif %}
@@ -75,6 +105,53 @@
     {% endfor %}
   </div>
 </dialog>
+{%- set tk = d.takeover %}
+{%- if tk.can_take %}
+{#- The confirm box of "Aktiv schalten …": its content (the fresh checklist) is loaded when it opens. #}
+<dialog class="log-dialog conductor-dialog conductor-take-dialog" id="conductor-take-{{ dom_id }}" aria-labelledby="conductor-take-title-{{ dom_id }}">
+  <div class="log-dialog-head">
+    <h3 id="conductor-take-title-{{ dom_id }}">{{ t('takeover.confirm_title', ds=d.title) }}</h3>
+    <button type="button" class="log-dialog-btn" data-close-dialog title="{{ t('common.close') }}" aria-label="{{ t('common.close') }}">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+    </button>
+  </div>
+  <div class="conductor-dialog-body js-takeover-body" aria-live="polite">
+    <p class="muted">{{ t('takeover.loading') }}</p>
+  </div>
+  <template class="js-takeover-failed"><p class="conductor-takeover-warn">{{ t('takeover.load_failed') }}</p></template>
+</dialog>
+{%- endif %}
+{%- if tk.can_hand_back %}
+<dialog class="log-dialog conductor-dialog conductor-take-dialog" id="conductor-handback-{{ dom_id }}" aria-labelledby="conductor-handback-title-{{ dom_id }}">
+  <div class="log-dialog-head">
+    <h3 id="conductor-handback-title-{{ dom_id }}">{{ t('takeover.hand_back_title', ds=d.title) }}</h3>
+    <button type="button" class="log-dialog-btn" data-close-dialog title="{{ t('common.close') }}" aria-label="{{ t('common.close') }}">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+    </button>
+  </div>
+  <form action="/conductor/datastore/hand-back" method="post" class="conductor-dialog-form">
+    <input type="hidden" name="pbs" value="{{ d.host }}">
+    <input type="hidden" name="store" value="{{ d.store }}">
+    <input type="hidden" name="next" value="/clusters/{{ cluster.slug }}#overview">
+    <div class="conductor-dialog-body">
+      <p>{{ t('takeover.hand_back_intro') }}</p>
+      <fieldset class="dash-section conductor-take-section">
+        <legend>{{ t('takeover.undo_title') }}</legend>
+        {%- if tk.undo %}
+        <ul class="conductor-take-list">{% for line in tk.undo %}<li>{{ line }}</li>{% endfor %}</ul>
+        {%- else %}
+        <p class="muted">{{ t('takeover.undo_none') }}</p>
+        {%- endif %}
+      </fieldset>
+      <p class="muted conductor-hint">{{ t('takeover.hand_back_hint') }}</p>
+    </div>
+    <div class="conductor-dialog-foot">
+      <button type="button" class="button-secondary" data-close-dialog>{{ t('conductor.cancel') }}</button>
+      <button type="submit" class="button-primary">{{ t('takeover.hand_back_submit') }}</button>
+    </div>
+  </form>
+</dialog>
+{%- endif %}
 {% endmacro %}
 
 {% macro window_row(w) %}

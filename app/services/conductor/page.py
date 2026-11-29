@@ -84,7 +84,8 @@ def retention_grid(inh: Inherit, host: str, store: str, ns: str, *, pull: bool) 
     daily, weekly = ns_row.get("retention_daily") or {}, ns_row.get("retention_weekly") or {}
     if pull and daily and weekly and daily != weekly:  # set apart in an older version: saving sets both
         legacy = t("conductor.ret_legacy", daily=_keep_text(daily), weekly=_keep_text(weekly))
-    return {"host": host, "store": store, "ns": ns, "pull": pull, "rows": rows, "legacy": legacy}
+    no_prune = bool(ns_row.get("no_prune"))
+    return {"host": host, "store": store, "ns": ns, "pull": pull, "rows": rows, "legacy": legacy, "no_prune": no_prune}
 
 
 def _keep_text(keep: Mapping[str, int]) -> str:
@@ -201,8 +202,13 @@ def _datastores(
 ) -> dict[str, dict[str, Any]]:
     """Per datastore of the diagram that sits on a PBS of this cluster: its
     settings, the namespaces backups or pulls arrive in, and its routes."""
+    from app.services.conductor import takeover_view  # (it reaches readiness, which imports this module)
+
     hosts = proposal_store.pbs_hosts(connections)
     stored = {(d["pbs_host"], d["store"]): d for d in db.list_conductor_datastores()}
+    undo: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for item in db.list_open_takeovers():
+        undo.setdefault((item["pbs_host"], item["store"]), []).append(item)
     pulled_into = proposal_store.pull_targets(routes, hosts=hosts)
     arriving: dict[str, set[str]] = {}
     for edge in topology.get("edges", []):
@@ -249,6 +255,7 @@ def _datastores(
                     "verify": _inherited(inh, "verify_recheck_days", host),
                     "namespaces": namespaces,
                     "routes": mine,
+                    "takeover": takeover_view.dialog_state(row, undo.get((host, store), [])),
                 }
     return result
 
