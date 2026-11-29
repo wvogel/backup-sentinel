@@ -1334,6 +1334,7 @@ def _apply_own_verifies(
     out_failed = {k: dict(v) for k, v in failed.items()}
     holds: dict[GroupKey, datetime] = {}
     quiet: dict[GroupKey, datetime] = {}
+    quiet_from: dict[GroupKey, datetime] = {}  # group -> the start of the verify that put it on a silent hold
     corrupt: set[tuple[GroupKey, datetime]] = set()
     newest: dict[GroupKey, list[dict[str, Any]]] = {}
     for verify, rows in answers:  # oldest end first: the newest answer wins
@@ -1354,6 +1355,12 @@ def _apply_own_verifies(
             )
         ):
             quiet[key] = max(quiet.get(key, _NEVER), verify["ended"] + QUIET_HOLD)
+            quiet_from[key] = max(quiet_from.get(key, _NEVER), _own_start(verify))
+    # L7: the answer is read once and kept; a finished snapshot the listing shows since that verify started and
+    # that carries no verification is due for PBS too - the silent hold ends at once
+    for key in [k for k in quiet if any(s.ended is not None and s.verified is None and s.time >= quiet_from[k]
+                                         for s in snaps.get(k, ()))]:  # fmt: skip
+        del quiet[key]
     for key, rows in newest.items():
         if key not in out:
             continue

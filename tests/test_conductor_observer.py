@@ -1314,6 +1314,23 @@ class ObserverTestCase(unittest.TestCase):
         self.assertEqual(obs.state.not_before[("verify", key)], quiet_until)
         self.assertNotIn(("verify", key), observer.observe_full(NOW + timedelta(hours=6)).state.not_before)
 
+    def test_the_silent_hold_ends_when_a_new_unverified_snapshot_is_listed(self) -> None:
+        """L7: the answer of the skipped verify is read once and kept; a finished snapshot newer than that verify's
+        start without a verification lifts the 6 h hold at once (the next verify does real work)."""
+        key, times, older = self.evidence_group()
+        task_id, first = self.own_group_verify(NOW - timedelta(minutes=3), None)
+        db.finish_own_task(task_id, ended_at=NOW - timedelta(minutes=2), ok=True)
+        _second_id, _second = self.own_group_verify(NOW - timedelta(minutes=2), 1)
+        self.fresh[key] = [
+            self.answer(at, "ok", first if at in (times[0], times[28], times[29]) else older[at]) for at in times
+        ]
+        self.assertIn(("verify", key), observer.observe_full(NOW).state.not_before)
+        self.snapshot(self.pbs_a, "store-a", "ct/9100", NOW - timedelta(seconds=30), finished=True)  # a new backup
+        observer.invalidate()  # (the next listing; the verify's answer stays as read)
+        later = NOW + timedelta(minutes=1)
+        state = observer.observe_full(later).state
+        self.assertLessEqual(state.not_before.get(("verify", key), later), later)  # nothing holds it any more
+
     def test_a_newer_foreign_verify_pbs_reports_wins_over_the_stored_one(self) -> None:
         key = self.verify_setup()
         at = NOW - timedelta(days=3)
