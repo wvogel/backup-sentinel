@@ -667,11 +667,20 @@ def _real_jobs(
     return rows, max(0, len(shown) - MAX_JOBS)
 
 
-def _own_counts(real: Iterable[Mapping[str, Any]], lanes: Collection[str]) -> dict[str, int]:
-    """Sentinel's own open tasks on the given lanes, per kind that counts."""
+def _own_counts(
+    real: Iterable[Mapping[str, Any]], lanes: Collection[str], cluster_id: int | None = None
+) -> dict[str, int]:
+    """Sentinel's own open tasks on the given lanes, per kind that counts - and the cluster's own backups on any
+    lane (an active cluster backing up to a datastore in dry run: they are real all the same)."""
     counts = dict.fromkeys(COUNTED, 0)
     for r in real:
-        if r.get("ours") and r["end"] is None and r["lane"] in lanes and r["kind"] in counts:
+        if not r.get("ours") or r["end"] is not None or r["kind"] not in counts:
+            continue
+        if r["kind"] == "backup" and r.get("cluster_id") is not None:
+            mine = r["cluster_id"] == cluster_id
+        else:
+            mine = r["lane"] in lanes
+        if mine:
             counts[r["kind"]] += 1
     return counts
 
@@ -758,7 +767,7 @@ def build(
         )
     ]
     counts = running_counts(virtual_now, now)
-    own_counts = _own_counts(data["real"], active_lanes)
+    own_counts = _own_counts(data["real"], active_lanes, info.cluster_id)
 
     lanes = []
     lane_names: dict[str, list[str]] = {}
@@ -944,19 +953,26 @@ def load(cluster: Mapping[str, Any], now: datetime | None = None) -> dict[str, A
 
 
 def own_counts_by_cluster(now: datetime) -> dict[int, dict[str, int]]:
-    """cluster id → what Sentinel really runs right now on the active datastores of its diagram (one
-    query for the open own tasks; only clusters where something runs)."""
+    """cluster id → what Sentinel really runs right now: its own backups of the cluster, and its own tasks on the
+    active datastores of the cluster's diagram (one query for the open own tasks; only clusters where something
+    runs)."""
     open_tasks = [t_ for t_ in db.open_own_tasks() if t_["kind"] in COUNTED]
     if not open_tasks:
         return {}
     modes = {(d["pbs_host"], d["store"]): d["mode"] for d in db.list_conductor_datastores()}
     hosts = {c["id"]: job_view.pbs_host(c["api_url"]) for c in db.list_pbs_connections()}
     result: dict[int, dict[str, int]] = {}
-    for cid, topology in sorted(db.list_cluster_topologies().items()):
-        stores = {k for k in dryrun.topology_stores(topology or {}, hosts) if modes.get(k) == "active"}
+    topologies = db.list_cluster_topologies()
+    backing_up = {t_["cluster_id"] for t_ in open_tasks if t_["kind"] == "backup" and t_.get("cluster_id") is not None}
+    for cid in sorted(set(topologies) | backing_up):
+        stores = {k for k in dryrun.topology_stores(topologies.get(cid) or {}, hosts) if modes.get(k) == "active"}
         counts = dict.fromkeys(COUNTED, 0)
         for task in open_tasks:
-            if (task["pbs_host"], task["store"]) in stores:
+            if task["kind"] == "backup" and task.get("cluster_id") is not None:
+                # an own backup is the cluster's, whatever the mode of its target (seen live: an active cluster
+                # backing up to a datastore in dry run showed only the dry run's part)
+                counts["backup"] += task["cluster_id"] == cid
+            elif (task["pbs_host"], task["store"]) in stores:
                 counts[task["kind"]] += 1
         if any(counts.values()):
             result[cid] = counts

@@ -679,7 +679,9 @@ def list_own_tasks(since: datetime) -> list[dict[str, Any]]:
         return [dict(row) for row in cur.fetchall()]
 
 
-_OWN_TASK_COLUMNS = "id, pbs_host, store, ns, grp, kind, upid, started_at, ended_at, ok, detail, snapshot_time"
+_OWN_TASK_COLUMNS = (
+    "id, pbs_host, store, ns, grp, kind, upid, started_at, ended_at, ok, detail, snapshot_time, cluster_id"
+)
 
 
 def list_own_tasks_for_stores(stores: Collection[tuple[str, str]], since: datetime) -> list[dict[str, Any]]:
