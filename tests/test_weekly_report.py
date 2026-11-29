@@ -297,6 +297,18 @@ class ConductorSectionTests(unittest.TestCase):
         self.assertIn("pbs-frankfurt · nas-x1-volume1", html)
         self.assertNotIn("refused", text + html)
 
+    def test_the_html_heading_is_translated_and_nothing_is_cut(self):
+        section = self.section()
+        many = dict(
+            section, datastores=[dict(section["datastores"][0], label=f"pbs-x · store-{i:02}") for i in range(20)]
+        )
+        _subject, text, html, _pngs = self.email(many)
+        self.assertIn("Was Sentinel selbst ausgeführt hat", html)
+        self.assertNotIn("weekly.", html + text)
+        for i in range(20):
+            self.assertIn(f"store-{i:02}", text)
+            self.assertIn(f"store-{i:02}", html)
+
     def test_weekly_report_without_activity_has_no_conductor_section(self):
         _subject, text, _html, _pngs = self.email(None)
         self.assertNotIn("Sentinel selbst", text)

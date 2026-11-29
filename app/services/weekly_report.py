@@ -33,8 +33,8 @@ def due_week(now_local: datetime, last_sent: str) -> str | None:
     return None if key == last_sent else key
 
 
-def _listed(lines: list[str]) -> list[str]:
-    if len(lines) <= MAX_LISTED:
+def _listed(lines: list[str], uncapped: bool = False) -> list[str]:
+    if uncapped or len(lines) <= MAX_LISTED:
         return lines
     return [*lines[:MAX_LISTED], ts("weekly.more", count=len(lines) - MAX_LISTED)]
 
@@ -60,6 +60,7 @@ class Section:
     key: str  # i18n key of the heading, takes {count}
     tone: str  # critical | warning | info
     items: list[Item] = field(default_factory=list)
+    uncapped: bool = False  # every item listed (the conductor's section: nothing is cut)
 
 
 @dataclass
@@ -270,7 +271,7 @@ def text(report: WeeklyReport) -> str:
 
     def section_lines(section: Section) -> list[str]:
         items = [line(item) for item in section.items]
-        return [ts(section.key, count=len(items)), *_listed(items), ""]
+        return [ts(section.key, count=len(items)), *_listed(items, section.uncapped), ""]
 
     for section in report.problems:
         lines += section_lines(section)

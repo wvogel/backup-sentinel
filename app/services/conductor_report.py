@@ -379,4 +379,4 @@ def weekly_section(now: datetime) -> Any:
     if not lines:
         return None
     items = [weekly_report.Item(name=label, detail=detail, tone="info") for label, detail in lines]
-    return weekly_report.Section(key="weekly.conductor_title", tone="info", items=items)
+    return weekly_report.Section(key="weekly.section_conductor", tone="info", items=items, uncapped=True)
