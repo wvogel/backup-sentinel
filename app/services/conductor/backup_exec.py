@@ -294,7 +294,7 @@ def notify_state(obs: Observation, now: datetime) -> None:
             continue
         for g in obs.state.guests:
             if g.cluster_id == c.id and g.plan.backup and g.target is not None and not g.needs_attention and \
-                    planner_is_due(g, obs.state.snaps.get(g.target), c):  # fmt: skip
+                    not g.gone and planner_is_due(g, obs.state.snaps.get(g.target), c):  # fmt: skip
                 _notify("backup_missed", f"{names.get(c.id, c.id)}/{g.vmid}", f"{c.day_start:%Y-%m-%d}")
     for c in obs.state.clusters:
         if c.mode == MODE:

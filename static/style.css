@@ -5086,6 +5086,12 @@ button.topo-gear svg { width: 13px; height: 13px; }
 .rt-more { display: block; margin: 0; font-size: 0.68rem; color: var(--muted); text-align: right; }
 .rt-loading { margin: 0; }
 .rt-jobs { margin-top: 10px; }
+/* The night's open and failed guests by name (wrap, no cap) and the guests no longer in PVE (v3.43.11). */
+.rt-night { margin: 10px 0 2px; }
+.rt-night-list { margin: 0 0 2px; font-size: 0.82rem; overflow-wrap: anywhere; }
+.rt-gone { margin: 10px 0 0; box-shadow: none; }
+.rt-gone-intro { margin: 0 0 6px; font-size: 0.78rem; color: var(--muted); }
+.rt-gone-list { margin: 0; padding-left: 18px; font-size: 0.82rem; overflow-wrap: anywhere; }
 .rt-jobs > summary { cursor: pointer; font-size: 0.8rem; font-weight: 600; }
 .rt-jobs .is-failed td:last-child { color: var(--critical); }
 .rt-bar:focus { outline: none; }

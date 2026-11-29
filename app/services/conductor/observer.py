@@ -872,6 +872,7 @@ def _observe_cluster(
                 bitmap_intact=False,
                 attempts=0,
                 needs_attention=False,
+                gone=bool(vm.get("gone")),
             )
         )
     groups = {g.vmid: g.group for g in guests}

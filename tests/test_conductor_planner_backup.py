@@ -368,3 +368,12 @@ def test_a_retry_waits_for_its_gap():
     assert started(plan(state([failed], not_before={key: NOW - timedelta(minutes=1)}))) == [("pve-node-1", "vm/100")]
     fresh = guest(100)  # no attempt yet: the entry does not hold a first backup
     assert started(plan(state([fresh], not_before={key: NOW + timedelta(minutes=10)}))) == [("pve-node-1", "vm/100")]
+
+
+def test_a_guest_gone_from_pve_is_not_planned():
+    """v3.43.11: missing from PVE at the last sync (and not merely on an offline node): not due, never started."""
+    from dataclasses import replace
+
+    gone = replace(guest(100), gone=True)
+    assert plan(state([gone])) == []
+    assert started(plan(state([gone, guest(101, "pve-node-2")]))) == [("pve-node-2", "vm/101")]

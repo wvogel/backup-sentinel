@@ -5,6 +5,15 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v3.43.11] - 2026-11-29
+
+### Added
+- **The night line names its open and failed guests:** under "Heute Nacht: …" on the Run tab of an active cluster stand "Offen: <name> (<vmid>) – <reason>; …" and "Fehlgeschlagen: …", all of them, wrapped, no cap. The reason comes from the database: the executor's last hold (node busy, slot full, held by a switch, …), how the last own run ended, the node being offline, the night window being over, a weekly guest due tonight, or "noch nicht an der Reihe".
+- **Box "In PVE nicht mehr vorhanden" on the Run tab:** guests deleted in PVE whose backups remain, with the last backup, where the backups lie (PBS / datastore / namespace, snapshots, space where counted), and the note that Sentinel keeps these backups and never deletes them – to free the space remove the backup group in PBS by hand; prune no longer shrinks them.
+
+### Changed
+- **A guest no longer in PVE is not due.** One rule, from what the PVE sync stores: missing from the cluster's resources at the last successful sync, its node not offline, and that sync listed any guest at all. The planner no longer plans it (it was planned every night and held with "Der Gast existiert in PVE nicht mehr"), the night line does not count it as due or open, no emergency job covers it and the monitoring raises no "backup too old". A guest on an offline node is never "gone"; one that reappears with the same vmid is a normal guest again.
+
 ## [v3.43.10] - 2026-11-29
 
 ### Fixed

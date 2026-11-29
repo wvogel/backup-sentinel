@@ -368,7 +368,8 @@ def guests_of(cid: int, settings: Mapping[str, Any]) -> list[EmGuest]:
         plan = plans.get(vm["vmid"])
         if plan is None:
             continue
-        out.append(EmGuest(vm["vmid"], plan.storage, plan.backup and not plan.problem, bool(vm.get("is_template")),
+        backup = plan.backup and not plan.problem and not vm.get("gone")  # gone from PVE: no backup to cover
+        out.append(EmGuest(vm["vmid"], plan.storage, backup, bool(vm.get("is_template")),
                            plan.cadence))  # fmt: skip
     return out
 

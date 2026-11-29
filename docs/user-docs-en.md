@@ -168,6 +168,8 @@ Rows are striped. **Clicking a row** (marked by the ▶ before the VM name) open
 
 **Deleted VMs** -- VMs that no longer exist in the Proxmox cluster are shown greyed out with a **deleted** badge (tooltip: since when) as long as backups of them remain. They raise no backup or restore warnings. Once no backups are left, the VM is removed from the database on the next sync, including its restore-test history -- but only if every PVE node, storage and PBS datastore was reachable during that sync.
 
+**Deleted guests and the conductor (since v3.43.11)** -- A guest counts as *no longer in PVE* when the last successful PVE sync no longer listed it – never merely because its node is offline, and never after a sync that returned no guest at all. Sentinel then no longer plans it (not in a dry run either), does not count it as due in the night line and reports no outdated backup. The *Run* tab lists it in the box **No longer in PVE** with its last backup and where its backups lie (PBS / datastore / namespace, snapshots, space taken where counted). Sentinel keeps these backups and never deletes them; to free the space, remove the backup group in PBS by hand – prune no longer shrinks them since no new backup arrives. If the same VMID appears again it is a normal guest. Under the night line the open and failed guests are listed by name with their reason.
+
 **Mobile view** -- On narrow screens (phones) the table is automatically turned into cards: one card per VM with labelled fields, so nothing is hidden behind horizontal scrolling.
 
 ### Documenting Restore Tests by Hand (Restore area)

@@ -72,6 +72,8 @@ class Info:
     not_ready: Collection[tuple[str, str]] = ()  # observer.verify_not_ready()
     active_since: datetime | None = None  # the earliest switch to active among the shown datastores
     night: Mapping[str, int] | None = None  # an active cluster's night so far (`night_counts`)
+    night_lists: list[dict[str, Any]] = field(default_factory=list)  # its open and failed guests (`night_lists`)
+    gone: list[dict[str, Any]] = field(default_factory=list)  # guests no longer in PVE (`load_gone`)
 
 
 def _pct(moment: datetime, since: datetime, until: datetime) -> float:
@@ -736,19 +738,19 @@ def _table(rows: list[dict[str, Any]], tz: tzinfo) -> tuple[list[dict[str, Any]]
 NIGHT_KEYS = ("due", "done", "running", "open", "failed")
 
 
-def night_counts(due: Collection[int], rows: Iterable[Mapping[str, Any]]) -> dict[str, int]:
-    """An active cluster's backup night so far, per guest: `due` the guests it backs up tonight (vmid), `rows`
-    Sentinel's own backups of the cluster since the night began. A guest is done (an own backup ended OK),
-    running (one open), failed (its last one failed as an attempt, none OK) or open (none of these yet). A guest
-    Sentinel backed up although not counted as due (a weekly one carried over) counts as due."""
+def night_states(due: Collection[int], rows: Iterable[Mapping[str, Any]]) -> dict[int, tuple[str, list]]:
+    """vmid -> (state, its own backups since the night began, oldest first) of an active cluster's night: `due` the
+    guests it backs up tonight, `rows` Sentinel's own backups of the cluster since the night began. A guest is done
+    (an own backup ended OK), running (one open), failed (its last one failed as an attempt, none OK) or open (none
+    of these yet). A guest Sentinel backed up although not counted as due (a weekly one carried over) counts as
+    due."""
     by_guest: dict[int, list[Mapping[str, Any]]] = {}
     for row in sorted(rows, key=lambda r: (r["started_at"], r["id"])):
         by_guest.setdefault(int(row["vmid"]), []).append(row)
-    counts = dict.fromkeys(NIGHT_KEYS, 0)
+    states: dict[int, tuple[str, list]] = {}
     for vmid in set(due) | set(by_guest):
         mine = by_guest.get(vmid, [])
-        attempts = [r for r in mine if r["ended_at"] is not None and r["ok"] is not None]
-        attempts = [r for r in attempts if r["ok"] or not str(r["detail"] or "").startswith(observer.NOT_AN_ATTEMPT)]
+        attempts = _attempts(mine)
         if any(r["ok"] is True for r in mine):
             state = "done"
         elif any(r["ended_at"] is None for r in mine):
@@ -757,6 +759,19 @@ def night_counts(due: Collection[int], rows: Iterable[Mapping[str, Any]]) -> dic
             state = "failed"
         else:
             state = "open"
+        states[vmid] = (state, mine)
+    return states
+
+
+def _attempts(mine: Iterable[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    ended = [r for r in mine if r["ended_at"] is not None and r["ok"] is not None]
+    return [r for r in ended if r["ok"] or not str(r["detail"] or "").startswith(observer.NOT_AN_ATTEMPT)]
+
+
+def night_counts(due: Collection[int], rows: Iterable[Mapping[str, Any]]) -> dict[str, int]:
+    """How many guests of the night are in each state (`night_states`), and how many are due."""
+    counts = dict.fromkeys(NIGHT_KEYS, 0)
+    for state, _mine in night_states(due, rows).values():
         counts["due"] += 1
         counts[state] += 1
     return counts
@@ -766,9 +781,73 @@ def night_text(counts: Mapping[str, int]) -> str:
     return t("conductor.rt_night", **{k: counts.get(k, 0) for k in NIGHT_KEYS})
 
 
-def load_night(cluster_id: int, settings: Mapping[str, Any], now: datetime) -> dict[str, int] | None:
-    """`night_counts` of an active cluster from the database: its guests' plans (daily ones; weekly ones on the
-    night the backup week begins) and its own backups since the night began. None for another mode."""
+def _sentence(text: str) -> str:
+    return str(text or "").strip().rstrip(".")
+
+
+def _open_reason(
+    vmid: int,
+    vm: Mapping[str, Any],
+    plan: Any,
+    mine: list[Mapping[str, Any]],
+    decision: Mapping[str, Any] | None,
+    ctx: Mapping[str, Any],
+) -> str:
+    """Why a due guest is still open tonight, from the database only: the executor's last hold of it (when it is
+    newer than its last own backup), else how its last own backup ended without being an attempt, else its node
+    (offline, maintenance), the switches, the night window, and otherwise: not reached yet (weekly ones say so)."""
+    last = mine[-1] if mine else None
+    last_at = (last["ended_at"] or last["started_at"]) if last else None
+    if (
+        decision is not None
+        and decision["reason"] in HELD_REASONS
+        and (last_at is None or decision["decided_at"] >= last_at)
+    ):
+        return _sentence(reason_text("backup", decision["reason"], active=True))
+    if last is not None:
+        detail = str(last["detail"] or "")
+        if detail.startswith(backup_exec.LOCK_DETAIL):
+            return _sentence(reason_text("backup", backup_exec.NODE_BUSY, active=True))
+        if detail.startswith(backup_exec.NOT_STARTED):
+            rest = detail.removeprefix(backup_exec.NOT_STARTED).lstrip(": ")
+            return (
+                t("conductor.rt_open_not_started", detail=rest)
+                if rest
+                else _sentence(reason_text("backup", backup_exec.NOT_STARTED_REASON, active=True))
+            )
+        return t("conductor.rt_open_no_result", detail=detail) if detail else t("conductor.rt_open_no_result_plain")
+    node = str(vm.get("node_name") or "")
+    status = ctx["nodes"].get(node)
+    if status is not None and status != "online":
+        return t("conductor.rt_open_node_offline", node=node)
+    now = ctx["now"]
+    pause, stopped = ctx["cluster_switch"]
+    node_until = ctx["node_switches"].get((ctx["cluster_id"], node))
+    if (
+        ctx["global_held"]
+        or stopped
+        or (pause is not None and pause > now)
+        or (node_until is not None and node_until > now)
+    ):
+        return _sentence(reason_text("backup", backup_exec.HELD_BY_SWITCH, active=True))
+    night_end = ctx["night_end"]
+    if night_end is not None and now >= night_end:
+        return t("conductor.rt_open_night_over")
+    return t("conductor.rt_open_weekly" if plan.cadence == "weekly" else "conductor.rt_open_waiting")
+
+
+def _failed_reason(mine: list[Mapping[str, Any]]) -> str:
+    attempts = [r for r in _attempts(mine) if r["ok"] is False]
+    detail = str(attempts[-1]["detail"] or "") if attempts else ""
+    detail = detail.removeprefix("manual: ")
+    return detail or t("conductor.rt_result_failed")
+
+
+def load_night_detail(cluster_id: int, settings: Mapping[str, Any], now: datetime) -> dict[str, Any] | None:
+    """An active cluster's night from the database (no call to PVE or PBS): `counts` (`night_counts` of its due
+    guests - daily ones; weekly ones on the night the backup week begins - and its own backups since the night
+    began), `open` and `failed` (every such guest by name with its reason, oldest vmid first, no cap), `gone`
+    (`load_gone`: never due) and `day_start`. None for another mode."""
     if settings.get("mode") != "active":
         return None
     from app.services.conductor import app_defaults, page
@@ -784,10 +863,12 @@ def load_night(cluster_id: int, settings: Mapping[str, Any], now: datetime) -> d
     vm_rows = db.list_cluster_guests(cluster_id)
     plans, _targets = page.load_plans(cluster_id, vm_rows, effective)
     weekly_night = cluster.week_start == cluster.day_start
+    gone = {vm["vmid"] for vm in vm_rows if vm.get("gone")}
     due = [
         vm["vmid"]
         for vm in vm_rows
         if (plan := plans.get(vm["vmid"])) is not None
+        and vm["vmid"] not in gone  # no longer in PVE: never due (v3.43.11)
         and plan.backup
         and plan.storage
         and not plan.problem
@@ -796,9 +877,135 @@ def load_night(cluster_id: int, settings: Mapping[str, Any], now: datetime) -> d
     rows = [
         r
         for r in db.list_own_backups(cluster.day_start, cluster_id)
-        if r["started_at"] >= cluster.day_start or r["ended_at"] is None
+        if (r["started_at"] >= cluster.day_start or r["ended_at"] is None) and int(r["vmid"]) not in gone
     ]
-    return night_counts(due, rows)
+    states = night_states(due, rows)
+    counts = dict.fromkeys(NIGHT_KEYS, 0)
+    for state, _mine in states.values():
+        counts["due"] += 1
+        counts[state] += 1
+    by_vmid = {vm["vmid"]: vm for vm in vm_rows}
+    open_list: list[dict[str, Any]] = []
+    failed_list: list[dict[str, Any]] = []
+    if counts["open"] or counts["failed"]:
+        decisions: dict[int, Mapping[str, Any]] = {}
+        for d in db.list_backup_decisions(cluster_id, cluster.day_start):  # oldest first: the last one stays
+            _kind, _, ident = str(d["grp"]).partition("/")
+            if ident.isdigit():
+                decisions[int(ident)] = d
+        pause, stopped, _maintenance = observer._switches(now)
+        cluster_switches, node_switches = observer.cluster_switches(now)
+        ctx = {
+            "now": now,
+            "cluster_id": cluster_id,
+            "nodes": {n["name"]: n["status"] for n in db.list_nodes(cluster_id)},
+            "global_held": stopped or (pause is not None and pause > now),
+            "cluster_switch": cluster_switches.get(cluster_id, (None, False)),
+            "node_switches": node_switches,
+            "night_end": cluster.night_end,
+        }
+        for vmid in sorted(states):
+            state, mine = states[vmid]
+            if state not in ("open", "failed"):
+                continue
+            vm = by_vmid.get(vmid, {})
+            entry = {"vmid": vmid, "name": str(vm.get("name") or vmid)}
+            if state == "failed":
+                failed_list.append({**entry, "reason": _failed_reason(mine)})
+            else:
+                plan = plans.get(vmid)
+                reason = (
+                    _open_reason(vmid, vm, plan, mine, decisions.get(vmid), ctx)
+                    if plan is not None
+                    else t("conductor.rt_open_waiting")
+                )
+                open_list.append({**entry, "reason": reason})
+    return {
+        "counts": counts,
+        "open": open_list,
+        "failed": failed_list,
+        "gone": load_gone(vm_rows),
+        "day_start": cluster.day_start,
+    }
+
+
+def load_night(cluster_id: int, settings: Mapping[str, Any], now: datetime) -> dict[str, int] | None:
+    """`night_counts` of an active cluster from the database (see `load_night_detail`). None for another mode."""
+    detail = load_night_detail(cluster_id, settings, now)
+    return detail["counts"] if detail is not None else None
+
+
+def night_lists(detail: Mapping[str, Any] | None) -> list[dict[str, Any]]:
+    """The lines under the night summary: the open and the failed guests by name with their reason."""
+    if not detail:
+        return []
+    return [
+        {"label": t(f"conductor.rt_night_{key}"), "guests": detail[key]} for key in ("open", "failed") if detail[key]
+    ]
+
+
+def _backup_place(place: str) -> tuple[str, str, str, str]:
+    """(shown, PBS server, store, namespace) of a backup location ("pbs:<server>/<store>[/<ns>]"); a PVE storage
+    has no server."""
+    if place.startswith("pbs:"):
+        server, _, rest = place[4:].partition("/")
+        store, _, ns = rest.partition("/")
+        return " / ".join(p for p in (server, store, ns) if p), server, store, ns
+    return place.removeprefix("pve:") or "–", "", "", ""
+
+
+def load_gone(vm_rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """The cluster's guests no longer in PVE (`db_clusters.gone_sql`) with what is left of them, from the
+    database: vmid, name, the last backup's time and per place the snapshots there and, where the PBS's
+    snapshot index files were counted (`pbs_space`), how much the group takes. Sentinel never deletes them."""
+    from app.services import human_format, pbs_space
+
+    gone = sorted((vm for vm in vm_rows if vm.get("gone")), key=lambda vm: vm["vmid"])
+    if not gone:
+        return []
+    places: dict[int, list[Mapping[str, Any]]] = {}
+    for row in db.remaining_backups([vm["id"] for vm in gone]):
+        places.setdefault(row["vm_id"], []).append(row)
+    conns = {str(c["name"] or "").strip().lower(): c["id"] for c in db.list_pbs_connections()}
+    usage: dict[tuple[int, str], dict[tuple[str, str, str], int | None]] = {}
+
+    def size_of(server: str, store: str, ns: str, backup_type: str, vmid: int) -> int | None:
+        pbs_id = conns.get(server.lower())
+        if pbs_id is None or not store:
+            return None
+        if (pbs_id, store) not in usage:
+            try:
+                groups = pbs_space.usage(pbs_id, store)["groups"]
+            except Exception:  # the space is extra: the list stands without it
+                groups = []
+            usage[(pbs_id, store)] = {(g["ns"], g["backup_type"], str(g["backup_id"])): g["bytes"] for g in groups}
+        return usage[(pbs_id, store)].get((ns, backup_type, str(vmid)))
+
+    tz = ZoneInfo(DEFAULT_TIMEZONE)
+    out = []
+    for vm in gone:
+        rows = places.get(vm["id"], [])
+        backup_type = "ct" if vm.get("guest_type") == "lxc" else "vm"
+        where = []
+        for row in rows:
+            shown, server, store, ns = _backup_place(str(row["place"] or ""))
+            size = size_of(server, store, ns, backup_type, vm["vmid"]) if server else None
+            text = t("conductor.rt_gone_place", place=shown, count=row["snapshots"])
+            if size:
+                text = t("conductor.rt_gone_place_size", place=shown, count=row["snapshots"],
+                         size=human_format.format_size_coarse(size))  # fmt: skip
+            where.append(text)
+        latest = max((r["latest"] for r in rows), default=None)
+        out.append(
+            {
+                "vmid": vm["vmid"],
+                "name": str(vm.get("name") or vm["vmid"]),
+                "last": latest.astimezone(tz).strftime("%d.%m.%Y") if latest else "–",
+                "where": where,
+                "since": vm["missing_since"].astimezone(tz).strftime("%d.%m.%Y") if vm.get("missing_since") else "",
+            }
+        )
+    return out
 
 
 def build(
@@ -956,6 +1163,8 @@ def build(
         "decisions": table,
         "decisions_more": t("conductor.rt_more_not_shown", count=table_more) if table_more else "",
         "night": night_text(info.night) if info.night is not None and info.cluster_mode == "active" else "",
+        "night_lists": info.night_lists if info.night is not None and info.cluster_mode == "active" else [],
+        "gone": info.gone,
         "has_bars": bool(used_kinds),
         "jobs": jobs,
         "jobs_more": t("conductor.rt_more_not_shown", count=jobs_more) if jobs_more else "",
@@ -1010,6 +1219,7 @@ def load(cluster: Mapping[str, Any], now: datetime | None = None) -> dict[str, A
     # Switches set before the stamp existed: the first decision on record.
     first = min((d["decided_at"] for d in data["decisions"]), default=None)
     active_marks = [d["active_since"] for d in shown.values() if d["mode"] == "active" and d.get("active_since")]
+    night = _night_or_none(cid, settings, now)
     info = Info(
         cluster_id=cid,
         cluster_mode=settings["mode"],
@@ -1019,19 +1229,32 @@ def load(cluster: Mapping[str, Any], now: datetime | None = None) -> dict[str, A
         unreadable=observer.unreadable(),
         not_ready=observer.verify_not_ready(),
         active_since=min(active_marks) if active_marks else None,
-        night=_night_or_none(cid, settings, now),
+        night=night["counts"] if night else None,
+        night_lists=night_lists(night),
+        gone=night["gone"] if night else _gone_or_none(cid),
     )
     return build(data, info, pbs_topology.display_names(connections))
 
 
-def _night_or_none(cluster_id: int, settings: Mapping[str, Any], now: datetime) -> dict[str, int] | None:
+def _night_or_none(cluster_id: int, settings: Mapping[str, Any], now: datetime) -> dict[str, Any] | None:
     try:
-        return load_night(cluster_id, settings, now)
+        return load_night_detail(cluster_id, settings, now)
     except Exception:  # the summary never takes the box down
         import logging
 
         logging.getLogger(__name__).exception("The night summary of cluster %s could not be read", cluster_id)
         return None
+
+
+def _gone_or_none(cluster_id: int) -> list[dict[str, Any]]:
+    """`load_gone` of a cluster that is not active (its guests gone from PVE are not planned in a dry run either)."""
+    try:
+        return load_gone(db.list_cluster_guests(cluster_id))
+    except Exception:  # the list never takes the box down
+        import logging
+
+        logging.getLogger(__name__).exception("The gone guests of cluster %s could not be read", cluster_id)
+        return []
 
 
 def own_counts_by_cluster(now: datetime) -> dict[int, dict[str, int]]:

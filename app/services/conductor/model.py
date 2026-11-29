@@ -84,6 +84,9 @@ class Guest:
     bitmap_intact: bool
     attempts: int  # failures in the current backup day
     needs_attention: bool
+    # v3.43.11: no longer in PVE (`db_clusters.gone_sql`: missing at the last PVE sync, not merely on an offline
+    # node). Never due, never started; its groups stay observed (retention, verify, copies).
+    gone: bool = False
 
 
 @dataclass(frozen=True, slots=True)

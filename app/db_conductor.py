@@ -300,10 +300,14 @@ def _upsert(table: str, key: dict[str, Any], fields: dict[str, Any]) -> None:
 
 
 def list_cluster_guests(cluster_id: int) -> list[dict[str, Any]]:
-    """The cluster's guests (id, vmid, name, node_name, guest_type, is_template, backup_kind), one query."""
+    """The cluster's guests (id, vmid, name, node_name, guest_type, is_template, backup_kind, missing_since and
+    `gone`: no longer in PVE by `db_clusters.gone_sql`), one query."""
+    from app.db_clusters import gone_sql
+
     with connect() as conn, conn.cursor() as cur:
         cur.execute(
-            "SELECT id, vmid, name, node_name, guest_type, is_template, backup_kind FROM vms WHERE cluster_id = %s ORDER BY vmid",
+            "SELECT v.id, v.vmid, v.name, v.node_name, v.guest_type, v.is_template, v.backup_kind, v.missing_since,"
+            f" {gone_sql('v')} AS gone FROM vms v WHERE v.cluster_id = %s ORDER BY v.vmid",
             (cluster_id,),
         )
         return [dict(row) for row in cur.fetchall()]
@@ -1134,6 +1138,18 @@ def latest_protection_decisions(mode: str) -> list[dict[str, Any]]:
             " WHERE mode = %s AND kind IN ('protect', 'unprotect') AND snapshot_time IS NOT NULL"
             " ORDER BY pbs_host, store, ns, grp, snapshot_time, id DESC",
             (mode,),
+        )
+        return [dict(row) for row in cur.fetchall()]
+
+
+def list_backup_decisions(cluster_id: int, since: datetime) -> list[dict[str, Any]]:
+    """The executor's backup decisions (mode 'active') of a cluster from `since` on, oldest first: what the night
+    summary names as the reason a guest is still open."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT id, decided_at, grp, node, reason FROM conductor_decisions WHERE cluster_id = %s AND mode = 'active'"
+            " AND kind = 'start_backup' AND decided_at >= %s ORDER BY decided_at, id",
+            (cluster_id, since),
         )
         return [dict(row) for row in cur.fetchall()]
 

@@ -91,7 +91,19 @@
     <li><svg width="16" height="10" aria-hidden="true"><rect aria-hidden="true" class="rt-swatch is-real is-ink is-failed" x="1" y="1" width="14" height="8" rx="2"/></svg>{{ t('conductor.rt_legend_failed') }}</li>
   </ul>
 
-  {% if run.night %}<p class="rt-night">{{ run.night }}</p>{% endif %}
+  {% if run.night %}<p class="rt-night">{{ run.night }}</p>
+  {% for line in run.night_lists %}<p class="rt-night-list">{{ line.label }} {% for g in line.guests %}{{ g.name }} ({{ g.vmid }}) – {{ g.reason }}{% if not loop.last %}; {% endif %}{% endfor %}</p>
+  {% endfor %}{% endif %}
+  {% if run.gone %}
+  <fieldset class="dash-section rt-gone">
+    <legend>{{ t('conductor.rt_gone_title') }}</legend>
+    <p class="rt-gone-intro">{{ t('conductor.rt_gone_intro') }}</p>
+    <ul class="rt-gone-list">
+      {% for g in run.gone %}<li>{{ t('conductor.rt_gone_guest', name=g.name, vmid=g.vmid, last=g.last) }}{% if g.since %} <span class="muted">({{ t('conductor.rt_gone_since', date=g.since) }})</span>{% endif %}{% if g.where %}: {{ g.where|join('; ') }}{% endif %}</li>
+      {% endfor %}
+    </ul>
+  </fieldset>
+  {% endif %}
   {% if run.decisions %}
   <h4 class="conductor-sub">{{ t('conductor.rt_decisions') }}</h4>
   <div class="table-scroll">

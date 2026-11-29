@@ -310,7 +310,7 @@ def _backup_candidates(ctx: _Ctx) -> list[Guest]:
     out = []
     for g in ctx.state.guests:
         cluster = ctx.clusters.get(g.cluster_id)
-        if not g.plan.backup or g.target is None or g.needs_attention:
+        if not g.plan.backup or g.target is None or g.needs_attention or g.gone:  # gone from PVE: never due
             continue
         if not _cluster_may_start(cluster, ctx.state):
             continue
