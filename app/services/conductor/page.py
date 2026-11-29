@@ -212,6 +212,7 @@ def _datastores(
 
     hosts = proposal_store.pbs_hosts(connections)
     stored = {(d["pbs_host"], d["store"]): d for d in db.list_conductor_datastores()}
+    pve_left = _pve_left()
     undo: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for item in db.list_open_takeovers():
         undo.setdefault((item["pbs_host"], item["store"]), []).append(item)
@@ -261,20 +262,23 @@ def _datastores(
                     "verify": _inherited(inh, "verify_recheck_days", host),
                     "namespaces": namespaces,
                     "routes": mine,
-                    "takeover": takeover_view.dialog_state(row, undo.get((host, store), []), _pve_left(host, store)),
+                    "takeover": takeover_view.dialog_state(
+                        row, undo.get((host, store), []), pve_left.get((host, store), [])
+                    ),
                 }
     return result
 
 
-def _pve_left(host: str, store: str) -> list[dict[str, Any]]:
-    """What Sentinel switched off in PVE for clusters backing up into (host, store), for the hand-back dialog."""
+def _pve_left() -> dict[tuple[str, str], list[dict[str, Any]]]:
+    """What Sentinel switched off in PVE, per datastore its clusters back up into (the hand-back dialogs), read
+    once per page."""
     from app.services.conductor import pve_retention  # it reaches pve_prune, which imports this module
 
     try:
-        return pve_retention.for_datastore(host, store)
+        return pve_retention.by_datastore()
     except Exception:
-        logger.exception("The PVE retention rows of %s/%s could not be read", host, store)
-        return []
+        logger.exception("The PVE retention rows could not be read")
+        return {}
 
 
 def inherited_windows(inh: Inherit) -> list[dict]:

@@ -123,9 +123,13 @@ if [[ "$CONDUCTOR" == 1 ]]; then
   fi
   if [[ "$REVOKE" != 1 ]]; then
     echo ""
-    echo "NOTE: Datastore.Allocate on / lets the token change every storage's configuration and"
-    echo "Sys.Modify every backup job. Backup Sentinel changes only prune-backups of a PBS storage"
-    echo "or a backup job, and only when an admin clicks \"In PVE abstellen\" or restores it."
+    echo "NOTE - what these two rights allow, plainly:"
+    echo "  Datastore.Allocate on / : create, change and delete ANY storage of this cluster."
+    echo "  Sys.Modify on /         : change node network, DNS, time, repositories, cluster options"
+    echo "                            and every backup job."
+    echo "Backup Sentinel has exactly two calls that use them (PUT /storage/<id> and"
+    echo "PUT /cluster/backup/<id>, each with prune-backups only), and neither does any of the"
+    echo "above; it sends them only when an admin clicks \"In PVE abstellen\" or restores it."
   fi
   if [[ "$DRY_RUN" == 1 ]]; then
     echo "(dry run: nothing was changed)"

@@ -46,7 +46,7 @@ RIGHTS_TIMEOUT = 5.0
 SCRIPT = "proxmox-bootstrap.sh --conductor"
 NOTICES = (
     "off", "off_unconfirmed", "unknown", "denied", "conflict", "failed", "not_sent", "refused",
-    "restored", "restored_already", "changed",
+    "restored", "restored_already", "changed", "legacy",
 )  # fmt: skip
 _OK = {"off", "off_unconfirmed", "restored", "restored_already"}
 _IDENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:\-]{0,63}")
@@ -132,12 +132,64 @@ def _privileges(cluster: Mapping[str, Any], path: str) -> set[str]:
     return found
 
 
-def _needs(kind: str, ident: str) -> list[list[tuple[str, str]]]:
+def _needs(kind: str, ident: str, storage: str = "") -> list[list[tuple[str, str]]]:
     """What a write needs, in steps: a later step is checked only when the earlier one is granted (a right on
-    /storage covers /storage/<id> by propagation; naming both would say the same twice)."""
+    /storage covers /storage/<id> by propagation; naming both would say the same twice). A job write also needs
+    `Datastore.Allocate` on the job's storage (PVE `update_job` checks it for a non-root user)."""
     if kind == "storage":
         return [[("Datastore.Allocate", "/storage")], [("Datastore.Allocate", f"/storage/{ident}")]]
-    return [[("Sys.Modify", "/"), ("Sys.Audit", "/")]]
+    steps = [[("Sys.Modify", "/"), ("Sys.Audit", "/")]]
+    if storage:
+        steps.append([("Datastore.Allocate", f"/storage/{storage}")])
+    return steps
+
+
+def _job_storages(cluster_id: int) -> dict[str, str]:
+    """job id -> its storage, from the stored backup jobs."""
+    return {
+        str(j["job_id"]): str(j.get("storage") or (j.get("raw") or {}).get("storage") or "")
+        for j in db.list_scheduled_jobs(cluster_id)
+        if j["owner_kind"] == "cluster" and j["kind"] == "backup"
+    }
+
+
+def _cached(cluster: Mapping[str, Any], path: str) -> bool:
+    """Whether the rights at `path` are in the cache and fresh (an answer or a failure)."""
+    now = _time.monotonic()
+    with _lock:
+        for key in ((cluster["id"], path), (cluster["id"], "*down*")):
+            hit = _cache.get(key)
+            if hit and now - hit[0] < RIGHTS_TTL:
+                return True
+    return False
+
+
+_filling: dict[int, threading.Thread] = {}
+
+
+def _fill(cluster: Mapping[str, Any], paths: list[str]) -> None:
+    """Fill the rights cache in the background, one thread per cluster at a time (single flight)."""
+    with _lock:
+        running = _filling.get(cluster["id"])
+        if running is not None and running.is_alive():
+            return
+
+        def work() -> None:
+            for path in paths:
+                try:
+                    _privileges(cluster, path)
+                except APIError:
+                    pass  # cached as a failure: the next page shows the reason
+
+        thread = threading.Thread(target=work, name=f"pve-rights-{cluster['id']}", daemon=True)
+        _filling[cluster["id"]] = thread
+    thread.start()
+
+
+def wait_for_rights(timeout: float = 10.0) -> None:
+    """Wait for the background fills (tests)."""
+    for thread in list(_filling.values()):
+        thread.join(timeout)
 
 
 @dataclass
@@ -145,6 +197,11 @@ class Rights:
     missing: dict[tuple[str, str], list[tuple[str, str]]] = field(default_factory=dict)
     unreadable: str = ""
     no_token: bool = False
+    pending: set[tuple[str, str]] = field(default_factory=set)  # not in the cache yet: checked on the click
+
+    def note(self, kind: str, ident: str) -> str:
+        """'' or the hint that the rights are checked when the button is clicked (the cache was cold)."""
+        return t("pve_retention.rights_pending") if (kind, ident) in self.pending else ""
 
     def reason(self, kind: str, ident: str) -> str:
         """'' when the token may do it; else why not, with the command that grants it."""
@@ -159,14 +216,30 @@ class Rights:
         return t("pve_retention.rights_missing", list=listed, script=SCRIPT)
 
 
-def rights(cluster: Mapping[str, Any], objects: Iterable[tuple[str, str]]) -> Rights:
+def rights(cluster: Mapping[str, Any], objects: Iterable[tuple[str, str]], *, cached_only: bool = False) -> Rights:
+    """The token's rights for each (kind, id). `cached_only` (a page render): never waits on PVE - an object whose
+    rights are not in the cache is `pending` (the button stays enabled, the POST checks live) and the cache is
+    filled in the background."""
     if not (cluster.get("api_user") and cluster.get("token_id") and cluster.get("token_secret")):
         return Rights(no_token=True)
+    objects = list(objects)
+    storages = _job_storages(cluster["id"]) if any(kind == "job" for kind, _ in objects) else {}
     result = Rights()
+    if cached_only:
+        cold = []
+        for kind, ident in objects:
+            paths = [p for step in _needs(kind, ident, storages.get(ident, "")) for _r, p in step]
+            missing = [p for p in paths if not _cached(cluster, p)]
+            if missing:
+                result.pending.add((kind, ident))
+                cold += missing
+        if cold:
+            _fill(cluster, list(dict.fromkeys(cold)))
+        objects = [o for o in objects if o not in result.pending]
     for kind, ident in objects:
         missing: list[tuple[str, str]] = []
         try:
-            for step in _needs(kind, ident):
+            for step in _needs(kind, ident, storages.get(ident, "")):
                 missing = [(r, p) for r, p in step if r not in _privileges(cluster, p)]
                 if missing:
                     break
@@ -289,6 +362,12 @@ def cards(
     not confirmed by a sync yet), `not_taken` (the outcome of Sentinel's write was unknown and a sync since shows
     it still prunes). `reason`: why the button is disabled ('' = it is not)."""
     rows = _rows(cluster["id"])
+    legacy = {
+        str(j["job_id"])
+        for j in db.list_scheduled_jobs(cluster["id"])
+        if j["owner_kind"] == "cluster" and j["kind"] == "backup"
+        and "type" in (j.get("raw") or {}) and (j.get("raw") or {}).get("type") != "vzdump"
+    }  # fmt: skip
     found = {}
     for entry in entries:
         key = (entry.kind, entry.ident)
@@ -304,6 +383,9 @@ def cards(
             card["row_id"] = row["id"]
             card["text"] = t(f"pve_retention.state_{card['state']}", when=_when(at), by=by)
         card["reason"] = granted.reason(*key) if granted else ""
+        card["note"] = granted.note(*key) if granted else ""
+        if entry.kind == "job" and entry.ident in legacy:
+            card["reason"] = t("pve_retention.legacy_reason")
         found[key] = card
     return found
 
@@ -332,10 +414,40 @@ def off_items(
                 "state": state,
                 "text": text,
                 "original": _original_text(row),
+                "restore_confirm": restore_confirm(row),
                 "reason": granted.reason(*key) if granted else "",
+                "note": granted.note(*key) if granted else "",
             }
         )
     return items
+
+
+def restore_confirm(row: Mapping[str, Any]) -> str:
+    """The small confirmation of a restore: the value that comes back (or, for a job that had none, that the
+    storage's rule applies again)."""
+    original = row.get("original") or {}
+    value = original.get("prune_backups")
+    if value:
+        return t("pve_retention.restore_confirm", value=value)
+    return t(f"pve_retention.restore_confirm_none_{original.get('object_kind') or 'storage'}")
+
+
+def close_gone(cluster_id: int, now: datetime) -> int:
+    """Close the open pve_retention rows whose storage/job no longer exists per the stored data (the sync just
+    stored it): such a row could never be restored. Audited; returns how many."""
+    storages = {s["storage_id"] for s in db.list_pve_storages(cluster_id)}
+    jobs = set(_job_storages(cluster_id))
+    closed = 0
+    for row in db.list_pve_retention(cluster_id):
+        original = row.get("original") or {}
+        kind, ident = str(original.get("object_kind")), str(original.get("object_id"))
+        if (kind == "storage" and ident in storages) or (kind == "job" and ident in jobs):
+            continue
+        db.mark_restored(row["id"], now)
+        _audit("backup-sentinel", "conductor.pve_retention_gone", f"{cluster_id} · {label(kind, ident)}",
+               "the object no longer exists in PVE; its remembered original is dropped")  # fmt: skip
+        closed += 1
+    return closed
 
 
 # ----- where an object backs up to (the hand-back list) ---------------------------------------
@@ -360,7 +472,12 @@ def _places(cluster_id: int) -> dict[tuple[str, str], tuple[str, str]]:
 def for_datastore(host: str, store: str) -> list[dict[str, Any]]:
     """The open pve_retention rows of every cluster whose storage/job backs up into (host, store): what a
     hand-back of that datastore OFFERS to restore ("PVE-Aufbewahrung wiederherstellen"), never does by itself."""
-    found = []
+    return by_datastore().get((host, store), [])
+
+
+def by_datastore() -> dict[tuple[str, str], list[dict[str, Any]]]:
+    """`for_datastore` of every datastore at once (a page builds all its dialogs from one call)."""
+    result: dict[tuple[str, str], list[dict[str, Any]]] = {}
     by_cluster: dict[int, list[dict[str, Any]]] = {}
     for row in db.list_pve_retention():
         by_cluster.setdefault(row["cluster_id"], []).append(row)
@@ -372,17 +489,19 @@ def for_datastore(host: str, store: str) -> list[dict[str, Any]]:
         for row in rows:
             original = row.get("original") or {}
             key = (str(original.get("object_kind")), str(original.get("object_id")))
-            if places.get(key) != (host, store):
+            if key not in places:
                 continue
-            found.append(
+            result.setdefault(places[key], []).append(
                 {
                     "id": row["id"],
                     "label": f"{cluster['name']} · {label(*key)}",
                     "original": _original_text(row),
+                    "restore_confirm": restore_confirm(row),
+                    "next": f"/clusters/{cluster['slug']}#run",
                     "when": t("pve_retention.state_off", when=_when(_off_at(row)), by=_off_by(row)),
                 }
             )
-    return found
+    return result
 
 
 # ----- the two writes -------------------------------------------------------------------------
@@ -433,6 +552,10 @@ def switch_off(cluster: Mapping[str, Any], kind: str, ident: str, by: str, now: 
     write = pve_write.storage_keep_all if kind == "storage" else pve_write.job_keep_all
     try:
         change = write(cluster, ident, remember)
+    except pve_write.LegacyJob as exc:
+        if made.get("created"):
+            db.mark_restored(made["row_id"], now)
+        return Outcome("legacy", str(exc), what)
     except ValueError as exc:
         if made.get("created"):
             db.mark_restored(made["row_id"], now)

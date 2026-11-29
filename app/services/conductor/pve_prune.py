@@ -139,6 +139,12 @@ def job_text(raw: Mapping[str, Any]) -> str | None:
     return f"maxfiles={files}" if files and files != "0" else None
 
 
+def dom_id(kind: str, ident: str) -> str:
+    """A DOM id for a storage/job: letters and digits as they are, every other character encoded (`.` → `_2e`),
+    so `a.b` and `a-b` never collide."""
+    return f"pve-off-{kind}-" + "".join(c if c.isalnum() else f"_{ord(c):x}" for c in ident)
+
+
 def _all_entries() -> list[Entry]:
     return [e for c in db.list_clusters() for e in entries(c["id"], c["name"])]
 
@@ -342,7 +348,7 @@ def box(cluster: Mapping[str, Any], admin: bool = False) -> dict[str, Any] | Non
         objects = [(e.kind, e.ident) for e in found] + [
             (r["original"]["object_kind"], r["original"]["object_id"]) for r in db.list_pve_retention(cluster["id"])
         ]
-        granted = pve_retention.rights(cluster, list(dict.fromkeys(objects))) if objects else None
+        granted = pve_retention.rights(cluster, list(dict.fromkeys(objects)), cached_only=True) if objects else None
     off = pve_retention.off_items(cluster, found, granted)
     if not found and not off:
         return None
@@ -353,7 +359,7 @@ def box(cluster: Mapping[str, Any], admin: bool = False) -> dict[str, Any] | Non
         shown = item(e, names)
         shown["card"] = cards[(e.kind, e.ident)]
         shown["kind"], shown["id"] = e.kind, e.ident
-        shown["dom"] = "pve-off-" + e.kind + "-" + "".join(c if c.isalnum() else "-" for c in e.ident)
+        shown["dom"] = dom_id(e.kind, e.ident)
         if admin:
             shown["confirm"] = [
                 {**line, "place": _place_label(e.place, names)} for line in pve_retention.consequence(e)

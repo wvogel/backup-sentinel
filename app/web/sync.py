@@ -483,6 +483,13 @@ def record_pve_storages(cluster: dict, storages: list[dict] | None) -> None:
         db.replace_pve_storages(cluster["id"], storages)
     except Exception as exc:
         logger.warning("Storing the storages of %s failed: %s", cluster["name"], exc)
+        return
+    try:  # a storage/job Sentinel switched off in PVE that no longer exists: its row can never be restored
+        from app.services.conductor import pve_retention
+
+        pve_retention.close_gone(cluster["id"], datetime.now(UTC))
+    except Exception as exc:
+        logger.warning("Closing the PVE retention rows of %s failed: %s", cluster["name"], exc)
 
 
 def record_job_configs(conn: dict, pbs_log: list[str]) -> None:

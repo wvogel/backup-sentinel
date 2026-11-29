@@ -251,3 +251,39 @@ class OnlyTheseCalls(unittest.TestCase):
         ]
         self.assertEqual(len(calls), 1, "one place sends")
         self.assertEqual(calls[0].args[0].value, "PUT")
+
+
+# ----- task 9d fix round 1 ------------------------------------------------------------------
+
+
+def test_a_storage_read_without_a_valid_digest_is_not_changed(fake):
+    with mock.patch.object(fake, "digest", return_value="not-a-digest"):
+        with pytest.raises(ValueError, match="digest"):
+            pve_write.storage_keep_all(CLUSTER, "pbs-a")
+    assert fake.writes() == []
+
+
+def test_a_legacy_cron_job_is_refused(fake):
+    fake.add_legacy_job("cron-1", storage="pbs-a", vmid="100", **{"prune-backups": "keep-last=2"})
+    assert "type" not in fake.request("GET", "/cluster/backup/cron-1")  # a vzdump.cron job has no type
+    assert fake.request("GET", "/cluster/backup/backup-1")["type"] == "vzdump"
+    with pytest.raises(pve_write.LegacyJob):
+        pve_write.job_keep_all(CLUSTER, "cron-1")
+    assert fake.writes() == []
+
+
+def test_a_job_with_dumpdir_is_refused(fake):
+    fake.jobs["backup-1"]["dumpdir"] = "/mnt/dump"
+    with pytest.raises(ValueError, match="dumpdir"):
+        pve_write.job_keep_all(CLUSTER, "backup-1")
+    assert fake.writes() == []
+
+
+def test_an_answer_to_the_put_that_is_no_json_is_an_unknown_outcome(fake):
+    def odd(*args, **kwargs):
+        raise ValueError("Expecting value: line 1 column 1 (char 0)")
+
+    with mock.patch.object(pve_write, "api_send", side_effect=odd):
+        with pytest.raises(APIError) as caught:
+            pve_write.storage_keep_all(CLUSTER, "pbs-a")
+    assert caught.value.status is None  # the write may have happened: never "refused"

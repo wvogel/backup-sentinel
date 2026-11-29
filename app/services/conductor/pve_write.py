@@ -53,6 +53,11 @@ class NotSent(APIError):
     """The read before the write failed: nothing was sent to PVE."""
 
 
+class LegacyJob(ValueError):
+    """A job of the old `vzdump.cron` (its read has no `type: vzdump`): a PUT would rewrite it into jobs.cfg (PVE
+    `update_job`); refused, nothing sent - it is changed in PVE by hand."""
+
+
 class NotAsLeft(ValueError):
     """Restore refused: the object no longer carries what Sentinel set (a human changed it); nothing sent."""
 
@@ -138,7 +143,12 @@ def _read(cluster: Mapping[str, Any], path: str) -> dict[str, Any]:
 def _send(cluster: Mapping[str, Any], path: str, what: str, data: dict[str, str]) -> None:
     host = parse.urlsplit(_base(cluster)).hostname or "?"
     logger.info("conductor write: PVE %s %s%s", what, host, path)
-    api_send("PUT", _base(cluster), _API + path, _auth(cluster), data=data, timeout=TIMEOUT, label="PVE")
+    try:
+        api_send("PUT", _base(cluster), _API + path, _auth(cluster), data=data, timeout=TIMEOUT, label="PVE")
+    except ValueError as exc:
+        # The PUT went out; an answer that is no JSON says nothing about whether PVE did it: outcome unknown
+        # (an APIError without a status), never "refused".
+        raise APIError(f"PVE answered the PUT of {path} with something that is no JSON: {exc}") from exc
 
 
 def _read_back(cluster: Mapping[str, Any], path: str) -> tuple[str | None, bool]:
@@ -160,8 +170,9 @@ def _storage(cluster: Mapping[str, Any], storage_id: str) -> tuple[str, dict[str
     if str(config.get("maxfiles") or "").strip() not in ("", "0"):
         raise ValueError(f"storage {storage_id} carries the legacy maxfiles; change it in PVE by hand")
     digest = config.get("digest")
-    guard = {"digest": digest} if isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{40,64}", digest) else {}
-    return path, config, guard
+    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{40,64}", digest):
+        raise ValueError(f"PVE answered {path} without a valid configuration digest; not changing it unguarded")
+    return path, config, {"digest": digest}
 
 
 def _job(cluster: Mapping[str, Any], job_id: str) -> tuple[str, dict[str, Any]]:
@@ -169,6 +180,10 @@ def _job(cluster: Mapping[str, Any], job_id: str) -> tuple[str, dict[str, Any]]:
     config = _read(cluster, path)
     if str(config.get("id") or "") != job_id:
         raise ValueError(f"PVE answered {path} with job {config.get('id')!r}; not changed")
+    if config.get("type") != "vzdump":
+        raise LegacyJob(f"backup job {job_id} is an older vzdump.cron job; change it in PVE by hand")
+    if config.get("dumpdir"):
+        raise ValueError(f"backup job {job_id} has a dumpdir; PVE refuses to update such a job")
     return path, config
 
 

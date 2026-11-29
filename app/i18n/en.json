@@ -1717,5 +1717,11 @@
   "pve_prune.unknown": "cannot be determined – the storage's configuration could not be read at the last sync",
   "pve_prune.verdict_both_two": "{rules} limit it: only what both keep remains.",
   "pve_prune.verdict_both_many": "{rules} limit it: only what all of them keep remains.",
-  "pve_prune.sentinel_dry": "(Sentinel (dry run) would keep {kept} alone – in a dry run it does not prune yet.)"
+  "pve_prune.sentinel_dry": "(Sentinel (dry run) would keep {kept} alone – in a dry run it does not prune yet.)",
+  "pve_retention.notice_legacy": "{what}: older job (vzdump.cron): please change it in PVE yourself – Sentinel does not change it (PVE would rewrite it into jobs.cfg).",
+  "pve_retention.rights_pending": "The rights are checked on the click.",
+  "pve_retention.restore_confirm": "Comes back: {value}.",
+  "pve_retention.restore_confirm_none_storage": "The storage had no retention of its own: it is removed again.",
+  "pve_retention.restore_confirm_none_job": "The job had no retention of its own: afterwards the storage's rule applies again.",
+  "pve_retention.legacy_reason": "older job (vzdump.cron): please change it in PVE yourself."
 }

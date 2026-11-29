@@ -1717,5 +1717,11 @@
   "pve_prune.unknown": "kann nicht festgestellt werden – die Konfiguration des Storages war beim letzten Sync nicht lesbar",
   "pve_prune.verdict_both_two": "{rules} begrenzen: es bleibt nur, was beide behalten.",
   "pve_prune.verdict_both_many": "{rules} begrenzen: es bleibt nur, was alle behalten.",
-  "pve_prune.sentinel_dry": "(Sentinel (Trockenlauf) würde allein {kept} behalten – im Trockenlauf prunt es noch nicht.)"
+  "pve_prune.sentinel_dry": "(Sentinel (Trockenlauf) würde allein {kept} behalten – im Trockenlauf prunt es noch nicht.)",
+  "pve_retention.notice_legacy": "{what}: älterer Job (vzdump.cron): bitte in PVE selbst umstellen – Sentinel ändert ihn nicht (PVE würde ihn dabei in jobs.cfg umschreiben).",
+  "pve_retention.rights_pending": "Rechte werden beim Klick geprüft.",
+  "pve_retention.restore_confirm": "Zurück kommt: {value}.",
+  "pve_retention.restore_confirm_none_storage": "Der Storage hatte keine eigene Aufbewahrung: sie wird wieder entfernt.",
+  "pve_retention.restore_confirm_none_job": "Der Job hatte keine eigene Aufbewahrung: danach gilt wieder die Regel des Storages.",
+  "pve_retention.legacy_reason": "älterer Job (vzdump.cron): bitte in PVE selbst umstellen."
 }

@@ -245,3 +245,9 @@ class PvePruneCase(unittest.TestCase):
         self.jobs({"id": "backup-1", "vmids": [100]})
         self.assertIsNone(pve_prune.box(db.get_cluster_by_slug("pve-berlin")))
         self.assertEqual(pve_prune.counts(), {})
+
+
+class DomIds(unittest.TestCase):
+    def test_ids_are_encoded_not_collapsed(self) -> None:
+        self.assertNotEqual(pve_prune.dom_id("storage", "a.b"), pve_prune.dom_id("storage", "a-b"))
+        self.assertRegex(pve_prune.dom_id("job", "backup:1.x"), r"^pve-off-job-[A-Za-z0-9_-]+$")

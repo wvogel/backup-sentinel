@@ -46,6 +46,8 @@
         <button type="button" class="button-secondary pve-retention-off" data-open-dialog="{{ item.dom }}"{% if card.reason %} disabled aria-describedby="{{ item.dom }}-why"{% endif %}>{{ t('pve_retention.button_off') }}</button>
         {%- if card.reason %}
         <p class="muted pve-retention-why" id="{{ item.dom }}-why">{{ card.reason }}</p>
+        {%- elif card.note %}
+        <p class="muted pve-retention-why">{{ card.note }}</p>
         {%- endif %}
         {%- endif %}
       </div>
@@ -61,6 +63,7 @@
       <form action="/conductor/pve-retention/restore" method="post" class="pve-retention-actions">
         <input type="hidden" name="takeover_id" value="{{ off.row_id }}">
         <input type="hidden" name="next" value="{{ back }}">
+        <label class="conductor-checkline"><input type="checkbox" required><span>{{ off.restore_confirm }}</span></label>
         <button type="submit" class="button-secondary"{% if off.reason %} disabled aria-describedby="pve-restore-{{ off.row_id }}-why"{% endif %}>{{ t('pve_retention.restore_hand_back') }}</button>
         {%- if off.reason %}
         <p class="muted pve-retention-why" id="pve-restore-{{ off.row_id }}-why">{{ off.reason }}</p>

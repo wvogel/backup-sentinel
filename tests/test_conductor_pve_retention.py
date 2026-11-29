@@ -233,6 +233,57 @@ class PveRetentionCase(unittest.TestCase):
         self.assertEqual(outcome.code, "denied")
         self.assertEqual(self.fake.writes(), [])
 
+    # ----- task 9d fix round 1 -------------------------------------------------------------
+
+    def test_a_job_write_also_needs_allocate_on_the_jobs_storage(self) -> None:
+        self.fake.permissions["/storage"] = {"Datastore.Audit": 1}  # Sys.Modify on / is there, the storage right not
+        outcome = pve_retention.switch_off(self.cluster, "job", "backup-2", ADMIN, NOW)
+        self.assertEqual(outcome.code, "denied")
+        self.assertIn("Datastore.Allocate auf /storage/pbs-a", outcome.detail)
+        self.assertEqual(self.fake.writes(), [])
+
+    def test_a_legacy_cron_job_is_refused_with_its_own_notice(self) -> None:
+        self.fake.jobs["backup-2"]["_legacy"] = True
+        del self.fake.jobs["backup-2"]["type"]
+        outcome = pve_retention.switch_off(self.cluster, "job", "backup-2", ADMIN, NOW)
+        self.assertEqual(outcome.code, "legacy")
+        self.assertEqual(db.list_pve_retention(self.cid), [])  # the row made for it is closed
+        self.assertIn("älterer Job (vzdump.cron): bitte in PVE selbst umstellen",
+                      pve_retention.notice({"pve": "legacy", "pve_what": "job:backup-2"})["text"])  # fmt: skip
+
+    def test_a_page_render_never_waits_on_pve_for_the_rights(self) -> None:
+        self.fake.calls.clear()
+        rights = pve_retention.rights(self.cluster, [("storage", "pbs-a")], cached_only=True)
+        self.assertEqual(rights.reason("storage", "pbs-a"), "")  # the button is enabled
+        self.assertEqual(rights.note("storage", "pbs-a"), "Rechte werden beim Klick geprüft.")
+        pve_retention.wait_for_rights()  # the cache is filled in the background (single flight per cluster)
+        self.assertTrue(any(path == "/access/permissions" for _m, path, _d in self.fake.calls))
+        warm = pve_retention.rights(self.cluster, [("storage", "pbs-a")], cached_only=True)
+        self.assertEqual((warm.reason("storage", "pbs-a"), warm.note("storage", "pbs-a")), ("", ""))
+
+    def test_a_row_whose_object_is_gone_in_pve_is_closed_by_the_sync(self) -> None:
+        pve_retention.switch_off(self.cluster, "storage", "pbs-a", ADMIN, NOW)
+        self.assertEqual(len(db.list_pve_retention(self.cid)), 1)
+        db.replace_pve_storages(self.cid, [])  # the next sync: the storage no longer exists
+        self.assertEqual(pve_retention.close_gone(self.cid, NOW), 1)
+        self.assertEqual(db.list_pve_retention(self.cid), [])
+
+    def test_restore_names_the_value_that_comes_back(self) -> None:
+        pve_retention.switch_off(self.cluster, "storage", "pbs-a", ADMIN, NOW)
+        self.stored_storage("keep-all=1")
+        (off,) = pve_retention.off_items(self.cluster, pve_prune.entries(self.cid))
+        self.assertEqual(off["restore_confirm"], "Zurück kommt: keep-last=3,keep-daily=7.")
+        (item,) = pve_retention.for_datastore(HOST, STORE)
+        self.assertEqual(item["next"], "/clusters/pve-berlin#run")
+        self.assertEqual(item["restore_confirm"], off["restore_confirm"])
+
+    def test_restoring_a_job_without_its_own_value_says_the_storage_rule_applies_again(self) -> None:
+        self.fake.jobs["backup-1"]["prune-backups"] = "keep-last=1"
+        self.stored_jobs(job2="keep-weekly=4")
+        row_id, _ = db.remember_pve_retention(self.cid, "job", "backup-1", None, ADMIN, NOW, None)
+        row = db.get_takeover(row_id)
+        self.assertIn("gilt wieder die Regel des Storages", pve_retention.restore_confirm(row))
+
     # ----- restoring ---------------------------------------------------------------------
 
     def test_restore_puts_the_original_string_back(self) -> None:

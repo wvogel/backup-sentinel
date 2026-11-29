@@ -120,6 +120,11 @@ class FakePve:
     def add_job(self, job_id: str, **config: Any) -> None:
         self.jobs[job_id] = {"type": "vzdump", "enabled": 1, **config}
 
+    def add_legacy_job(self, job_id: str, **config: Any) -> None:
+        """A job of the old `/etc/pve/vzdump.cron`: listed and readable, but its GET carries no `type`; a PUT would
+        rewrite it into jobs.cfg (PVE `update_job`)."""
+        self.jobs[job_id] = {"_legacy": True, "enabled": 1, **config}
+
     def deny(self, path_prefix: str, method: str | None = None) -> None:
         """Every call at or below `path_prefix` (any method, or only `method`) answers 403."""
         self._denied.append((path_prefix.removeprefix(API_PREFIX), method))
@@ -243,13 +248,14 @@ class FakePve:
 
     def _job(self, job: str) -> dict[str, Any]:
         found = self.jobs.get(job)
-        if not found or found.get("type") != "vzdump":
+        if not found or (found.get("type") != "vzdump" and not found.get("_legacy")):
             raise _Reject(500, "no such vzdump job")
         return found
 
     def _job_get(self, params: dict[str, str], job: str) -> Any:
         self._check(params, set())
-        answer = {**{k: v for k, v in self._job(job).items() if k != "type"}, "id": job}
+        # A job of jobs.cfg answers with `type: vzdump`; a legacy vzdump.cron job without a type.
+        answer = {**{k: v for k, v in self._job(job).items() if k != "_legacy"}, "id": job}
         text = answer.get("prune-backups")
         if isinstance(text, str):  # seen live (PVE 9): a job's value comes as an object with string values
             answer["prune-backups"] = dict(part.split("=", 1) for part in text.split(",") if "=" in part)

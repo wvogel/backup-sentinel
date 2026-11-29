@@ -95,25 +95,29 @@ class PveRetentionPage(ClusterPageCase):
     def test_admins_get_the_button_and_its_confirm_box_operators_do_not(self) -> None:
         html = self.page(ADMIN)
         box = self.card(html)
-        self.assertIn('data-open-dialog="pve-off-storage-pbs-a"', box)
+        self.assertIn('data-open-dialog="pve-off-storage-pbs_2da"', box)
         self.assertNotIn("disabled", re.search(r"<button[^>]*pve-retention-off[^>]*>", box).group(0))
-        dialog = re.search(r'<dialog[^>]*id="pve-off-storage-pbs-a".*?</dialog>', html, re.S).group(0)
+        dialog = re.search(r'<dialog[^>]*id="pve-off-storage-pbs_2da".*?</dialog>', html, re.S).group(0)
         self.assertIn('action="/conductor/pve-retention/off"', dialog)
         self.assertIn('name="kind" value="storage"', dialog)
         self.assertIn("today (all rules)", dialog)
         self.assertIn("afterwards (without this PVE rule)", dialog)
         self.assertIn("afterwards nothing prunes there any more", dialog)  # no other rule prunes store-a
-        self.assertTrue([c for c in self.fake.calls if c[1] == "/access/permissions"])  # asked for an admin
+        self.assertIn("The rights are checked on the click.", box)  # a cold cache: the page does not wait on PVE
+        pve_retention.wait_for_rights()
+        self.assertTrue([c for c in self.fake.calls if c[1] == "/access/permissions"])  # asked in the background
         pve_retention.reset_rights()
         asked = len(self.fake.calls)
         html = self.page(OPERATOR)
         self.assertIn("pve-prune-box", html)
         self.assertNotIn("pve-retention-off", html)
-        self.assertNotIn('id="pve-off-storage-pbs-a"', html)
+        self.assertNotIn('id="pve-off-storage-pbs_2da"', html)
         self.assertEqual(len(self.fake.calls), asked)  # an operator's page asks PVE nothing
 
     def test_a_missing_right_disables_the_button_with_the_reason(self) -> None:
         self.fake.permissions["/storage"] = {"Datastore.Audit": 1}
+        self.page(ADMIN)  # the first page fills the rights cache in the background
+        pve_retention.wait_for_rights()
         html = self.page(ADMIN)
         button = re.search(r"<button[^>]*pve-retention-off[^>]*>", html).group(0)
         self.assertIn("disabled", button)
@@ -122,6 +126,8 @@ class PveRetentionPage(ClusterPageCase):
 
     def test_rights_that_cannot_be_read_disable_it_as_well(self) -> None:
         self.fake.deny("/access")
+        self.page(ADMIN)
+        pve_retention.wait_for_rights()
         html = self.page(ADMIN)
         self.assertIn("disabled", re.search(r"<button[^>]*pve-retention-off[^>]*>", html).group(0))
         self.assertIn("The rights of Sentinel's token cannot be read", html)
@@ -159,7 +165,7 @@ class PveRetentionPage(ClusterPageCase):
         self.synced(datetime.now(UTC) + timedelta(minutes=5))
         box = self.card(self.page(ADMIN))
         self.assertIn("was switched on again in PVE (switched off by Sentinel on", box)
-        self.assertIn('data-open-dialog="pve-off-storage-pbs-a"', box)  # the button again
+        self.assertIn('data-open-dialog="pve-off-storage-pbs_2da"', box)  # the button again
         # switched off again, then restored: the FIRST original comes back
         self.off()
         (row,) = db.list_pve_retention(self.cid)
