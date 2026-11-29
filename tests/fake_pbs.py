@@ -1097,9 +1097,15 @@ class FakePbs:
         return value
 
     def _job_list(self, params: dict[str, str], kind: str) -> Any:
-        self._check(params, set())
+        self._check(params, {"sync-direction"} if kind == "sync" else set())
         self._answer_digest = self.digest(kind)
-        return [dict(job) for job in self.jobs[kind].values()]
+        jobs = [dict(job) for job in self.jobs[kind].values()]
+        if kind == "sync":  # schema: `sync-direction` (pull | push | all), default pull
+            wanted = params.get("sync-direction", "pull")
+            if wanted not in ("pull", "push", "all"):
+                raise self._fail(400, "parameter verification errors: sync-direction: value is not one of the enum")
+            jobs = [j for j in jobs if wanted == "all" or str(j.get("sync-direction") or "pull") == wanted]
+        return jobs
 
     def _job_create(self, params: dict[str, str], kind: str) -> Any:
         self._check(params, _JOB_PARAMS[kind], _JOB_REQUIRED[kind])

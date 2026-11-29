@@ -166,3 +166,18 @@ def test_a_job_of_another_route_into_the_same_namespace_does_not_block(w) -> Non
     w.dst.add_job("sync", "s-stray", store="nas-off", remote="other", **{"remote-store": "nas-q"})
     jobs = by_key(rr.check_route(w.route_id, now=NOW))["route_jobs"]
     assert jobs.ok is False and "s-stray" in jobs.detail and "s-second" in jobs.detail
+
+
+@gated
+def test_a_push_job_of_the_source_pbs_towards_the_offsite_store_blocks(w) -> None:
+    from offsite_world import NOW
+
+    from app.services.pbs import fetch_sync_job_configs
+
+    ready(w)
+    w.src.add_job("sync", "s-push", store="nas-a", remote="frankfurt", **{"remote-store": "nas-off",
+                  "sync-direction": "push"})  # fmt: skip
+    assert [j["id"] for j in fetch_sync_job_configs(dict(w.src_conn))] == ["s-push"]  # asked with all directions
+    assert w.src.request("GET", "/api2/json/config/sync") == []  # PBS's default lists pull jobs only
+    jobs = by_key(rr.check_route(w.route_id, now=NOW))["route_jobs"]
+    assert jobs.ok is False and "s-push" in jobs.detail

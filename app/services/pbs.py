@@ -1095,10 +1095,16 @@ def fetch_group_owner(
 
 
 def fetch_sync_job_configs(conn: dict[str, Any], timeout: float = MAINTENANCE_TIMEOUT) -> list[dict[str, Any]]:
-    """Every sync job's configuration as PBS stores it (`GET /config/sync`: `id`, `store`, `ns`, `remote`,
+    """Every sync job's configuration as PBS stores it, pull and push (`GET /config/sync?sync-direction=all`: `id`, `store`, `ns`, `remote`,
     `remote-store`, `remote-ns`, `owner`, `schedule`, `group-filter` (a list), `comment`, …). One call, no
     retries (stage 4: whether a pull slot job exists, the takeover's preview and the drift guard)."""
-    payload = _pbs_get_payload(conn, "/api2/json/config/sync", retries=0, timeout=timeout)
+    try:  # PBS lists only pull jobs without `sync-direction`; push jobs (PBS 3.3+) only on request
+        payload = _pbs_get_payload(conn, "/api2/json/config/sync", query={"sync-direction": "all"}, retries=0,
+                                   timeout=timeout)  # fmt: skip
+    except PBSSyncError as exc:
+        if exc.status != 400:  # an older PBS without the parameter: pull jobs are all it has
+            raise
+        payload = _pbs_get_payload(conn, "/api2/json/config/sync", retries=0, timeout=timeout)
     rows = payload.get("data")
     if not isinstance(rows, list):
         raise PBSSyncError("sync job configuration unreadable")
