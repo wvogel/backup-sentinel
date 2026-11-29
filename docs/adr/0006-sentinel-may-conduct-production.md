@@ -2,11 +2,11 @@
 
 ## Status
 
-Accepted. Stage 2 (v4.0.0) puts it into effect for PBS datastores: a datastore can be switched to *active*, and Sentinel then runs prune, garbage collection and verify there. Backups and syncs (a cluster's switch) stay `off` or `dry_run` until later stages. Experimental until it has run for some weeks on a pilot.
+Accepted. Stage 2 (v3.42.0) puts it into effect for PBS datastores: a datastore can be switched to *active*, and Sentinel then runs prune, garbage collection and verify there. Backups and syncs (a cluster's switch) stay `off` or `dry_run` until later stages. Experimental until it has run for some weeks on a pilot. v4.0 is reserved for the release in which Sentinel conducts the backups completely (backups, syncs and restore tests too, stages 3–5).
 
 ## Context
 
-Until v4.0.0 Backup Sentinel was a monitor: it reads Proxmox VE and Proxmox Backup Server, reports and warns, and never starts anything on them. The only thing it ever writes to a Proxmox system is the automated restore test, and that runs on a scratch host of its own, never on production.
+Until v3.42.0 Backup Sentinel was a monitor: it reads Proxmox VE and Proxmox Backup Server, reports and warns, and never starts anything on them. The only thing it ever writes to a Proxmox system is the automated restore test, and that runs on a scratch host of its own, never on production.
 
 The backups themselves are started by scheduled jobs on PVE and PBS (backup, sync, prune, garbage collection, verify). Each of them is correct alone, but nobody plans them together: a verify runs while the backup window needs the datastore, a garbage collection starts during a sync, two guests of one node back up at the same time. Sentinel knows all of it (it reads every job, task and snapshot) and could decide better, but starting and aborting tasks on production is a different kind of trust than watching them. It needs rights that are not read-only, it can do harm, and an operator has to be able to see what it would do before it does it.
 
@@ -21,7 +21,7 @@ Sentinel may conduct production, but only where an operator switched it on, in t
 
 - **off** — Sentinel monitors only (the default).
 - **dry run** — Sentinel plans every minute as if it were in charge and records what it **would** start, with the reason; nothing is started, aborted or changed on PVE or PBS. The dry run is shown next to what the scheduled jobs really do (the box *Dry run* in the cluster's *Run* tab) so the operator can compare before trusting it.
-- **active** — Sentinel starts and aborts tasks itself, takes the work over from the scheduled jobs and hands it back on request (take-over and hand-back, emergency jobs). In v4.0.0 this exists for a **datastore** (prune, GC, verify); for a **cluster** (backups, syncs) it comes with later stages, and a cluster's switch stays `off` or `dry_run`.
+- **active** — Sentinel starts and aborts tasks itself, takes the work over from the scheduled jobs and hands it back on request (take-over and hand-back, emergency jobs). Since v3.42.0 this exists for a **datastore** (prune, GC, verify); for a **cluster** (backups, syncs) it comes with later stages, and a cluster's switch stays `off` or `dry_run`.
 
 The cluster's switch gates what belongs to its guests (backups and the syncs they need); a datastore's switch gates what belongs to the datastore (verify, garbage collection, prune). The planner is a pure function of the observed state. Writes towards PBS are confined to one module (`app/services/conductor/pbs_write.py`) that only the executor, the takeover and the emergency-job code may use, and a test fails if anything else in `app/` can reach a write call. Towards PVE there is exactly one exception, independent of any switch: `app/services/conductor/pve_write.py`, the second allow-listed writer, sets ONE property, `prune-backups`, on a PBS storage or a backup job (to `keep-all=1`, or back to the remembered original), and only when an admin clicks *Switch off in PVE* or *Restore PVE's retention*; the original is remembered before the write and can be restored. Everything else stays read-only: the observer and the dry run use nothing but GET.
 

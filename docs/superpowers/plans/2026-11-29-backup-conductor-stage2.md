@@ -23,7 +23,7 @@
 - Admin-only writes, every new write route in `tests/test_auth_roles.py`, every settings/switch change in the audit log with old → new.
 - Migrations additive, numbered from **25**, idempotent. UI text via i18n keys in `de.json` and `en.json`. Box headings in the border (fieldset/legend), no underlined links, layouts checked at 375 / 1000 / 1920 px. Percentages whole and truncated; chart axes from 0.
 - Public repo: invented names only (pve-berlin, pbs-frankfurt, example.com style) in code, tests, docs, seed, changelog.
-- Implementers never push, tag or release. **Releases:** tasks 1–6 ship as `v3.40.x` (they change nothing on PBS); the first release in which a datastore can be `active` is **`v4.0.0`** (after task 12).
+- Implementers never push, tag or release. **Releases:** tasks 1–6 ship as `v3.40.x` (they change nothing on PBS); the first release in which a datastore can be `active` is **`v3.42.0`** (after task 12; stage 2 = v3.42.0 — v4.0 is reserved for full conduct, after stages 3–5).
 - The builder never starts a restore run and never switches a production datastore to active; the pilot activation is the operator's click.
 
 ## Review Focus
@@ -253,7 +253,7 @@
 - [ ] **Step 2:** Run → FAIL. **Step 3:** Implement. **Step 4:** tests PASS; controller checks at 375 / 1000 / 1920 px.
 - [ ] **Step 5:** Commit `feat: global pause, stop and continue; prepare a PBS for maintenance`.
 
-### Task 12: Rights, timeline of real runs, documentation → v4.0.0
+### Task 12: Rights, timeline of real runs, documentation → v3.42.0
 
 **Files:**
 - Modify: `scripts/pbs-bootstrap.sh` (mode `--conductor`: adds exactly the privileges of `docs/conductor-pbs-api.md` to the existing token's role; prints what it changed; idempotent), `app/services/conductor/timeline_view.py` + `templates/_conductor_run.html` (own real tasks drawn solid with a small "S" mark and their result; dry-run hatching only for switches still in dry run), `README.md`, `docs/` admin + user guide (de + en), `docs/adr/0006-*.md` (status: stage 2 active; what is written and what is never done), `CHANGELOG.md`
@@ -261,10 +261,10 @@
 
 - [ ] **Step 1:** Tests: the script in `--conductor --dry-run` prints the ACL lines for `Datastore.Modify`, `Datastore.Verify`, `Sys.Audit` and nothing else; timeline: an own finished GC is a solid bar with `ours=True`, a failed own verify is red, a datastore in active shows no hatched bars.
 - [ ] **Step 2:** Run → FAIL. **Step 3:** Implement. **Step 4:** full suite + ruff → PASS.
-- [ ] **Step 5:** Docs: what "active" does and does not do, the takeover checklist, hand-back, emergency prune, pause/stop, the light, the experimental mark; changelog under `## [v4.0.0]` leading with the reversal of "production is read-only" (opt-in per datastore).
-- [ ] **Step 6:** Commit `feat: conductor rights bootstrap, real runs in the timeline, docs for v4.0.0`.
+- [ ] **Step 5:** Docs: what "active" does and does not do, the takeover checklist, hand-back, emergency prune, pause/stop, the light, the experimental mark; changelog under `## [v3.42.0]` leading with the reversal of "production is read-only" (opt-in per datastore).
+- [ ] **Step 6:** Commit `feat: conductor rights bootstrap, real runs in the timeline, docs for v3.42.0`.
 
-**→ Release `v4.0.0`. Then, with the operator: run `pbs-bootstrap.sh --conductor` on the pilot PBS, tick off the live checklist of Task 1, and the operator activates the first datastore.**
+**→ Release `v3.42.0` (stage 2 = v3.42.0; v4.0 = full conduct, after stages 3–5). Then, with the operator: run `pbs-bootstrap.sh --conductor` on the pilot PBS, tick off the live checklist of Task 1, and the operator activates the first datastore.**
 
 ---
 
@@ -295,7 +295,7 @@ Facts: `.superpowers/sdd/2026-11-29-backup-conductor-stage2/live-facts.md` (also
   - **Drift guard (readiness, cluster checklist):** for a datastore that is active: ✗ per PVE storage/job that (still or again) carries a retention for it; for a namespace set to "do not prune" it says explicitly that PVE prunes it anyway.
   - **Observer:** a `prune` task not started by Sentinel on an active datastore keeps counting as a prune of that group (as today) — nothing changes there.
   - No write to PVE in stage 2; "fix on click" is stage 3 (needs `Datastore.Allocate`/`Sys.Modify`).
-- **A9 (operator 2026-11-29, refines A8: "warn me now already; show which rule is decisive; if a human switches it on again, warn and offer a button to switch it off").** Two tasks, both in v4.0.0:
+- **A9 (operator 2026-11-29, refines A8: "warn me now already; show which rule is decisive; if a human switches it on again, warn and offer a button to switch it off").** Two tasks, both in v3.42.0:
   - **Task 9c — warning and comparison, read-only, independent of any switch.** For every cluster, whatever its conductor mode: where a PBS storage or a backup job carries a PVE retention, the cluster page shows a warning box "PVE prunt selbst" (Run tab, above the retention block; a marker at the tab; one line on the start page's cluster card when present) listing per storage/job: its keep values, which guests it covers, and the COMPARISON per affected namespace against the other rules in force there — the enabled PBS prune job(s) and, where set, Sentinel's resolved retention: for each keep option who is stricter, and a verdict in words: "PVE ist die ausschlaggebende Regel" (PVE keeps less than every other rule in at least one option that decides: its snapshots are the first to go), "PVE ist lascher – die PBS-Regel entscheidet", "gleich", or "nicht vergleichbar (verschiedene Optionen): beide gelten, es bleibt nur, was beide behalten". The comparison logic is pure (extend `job_retention.py`: `decisive(rules) -> verdict`), tested with keep-last vs keep-daily mixes. Also feeds the takeover checklist rows and the drift guard of A8. Admin and operator see the box; viewers see the marker only.
   - **Task 9d — the button "In PVE abstellen" (first write to PVE, narrow).** New module `app/services/conductor/pve_write.py` (the read-only scan allow-lists exactly this second writer; it may call only `PUT /storage/{id}` and `PUT /cluster/backup/{id}`, and only with the single parameter `prune-backups=keep-all=1` or the remembered original value / `delete=prune-backups` on restore; it reads the object first and sends PVE's `digest`). Admin-only route with a confirm box that states the consequence in numbers per namespace ("danach gilt nur noch: <rule>; das behält mehr / gleich viel wie heute"), audited old → new; the original value is remembered (table `conductor_takeover`, kind `pve_retention`, keyed by cluster + storage/job) and offered for restore ("PVE-Aufbewahrung wiederherstellen"), also listed at hand back (restore is offered, not automatic — a datastore handed back gets its PBS jobs back; whether PVE's own prune should return is the admin's choice in the same dialog). Rights: `proxmox-bootstrap.sh --conductor` adds `Datastore.Allocate` on `/storage` and `Sys.Modify` on `/` to Sentinel's PVE role (custom roles exist in PVE), `--revoke` removes them; readiness names what is missing and the button is disabled with that reason until the right is there. Fake PVE for tests (`tests/fake_pve.py`, minimal: storage and backup-job config with digest). The constraint "no write to PVE in stage 2" is relaxed to exactly this module and these two calls; nothing else changes on PVE.
 
