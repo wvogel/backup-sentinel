@@ -5350,7 +5350,10 @@ button.topo-light:hover { transform: none; box-shadow: none; background: var(--p
 .pve-retention-notice { margin: 0 0 8px; padding: 6px 10px; border: 1px solid var(--line); border-radius: var(--radius-box); font-size: 0.85rem; }
 .pve-retention-notice.is-ok { border-color: var(--ok); }
 .pve-retention-notice.is-bad { border-color: var(--critical); }
-.pve-retention-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+.pve-prune-list > .pve-prune-item { display: flex; flex-direction: column; }
+.pve-prune-item > .pve-retention-actions { margin-top: auto; }
+.pve-retention-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding-top: 8px; border-top: 1px solid var(--line); }
+.pve-prune-item > .pve-prune-ns, .pve-prune-item > .pve-retention-original { margin-bottom: 8px; }
 .pve-retention-actions .button-secondary { padding: 3px 12px; font-size: 0.8rem; }
 .pve-retention-actions .button-secondary:disabled { opacity: 0.55; cursor: not-allowed; }
 .pve-retention-state { flex: 1 1 100%; margin: 0; font-size: 0.82rem; overflow-wrap: anywhere; }
@@ -5364,4 +5367,11 @@ button.topo-light:hover { transform: none; box-shadow: none; background: var(--p
 .pve-retention-table th { background: var(--sage, transparent); font-weight: 600; }
 .pve-retention-table .num { text-align: right; white-space: nowrap; }
 .pve-retention-line { margin: 8px 0 2px; font-size: 0.85rem; }
+@media (max-width: 640px) {
+  .pve-retention-table thead { display: none; }
+  .pve-retention-table, .pve-retention-table tbody { display: block; }
+  .pve-retention-table tr { display: block; padding: 4px 0; border-bottom: 1px solid var(--line); }
+  .pve-retention-table td { display: flex; justify-content: space-between; gap: 10px; padding: 2px 0; border: 0; text-align: right; }
+  .pve-retention-table td::before { content: attr(data-label); color: var(--muted); text-align: left; }
+}
 .pve-retention-warn { display: flex; gap: 6px; align-items: baseline; margin: 4px 0 0; font-size: 0.85rem; font-weight: 600; }

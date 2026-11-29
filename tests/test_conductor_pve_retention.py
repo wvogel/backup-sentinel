@@ -375,3 +375,9 @@ class PveRetentionCase(unittest.TestCase):
         self.assertTrue(all(r["id"] for r in rows))
         self.assertIn("keep-last=3,keep-daily=7", rows[0]["original"])
         self.assertEqual(pve_retention.for_datastore(HOST, "nas-b"), [])
+
+    def test_a_cluster_without_a_token_says_so(self) -> None:
+        cluster = {**self.cluster, "token_secret": None}
+        reason = pve_retention.rights(cluster, [("storage", "pbs-a")]).reason("storage", "pbs-a")
+        self.assertIn("Kein PVE-Token hinterlegt", reason)
+        self.assertEqual(self.fake.calls, [])

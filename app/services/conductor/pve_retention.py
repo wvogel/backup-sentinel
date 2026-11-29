@@ -144,9 +144,12 @@ def _needs(kind: str, ident: str) -> list[list[tuple[str, str]]]:
 class Rights:
     missing: dict[tuple[str, str], list[tuple[str, str]]] = field(default_factory=dict)
     unreadable: str = ""
+    no_token: bool = False
 
     def reason(self, kind: str, ident: str) -> str:
         """'' when the token may do it; else why not, with the command that grants it."""
+        if self.no_token:
+            return t("pve_retention.no_token_reason")
         if self.unreadable:
             return t("pve_retention.rights_unreadable", why=self.unreadable)
         miss = self.missing.get((kind, ident)) or []
@@ -157,6 +160,8 @@ class Rights:
 
 
 def rights(cluster: Mapping[str, Any], objects: Iterable[tuple[str, str]]) -> Rights:
+    if not (cluster.get("api_user") and cluster.get("token_id") and cluster.get("token_secret")):
+        return Rights(no_token=True)
     result = Rights()
     for kind, ident in objects:
         missing: list[tuple[str, str]] = []
@@ -222,6 +227,7 @@ def consequence(entry: pve_prune.Entry, now: datetime | None = None) -> list[dic
             {
                 "cadence": cadence,
                 "cadence_text": t(f"pve_prune.cadence_{cadence}"),
+                "cadence_short": t(f"conductor.cadence_{cadence}"),
                 "place": entry.place,
                 "before": before.count,
                 "after": after.count if after is not None else None,

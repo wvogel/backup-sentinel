@@ -95,7 +95,7 @@
         <thead><tr><th>{{ t('pve_prune.where_label')|replace(':', '') }}</th><th>{{ t('pve_retention.col_cadence') }}</th><th class="num">{{ t('pve_retention.col_before') }}</th><th class="num">{{ t('pve_retention.col_after') }}</th></tr></thead>
         <tbody>
         {%- for line in item.confirm %}
-          <tr><td>{{ line.place }}</td><td>{{ line.cadence_text }}</td><td class="num">{{ line.before }}</td><td class="num">{{ line.after if line.after is not none else t('pve_retention.all') }}</td></tr>
+          <tr><td data-label="{{ t('pve_prune.where_label')|replace(':', '') }}">{{ line.place }}</td><td data-label="{{ t('pve_retention.col_cadence') }}">{{ line.cadence_short }}</td><td class="num" data-label="{{ t('pve_retention.col_before') }}">{{ line.before }}</td><td class="num" data-label="{{ t('pve_retention.col_after') }}">{{ line.after if line.after is not none else t('pve_retention.all') }}</td></tr>
         {%- endfor %}
         </tbody>
       </table>

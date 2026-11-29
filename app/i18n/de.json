@@ -1715,5 +1715,6 @@
   "pve_retention.notice_refused": "Nichts gesendet ({what}): es ist nicht (mehr) so, wie der Kasten es zeigt. Seite neu laden.",
   "pve_retention.notice_restored": "PVE-Aufbewahrung wiederhergestellt: {what}.",
   "pve_retention.notice_restored_already": "{what} hatte den alten Wert schon wieder; nichts gesendet, erledigt.",
-  "pve_retention.notice_changed": "Nicht wiederhergestellt ({what}): in PVE wurde es inzwischen geändert; Sentinel überschreibt das nicht."
+  "pve_retention.notice_changed": "Nicht wiederhergestellt ({what}): in PVE wurde es inzwischen geändert; Sentinel überschreibt das nicht.",
+  "pve_retention.no_token_reason": "Kein PVE-Token hinterlegt – den Cluster mit proxmox-bootstrap.sh registrieren, dann proxmox-bootstrap.sh --conductor"
 }
