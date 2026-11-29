@@ -28,6 +28,11 @@ class ZeroWrites(unittest.TestCase):
     def setUp(self) -> None:
         for module in (observer, engine, executor, backup_exec, emergency_backup, emergency):
             module.reset()
+        from app.services import proxmox_progress
+
+        with proxmox_progress._cache_lock:  # the running-backup cache other tests filled (same cluster id)
+            proxmox_progress._cache.clear()
+            proxmox_progress._failed_nodes.clear()
         with db.connect() as conn, conn.cursor() as cur:
             cur.execute("TRUNCATE clusters, conductor_tasks, conductor_switches, conductor_takeover, conductor_cluster,"
                         " conductor_datastore, conductor_decisions, pbs_connections RESTART IDENTITY CASCADE")  # fmt: skip
@@ -67,3 +72,16 @@ class ZeroWrites(unittest.TestCase):
         self.assertEqual([c for c in self.pbs.calls if c[0] != "GET"], [])
         self.assertEqual(db.open_own_backups(), [])
         self.assertIsNotNone(engine.last())  # the tick really observed and planned
+
+    def test_an_active_datastore_with_a_dry_run_cluster_sends_nothing_to_pve(self) -> None:
+        from datetime import UTC, datetime
+
+        db.set_conductor_datastore(PBS, "nas-x1-volume1", mode="active")
+        db.set_conductor_cluster(
+            self.cid, mode="dry_run", default_storage="pbs-a", start_time="00:00", night_end="23:59"
+        )
+        for _ in range(2):
+            sync.conductor_tick()
+        self.assertEqual(self.pve.writes(), [])
+        rows = db.list_conductor_decisions(datetime(2000, 1, 1, tzinfo=UTC), "dry_run")
+        self.assertTrue(any(r["kind"] == "start_backup" for r in rows), "the dry run planned a backup")

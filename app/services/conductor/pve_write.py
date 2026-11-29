@@ -400,15 +400,15 @@ def start_vzdump(
 
 
 def abort_backup(cluster: Mapping[str, Any], node: str, upid: str, *, auth_user: str, token_id: str) -> None:
-    """Abort a running vzdump that THIS connection started: its UPID names the node and the connection's user
-    (`user@realm`, or `user@realm!token` with the connection's token). Anything else is refused, nothing sent."""
+    """Abort a running vzdump that THIS connection started: its UPID names the node and the connection's token
+    (`user@realm!token`). Anything else - also the bare `user@realm` - is refused, nothing sent."""
     node = _node_name(node)
     task_node, kind, _id, user = _parse_upid(upid)
     if kind != "vzdump":
         raise ValueError(f"{upid} is not a backup task; not aborted")
     if task_node != node:
         raise ValueError(f"{upid} runs on {task_node}, not on {node}; not aborted")
-    if user not in (auth_user, f"{auth_user}!{token_id}"):
+    if user != f"{auth_user}!{token_id}":  # a token's task always carries the token (PVE source)
         raise ValueError(f"{upid} was started by {user}, not by this connection; not aborted")
     path = f"/nodes/{parse.quote(node, safe='')}/tasks/{parse.quote(upid, safe='')}"
     _send(cluster, path, "abort own backup", {}, method="DELETE")

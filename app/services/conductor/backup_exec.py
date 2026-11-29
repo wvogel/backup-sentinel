@@ -187,10 +187,10 @@ def _clusters() -> dict[int, Mapping[str, Any]]:
     return {c["id"]: c for c in db.list_clusters()}
 
 
-def _users(cluster: Mapping[str, Any]) -> tuple[str, str]:
-    """The UPID users of this connection's tasks: `user@realm` and `user@realm!token` (fact 3: both)."""
-    user = str(cluster.get("api_user") or "")
-    return user, f"{user}!{cluster.get('token_id') or ''}"
+def _users(cluster: Mapping[str, Any]) -> tuple[str, ...]:
+    """The UPID user of this connection's tasks: `user@realm!token` (a token's task always carries the token, PVE
+    source; fact 3 answered by the source)."""
+    return (f"{cluster.get('api_user') or ''}!{cluster.get('token_id') or ''}",)
 
 
 def _time(value: Any, default: datetime) -> datetime:

@@ -110,8 +110,9 @@ def test_abort_refuses_a_task_of_another_user_or_node_or_type(fake):
     foreign = fake.start_foreign_vzdump("pve-node-2", 101)
     other_token = own.replace("!sentinel:", "!collector:")
     not_vzdump = own.replace(":vzdump:", ":qmrestore:")
+    bare_user = own.replace("!sentinel:", ":")
     for node, upid in (("pve-node-2", foreign), ("pve-node-2", own), ("pve-node-1", other_token),
-                       ("pve-node-1", not_vzdump), ("pve-node-1", "UPID:garbage")):  # fmt: skip
+                       ("pve-node-1", not_vzdump), ("pve-node-1", "UPID:garbage"), ("pve-node-1", bare_user)):  # fmt: skip
         with pytest.raises(ValueError):
             pve_write.abort_backup(CLUSTER, node, upid, auth_user="backup-sentinel@pve", token_id="sentinel")
     assert fake.writes()[1:] == []
