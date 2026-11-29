@@ -657,6 +657,25 @@ Eine globale Single-Slot-Queue arbeitet fällige, aktivierte VMs nacheinander ab
 
 **VMs und LXC-Container.** Beide Gasttypen werden getestet. Ein Container wird per `pct restore` auf einen container-fähigen Ziel-Storage (`content=rootdir`) wiederhergestellt, mit `pct start` gebootet und genau wie eine VM geprüft — Liveness (ICMP/ARP) plus die konfigurierten TCP-Ports (z. B. ein Corosync-**Qdevice** auf 5403). Container haben keinen QEMU-Agent, daher kommt ihre Live-IP aus der `netN`-Config (statische `ip=`, sonst das Sandbox-DHCP). In **Einstellungen → Restore-Server** ist jeder Ziel-Storage mit **VM** (hält VM-Disks, `content=images`) und/oder **CT** (hält Container-Rootfs, `content=rootdir`) markiert, damit der richtige pro Gasttyp angehakt werden kann. Die Verteilung der Disks über mehrere Storages bleibt VM-only.
 
+### Restore-Tests und der Ablauf
+
+Ist ein Datastore auf **aktiv** geschaltet (Ablauf, *Aktiver Betrieb*), startet ein **geplanter** Restore-Test, der von dort liest, erst, wenn der Ablauf es zulässt. Die Restore-Queue bleibt dieselbe: Sie fragt den Ablauf als **letzte** Prüfung vor dem Start (nach Disk-, RAM- und Benchmark-Prüfung) und kann dadurch nur warten, nie zusätzlich starten. Es gilt genau:
+
+- **Zurückgehalten** wird ein wartender Lauf nur, wenn er geplant ist (`scheduled`), sein Quell-Datastore in diesem Moment auf *aktiv* steht (frisch aus der Datenbank gelesen) und der Ablauf „warten“ sagt.
+- **Dry-Run:** Der Ablauf notiert nur, dass er warten würde („Dry-Run: würde warten“); der Test startet wie bisher.
+- **Manuell gestartete Tests** werden nie zurückgehalten; auf einem aktiven Datastore steht in der Entscheidungsliste „Manuell gestartet trotz: …“.
+- Steht kein Datastore auf Dry-Run oder aktiv, oder ist der Quell-Datastore aus oder nicht zuordenbar, verhält sich die Queue genau wie bisher.
+
+Ein Restore-Test **wartet**, wenn sein Datastore gerade nicht lesbar ist, der Ablauf global gestoppt oder pausiert ist, der PBS in Wartung ist, auf dem Datastore eine Garbage Collection läuft (oder gerade gestartet wurde), ein Prune derselben Gruppe läuft, eine **fällige GC** auf dem sonst freien Datastore zuerst dran ist, oder ein **langsamer** Datastore schon etwas Schweres ausführt. Auf einem aktiven Datastore wartet er außerdem, solange der Stand des Ablaufs älter als 3 Minuten ist oder die Prüfung fehlschlägt (sicherer Zustand); Tests aus anderen Datastores laufen dann wie bisher.
+
+**Priorität:** Backup > Sync > Restore-Test > Verify > GC – mit einer Ausnahme gegen Verhungern: Eine fällige GC auf einem sonst freien Datastore geht vor. Backups starten immer, auch neben einem Restore-Test. Der Ablauf bricht nie einen Restore-Test ab und bricht auch nichts für einen ab.
+
+**Ein laufender Restore-Test belegt seinen Datastore**, solange er vom PBS liest (bis die Wiederherstellung kopiert ist; Booten und Prüfen belegen nichts): Währenddessen startet dort keine GC, auf einem langsamen Datastore kein Verify, und die Gruppe des getesteten Gasts wird nicht geprunt.
+
+Sichtbar ist das an drei Stellen: im Lauf-Kasten der Cluster-Seite (Spur *Restore-Tests* mit „geplant / wartet“ und „gelaufen“, Zeilen in *Letzte Entscheidungen*), in der Wartungsampel des PBS (ein startbarer Test zählt als „steht an“, ein wartender wird ohne Farbe gelistet) und auf der Restore-Seite unter dem wartenden Lauf („Wartet auf den Ablauf: GC läuft auf …“). Die Queue, ihre Pause, die Selbstheilung und der Watchdog sind unverändert.
+
+**Hinweis:** Der Restore-Host muss den PBS so nennen, wie Sentinel ihn kennt – als registrierte PBS-Verbindung oder einen ihrer Aliase (Einstellungen → Verbindungen). Sonst werden seine Tests nicht vom Ablauf gesteuert; das Log meldet das einmal („add the restore host's name as an alias“).
+
 ### Schutz des Restore-Hosts
 
 Der Restore-Host ist das empfindlichste System der Installation: Er hält eine vollständige Kopie der Backups samt Schlüssel und startet wiederhergestellte Produktionssysteme. Er braucht deshalb denselben Schutz wie der PBS.

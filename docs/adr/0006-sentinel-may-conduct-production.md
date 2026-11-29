@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted. Stage 2 (v3.42.0) puts it into effect for PBS datastores: a datastore can be switched to *active*, and Sentinel then runs prune, garbage collection and verify there. Backups and syncs (a cluster's switch) stay `off` or `dry_run` until later stages. Experimental until it has run for some weeks on a pilot. v4.0 is reserved for the release in which Sentinel conducts the backups completely (backups, syncs and restore tests too, stages 3–5).
+Accepted. Stage 2 (v3.42.0) puts it into effect for PBS datastores: a datastore can be switched to *active*, and Sentinel then runs prune, garbage collection and verify there. Backups and syncs (a cluster's switch) stay `off` or `dry_run` until later stages. Experimental until it has run for some weeks on a pilot. v4.0 is reserved for the release in which Sentinel conducts the backups completely (backups, syncs and restore tests too, stages 3–5). Stage 5 gates restore tests: a scheduled restore test reading from an active datastore starts only when the planner allows it (the restore queue asks it as its last check and can only wait); nothing new is written to PVE or PBS, and no restore is started that the restore queue would not have started anyway.
 
 ## Context
 

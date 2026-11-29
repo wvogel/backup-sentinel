@@ -657,6 +657,25 @@ A global single-slot queue drains due, enabled VMs one at a time (never two acti
 
 **VMs and LXC containers.** Both guest types are tested. A container is restored with `pct restore` onto a container-capable target storage (`content=rootdir`), booted with `pct start`, and probed exactly like a VM — liveness (ICMP/ARP) plus its configured TCP ports (for example a Corosync **Qdevice** on 5403). Containers have no QEMU agent, so their live IP comes from the `netN` config (a static `ip=`, otherwise the sandbox DHCP). In **Settings → Restore server** each target storage is marked **VM** (holds VM disks, `content=images`) and/or **CT** (holds a container rootfs, `content=rootdir`) so you can tick the right one per guest type. Spreading disks across several storages stays VM-only.
 
+### Restore tests and the conductor
+
+When a datastore is switched to **active** (Run, *Active operation*), a **scheduled** restore test reading from it starts only when the conductor allows it. The restore queue stays the same: it asks the conductor as its **last** check before the start (after the disk, RAM and benchmark checks), so it can only wait, never start anything extra. Exactly:
+
+- A queued run is **held** only when it is scheduled (`scheduled`), its source datastore is *active* at that moment (read fresh from the database) and the conductor says "wait".
+- **Dry run:** the conductor only records that it would wait ("Dry run: would wait"); the test starts as before.
+- **Manually started tests** are never held; on an active datastore the decisions list says "Started manually despite: …".
+- With no datastore in dry run or active, or with the source datastore off or not resolvable, the queue behaves exactly as before.
+
+A restore test **waits** while its datastore cannot be read, the conductor is stopped or paused globally, the PBS is in maintenance, a garbage collection runs (or was just started) on the datastore, a prune of the same group runs, a **due GC** on the otherwise idle datastore goes first, or a **slow** datastore already runs something heavy. On an active datastore it also waits while the conductor's view is older than 3 minutes or the check fails (the safe side); tests from other datastores run as before.
+
+**Priority:** backup > sync > restore test > verify > GC, with one exception against starvation: a due GC on an otherwise idle datastore goes first. Backups always start, also beside a restore test. The conductor never aborts a restore test, and never aborts anything for one.
+
+**A running restore test occupies its datastore** while it reads from the PBS (until the restore has finished copying; booting and probing occupy nothing): meanwhile no GC starts there, no verify on a slow datastore, and the tested guest's group is not pruned.
+
+It shows in three places: the Run box of the cluster page (lane *Restore tests* with "planned / waiting" and "ran", rows in *Latest decisions*), the PBS's maintenance light (a startable test counts as "due", a waiting one is listed without colour) and the restore page under the waiting run ("Waiting for the conductor: GC running on …"). The queue, its pause, its self-heal and the watchdog are unchanged.
+
+**Note:** the restore host must name the PBS the way Sentinel knows it — as a registered PBS connection or one of its aliases (Settings → connections). Otherwise its tests are not gated by the conductor; the log says so once ("add the restore host's name as an alias").
+
 ### Protecting the restore host
 
 The restore host is the most sensitive system of the installation: it holds a full copy of the backups including their keys, and it boots restored production systems. It needs the same protection as the PBS.
