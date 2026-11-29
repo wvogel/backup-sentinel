@@ -570,12 +570,16 @@ class Offsite(unittest.TestCase):
 
     def test_owner_differs_reported_not_failed(self) -> None:
         check = one(run(offsite_context(), offsite_remote(owner="root@pam")), "offsite")
-        self.assertIsNone(check.ok)  # a fact for the later stage, not a failure
+        self.assertIsNone(check.ok)  # a fact (own pulls run as the group's owner), not a failure
         self.assertTrue(check.info)  # "i Hinweis", not "? Unbekannt"
         (row,) = [r for g in readiness.view([check])["groups"] for r in g["rows"]]
         self.assertEqual(row["state"], "info")
         self.assertIn("root@pam", check.detail)
         self.assertIn(TOKEN, check.detail)
+        from app.i18n import tl
+
+        for lang, later in (("en", "later stage"), ("de", "spätere Etappe")):  # stage 4 pulls now: no "later"
+            self.assertNotIn(later, tl(lang, "readiness.offsite_owner_differs", group="vm/1", owner="o", token="t"))
 
     def test_only_groups_of_this_cluster_count(self) -> None:
         remote = offsite_remote()

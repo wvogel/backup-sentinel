@@ -20,6 +20,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Notifications: an own pull failed, an offsite copy overdue, the emergency sync ran or was not pushed, a route changed by hand since the takeover.
 - Under the hood: migrations 35 and 36 (route switch, route jobs, pull slots, own pulls and job ids in the task history); the read-only scan allows exactly the new writers `sync_exec`, `emergency_sync`, `route_takeover`.
 
+#### Changed
+- **Pulls beside the backups of v3.43.0:** a cluster's pause holds its guests' pulls (read again right before each write), a cluster's stop aborts Sentinel's own pulls of its guests' groups; the night window gates only backups, pulls follow their route's windows; a running pull never holds a backup (two backup writers also on a slow datastore), a backup or verify on a slow end holds a pull.
+- Texts that said Sentinel starts no syncs yet now name the route's switch (the *Run* box, the timeline, the user and admin guides, ADR-0006); the readiness row on an offsite group owned by someone other than Sentinel's token says how pulls handle it (as the group's owner, never changed).
+
 ## [v3.43.0] - 2026-11-29
 
 **Sentinel can now run the backups of a cluster you switch to active.** Opt-in per cluster, experimental: one vzdump per guest to its one target (`remove=0`, the guest's job options carried over, `notification-mode=none`), collision-free per node and datastore, restart-safe, with one retry; the cluster's backup jobs are switched off and remembered, Sentinel's own emergency backup jobs take over should it stop. Syncs and restore tests are not conducted yet.

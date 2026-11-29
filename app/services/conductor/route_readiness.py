@@ -5,7 +5,7 @@ with the admin's explicit confirmation, D7).
 Rows (keys): `route_pbs` (the pulling PBS reachable, PBS ≥ MIN_PULL_PBS, may list all tasks), `route_rights`
 (the token of `executor.connection_for`: Datastore.Backup + Modify + Audit on the offsite datastore/namespace,
 Remote.Read on `/remote/<remote>/<source store>`), `route_owner` (per offsite group its owner; ✗ when a pull
-would fail PBS's exact owner check), `route_remote`, `route_source`, `route_dry_run` (≥ 24 h), `route_jobs`
+would fail PBS's exact owner check), `route_remote`, `route_source`, `route_dry_run` (in Dry-Run, no minimum time), `route_jobs`
 (✗ on a job that overlaps the route; lists the exact ones that lose their schedule), `route_coverage` (✗
 confirmable when Sentinel would copy less than today), `route_protection` (info), and for an active route
 `route_drift`.
