@@ -240,3 +240,15 @@
     else if (el.classList.contains("js-takeover-confirm")) updateTakeSubmit(el.form);
   });
 })();
+
+// ── stage 3: "alle bestätigen" in the confirm box of a cluster's takeover ─────
+// Ticks every dropped pair; the change event of the last one lets the takeover wiring above enable the button.
+(function () {
+  document.addEventListener("change", (event) => {
+    const all = event.target;
+    if (!all.classList || !all.classList.contains("js-cluster-confirm-all") || !all.form) return;
+    const boxes = [...all.form.querySelectorAll(".js-takeover-confirm")];
+    for (const box of boxes) box.checked = all.checked;
+    if (boxes.length) boxes[boxes.length - 1].dispatchEvent(new Event("change", { bubbles: true }));
+  });
+})();

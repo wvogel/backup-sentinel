@@ -83,9 +83,10 @@ def real_state(state: State) -> State:
 def active_actions(actions: Iterable[Action], state: State) -> list[Action]:
     """The actions of a real plan that the executor may carry out: verify, GC,
     prune and protect/unprotect on a datastore in mode `active`, and an abort of an own verify
-    (a real UPID observed in `state`) on such a datastore. Backups and syncs
-    never (stage 2)."""
+    (a real UPID observed in `state`) on such a datastore; (stage 3) the backup of a guest of a
+    cluster in mode `active`. Syncs never (stage 4)."""
     active = {d.key for d in state.datastores if d.mode == "active"}
+    active_clusters = {c.id for c in state.clusters if c.mode == "active"}  # stage 3
     real_tasks = {t.upid: t for t in state.tasks if t.upid and not t.upid.startswith(dryrun.VIRTUAL_PREFIX)}
     chosen: list[Action] = []
     for action in actions:
@@ -97,6 +98,10 @@ def active_actions(actions: Iterable[Action], state: State) -> list[Action]:
             # Only an own verify: GC is never aborted; an own sync joins in stage 4.
             if task is not None and task.ours and task.kind == "verify" and task.ds in active:
                 chosen.append(action)
+        # --- stage 3: a backup of a guest of a cluster in mode `active` (backup_exec starts it) ---
+        elif action.kind == "start_backup" and action.cluster_id in active_clusters:
+            chosen.append(action)
+        # --- end stage 3 ---
     return chosen
 
 

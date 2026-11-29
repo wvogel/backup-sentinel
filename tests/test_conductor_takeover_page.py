@@ -50,7 +50,7 @@ class TakeoverDialog(ClusterPageCase):
         part = self.dialog(self.page(ADMIN))
         self.assertNotIn("Switch to active …", part)
         self.assertNotIn("Hand back …", part)
-        self.assertIn("needs at least 24 h of dry run", part)
+        self.assertIn("look at the dry run first", part)
 
     def test_active_shows_since_and_hand_back_with_what_is_switched_on_again(self) -> None:
         db.set_conductor_datastore(HOST, STORE, mode="active", active_since=NOW)

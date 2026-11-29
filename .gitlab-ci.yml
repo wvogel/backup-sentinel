@@ -53,7 +53,11 @@ deploy:
     - if: '$CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+$/'
   script:
     - |
-      if ! env | grep -q '^DEPLOY_WEBHOOK'; then
+      # Not `env | grep -q`: grep -q exits at the first match, env then dies of SIGPIPE on its next write and,
+      # with the runner's `pipefail`, the pipeline counts as failed although the variable is there (seen 2026-11-29:
+      # "No DEPLOY_WEBHOOK variable" on a protected tag with the variable set, depending on timing).
+      hooks="$(env | grep '^DEPLOY_WEBHOOK' || true)"
+      if [ -z "$hooks" ]; then
         echo "No DEPLOY_WEBHOOK variable in this pipeline (is the tag protected?)" >&2
         exit 1
       fi

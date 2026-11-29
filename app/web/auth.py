@@ -64,7 +64,10 @@ OPERATOR_ROUTES = tuple(
 
 
 # Reads only admins may make (the readiness checklist and the takeover preview ask PVE and PBS).
-_ADMIN_READS = re.compile(r"^(/clusters/[^/]+/conductor/readiness-fragment|/conductor/datastore/activate-preview)$")
+_ADMIN_READS = re.compile(
+    r"^(/clusters/[^/]+/conductor/readiness-fragment|/conductor/datastore/activate-preview"
+    r"|/clusters/[^/]+/conductor/activate-preview)$"  # stage 3: a cluster's takeover preview asks PVE and PBS
+)
 
 
 def parse_names(raw: str) -> frozenset[str]:

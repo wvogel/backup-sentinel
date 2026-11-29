@@ -62,3 +62,25 @@ class PvePrunePage(ClusterPageCase):
         self.prunes()
         response = self.client.get("/", headers=ADMIN)
         self.assertIn("PVE prunes by itself: 1 storage/job", response.text)
+
+    def test_the_start_page_marks_a_cluster_switched_to_active_with_a_shield(self) -> None:
+        from app.web.routes_dashboard import router as dashboard
+
+        self.client.app.include_router(dashboard)
+        self.assertNotIn("conducted-shield", self.client.get("/", headers=ADMIN).text)
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO conductor_cluster (cluster_id, mode) VALUES (%s, 'active') "
+                "ON CONFLICT (cluster_id) DO UPDATE SET mode = 'active'",
+                (self.cid,),
+            )
+            conn.commit()
+        self.addCleanup(self._mode_off)
+        html = self.client.get("/", headers=ADMIN).text
+        self.assertIn('class="conducted-shield" role="img"', html)
+        self.assertIn("Sentinel conducts this cluster", html)
+
+    def _mode_off(self) -> None:
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute("UPDATE conductor_cluster SET mode = 'off' WHERE cluster_id = %s", (self.cid,))
+            conn.commit()

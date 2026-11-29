@@ -60,7 +60,7 @@ from typing import Any
 from app import db
 from app.services import job_view, notifications
 from app.services.api_client import APIError
-from app.services.conductor import dryrun, observer, pbs_write, readiness
+from app.services.conductor import backup_exec, dryrun, observer, pbs_write, readiness
 from app.services.conductor.model import Action, DsKey
 from app.services.conductor.observer import LOST_PREFIX, Observation
 from app.services.conductor.planner import MAX_PROTECTS_PER_DATASTORE, MAX_PRUNES_PER_DATASTORE, protected_without_copy
@@ -225,6 +225,8 @@ def settle(obs: Observation, now: datetime, conns: list[Mapping[str, Any]] | Non
     corrupt = {key for key, _when in obs.verify_corrupt}  # these get the more precise alarm
     open_ids: set[int] = set()
     for row in db.open_own_tasks():
+        if row["kind"] == "backup":  # stage 3: an own backup on PVE is settled by backup_exec
+            continue
         open_ids.add(row["id"])
         try:
             if not row["upid"] and row["detail"] == UNKNOWN:
@@ -346,6 +348,8 @@ def _settle_one(
         ok, detail = True, (detail or (exit_text if exit_text != "OK" else ""))
     elif detail.startswith(ABORT_PREFIX):  # Sentinel aborted it: no result, and no failure to back off from
         ok, detail = None, f"{detail}: {exit_text}"
+    elif "abort" in exit_text.lower():  # aborted by someone else ("abort requested - aborting task"): no failure
+        ok, detail = None, exit_text
     elif row["kind"] == "gc" and any(text in exit_text.lower() for text in _GC_LOCKED):
         ok, detail = None, exit_text  # another GC held the store: nothing failed
     else:
@@ -811,6 +815,14 @@ def act(actions: list[Action], obs: Observation, now: datetime) -> None:
     except Exception:
         logger.exception("Conductor: PBS connections unreadable; nothing carried out")
         return
+    # --- stage 3: the backups of clusters in `active` (backup_exec never raises; in a try all the same) ---
+    backups = [a for a in actions if a.kind == "start_backup" and a.cluster_id is not None and a.ds]
+    try:
+        backup_exec.act(backups, obs, now)
+    except Exception:
+        logger.exception("Conductor: the backups failed")
+    actions = [a for a in actions if a not in backups]  # a backup of no cluster stays here: "unsupported"
+    # --- end stage 3 ---
     try:
         settle(obs, now, conns)
     except Exception:

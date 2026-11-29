@@ -22,7 +22,7 @@ from app.i18n import ts
 from app.services import conductor_report, email_assets, pbs_space, topology_store, weekly_report
 from app.services.backup_location import CachedLookups, assign_pbs_servers, match_pbs_connection
 from app.services.backup_status import assess_slow_backup
-from app.services.conductor import emergency, engine, executor, proposal_store
+from app.services.conductor import cluster_takeover, emergency, emergency_backup, engine, executor, proposal_store
 from app.services.conductor.settings import HISTORY_DAYS
 from app.services.job_inventory import normalise_pve_jobs
 from app.services.notifications import (
@@ -48,7 +48,7 @@ from app.services.pbs import (
     fetch_pbs_sync_jobs,
     fetch_pbs_task_history,
 )
-from app.services.proxmox import fetch_cluster_inventory, fetch_finished_backup_tasks
+from app.services.proxmox import fetch_cluster_inventory, fetch_finished_backup_tasks, sentinel_own_job
 from app.services.proxmox_progress import running_backup_progress_cached
 from app.services.report_archive import generate_archived_report, rebuild_report_archive
 from app.services.theme_store import active_theme
@@ -182,6 +182,13 @@ def sync_cluster_backups(cluster: dict) -> None:
             ),
         )
         pve_log.append(f"Nodes: {len(inventory.nodes)}, VMs: {len(inventory.vms)}")
+        # --- stage 3: an active cluster's expected backups come from the conductor, not from its (switched-off) jobs
+        try:
+            cluster_takeover.expected_from_conductor(cluster["id"], inventory.vms)
+        except Exception:
+            logger.exception("Conductor: the expected backups of cluster %s could not be read", cluster["name"])
+        inventory.backup_jobs = [j for j in inventory.backup_jobs if not sentinel_own_job(j)]
+        # --- end stage 3 ---
         with step(ts("synclog.step_database")):
             db.sync_cluster_inventory(cluster["id"], inventory.nodes, inventory.vms)
             try:
@@ -860,6 +867,7 @@ async def restore_queue_loop() -> None:
 
 _conductor_failure: str | None = None
 _emergency_failure: str | None = None
+_emergency_backup_failure: str | None = None  # stage 3
 
 
 def conductor_tick() -> None:
@@ -867,7 +875,7 @@ def conductor_tick() -> None:
     neither stops the other), then the executor carries out what a datastore switched to `active` needs,
     the dry run records the rest. A failure is logged once (with its traceback) and again only when it
     changes; it never reaches the loop."""
-    global _conductor_failure, _emergency_failure
+    global _conductor_failure, _emergency_failure, _emergency_backup_failure
     now = datetime.now(UTC)
     try:
         emergency.push(now)
@@ -878,6 +886,17 @@ def conductor_tick() -> None:
         _emergency_failure = failure
     else:
         _emergency_failure = None
+    # --- stage 3: Sentinel's emergency backup jobs on PVE (a try of its own) ---
+    try:
+        emergency_backup.push(now)
+    except Exception as exc:
+        failure = f"{type(exc).__name__}: {exc}"
+        if failure != _emergency_backup_failure:
+            logger.exception("Conductor: pushing the emergency backup jobs failed")
+        _emergency_backup_failure = failure
+    else:
+        _emergency_backup_failure = None
+    # --- end stage 3 ---
     try:
         engine.tick(now, act=executor.act)
     except Exception as exc:

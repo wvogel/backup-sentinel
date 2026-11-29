@@ -84,6 +84,9 @@ class Guest:
     bitmap_intact: bool
     attempts: int  # failures in the current backup day
     needs_attention: bool
+    # v3.43.11: no longer in PVE (`db_clusters.gone_sql`: missing at the last PVE sync, not merely on an offline
+    # node). Never due, never started; its groups stay observed (retention, verify, copies).
+    gone: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,6 +123,9 @@ class Cluster:
     week_start: datetime  # start of the current backup week (UTC)
     pause_until: datetime | None
     stopped: bool
+    # Stage 3: the end of the current backup day's night window (start_time .. night_end, UTC). From then until
+    # the next start_time no new backup starts. None: no window (always open).
+    night_end: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,6 +134,9 @@ class Node:
     name: str
     online: bool
     maintenance_until: datetime | None
+    # Stage 3: nothing new starts on the node before this (an emergency job's run just ended there: its guests'
+    # snapshots are listed only after the next sync).
+    settle_until: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -181,6 +190,9 @@ class State:
     own_unknown: frozenset[tuple[GroupKey, datetime]] = frozenset()
     # Every guest's group with an offsite copy (see `Copy`); the protection duty works on these.
     copies: tuple[Copy, ...] = ()
+    # Groups of an own backup still open in conductor_tasks that occupies nothing more (stage 3): the planner
+    # starts no backup of that guest (the executor's `own_open` is the guard); node and slots are free.
+    open_backup_groups: frozenset[GroupKey] = frozenset()
     # Stage 5: the queued restore tests the observer knows (queue order); the
     # planner judges each one (`planner.restore_verdicts`) and emits no action.
     restore_queue: tuple[RestoreWant, ...] = ()

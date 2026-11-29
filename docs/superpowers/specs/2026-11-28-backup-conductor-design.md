@@ -207,8 +207,9 @@ select one older snapshot).
 ### Resources and limits
 
 - **Node:** one backup at a time.
-- **Datastore, backups:** at most **2** concurrent backup writers; **1** if the
-  datastore is flagged slow. Counted from the tasks actually running on the PBS
+- **Datastore, backups:** at most **2** concurrent backup writers, also on a
+  datastore flagged slow (operator decision 2026-11-29: incremental backups write
+  little; it was 1 before). Counted from the tasks actually running on the PBS
   (so backups of other clusters, emergency jobs and manual backups count too).
   The limit is per datastore: a PBS with two datastores can take 2 + 2.
 - **Datastore, maintenance:** at most one of verify / GC at a time; prune never

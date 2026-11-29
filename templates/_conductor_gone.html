@@ -1,0 +1,11 @@
+{#- v3.43.11: the guests no longer in PVE (`timeline_view.load_gone`, database only) on the Run tab. -#}
+  {% if gone_box %}
+  <fieldset class="dash-section rt-gone" id="gone-guests">
+    <legend>{{ t('conductor.rt_gone_title') }}</legend>
+    <p class="rt-gone-intro">{{ t('conductor.rt_gone_intro') }}</p>
+    <ul class="rt-gone-list">
+      {% for g in gone_box %}<li>{{ t('conductor.rt_gone_guest', name=g.name, vmid=g.vmid, last=g.last) }}{% if g.since %} <span class="muted">({{ t('conductor.rt_gone_since', date=g.since) }})</span>{% endif %}{% if g.where %}: {{ g.where|join('; ') }}{% endif %}</li>
+      {% endfor %}
+    </ul>
+  </fieldset>
+  {% endif %}

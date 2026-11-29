@@ -13,6 +13,113 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Why a restore test waits** is shown in the Run box (lane *Restore tests*: planned / waiting and ran; rows in *Latest decisions*: held, released, dry run, started manually despite …), in the PBS's maintenance light (a startable test counts as due, a waiting one is listed without colour) and on the restore page under the queued run.
 - **Reports list what Sentinel ran itself.** The monthly NIS2 report gets an appendix *Conductor: what Sentinel ran itself* (per datastore: carried out, failed, aborted, outcome unknown, held, success in whole truncated percent; a failed attempt that later succeeded is not counted; every switch, takeover and hand-back with its date, no time of day and no failure text); each cluster's PDF gets its own part. The weekly report gets one line per datastore ("1× GC · 3× Prune · 1 failed · 2× held"). Archived reports are not rebuilt. The first report after the update counts held moments of the last 12 days only (the decision rows are kept 14 days); failures to start (no connection, re-check failed, missing permission) count as failed, not held.
 - Under the hood: migration 38 (the conductor's decisions per day, kept for the monthly report beyond the 14 days of the decision rows), additive.
+## [v3.43.11] - 2026-11-29
+
+### Added
+- **The night line names its open and failed guests:** under "Heute Nacht: …" on the Run tab of an active cluster stand "Offen: <name> (<vmid>) – <reason>; …" and "Fehlgeschlagen: …", all of them, wrapped, no cap. The reason comes from the database: the executor's last hold (node busy, slot full, held by a switch, …), how the last own run ended, the node being offline, the night window being over, a weekly guest due tonight, or "noch nicht an der Reihe".
+- **Box "In PVE nicht mehr vorhanden" on the Run tab:** guests deleted in PVE whose backups remain, with the last backup, where the backups lie (PBS / datastore / namespace, snapshots, space where counted), and the note that Sentinel keeps these backups and never deletes them – to free the space remove the backup group in PBS by hand; prune no longer shrinks them.
+
+### Changed
+- **A guest no longer in PVE is not due.** One rule, from what the PVE sync stores: missing from the cluster's resources at the last successful sync, its node not offline, and that sync listed any guest at all. The planner no longer plans it (it was planned every night and held with "Der Gast existiert in PVE nicht mehr"), the night line does not count it as due or open, no emergency job covers it and the monitoring raises no "backup too old". A guest on an offline node is never "gone"; one that reappears with the same vmid is a normal guest again.
+- **The Run tab shows the most important boxes first:** the status line and "Aktiver Betrieb", then the settings ("Ablauf"), then the timeline with the night summary; below them "Bereitschaft", "PVE prunt selbst", "In PVE nicht mehr vorhanden" and last the old jobs ("Geplante Jobs" with the collisions). "PVE prunt selbst" no longer stands above the settings. Only the order changed.
+
+## [v3.43.10] - 2026-11-29
+
+### Fixed
+- The deploy step of the release pipeline no longer fails at random with "No DEPLOY_WEBHOOK variable" although the variable is set (a `grep -q` in a pipe under `pipefail`). No change to the application.
+
+## [v3.43.9] - 2026-11-29
+
+### Added
+- **The Run tab says when its lists are cut:** under the decisions and the task list a line "Ältere Einträge nicht gezeigt (N weitere)" appears when the list is capped.
+- **One line per night for an active cluster** above the decisions: "Heute Nacht: X von Y fälligen Gästen gesichert, Z laufen, W offen, F fehlgeschlagen" – nobody has to count rows.
+
+### Fixed
+- The progress ring of a running restore test stays round (it was squeezed into an ellipse beside long content).
+- **No second plan of a guest right after its backup.** In the minute after a backup Sentinel had started ended, the plan was made before Sentinel had collected its result and planned the guest again; the guard held it ("Ein Backup dieses Gasts von Sentinel ist noch offen"), so nothing ran twice, but the Run tab showed an extra row. A backup that just ended now keeps its guest until its result is in; once it ended OK the guest counts as backed up tonight.
+- **Held backup rows on the Run tab** read "nicht gestartet: <reason>" with their text instead of "ausgeführt – Ergebnis nicht erfasst" and a raw text key (such as `conductor.reason.own_open`).
+- **A cluster held after PVE refused a start** names PVE and PVE's refusal, no longer "Der PBS hat dies in der letzten Stunde mangels Rechten abgelehnt".
+- **An own verify Sentinel aborted** is listed as "von Sentinel abgebrochen" with the reason (for example "Ein Backup hat Vorrang auf einem langsamen Datastore"), not "Ausgang unbekannt". A task PBS reports aborted is no failure.
+- **The Run box of an active cluster** says that Sentinel runs the cluster's backups, no longer "Der Cluster ist aus".
+- **The start page line** counts an active cluster's own backups as real also when their datastore is in Dry-Run, beside the Dry-Run's part.
+- **A backup or verify whose result Sentinel cannot collect** (its status unreadable, a start without answer) holds its node and a datastore slot for five minutes at most and is never counted twice beside PBS's own writer; after that only the guest itself waits for the result.
+- **No no-op verify every other minute.** When PBS reports a newer verification of a snapshot than Sentinel had stored (or one it cannot read), the newer one counts. A verify PBS skipped entirely as recently verified holds the group back for 6 hours, without a notification.
+
+### Changed
+- **No verify start on a slow datastore during the backup night.** While a cluster backing up into a slow datastore is inside its night window and still has guests due there, Sentinel starts no new verify on it (it would be aborted for the next backup a minute later); verifies run once the night's backups there are through, or after the window. A running verify still yields to a backup as before. The rule holds only while backups are actually flowing into that datastore (one running, or one ended within 20 minutes) and only for guests that could start now (node online and not in maintenance, no retry pause); a cluster without a night window never triggers it.
+
+## [v3.43.8] - 2026-11-29
+
+### Fixed
+- **PVE refused every backup start of an active cluster** ("notification-mode: value 'none' does not have a value in the enumeration"): PVE 9.2 does not accept `notification-mode=none` for a single backup. Sentinel no longer sends the parameter; PVE's own notification system reports these runs as it does for any backup.
+
+## [v3.43.7] - 2026-11-29
+
+### Fixed
+- **No second verify right after the first.** When a verify (or GC) Sentinel had started ended, the next minute's plan was made before Sentinel had collected its result and started the same verify again; PBS then skipped every snapshot as recently verified, and Sentinel reported "Verify ohne Wirkung" and held the group back for 24 hours. A task that just ended now keeps its place until its result is in.
+- **"Verify ohne Wirkung" only for a real no-op.** A verify where PBS rightly skipped every snapshot as recently verified no longer holds the group back and no longer notifies; the hold and the notification stay for a verify that ended OK yet left a snapshot unverified that PBS had to verify. Groups held back by today's double starts are free again after the update.
+
+## [v3.43.6] - 2026-11-29
+
+### Added
+- In the diagram, a datastore Sentinel maintains itself (switched to active) carries the shield before its name.
+
+## [v3.43.5] - 2026-11-29
+
+### Added
+- The shield and the datastore symbol of a cluster switched to active also stand in the cluster page's header, beside the sync button.
+
+## [v3.43.4] - 2026-11-29
+
+### Added
+- **Beside the shield, a datastore symbol** on the start page shows whether Sentinel also maintains the datastores of the cluster's diagram (prune, GC, verify): in the logo's colours with a check when all of them are switched to active, dashed with an exclamation mark while some are still left to the PBS jobs; the tooltip names them and where to switch them.
+
+## [v3.43.3] - 2026-11-29
+
+### Changed
+- The shield of a cluster switched to active wears the logo's colours (orange outline, steel check).
+
+## [v3.43.2] - 2026-11-29
+
+### Added
+- **A shield before the cluster's name on the start page** marks a cluster whose backups Sentinel conducts (switched to active); the tooltip says so.
+
+## [v3.43.1] - 2026-11-29
+
+### Fixed
+- **Switch to active was refused with "not in dry run"** for a cluster or datastore that had been put into dry run before its start time was recorded. Since there is no minimum time in dry run any more, the mode alone counts.
+
+## [v3.43.0] - 2026-11-29
+
+**Sentinel can now run the backups of a cluster you switch to active.** Opt-in per cluster, experimental: one vzdump per guest to its one target (`remove=0`, the guest's job options carried over, `notification-mode=none`), collision-free per node and datastore, restart-safe, with one retry; the cluster's backup jobs are switched off and remembered, Sentinel's own emergency backup jobs take over should it stop. Syncs and restore tests are not conducted yet.
+
+### Added
+
+- *Switch to active …* for a cluster (Run tab, box *Active operation*): a fresh checklist of what Sentinel's backups need (other rows shown, never blocking), ALL enabled backup jobs that will be switched off, one target per guest, a confirm list of every dropped second target, owner warnings, the emergency jobs to be created; *Hand back …* restores exactly what was remembered and reports what a human changed.
+- Emergency backup jobs per target storage and cadence, moved forward while Sentinel runs (day ranges to the month end, checked with PVE's schedule analysis before every write).
+- Pause / stop / continue per cluster; stop aborts only Sentinel's own running backups.
+- Notifications: a failed own backup (with the cause, e.g. a target storage's keep limit), one without result, a guest that failed twice, an emergency job not pushed for two days. Sentinel's backups appear on their node's lane in the timeline.
+- `docs/conductor-pve-api.md`: the PVE calls of stage 3 (schema, source, seen live).
+
+### Changed
+
+- A datastore flagged slow takes two concurrent backup writers like any other (operator decision 2026-11-29: incremental backups write little); the rule that a verify there yields to a backup stays.
+- No minimum time in dry run before *Switch to active*, for a datastore and for a cluster: the operator removed the 24 h minimum on 2026-11-29. The datastore (or cluster) must be in dry run; looking at the dry run first is advice, not a gate.
+
+## [v3.42.2] - 2026-11-29
+
+### Fixed
+- **"Switch off in PVE" on an object that keeps everything already** no longer answers "it is not (any more) as the box shows it. Reload the page." It says that PVE keeps everything there already and that there is nothing to do, and the card leaves the box at once instead of after the next sync.
+
+## [v3.42.1] - 2026-11-29
+
+### Fixed
+
+- *PVE prunes by itself*: the box no longer shows a card with "cannot be determined" and an active *Switch off in PVE* button for every PBS storage when Sentinel's token lacks `Datastore.Allocate`. The sync now takes each storage's retention from the storage list, which the normal token may read; a storage whose retention is still unknown is named in one muted line under the cards, without a button, and no longer counts on the start page or at the Run tab. The readiness row *PVE storages without a keep limit* reads the same list.
+- Readiness: the *To do* under *PVE token: rights for active operation* now names `proxmox-bootstrap.sh --conductor` (with `--dry-run` first) instead of the PBS command and the outdated note that the PVE script had no conductor mode; the PBS rows name only the PBS command.
+- Readiness: the missing PBS rights are listed once each, also when two syncs pull into the same datastore.
+- Run tab, *Scheduled jobs*: a PBS registered twice (one token per cluster) is listed once, with each job once.
+- Readiness, offsite rows: "the group is owned by another user" is shown as a note (i), not as unknown (?).
 
 ## [v3.42.0] - 2026-11-29
 

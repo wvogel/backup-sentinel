@@ -406,6 +406,9 @@ class PveRights(unittest.TestCase):
         self.assertIn("Datastore.Allocate ", check.detail + " ")
         self.assertIn("/storage/pbs-a", check.detail)
         self.assertNotIn("VM.Backup", check.detail)
+        self.assertIn("proxmox-bootstrap.sh --conductor", check.fix)
+        self.assertIn("--dry-run", check.fix)
+        self.assertNotIn("pbs-bootstrap.sh", check.fix)
 
     def test_fleecing_storages_in_use_need_allocate_space(self) -> None:
         remote = healthy()
@@ -433,6 +436,20 @@ class PbsRights(unittest.TestCase):
         self.assertIn("Datastore.Modify", check.detail)
         self.assertIn("Datastore.Verify", check.detail)
         self.assertIn("/datastore/store-a", check.detail)
+        self.assertIn("pbs-bootstrap.sh --conductor", check.fix)
+        self.assertNotIn("proxmox-bootstrap", check.fix)
+        self.assertNotIn("PVE", check.fix)
+
+    def test_two_pulls_into_one_datastore_name_each_missing_right_once(self) -> None:
+        pulling = Pbs(HOST_C, "Vault Two", (conn(2, HOST_C),), ("store-c",))
+        ctx = context(pbs=(context().pbs[0], pulling), routes=(route(), route(rid=2)))
+        remote = healthy()
+        remote.pbs_data["/access/permissions?/datastore/store-c"] = {"/datastore/store-c": {}}
+        remote.pbs_data["/access/permissions?/remote/remote-a/store-a"] = {"/remote/remote-a/store-a": {}}
+        (check,) = [c for c in of(run(ctx, remote), "pbs_rights") if "Vault Two" in c.title]
+        self.assertEqual(check.detail.count("Datastore.Backup"), 1, check.detail)
+        self.assertEqual(check.detail.count("Remote.Read"), 1, check.detail)
+        self.assertLess(check.detail.index("Datastore.Modify"), check.detail.index("Datastore.Backup"))
 
     def test_the_pulling_pbs_needs_backup_and_remote_read(self) -> None:
         pulling = Pbs(HOST_C, "Vault Two", (conn(2, HOST_C),), ("store-c",))
@@ -457,17 +474,13 @@ class PbsRights(unittest.TestCase):
 
 class StorageKeepLimits(unittest.TestCase):
     def check(self, storages: dict[str, dict], listed: object = None) -> Check:
-        """`storages`: what GET /storage/<id> says per PBS storage."""
+        """`storages`: what GET /storage (the list) carries per PBS storage - its full config."""
         remote = healthy()
         remote.pve_data["/storage"] = (
-            listed
-            if listed is not None
-            else [{"storage": k, "type": "pbs"} for k in storages] + [{"storage": "local", "type": "dir"}]
+            listed if listed is not None else [*storages.values(), {"storage": "local", "type": "dir"}]
         )
         for key in [k for k in remote.pve_data if k.startswith("/storage/")]:
             del remote.pve_data[key]
-        for name, config in storages.items():
-            remote.pve_data[f"/storage/{name}"] = config
         return one(run(context(), remote), "storage_keep")
 
     def test_keep_all_is_fine(self) -> None:
@@ -488,10 +501,25 @@ class StorageKeepLimits(unittest.TestCase):
         self.assertIn("pbs-a", check.detail)
         self.assertNotIn("pbs-b", check.detail)
 
-    def test_the_limit_is_read_from_the_storage_itself_not_the_list(self) -> None:
-        # the list carries no prune-backups; the single read does
-        check = self.check({"pbs-a": {"storage": "pbs-a", "type": "pbs", "prune-backups": "keep-last=3"}})
+    def test_the_limit_is_read_from_the_list_without_a_single_storage_read(self) -> None:
+        # GET /storage/<id> needs Datastore.Allocate; the list (Audit/AllocateSpace) carries the full config
+        remote = healthy()
+        remote.pve_data["/storage"] = [{"storage": "pbs-a", "type": "pbs", "prune-backups": "keep-last=3"}]
+        asked = []
+        real = remote.pve
+
+        def tracking(cluster, path, query=None):
+            asked.append(path)
+            return real(cluster, path, query)
+
+        check = one(run(context(), remote, _pve_get=tracking), "storage_keep")
         self.assertIs(check.ok, False)
+        self.assertEqual([p for p in asked if p.startswith("/storage/")], [])
+
+    def test_an_object_value_is_read_like_a_string(self) -> None:
+        check = self.check({"pbs-a": {"storage": "pbs-a", "type": "pbs", "prune-backups": {"keep-last": "3"}}})
+        self.assertIs(check.ok, False)
+        self.assertIn("keep-last=3", check.detail)
 
     def test_legacy_maxfiles_counts(self) -> None:
         check = self.check({"pbs-a": {"storage": "pbs-a", "type": "pbs", "maxfiles": 5}})
@@ -503,25 +531,8 @@ class StorageKeepLimits(unittest.TestCase):
         remote.pve_data["/storage"] = [{"storage": "local", "type": "dir", "prune-backups": "keep-last=2"}]
         self.assertIs(one(run(context(), remote), "storage_keep").ok, True)
 
-    def test_a_storage_whose_config_cannot_be_read_is_unknown(self) -> None:
-        check = self.check({"pbs-a": APIError("PVE API returned HTTP 500 for /storage/pbs-a")})
-        self.assertIsNone(check.ok)
-        self.assertIn("pbs-a", check.detail)
-
-    def test_a_config_that_is_not_a_mapping_is_unknown(self) -> None:
-        self.assertIsNone(self.check({"pbs-a": "garbage"}).ok)
-
     def test_a_list_that_is_not_a_list_is_unknown(self) -> None:
         self.assertIsNone(self.check({}, listed={"data": 1}).ok)
-
-    def test_a_limit_wins_over_an_unreadable_neighbour(self) -> None:
-        check = self.check(
-            {
-                "pbs-a": {"storage": "pbs-a", "type": "pbs", "maxfiles": 2},
-                "pbs-b": APIError("PVE API returned HTTP 500"),
-            }
-        )
-        self.assertIs(check.ok, False)
 
     def test_unreadable_cannot_be_determined(self) -> None:
         remote = healthy()
@@ -560,6 +571,9 @@ class Offsite(unittest.TestCase):
     def test_owner_differs_reported_not_failed(self) -> None:
         check = one(run(offsite_context(), offsite_remote(owner="root@pam")), "offsite")
         self.assertIsNone(check.ok)  # a fact for the later stage, not a failure
+        self.assertTrue(check.info)  # "i Hinweis", not "? Unbekannt"
+        (row,) = [r for g in readiness.view([check])["groups"] for r in g["rows"]]
+        self.assertEqual(row["state"], "info")
         self.assertIn("root@pam", check.detail)
         self.assertIn(TOKEN, check.detail)
 
@@ -1171,3 +1185,16 @@ class PvePrunesDriftGuard(unittest.TestCase):
         self.assertTrue(dry.info)
         (clean,) = self.rows(pve=())
         self.assertIs(clean.ok, True)
+
+
+def test_a_datastore_in_dry_run_without_a_recorded_start_is_ready() -> None:
+    # no minimum time in dry run: the mode alone counts, also for rows from before the start was recorded
+    from datetime import UTC, datetime
+
+    from app.services.conductor import readiness
+
+    check = readiness._dry_run_row({"mode": "dry_run", "dry_run_since": None}, datetime(2026, 11, 29, tzinfo=UTC))
+    assert check.ok is True
+    assert (
+        readiness._dry_run_row({"mode": "off", "dry_run_since": None}, datetime(2026, 11, 29, tzinfo=UTC)).ok is False
+    )

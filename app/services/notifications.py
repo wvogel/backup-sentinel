@@ -443,11 +443,34 @@ CONDUCTOR_KINDS = {
     "emergency_ran": 7,
     "emergency_stale": 7,
     "protected_no_copy": 6,
+    # --- stage 3: Sentinel's own backups on PVE (texts: conductor_backup.notify_<kind>_title/_message) ---
+    "backup_failed": 7,
+    "backup_unknown": 7,
+    "backup_failed_twice": 8,
+    "emergency_backup_stale": 7,
+    "backup_missed": 7,
+    "backup_refused": 8,
+    "backup_guest_locked": 7,
+    "emergency_backup_firing": 8,
+    # --- end stage 3 ---
     "restore_held": 5,  # stage 5: a scheduled restore test held by the conductor for 24 h (detail = run id)
 }
 # A corrupt snapshot is announced once per snapshot (its time is the detail, part of the key), an emergency
 # prune run once per run (its period is the detail): kept 30 days.
-_CONDUCTOR_PER_DETAIL = {"verify_corrupt", "emergency_ran"}
+_CONDUCTOR_PER_DETAIL = {
+    "verify_corrupt", "emergency_ran", "backup_failed", "backup_unknown", "backup_failed_twice", "backup_missed",
+    "backup_refused", "backup_guest_locked", "emergency_backup_firing",
+}  # fmt: skip
+_CONDUCTOR_BACKUP = {
+    "backup_failed",
+    "backup_unknown",
+    "backup_failed_twice",
+    "emergency_backup_stale",
+    "backup_missed",
+    "backup_refused",
+    "backup_guest_locked",
+    "emergency_backup_firing",
+}  # stage 3
 _CONDUCTOR_ONCE_S = 30 * 86400
 # Snapshots protected at the source without an offsite copy are announced once per offsite group and newest
 # such snapshot (the detail), for good.
@@ -470,11 +493,12 @@ def notify_conductor(kind: str, subject: str, detail: str = "", **params: Any) -
         claimed = _should_send(f"conductor:{kind}:{subject}")
     if not claimed:
         return
-    message = ts(f"notify.conductor_{kind}_message", subject=subject, **params)
+    prefix = f"conductor_backup.notify_{kind}" if kind in _CONDUCTOR_BACKUP else f"notify.conductor_{kind}"
+    message = ts(f"{prefix}_message", subject=subject, **params)
     if detail:
         message += "\n" + detail[:500]
     send_gotify(
-        title=ts(f"notify.conductor_{kind}_title", subject=subject, **params),
+        title=ts(f"{prefix}_title", subject=subject, **params),
         message=message,
         priority=CONDUCTOR_KINDS[kind],
         notification_type=f"conductor_{kind}",

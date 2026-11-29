@@ -20,7 +20,7 @@ import statistics
 import threading
 import time as _time
 import urllib.error
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
@@ -28,7 +28,7 @@ from zoneinfo import ZoneInfo
 
 from app import db
 from app.config import DEFAULT_TIMEZONE
-from app.services import job_view
+from app.services import job_view, pve_tasks
 from app.services.api_client import APIError, quiet_reads
 from app.services.backup_location import connection_location
 from app.services.conductor import app_defaults, job_retention, page, planner, proposal_store, restore_gate
@@ -90,6 +90,9 @@ _FOREVER = datetime.max.replace(tzinfo=UTC)
 # Provenance mismatch: an own verify ended OK, yet PBS shows no snapshot of the
 # group verified by it: no verify of the group until this long after its end.
 MISMATCH_HOLD = timedelta(hours=24)
+# An own OK verify PBS skipped entirely (nothing was due by PBS's rule): the group is held back silently this
+# long after its end - no alarm, but no no-op verify every other tick either.
+QUIET_HOLD = timedelta(hours=6)
 
 
 @dataclass(frozen=True)
@@ -133,6 +136,16 @@ def _last_at(now: datetime, tz: ZoneInfo, at: time, weekday: int | None = None) 
 
 def day_start(now: datetime, tz: ZoneInfo, start_time: time) -> datetime:
     return _last_at(now, tz, start_time)
+
+
+def night_end_after(start: datetime, tz: ZoneInfo, night_end: time) -> datetime:
+    """The first local `night_end` after `start` (the end of that backup day's night window), in UTC."""
+    local = start.astimezone(tz)
+    for ahead in range(3):
+        candidate = datetime.combine(local.date() + timedelta(days=ahead), night_end, tzinfo=tz).astimezone(UTC)
+        if candidate > start:
+            return candidate
+    raise AssertionError("unreachable")
 
 
 def week_start(now: datetime, tz: ZoneInfo, start_time: time, weekly_day: int) -> datetime:
@@ -357,6 +370,8 @@ def reset() -> None:
     _not_ready = frozenset()
     _observed = frozenset()
     _ambiguous_logged.clear()
+    _recent.clear()  # stage 3
+    _unsettled_since.clear()
     with _state_lock:
         _ds_down.clear()
         _fresh.clear()
@@ -807,13 +822,17 @@ class _ClusterPart:
 
 def _cluster_settings(row: Mapping[str, Any], settings: Mapping[str, Any], tz: ZoneInfo, now: datetime) -> Cluster:
     start = settings["start_time"] if isinstance(settings["start_time"], time) else _hhmm(settings["start_time"])
+    begun = day_start(now, tz, start)
+    end = settings.get("night_end")
+    end = end if isinstance(end, time) or end is None else _hhmm(end)
     return Cluster(
         id=row["id"],
         mode=settings["mode"],
-        day_start=day_start(now, tz, start),
+        day_start=begun,
         week_start=week_start(now, tz, start, int(settings["weekly_day"])),
         pause_until=None,
         stopped=False,
+        night_end=night_end_after(begun, tz, end) if end is not None else None,  # stage 3: backups at night only
     )
 
 
@@ -854,6 +873,7 @@ def _observe_cluster(
                 bitmap_intact=False,
                 attempts=0,
                 needs_attention=False,
+                gone=bool(vm.get("gone")),
             )
         )
     groups = {g.vmid: g.group for g in guests}
@@ -1039,6 +1059,87 @@ def _with_own(history: _History, own: list[dict[str, Any]]) -> dict[str, list[Ma
     return rows
 
 
+UNSETTLED_HOLD = timedelta(minutes=5)
+# own task id -> when the observer first found it open but no longer running (in memory: a restart starts it
+# again, once - at most UNSETTLED_HOLD more)
+_unsettled_since: dict[int, datetime] = {}
+
+
+def _unsettled_own(
+    own_rows: Iterable[Mapping[str, Any]],
+    tasks: Iterable[Task],
+    readable: set[str],
+    read_nodes: set[tuple[int, str]],
+    now: datetime,
+) -> tuple[list[Task], frozenset[GroupKey]]:
+    """An own verify or GC still open in conductor_tasks that PBS no longer lists as running: it ENDED since
+    the last tick, but the executor settles it only after this tick's plan (engine: observe, plan, act). Its
+    effect is not known yet (the overlay of an own verify needs its end, `last_gc_end` the GC's end), so it
+    keeps occupying its slot - otherwise the plan, made on the state before the task, starts the same verify
+    or GC again (seen live, v3.43.6). Foreign-looking (`ours` False, no UPID): it is never aborted, and the
+    executor's settle does not take it for running.
+
+    The same for an own BACKUP (stage 3, seen live v3.43.8): open in conductor_tasks, no longer running on PVE.
+    Without it the plan right after its end plans the guest again and the executor holds it as `own_open`.
+
+    Bounded: the FULL occupancy (the node and a backup slot of its target; the verify/GC slot) lasts at most
+    UNSETTLED_HOLD from the first tick it was found so, a backup's only while its node was read this tick and no
+    PBS writer of its group is counted already (never twice). A settle that fails longer (status unreadable, a
+    start without UPID) must not hold a node or a datastore: after that a backup occupies only its guest (the
+    returned groups; the planner starts no backup of it), a verify/GC nothing (the executor's live guards).
+    Returns the occupying tasks and those groups."""
+    seen = {t.upid for t in tasks if t.upid}
+    written = {(t.ds, t.ns, t.group) for t in tasks if t.kind == "backup" and t.group}
+    open_ids = {row["id"] for row in own_rows if row["ended_at"] is None}
+    for task_id in [i for i in _unsettled_since if i not in open_ids]:
+        del _unsettled_since[task_id]
+    out: list[Task] = []
+    groups: set[GroupKey] = set()
+    for row in own_rows:
+        if row["ended_at"] is not None or (row["upid"] or "") in seen:
+            continue
+        if row["kind"] not in ("verify", "gc", "backup"):
+            continue
+        if row["kind"] == "backup" and row.get("cluster_id") is None:
+            continue
+        fresh = now - _unsettled_since.setdefault(row["id"], now) <= UNSETTLED_HOLD
+        ds = (row["pbs_host"], row["store"])
+        if row["kind"] in ("verify", "gc"):
+            if fresh and row["pbs_host"] in readable:
+                out.append(
+                    Task(
+                        kind=row["kind"],
+                        ds=ds,
+                        ns=row["ns"] or "",
+                        group=(row["grp"] or "") if row["kind"] == "verify" else "",
+                        node="",
+                        src=None,
+                        started=row["started_at"],
+                        ours=False,
+                    )
+                )
+            continue
+        ns, grp = row["ns"] or "", row["grp"] or ""
+        groups.add((*ds, ns, grp))
+        if (ds, ns, grp) in written:  # PBS still lists its writer: counted already
+            continue
+        if fresh and (row["cluster_id"], row["node"] or "") in read_nodes:
+            out.append(
+                Task(
+                    kind="backup",
+                    ds=ds,
+                    ns=ns,
+                    group=grp,
+                    node=row["node"] or "",
+                    src=None,
+                    started=row["started_at"],
+                    ours=False,
+                    cluster_id=row["cluster_id"],
+                )
+            )
+    return out, frozenset(groups)
+
+
 def _own_start(row: Mapping[str, Any]) -> datetime:
     """When an own task started, as PBS counts it (its UPID's start, whole seconds)."""
     return _upid_started(row["upid"]) or row["started"].replace(microsecond=0)
@@ -1068,6 +1169,7 @@ def _read_own_verifies(
     askable: set[DsKey],
     by_host: Mapping[str, list[Mapping[str, Any]]],
     now: datetime,
+    mismatch: Callable[[Mapping[str, Any], list[dict[str, Any]]], bool] | None = None,
 ) -> list[tuple[dict[str, Any], list[dict[str, Any]]]]:
     """(own verify, its group's snapshots as PBS listed them after it ended) for
     every finished own verify whose effect the stored listing cannot show yet
@@ -1120,7 +1222,7 @@ def _read_own_verifies(
             _fresh_retry.pop(("task", r["id"]), None)
             _fresh[r["id"]] = rows
         answers[r["id"]] = rows
-        if _no_effect(r, rows, now):
+        if (mismatch or (lambda v, rs: _no_effect(v, rs, now)))(r, rows):
             logger.warning("conductor: verify provenance mismatch %s", "/".join(p for p in _group_key(r) if p))
     return [(r, answers[r["id"]]) for r in sorted(pending, key=lambda r: r["ended"]) if r["id"] in answers]
 
@@ -1150,13 +1252,54 @@ def _warn_unreadable(host: str, exc: BaseException, what: str) -> None:
                type(exc).__name__, exc)  # fmt: skip
 
 
-def _no_effect(verify: Mapping[str, Any], rows: list[dict[str, Any]], now: datetime) -> bool:
-    """An own verify that ended OK (within MISMATCH_HOLD) yet no snapshot PBS lists names it."""
+def _expected(verify: Mapping[str, Any], rows: list[dict[str, Any]], recheck_days: int, pull_target: bool) -> bool:
+    """Whether PBS had to verify at least one snapshot it lists for this own verify - by PBS's own skip
+    rule, on the state as it was when the task started (`_own_start`):
+    in scope is every snapshot of the group that existed then (one named snapshot: only that one); the
+    filter was off (`planner._verify_action`) for a named snapshot, on a namespace a sync writes into and
+    when a failed snapshot was due again (VERIFY_FAILED_RETRY_DAYS): then every snapshot in scope was due.
+    With the filter on (`ignore-verified` + `outdated-after`), PBS skips a snapshot that carries any
+    verification (ok or failed) whose task started no more than `recheck_days` whole days before; a
+    verification whose start cannot be read is taken as skipped (no alarm on a guess)."""
+    start = _own_start(verify)
+    named = verify.get("snapshot_time")
+
+    def at(row: Mapping[str, Any]) -> datetime:
+        return datetime.fromtimestamp(int(row["backup_time"]), UTC)
+
+    def failed_long_ago(row: Mapping[str, Any]) -> bool:
+        last = _upid_started(row["verify_upid"])
+        return last is not None and start - last >= timedelta(days=planner.VERIFY_FAILED_RETRY_DAYS)
+
+    scope = [r for r in rows if at(r) <= start and (named is None or at(r) == named)]
+    retry_due = any(r["verify_state"] == "failed" and failed_long_ago(r) for r in scope)
+    if named is not None or pull_target or retry_due:
+        return bool(scope)
+    for r in scope:
+        if not r["verify_state"]:
+            return True
+        last = _upid_started(r["verify_upid"])
+        if last is not None and (start - last) // timedelta(days=1) > recheck_days:
+            return True
+    return False
+
+
+def _no_effect(
+    verify: Mapping[str, Any],
+    rows: list[dict[str, Any]],
+    now: datetime,
+    recheck_days: int = chain.VERIFY_RECHECK_DAYS,
+    pull_target: bool = False,
+) -> bool:
+    """An own verify that ended OK (within MISMATCH_HOLD), had at least one snapshot PBS was to verify
+    (`_expected`), yet no snapshot PBS lists names it. A verify PBS rightly skipped entirely ("recently
+    verified": nothing was due by PBS's rule) is no mismatch: no hold, no alarm."""
     return (
         bool(verify["ok"])
         and bool(rows)
         and now < verify["ended"] + MISMATCH_HOLD
         and not any(row["verify_upid"] == verify["upid"] for row in rows)
+        and _expected(verify, rows, recheck_days, pull_target)
     )
 
 
@@ -1166,6 +1309,7 @@ class _Overlay:
     verify_failed: dict[GroupKey, dict[datetime, datetime]]
     holds: dict[GroupKey, datetime]  # group -> no verify before (provenance mismatch)
     corrupt: set[tuple[GroupKey, datetime]] = field(default_factory=set)  # failed by an own verify
+    quiet: dict[GroupKey, datetime] = field(default_factory=dict)  # group -> no verify before (silent, QUIET_HOLD)
 
 
 def _apply_own_verifies(
@@ -1175,6 +1319,7 @@ def _apply_own_verifies(
     own: list[dict[str, Any]],
     ctx: _SnapContext,
     now: datetime,
+    mismatch: Callable[[Mapping[str, Any], list[dict[str, Any]]], bool] | None = None,
 ) -> _Overlay:
     """PBS's fresh answer replaces the stored verify state of the group's
     snapshots (the newest answer per group wins), with the provenance rule of
@@ -1182,18 +1327,33 @@ def _apply_own_verifies(
     one counts from its end). A failure is cleared only when PBS reports the
     snapshot verified here; a snapshot the answer does not list keeps its
     stored state. An own OK verify PBS shows no effect of holds the group's
-    verifies back until MISMATCH_HOLD after its end (stateless)."""
+    verifies back until MISMATCH_HOLD after its end (stateless, with an alarm);
+    one PBS skipped entirely (nothing was due by its rule) QUIET_HOLD, silently."""
     own_end = {(r["host"], r["upid"]): r["ended"] for r in own if r["upid"] and r["ended"] is not None}
     out = dict(snaps)
     out_failed = {k: dict(v) for k, v in failed.items()}
     holds: dict[GroupKey, datetime] = {}
+    quiet: dict[GroupKey, datetime] = {}
     corrupt: set[tuple[GroupKey, datetime]] = set()
     newest: dict[GroupKey, list[dict[str, Any]]] = {}
     for verify, rows in answers:  # oldest end first: the newest answer wins
         key = _group_key(verify)
         newest[key] = rows
-        if _no_effect(verify, rows, now):
+        if (mismatch or (lambda v, rs: _no_effect(v, rs, now)))(verify, rows):
             holds[key] = max(holds.get(key, _NEVER), verify["ended"] + MISMATCH_HOLD)
+        elif (
+            verify["ok"]
+            and rows
+            and now < verify["ended"] + QUIET_HOLD
+            and not any(row["verify_upid"] == verify["upid"] for row in rows)
+            # a snapshot that arrived after its start and has no verification is due for PBS too: the next
+            # verify does real work, no hold
+            and not any(
+                not row["verify_upid"] and datetime.fromtimestamp(row["backup_time"], UTC) >= _own_start(verify)
+                for row in rows
+            )
+        ):
+            quiet[key] = max(quiet.get(key, _NEVER), verify["ended"] + QUIET_HOLD)
     for key, rows in newest.items():
         if key not in out:
             continue
@@ -1220,14 +1380,17 @@ def _apply_own_verifies(
             elif state == "ok" and ambiguous:
                 verified = snap.verified  # the same node name on both ends: the stored judgement stands
             elif verified_here(state, upid, own_node, sources is not None):
-                verified = snap.verified or _upid_started(upid) or snap.time
+                # the LATER of the stored judgement and this verification's start (a newer foreign verify PBS
+                # reports; an unparsable UPID keeps the stored one) - else a no-op verify every other tick
+                found = [v for v in (snap.verified, _upid_started(upid)) if v is not None]
+                verified = max(found) if found else snap.time
             if verified is not None:
                 fails.pop(snap.time, None)
             changed.append(replace(snap, verified=verified))
         out[key] = tuple(changed)
         if not fails:
             del out_failed[key]
-    return _Overlay(out, out_failed, holds, corrupt)
+    return _Overlay(out, out_failed, holds, corrupt, quiet)
 
 
 _PROTECTION_KINDS = ("protect", "unprotect")
@@ -1326,6 +1489,163 @@ def _switches(now: datetime) -> tuple[datetime | None, bool, dict[str, datetime]
         elif row["scope"] == "pbs" and row["state"] == "maintenance" and row["key"]:
             maintenance[row["key"]] = until or _FOREVER
     return pause, stopped, maintenance
+
+
+# --- stage 3: own backups and cluster switches ---
+
+# A cluster in `active`: its nodes' finished vzdump runs of the last RECENT_SPAN, read every RECENT_EVERY seconds.
+RECENT_EVERY = 300.0
+RECENT_SPAN = timedelta(hours=3)
+# After a run of one of Sentinel's emergency jobs ended on a node: nothing new starts there for this long (its
+# guests' snapshots appear only after the next listing).
+EMERGENCY_SETTLE = timedelta(minutes=70)
+# An own backup that ended OK counts as the group's backup until the listing shows a snapshot this close to it.
+OWN_BACKUP_SLACK = timedelta(minutes=2)
+# Meanwhile no verify of the group (the laid-over snapshot is not on the PBS's listing yet).
+OWN_BACKUP_VERIFY_HOLD = timedelta(hours=1)
+# Ends of an own backup that are not a failed attempt: the node was busy, PVE started nothing, a manual run.
+NOT_AN_ATTEMPT = ("node_busy", "not_started", "manual")
+# A failed own backup is not tried again before this long after its end.
+RETRY_GAP = timedelta(minutes=30)
+# A stored failed backup without a UPID is the same as an own one that started this close to it.
+_SAME_FAILURE = timedelta(minutes=5)
+_recent: dict[tuple[int, str], tuple[float, list[dict[str, Any]]]] = {}
+
+
+def cluster_switches(now: datetime) -> tuple[dict[int, tuple[datetime | None, bool]], dict[tuple[int, str], datetime]]:
+    """(cluster id -> (pause until, stopped), (cluster id, node) -> maintenance until) from the switches of scope
+    `cluster` and `node` that hold at `now` (one without a limit holds until "continue")."""
+    clusters: dict[int, tuple[datetime | None, bool]] = {}
+    nodes: dict[tuple[int, str], datetime] = {}
+    for row in db.cluster_switch_rows(now):
+        until = row["until"] or _FOREVER
+        if row["scope"] == "cluster" and str(row["key"]).isdigit():
+            pause, stopped = clusters.get(int(row["key"]), (None, False))
+            if row["state"] == "stop":
+                stopped = True
+            elif row["state"] == "pause":
+                pause = until
+            clusters[int(row["key"])] = (pause, stopped)
+        elif row["scope"] == "node" and row["state"] == "maintenance":
+            cid, sep, node = str(row["key"]).partition("/")
+            if sep and cid.isdigit() and node:
+                nodes[(int(cid), node)] = until
+    return clusters, nodes
+
+
+def _with_switches(
+    part: _ClusterPart, clusters: Mapping[int, tuple[datetime | None, bool]], nodes: Mapping[tuple[int, str], datetime]
+) -> _ClusterPart:
+    pause, stopped = clusters.get(part.cluster.id, (None, False))
+    return replace(
+        part,
+        cluster=replace(part.cluster, pause_until=pause, stopped=stopped),
+        nodes=[replace(n, maintenance_until=nodes.get((n.cluster_id, n.name))) for n in part.nodes],
+    )
+
+
+def _recent_runs(cluster: Mapping[str, Any], node: str, now: datetime) -> list[dict[str, Any]]:
+    """The node's finished vzdump runs of the last RECENT_SPAN (cached RECENT_EVERY; unreadable: the last answer)."""
+    key = (cluster["id"], node)
+    hit = _recent.get(key)
+    if hit is not None and _time.monotonic() - hit[0] < RECENT_EVERY:
+        return hit[1]
+    label = f"reading the finished backups of node {node} of cluster {cluster['name']}"
+    try:
+        rows = pve_tasks.node_tasks(cluster, node, running=False, since=now - RECENT_SPAN)
+    except APIError as exc:
+        _once.failed(("recent", key), label, exc)
+        rows = hit[1] if hit is not None else []
+    else:
+        _once.ok(("recent", key), label)
+    _recent[key] = (_time.monotonic(), rows)
+    return rows
+
+
+def _settle_after_emergency(part: _ClusterPart, row: Mapping[str, Any], now: datetime) -> _ClusterPart:
+    """`Node.settle_until` of an `active` cluster's online nodes: the end of a finished scheduled run (id "",
+    user root@pam, seen live) that `emergency_backup.is_emergency_run` attributes to an own emergency job, plus
+    EMERGENCY_SETTLE. A foreign single-guest run is not laid over (its task names no storage)."""
+    if part.cluster.mode != "active":
+        return part
+    from app.services.conductor import emergency_backup  # (it reaches the engine, which imports this module)
+
+    nodes = []
+    for n in part.nodes:
+        until = None
+        for run in _recent_runs(row, n.name, now) if n.online else ():
+            if str(run.get("id") or "") or run.get("user") != "root@pam" or not run.get("endtime"):
+                continue
+            started = datetime.fromtimestamp(int(run.get("starttime") or 0), UTC)
+            if emergency_backup.is_emergency_run(part.cluster.id, started):
+                end = datetime.fromtimestamp(int(run["endtime"]), UTC) + EMERGENCY_SETTLE
+                until = end if until is None else max(until, end)
+        nodes.append(replace(n, settle_until=until if until is not None and until > now else None))
+    return replace(part, nodes=nodes)
+
+
+def _own_backup_key(row: Mapping[str, Any]) -> GroupKey:
+    return (row["pbs_host"], row["store"], row["ns"] or "", row["grp"] or "")
+
+
+def _overlay_own_backups(
+    snaps: Mapping[GroupKey, tuple[Snap, ...]], rows: Iterable[Mapping[str, Any]]
+) -> tuple[dict[GroupKey, tuple[Snap, ...]], set[GroupKey]]:
+    """An own backup that ended OK whose target group's listing has no snapshot from its start on (2 minutes
+    slack) is laid over the listing as a finished snapshot (the hourly sync lists it later): the guest is not
+    backed up a second time in the gap. Returns the snapshots and the groups laid over."""
+    out = dict(snaps)
+    laid: set[GroupKey] = set()
+    for row in sorted(rows, key=lambda r: r["started_at"]):
+        if row["ok"] is not True or row["ended_at"] is None:
+            continue
+        key = _own_backup_key(row)
+        listed = out.get(key, ())
+        if any(s.time >= row["started_at"] - OWN_BACKUP_SLACK for s in listed):
+            continue
+        newest = max(listed, key=lambda s: s.time, default=None)
+        snap = Snap(
+            time=row["started_at"],
+            ended=row["ended_at"],
+            verified=None,
+            encrypted=newest.encrypted if newest is not None else False,
+            protected=None,
+        )
+        out[key] = tuple(sorted((*listed, snap), key=lambda s: s.time))
+        laid.add(key)
+    return out, laid
+
+
+def _own_failures(
+    rows: Iterable[Mapping[str, Any]], stored: Iterable[Mapping[str, Any]], day_starts: Mapping[int, datetime]
+) -> dict[tuple[int, int], int]:
+    """Own backups of the current backup day that failed as an attempt (not node busy, not started, manual) and
+    are not among the stored failures already (same UPID, or one without a UPID that started this close)."""
+    upids = {r["upid"] for r in stored if r.get("upid")}
+    times: dict[tuple[int, int], list[datetime]] = {}
+    for r in stored:
+        if not r.get("upid"):
+            times.setdefault((r["cluster_id"], r["vmid"]), []).append(r["started_at"])
+    out: dict[tuple[int, int], int] = {}
+    for r in rows:
+        if r["ok"] is not False or r["ended_at"] is None or str(r["detail"] or "").startswith(NOT_AN_ATTEMPT):
+            continue
+        key = (r["cluster_id"], r["vmid"])
+        start = day_starts.get(r["cluster_id"])
+        if start is None or r["started_at"] < start or (r["upid"] and r["upid"] in upids):
+            continue
+        if any(abs(t - r["started_at"]) <= _SAME_FAILURE for t in times.get(key, ())):
+            continue
+        out[key] = out.get(key, 0) + 1
+    return out
+
+
+def attention(state: State) -> list[tuple[int, int]]:
+    """(cluster id, vmid) of every guest that needs attention (two failed attempts this backup day)."""
+    return sorted((g.cluster_id, g.vmid) for g in state.guests if g.needs_attention)
+
+
+# --- end stage 3 ---
 
 
 def observe(now: datetime) -> State:
@@ -1606,6 +1926,11 @@ def _observe(now: datetime) -> Observation:
             _once.failed(("cluster", cid), f"observing cluster {clusters[cid]['name']}", exc)
             continue
         _once.ok(("cluster", cid), f"observing cluster {clusters[cid]['name']}")
+    # stage 3: the clusters' and nodes' switches; the nodes an emergency backup run just ended on
+    switched, maintained = cluster_switches(now)
+    parts = [
+        _settle_after_emergency(_with_switches(p, switched, maintained), clusters[p.cluster.id], now) for p in parts
+    ]
     guests = [g for p in parts for g in p.guests]
 
     # Every registered cluster's guests from the database (retention and the offsite copies): once per tick.
@@ -1670,6 +1995,9 @@ def _observe(now: datetime) -> Observation:
     # occupies its slot and is never aborted.
     mine = {t["upid"] for t in own_rows if t["upid"] and not lost_task(t)}
     tasks = [replace(t, ours=True) if t.upid and t.upid in mine else t for t in tasks]
+    read_nodes = {(n.cluster_id, n.name) for p in parts for n in p.nodes if n.online}
+    unsettled, open_backup_groups = _unsettled_own(own_rows, tasks, readable, read_nodes, now)
+    tasks += unsettled
 
     relevant_hosts = {k[0] for k in relevant}
     observed = [c for c in connections if hosts[c["id"]] in relevant_hosts]
@@ -1699,8 +2027,20 @@ def _observe(now: datetime) -> Observation:
     found = _snapshots(stored, snap_ctx)
     # What an own verify did: asked from PBS once after it ended (the stored listing shows it only later).
     askable = {k for k in stores if k[0] in readable and k not in ds_down}
-    answers = _read_own_verifies(own, stored, hosts, askable, by_host, now)
-    overlay = _apply_own_verifies(found.snaps, found.verify_failed, answers, own, snap_ctx, now)
+    recheck = {
+        key: int(chain.resolve_verify_recheck(stored_ds.get(key) or db.datastore_defaults(*key),
+                                              pbs_rows.get(key[0]), app).value)
+        for key in stores
+    }  # fmt: skip
+
+    def mismatch(verify: Mapping[str, Any], rows: list[dict[str, Any]]) -> bool:
+        """`_no_effect` with the datastore's re-check age and filter (the planner's `_verify_action`)."""
+        ds = (verify["host"], verify["store"])
+        days = recheck.get(ds, chain.VERIFY_RECHECK_DAYS)
+        return _no_effect(verify, rows, now, days, (*ds, verify["ns"]) in snap_ctx.pulled_from)
+
+    answers = _read_own_verifies(own, stored, hosts, askable, by_host, now, mismatch)
+    overlay = _apply_own_verifies(found.snaps, found.verify_failed, answers, own, snap_ctx, now, mismatch)
     # What an own protect/unprotect did: laid over the listing until the next listing shows it.
     listed_at: dict[str, datetime] = {}
     for conn in observed:
@@ -1708,6 +2048,8 @@ def _observe(now: datetime) -> Observation:
             host = hosts[conn["id"]]
             listed_at[host] = max(listed_at.get(host, conn["last_sync_at"]), conn["last_sync_at"])
     snaps = _with_failures(_apply_own_protections(overlay.snaps, own, listed_at), overlay.verify_failed)
+    own_backups = db.list_own_backups(now - timedelta(days=FAILURE_DAYS))  # stage 3
+    snaps, laid_over = _overlay_own_backups(snaps, own_backups)
 
     estimates = {cid: _estimates(rows) for cid, rows in stored.durations.items()}
     failures: dict[tuple[int, int], int] = {}
@@ -1715,6 +2057,8 @@ def _observe(now: datetime) -> Observation:
     for row in stored.failures:
         if row["started_at"] >= day_starts.get(row["cluster_id"], now):
             failures[(row["cluster_id"], row["vmid"])] = failures.get((row["cluster_id"], row["vmid"]), 0) + 1
+    for key, count in _own_failures(own_backups, stored.failures, day_starts).items():  # stage 3
+        failures[key] = failures.get(key, 0) + count
     powers = {p.cluster.id: p.power for p in parts}
     guests = [
         replace(
@@ -1761,7 +2105,7 @@ def _observe(now: datetime) -> Observation:
     for key, rows in gc_rows.items():
         if (until := backoff_until((r["started"], r["ended"], r["ok"]) for r in rows)) is not None:
             not_before[("gc", (*key, "", ""))] = until
-    for key, until in overlay.holds.items():
+    for key, until in (*overlay.holds.items(), *overlay.quiet.items()):  # (only `holds` alarm)
         not_before[("verify", key)] = max(not_before.get(("verify", key), until), until)
     last_sync, sync_failures = _sync_history(history, guests)
     for key, until in sync_failures.items():
@@ -1777,6 +2121,16 @@ def _observe(now: datetime) -> Observation:
         )
     for key in found.held:
         not_before[("verify", key)] = max(not_before.get(("verify", key), now), now + NOT_READY_HOLD)
+    for row in own_backups:  # stage 3 A8: the retry of a failed own backup waits RETRY_GAP after its end
+        if (
+            row["ok"] is False
+            and row["ended_at"] is not None
+            and not str(row["detail"] or "").startswith(NOT_AN_ATTEMPT)
+        ):
+            key = ("backup", _own_backup_key(row))
+            not_before[key] = max(not_before.get(key, row["ended_at"]), row["ended_at"] + RETRY_GAP)
+    for key in laid_over:  # stage 3: an own backup the listing does not show yet
+        not_before[("verify", key)] = max(not_before.get(("verify", key), now), now + OWN_BACKUP_VERIFY_HOLD)
 
     pause_until, stopped, pbs_maintenance = _switches(now)
     own_protected, own_unknown = _own_protected()
@@ -1808,6 +2162,7 @@ def _observe(now: datetime) -> Observation:
         own_protected=own_protected,
         own_unknown=own_unknown,
         copies=copies,
+        open_backup_groups=open_backup_groups,
         restore_queue=_restore_queue(),  # stage 5: the queued restore tests the gate was asked about
     )
     _log_ambiguous(state)

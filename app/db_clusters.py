@@ -267,6 +267,46 @@ def sync_cluster_inventory(cluster_id: int, nodes: list[dict[str, str]], vms: li
         conn.commit()
 
 
+def gone_sql(alias: str = "v") -> str:
+    """SQL truth value: the guest `alias` (a `vms` row) no longer exists in PVE. The one rule (v3.43.11), from
+    what the PVE sync stores: the last successful read of the cluster's resources did not list its vmid
+    (`missing_since` set; a later sync listing it clears that), and
+
+    - its last known node is not in the cluster's node list as offline/unknown (PVE lists an offline node's
+      guests all the same, but a node being away must never make its guests "gone"), and
+    - that sync listed at least one guest of the cluster (an empty answer is no evidence: nothing is gone).
+    """
+    return (
+        f"({alias}.missing_since IS NOT NULL"
+        f" AND NOT EXISTS (SELECT 1 FROM nodes gone_n WHERE gone_n.cluster_id = {alias}.cluster_id"
+        f" AND gone_n.name = {alias}.node_name AND gone_n.status <> 'online')"
+        f" AND EXISTS (SELECT 1 FROM vms gone_v WHERE gone_v.cluster_id = {alias}.cluster_id"
+        f" AND gone_v.missing_since IS NULL))"
+    )
+
+
+def remaining_backups(vm_ids: list[int]) -> list[dict[str, Any]]:
+    """Where the backups of these guests still lie, as the last syncs found them: one row per guest and place
+    (vm_id, place = a backup location "pbs:<server>/<store>[/<ns>]", else the PVE storage), with how many
+    snapshots and the newest one's time. Database only."""
+    if not vm_ids:
+        return []
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT be.vm_id, place, COUNT(*) AS snapshots, MAX(be.started_at) AS latest
+            FROM backup_events be,
+                 unnest(COALESCE(NULLIF(be.locations, '{}'), NULLIF(be.storages, '{}'), ARRAY['']::text[])) AS place
+            WHERE be.vm_id = ANY(%s) AND be.status = 'ok' AND be.removed_at IS NULL
+              AND COALESCE(be.size_bytes, 0) > 1
+            GROUP BY be.vm_id, place
+            ORDER BY be.vm_id, place
+            """,
+            (vm_ids,),
+        )
+        return [dict(row) for row in cur.fetchall()]
+
+
 def prune_gone_vms_without_backups(cluster_id: int) -> int:
     """Delete VMs gone from PVE that have no real backup left.
 

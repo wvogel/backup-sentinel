@@ -559,11 +559,11 @@ class ConductorOwnStateTestCase(unittest.TestCase):
             cur.execute("DROP TABLE conductor_tasks, conductor_switches, conductor_takeover")
             cur.execute("ALTER TABLE conductor_datastore DROP COLUMN active_since")
             cur.execute("ALTER TABLE conductor_decisions DROP COLUMN task_id")
-            cur.execute("DELETE FROM schema_migrations WHERE version IN (25, 26, 28, 30, 31)")
+            cur.execute("DELETE FROM schema_migrations WHERE version IN (25, 26, 28, 30, 31, 32)")
             conn.commit()
         before = (db.list_conductor_datastores(), db.list_conductor_decisions(self.T0))
-        # 26, 28, 30 and 31 add to tables 25 creates
-        self.assertEqual(db_migrations.run_migrations(), [25, 26, 28, 30, 31])
+        # 26, 28, 30, 31 and 32 (stage 3) add to tables 25 creates
+        self.assertEqual(db_migrations.run_migrations(), [25, 26, 28, 30, 31, 32])
         (statements,) = [s for v, _d, s in db_migrations.MIGRATIONS if v == 25]
         with db.connect() as conn, conn.cursor() as cur:
             for statement in statements:
@@ -586,13 +586,13 @@ class ConductorOwnStateTestCase(unittest.TestCase):
         db.remember_pve_retention(1, "storage", "pbs-a", "keep-last=3", "a", self.T0)
         before = (db.open_own_tasks(), db.list_switches(), db.list_open_takeovers())
         with db.connect() as conn, conn.cursor() as cur:
-            for version in (25, 26, 28, 30, 31):
+            for version in (25, 26, 28, 30, 31, 32):
                 (statements,) = [s for v, _d, s in db_migrations.MIGRATIONS if v == version]
                 for statement in statements:
                     cur.execute(statement)
-            cur.execute("DELETE FROM schema_migrations WHERE version IN (25, 26, 28, 30, 31)")
+            cur.execute("DELETE FROM schema_migrations WHERE version IN (25, 26, 28, 30, 31, 32)")
             conn.commit()
-        self.assertEqual(db_migrations.run_migrations(), [25, 26, 28, 30, 31])
+        self.assertEqual(db_migrations.run_migrations(), [25, 26, 28, 30, 31, 32])
         self.assertEqual((db.open_own_tasks(), db.list_switches(), db.list_open_takeovers()), before)
         self.assertEqual([t["id"] for t in db.open_own_tasks()], [task_id])
 

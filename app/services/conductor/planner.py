@@ -115,8 +115,9 @@ _NEVER = datetime.min.replace(tzinfo=UTC)
 
 
 def backup_slots(ds: Datastore) -> int:
-    """Concurrent backup writers a datastore takes: 2, a slow one 1."""
-    return 1 if ds.slow else 2
+    """Concurrent backup writers a datastore takes: 2, a slow one too (operator decision 2026-11-29: incremental
+    backups write little; the "one heavy thing" rule for verify/GC/sync against backups stays)."""
+    return 2
 
 
 def expected_backup_s(g: Guest) -> int:
@@ -140,6 +141,12 @@ def is_due(g: Guest, snaps: Iterable[Snap] | None, cluster: Cluster) -> bool:
 
 def _last_backup(snaps: Iterable[Snap] | None) -> datetime:
     return max((s.ended for s in finished(snaps)), default=_NEVER)
+
+
+def in_night(cluster: Cluster, now: datetime) -> bool:
+    """Whether new backups may start now: within the backup day's night window (start_time until night_end;
+    a cluster without a window: always)."""
+    return cluster.night_end is None or now < cluster.night_end
 
 
 def _active(until: datetime | None, now: datetime) -> bool:
@@ -320,11 +327,17 @@ def _backup_candidates(ctx: _Ctx) -> list[Guest]:
     out = []
     for g in ctx.state.guests:
         cluster = ctx.clusters.get(g.cluster_id)
-        if not g.plan.backup or g.target is None or g.needs_attention:
+        if not g.plan.backup or g.target is None or g.needs_attention or g.gone:  # gone from PVE: never due
             continue
         if not _cluster_may_start(cluster, ctx.state):
             continue
+        if not in_night(cluster, ctx.state.now):  # stage 3: no new backup outside the night window
+            continue
+        if g.attempts and _held_back(ctx, "backup", g.target):  # stage 3 A8: a gap before the retry
+            continue
         if ctx.occ.has_group("backup", g.target):  # its backup is running right now
+            continue
+        if g.target in ctx.state.open_backup_groups:  # an own backup of it is still open (not settled yet)
             continue
         if is_due(g, ctx.state.snaps.get(g.target), cluster):
             out.append(g)
@@ -345,6 +358,8 @@ def _can_start(ctx: _Ctx, g: Guest) -> bool:
     now = ctx.state.now
     node = ctx.nodes.get((g.cluster_id, g.node))
     if node is None or not node.online or _active(node.maintenance_until, now):
+        return False
+    if _active(node.settle_until, now):  # stage 3: an emergency job's run just ended on the node
         return False
     if ctx.occ.node_busy(g.cluster_id, g.node):
         return False
@@ -609,7 +624,48 @@ def _verify_may_start(ctx: _Ctx, d: Datastore) -> bool:
         return False
     if _gc_due(ctx, d) and not ctx.occ.heavy(d.key):
         return False
+    if d.slow and _night_still_due(ctx, d):
+        return False
     return not d.slow or not ctx.occ.heavy(d.key)
+
+
+NIGHT_FLOW_GAP = timedelta(minutes=20)  # a backup into the datastore ended this recently: the night still flows
+
+
+def _backups_flowing(ctx: _Ctx, d: Datastore) -> bool:
+    """A backup into `d` runs or is chosen in this plan, or one ended within NIGHT_FLOW_GAP."""
+    if ctx.occ.ds_backups(d.key) > 0:
+        return True
+    since = ctx.state.now - NIGHT_FLOW_GAP
+    return any(s.ended >= since for key, snaps in ctx.state.snaps.items() if key[:2] == d.key for s in finished(snaps))
+
+
+def _night_still_due(ctx: _Ctx, d: Datastore) -> bool:
+    """Whether a new verify on slow `d` waits for the night's backups (it would be aborted for the next one a
+    minute later - seen live v3.43.8): backups are flowing into `d`, and a cluster WITH a night window, inside it
+    and allowed to start, has a guest still due there that could start - its node online and not in maintenance
+    or settling, not in its retry gap, no own backup of it still open. A hold the planner cannot see (the
+    executor's guest_refused, target_differs_from_job, guest_locked, permission hold) is bounded by the flow:
+    with no backup into `d` for NIGHT_FLOW_GAP the verifies run. A running verify is still aborted for a backup."""
+    now = ctx.state.now
+    due = False
+    for g in ctx.state.guests:
+        if not g.plan.backup or g.target is None or g.needs_attention or (g.target[0], g.target[1]) != d.key:
+            continue
+        cluster = ctx.clusters.get(g.cluster_id)
+        if cluster is None or cluster.night_end is None or not _cluster_may_start(cluster, ctx.state):
+            continue
+        if not in_night(cluster, now):
+            continue
+        node = ctx.nodes.get((g.cluster_id, g.node))
+        if node is None or not node.online or _active(node.maintenance_until, now) or _active(node.settle_until, now):
+            continue
+        if (g.attempts and _held_back(ctx, "backup", g.target)) or g.target in ctx.state.open_backup_groups:
+            continue
+        if is_due(g, ctx.state.snaps.get(g.target), cluster):
+            due = True
+            break
+    return due and _backups_flowing(ctx, d)
 
 
 def _verify_action(ctx: _Ctx, d: Datastore, key: GroupKey) -> Action:
