@@ -16,6 +16,12 @@
   <p>{{ t('conductor_backup.state_dry_run') }}</p>
   <p class="muted conductor-hint">{{ t('conductor_backup.take_hint') }}</p>
   {%- endif %}
+  {%- if ca.refused %}
+  <div class="conductor-takeover-warn" role="status">
+    <p><strong>{{ t('conductor_backup.refused_title', time=ca.refused.at.strftime('%d.%m.%Y %H:%M'), user=ca.refused.by) }}</strong></p>
+    <ul class="conductor-take-list">{% for line in ca.refused.lines %}<li>{{ line }}</li>{% endfor %}</ul>
+  </div>
+  {%- endif %}
   {%- if ca.skipped %}
   <p class="conductor-takeover-warn">{{ t('conductor_backup.left_off', list=ca.skipped|join('; ')) }}</p>
   {%- endif %}

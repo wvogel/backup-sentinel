@@ -316,3 +316,21 @@ class TargetRows(TakeCase):
         self.fake.storages["pbs-a"]["prune-backups"] = "keep-all=1"
         rows = readiness_backup._target_keep(self.ctx(), readiness._Reader())
         self.assertEqual([(r.key, r.ok) for r in rows], [("target_keep:pbs-a", True)])
+
+
+class Why(TakeCase):
+    def test_a_refusal_is_audited_and_shown_with_its_reasons(self) -> None:
+        self.refusals = [Check("pve_rights", False, "PVE rights", "missing VM.Backup on /vms", "run --conductor")]
+        self.assertFalse(self.take().done)
+        (audit,) = self.audits("conductor.cluster_activate_refused")
+        self.assertIn("missing VM.Backup on /vms", audit)
+        view = ct.page_view(self.cid, NOW)
+        self.assertEqual(view["refused"]["lines"], ["PVE rights: missing VM.Backup on /vms (run --conductor)"])
+        self.refusals = []
+        self.assertTrue(self.take().done)
+        self.assertIsNone(ct.last_outcome(self.cid))
+
+    def test_an_emergency_failure_is_shown(self) -> None:
+        self.fake.permissions["/"] = {"Sys.Audit": 1}
+        self.take()
+        self.assertTrue(ct.page_view(self.cid, NOW)["refused"]["lines"])

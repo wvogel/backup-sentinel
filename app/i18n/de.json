@@ -1871,5 +1871,6 @@
   "conductor_backup.readiness_fix_keep_limit": "Beim Storage „In PVE abstellen“ (keep-all=1); das Prunen übernimmt Sentinel auf aktiven Datastores.",
   "conductor_backup.readiness_keep_ok": "{storage} behält alles.",
   "conductor_backup.notify_keep_limit_hint": "Ursache: die Aufbewahrungsgrenze des Ziel-Storages. Abhilfe: beim Storage „In PVE abstellen“ (keep-all=1).",
+  "conductor_backup.refused_title": "Aktiv schalten abgelehnt ({time}, {user}) – warum:",
   "readiness.foreign_duties_clean": "Keine fremden Prune-/Verify-Jobs oder GC-Zeitpläne."
 }

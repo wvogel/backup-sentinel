@@ -1871,5 +1871,6 @@
   "conductor_backup.readiness_fix_keep_limit": "Use \"Switch off in PVE\" on the storage (keep-all=1); Sentinel prunes on active datastores.",
   "conductor_backup.readiness_keep_ok": "{storage} keeps everything.",
   "conductor_backup.notify_keep_limit_hint": "Cause: the keep limit of the target storage. Fix: \"Switch off in PVE\" on the storage (keep-all=1).",
+  "conductor_backup.refused_title": "Switch to active refused ({time}, {user}) - why:",
   "readiness.foreign_duties_clean": "No foreign prune/verify jobs or GC schedules."
 }

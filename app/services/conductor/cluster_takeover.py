@@ -325,7 +325,35 @@ def take(cluster_id: int, by: str, now: datetime, *, confirmed: Collection[str] 
         with db.advisory_lock(CONDUCTOR_LOCK_ID, wait=LOCK_WAIT) as lock:
             if not lock.acquired:
                 return TakeResult(error="tick_busy")
-            return _take(cluster_id, by, now, set(confirmed), t)
+            result = _take(cluster_id, by, now, set(confirmed), t)
+    _remember_outcome(cluster_id, by, now, result)
+    return result
+
+
+# The last refused or failed take per cluster (shown in the box until a take works; the audit log keeps them all).
+_outcomes: dict[int, dict[str, Any]] = {}
+
+
+def why_lines(result: TakeResult) -> list[str]:
+    lines = [f"{c.title}: {c.detail}".rstrip(": ") + (f" ({c.fix})" if c.fix else "") for c in result.refused]
+    if result.error:
+        lines.append(result.error)
+    return lines
+
+
+def _remember_outcome(cluster_id: int, by: str, now: datetime, result: TakeResult) -> None:
+    if result.done:
+        _outcomes.pop(cluster_id, None)
+        return
+    lines = why_lines(result)
+    _outcomes[cluster_id] = {"at": now, "by": by, "lines": lines}
+    if result.refused:  # (a stop half-way is audited where it happens)
+        _audit(by, "conductor.cluster_activate_refused", cluster_id, "; ".join(lines))
+    logger.warning("Conductor: switching cluster %s to active refused: %s", cluster_id, "; ".join(lines))
+
+
+def last_outcome(cluster_id: int) -> dict[str, Any] | None:
+    return _outcomes.get(cluster_id)
 
 
 def _take(cluster_id: int, by: str, now: datetime, confirmed: set[str], t: Any) -> TakeResult:
@@ -489,4 +517,5 @@ def page_view(cluster_id: int, now: datetime) -> dict[str, Any]:
         "undo": [r["job_id"] for r in rows],
         "skipped": skipped,
         "switch": switch_view.cluster_switch(db.list_switches(), cluster_id, now) if mode == "active" else None,
+        "refused": last_outcome(cluster_id) if mode != "active" else None,
     }
