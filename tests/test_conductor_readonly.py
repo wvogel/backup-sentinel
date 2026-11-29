@@ -12,9 +12,12 @@ from pathlib import Path
 PACKAGE = Path(__file__).resolve().parent.parent / "app" / "services" / "conductor"
 PURE = {"model.py", "planner.py", "settings.py", "prefill.py", "simulator.py", "validate.py", "job_retention.py"}
 WRITE_NAMES = {"api_send", "api_upload"}
-# The ONE conductor module that writes to a PBS may use `api_send` (imported from the API client, nothing else
-# of the write names); every other module of the package is scanned for it.
+# The TWO conductor modules that write may use `api_send` (imported from the API client, nothing else of the
+# write names): pbs_write.py (to a PBS) and pve_write.py (task 9d: PVE's own retention, two calls, one
+# parameter); every other module of the package is scanned for it.
 WRITER_MODULE = "pbs_write.py"
+PVE_WRITER_MODULE = "pve_write.py"
+WRITER_MODULES = {WRITER_MODULE, PVE_WRITER_MODULE}
 WRITER_MAY_USE = {"api_send"}
 # The observer reads; from the API client a non-pure module may take only these
 # two: the error type and the context that quietens read logging. Never the
@@ -83,7 +86,7 @@ def _dotted(node):
 def problems(source, name):
     """What the scan finds in `source` of the module file `name`."""
     pure = name in PURE
-    may = WRITER_MAY_USE if name == WRITER_MODULE else set()
+    may = WRITER_MAY_USE if name in WRITER_MODULES else set()
     write_names = WRITE_NAMES - may
     allowed_full = {f"app.services.api_client.{n}" for n in may}
     tree = ast.parse(source, filename=name)
@@ -147,10 +150,14 @@ class ReadOnly(unittest.TestCase):
 
     def test_only_pbs_write_may_send(self):
         send = "from app.services.api_client import APIError, api_send\napi_send('POST', 'u', 'p', 'h')"
-        # the writer module is accepted ...
+        # the writer modules are accepted ...
         self.assertEqual(problems(send, WRITER_MODULE), [])
+        self.assertEqual(problems(send, PVE_WRITER_MODULE), [])
         # ... and ONLY it: the same source in any other conductor module is reported, observer.py included
-        for name in ("observer.py", "dryrun.py", "page.py", "pbs_writer.py", "planner.py", "x_pbs_write.py"):
+        for name in (
+            "observer.py", "dryrun.py", "page.py", "pbs_writer.py", "planner.py", "x_pbs_write.py", "pve_retention.py",
+            "pve_prune.py", "pve_writer.py",
+        ):  # fmt: skip
             with self.subTest(module=name):
                 found = problems(send, name)
                 self.assertTrue(any("imports" in p for p in found), found)
@@ -164,13 +171,14 @@ class ReadOnly(unittest.TestCase):
         ):
             with self.subTest(source=source):
                 self.assertTrue(problems(source, WRITER_MODULE), source)
+                self.assertTrue(problems(source, PVE_WRITER_MODULE), source)
         # the real package: the writer exists, and the package scan passes with it and finds api_send nowhere else
         real = {p.name for p in PACKAGE.rglob("*.py")}
-        self.assertIn(WRITER_MODULE, real)
+        self.assertTrue(WRITER_MODULES <= real)
         sending = {
             p.name for p in PACKAGE.rglob("*.py") if "api_send" in _all_names(ast.parse(p.read_text(encoding="utf-8")))
         }
-        self.assertEqual(sending, {WRITER_MODULE})
+        self.assertEqual(sending, WRITER_MODULES)
 
     def test_the_scan_catches_what_it_bans(self):
         everywhere = {
@@ -279,8 +287,8 @@ class ReadPaths(unittest.TestCase):
 WRITE_ALLOWED = {"api_client.py"}
 
 
-# The one conductor module that writes to a PBS (exactly this file, not any file of that name elsewhere).
-WRITE_ALLOWED_PATHS = {PACKAGE / WRITER_MODULE}
+# The conductor modules that write to a PBS and to PVE (exactly these files, not any file of that name elsewhere).
+WRITE_ALLOWED_PATHS = {PACKAGE / WRITER_MODULE, PACKAGE / PVE_WRITER_MODULE}
 
 
 def _may_write(path):
@@ -307,9 +315,12 @@ class WholeAppScan(unittest.TestCase):
         self.assertFalse(_may_write(Path("app/web/sync.py")))
         self.assertTrue(_may_write(Path("app/services/restore_server.py")))
         self.assertTrue(_may_write(PACKAGE / WRITER_MODULE))
+        self.assertTrue(_may_write(PACKAGE / PVE_WRITER_MODULE))
         # no other conductor module, and no file of that name elsewhere
         self.assertFalse(_may_write(PACKAGE / "observer.py"))
         self.assertFalse(_may_write(PACKAGE.parent.parent / "web" / WRITER_MODULE))
+        self.assertFalse(_may_write(PACKAGE.parent.parent / "web" / PVE_WRITER_MODULE))
+        self.assertFalse(_may_write(PACKAGE / "pve_retention.py"))
 
     def test_a_stray_api_send_in_another_conductor_module_is_reported(self):
         stray = ast.parse("from app.services import api_client\napi_client.api_send(1)")
@@ -342,33 +353,35 @@ def _docstrings(tree):
     return found
 
 
-def pbs_write_refs(source, filename="<src>"):
-    """Every reference to the writer module in `source` (docstrings left out)."""
+def writer_refs(source, word, filename="<src>"):
+    """Every reference to the writer module `word` (`pbs_write` / `pve_write`) in `source` (docstrings left out)."""
     found = []
     tree = ast.parse(source, filename=filename)
     prose = _docstrings(tree)
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
-            found += [
-                f"import {a.name}" for a in node.names if "pbs_write" in a.name or "pbs_write" in (a.asname or "")
-            ]
+            found += [f"import {a.name}" for a in node.names if word in a.name or word in (a.asname or "")]
         elif isinstance(node, ast.ImportFrom):
             module = "." * node.level + (node.module or "")
-            if "pbs_write" in module:
+            if word in module:
                 found.append(f"from {module} import ...")
-            found += [f"from {module} import {a.name}" for a in node.names if "pbs_write" in a.name]
-        elif isinstance(node, ast.Name) and "pbs_write" in node.id:
+            found += [f"from {module} import {a.name}" for a in node.names if word in a.name]
+        elif isinstance(node, ast.Name) and word in node.id:
             found.append(f"uses {node.id}")
-        elif isinstance(node, ast.Attribute) and "pbs_write" in node.attr:
+        elif isinstance(node, ast.Attribute) and word in node.attr:
             found.append(f"uses .{node.attr}")
         elif (
             isinstance(node, ast.Constant)
             and isinstance(node.value, str)
-            and "pbs_write" in node.value
+            and word in node.value
             and id(node) not in prose
         ):
-            found.append("names 'pbs_write'")
+            found.append(f"names {word!r}")
     return found
+
+
+def pbs_write_refs(source, filename="<src>"):
+    return writer_refs(source, "pbs_write", filename)
 
 
 def _may_use_pbs_write(path):
@@ -434,3 +447,46 @@ class WriterUsers(unittest.TestCase):
             self.assertTrue(pbs_write_refs(source, "observer.py"))
             self.assertTrue(pbs_write_refs(source, "planner.py"))
             self.assertTrue(pbs_write_refs(source, "app/web/sync.py"))
+
+
+# Who may use the PVE writer (task 9d): only the service module of the two routes "In PVE abstellen" and
+# "PVE-Aufbewahrung wiederherstellen". Any other reference anywhere in app/ is reported.
+PVE_WRITE_USERS = {PACKAGE / "pve_retention.py"}
+
+
+def pve_write_refs(source, filename="<src>"):
+    return writer_refs(source, "pve_write", filename)
+
+
+class PveWriterUsers(unittest.TestCase):
+    def test_only_the_retention_service_references_pve_write(self):
+        app = SERVICES.parent
+        offenders = {}
+        for path in sorted(app.rglob("*.py")):
+            if path in PVE_WRITE_USERS or path == PACKAGE / PVE_WRITER_MODULE:
+                continue
+            refs = pve_write_refs(path.read_text(encoding="utf-8"), str(path))
+            if refs:
+                offenders[str(path.relative_to(app))] = refs
+        self.assertEqual(offenders, {})
+        (user,) = PVE_WRITE_USERS
+        self.assertTrue(pve_write_refs(user.read_text(encoding="utf-8")), "the retention service uses it")
+
+    def test_every_way_of_reaching_the_pve_writer_is_reported(self):
+        for source in (
+            "from app.services.conductor import pve_write\npve_write.storage_keep_all(1, 'x')",
+            "from .pve_write import job_keep_all",
+            "from . import pve_write",
+            "import app.services.conductor.pve_write as w",
+            "import importlib\nimportlib.import_module('app.services.conductor.pve_write')",
+        ):
+            with self.subTest(source=source):
+                self.assertTrue(pve_write_refs(source), source)
+                self.assertEqual(pbs_write_refs(source), [])
+
+    def test_the_writers_do_not_reach_each_other(self):
+        pve = (PACKAGE / PVE_WRITER_MODULE).read_text(encoding="utf-8")
+        pbs = (PACKAGE / WRITER_MODULE).read_text(encoding="utf-8")
+        self.assertEqual(pbs_write_refs(pve), [])
+        self.assertEqual(pve_write_refs(pbs), [])
+        self.assertNotIn(PACKAGE / PVE_WRITER_MODULE, PBS_WRITE_USERS)

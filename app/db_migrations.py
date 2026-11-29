@@ -389,6 +389,22 @@ MIGRATIONS: list[tuple[int, str, list[str]]] = [
         # `prune-backups` as configured, or the legacy `maxfiles=N`; '' = none. Additive only.
         ["ALTER TABLE pve_storages ADD COLUMN IF NOT EXISTS prune_backups TEXT NOT NULL DEFAULT ''"],
     ),
+    (
+        30,
+        "Conductor: PVE's own retention switched off by Sentinel",
+        # The button "In PVE abstellen" (task 9d) remembers the original `prune-backups` of a PVE storage or
+        # backup job before it writes: a takeover row of kind `pve_retention`, per CLUSTER (cluster_id, job_id =
+        # "storage:<id>" / "job:<id>"; pbs_host/store stay ''), at most one open row per object. Additive;
+        # running it again changes nothing.
+        [
+            "ALTER TABLE conductor_takeover ADD COLUMN IF NOT EXISTS cluster_id BIGINT",
+            "ALTER TABLE conductor_takeover DROP CONSTRAINT IF EXISTS conductor_takeover_kind_check",
+            "ALTER TABLE conductor_takeover ADD CONSTRAINT conductor_takeover_kind_check CHECK (kind IN"
+            " ('gc_schedule', 'prune_job', 'verify_job', 'emergency_prune', 'pve_retention'))",
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_conductor_takeover_pve ON conductor_takeover (cluster_id, job_id)"
+            " WHERE kind = 'pve_retention' AND restored_at IS NULL",
+        ],
+    ),
 ]
 
 

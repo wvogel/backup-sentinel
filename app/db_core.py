@@ -637,7 +637,8 @@ def init_db() -> None:
                     id BIGSERIAL PRIMARY KEY,
                     pbs_host TEXT NOT NULL,
                     store TEXT NOT NULL,
-                    kind TEXT NOT NULL CHECK (kind IN ('gc_schedule', 'prune_job', 'verify_job', 'emergency_prune')),
+                    kind TEXT NOT NULL CHECK (kind IN ('gc_schedule', 'prune_job', 'verify_job', 'emergency_prune',
+                                                       'pve_retention')),
                     job_id TEXT NOT NULL DEFAULT '',
                     original JSONB NOT NULL DEFAULT '{}'::jsonb,
                     taken_at TIMESTAMPTZ NOT NULL,
@@ -647,6 +648,12 @@ def init_db() -> None:
             )
             cur.execute(
                 "CREATE INDEX IF NOT EXISTS idx_conductor_takeover_store ON conductor_takeover (pbs_host, store)"
+            )
+            # PVE's own retention switched off by Sentinel (migration 30): per cluster, one open row per object.
+            cur.execute("ALTER TABLE conductor_takeover ADD COLUMN IF NOT EXISTS cluster_id BIGINT")
+            cur.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_conductor_takeover_pve ON conductor_takeover (cluster_id, job_id)"
+                " WHERE kind = 'pve_retention' AND restored_at IS NULL"
             )
             cur.execute("ALTER TABLE conductor_datastore ADD COLUMN IF NOT EXISTS active_since TIMESTAMPTZ")
             cur.execute("ALTER TABLE conductor_decisions ADD COLUMN IF NOT EXISTS task_id BIGINT")

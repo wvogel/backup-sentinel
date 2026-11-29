@@ -760,10 +760,113 @@ def list_takeover(pbs_host: str, store: str, *, open_only: bool = True) -> list[
 
 
 def list_open_takeovers() -> list[dict[str, Any]]:
-    """Every takeover row not restored yet, of every datastore (one query for a page)."""
+    """Every takeover row not restored yet, of every datastore (one query for a page). The per-cluster rows of
+    PVE's retention (`pve_retention`) are not a datastore's: `list_pve_retention`."""
     with connect() as conn, conn.cursor() as cur:
-        cur.execute("SELECT * FROM conductor_takeover WHERE restored_at IS NULL ORDER BY pbs_host, store, id")
+        cur.execute(
+            "SELECT * FROM conductor_takeover WHERE restored_at IS NULL AND kind <> 'pve_retention'"
+            " ORDER BY pbs_host, store, id"
+        )
         return [dict(row) for row in cur.fetchall()]
+
+
+PVE_RETENTION = "pve_retention"
+
+
+def pve_object_key(kind: str, object_id: str) -> str:
+    """The `job_id` of a pve_retention row: "storage:<id>" or "job:<id>"."""
+    return f"{kind}:{object_id}"
+
+
+def remember_pve_retention(
+    cluster_id: int, kind: str, object_id: str, original: str | None, by: str, at: datetime, raw: Any = None
+) -> tuple[int, bool]:
+    """Remember a PVE storage's or backup job's original `prune-backups` (None: it had none) BEFORE Sentinel
+    switches it off: `original` in its canonical property-string form, `raw` as PVE answered it (a string for a
+    storage, an object for a job). One open row per (cluster, object): when one is open already (Sentinel switched it off
+    before and a human switched it on again), it is kept as it is - its original stays the FIRST original.
+    Returns (row id, whether it was created now)."""
+    if kind not in ("storage", "job"):
+        raise ValueError(f"not a PVE object kind: {kind!r}")
+    remembered = {
+        "cluster_id": cluster_id,
+        "object_kind": kind,
+        "object_id": object_id,
+        "prune_backups": original,
+        "raw": raw,
+        "by": by,
+    }
+    key = pve_object_key(kind, object_id)
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO conductor_takeover (pbs_host, store, kind, job_id, original, taken_at, cluster_id)"
+            " VALUES ('', '', %s, %s, %s, %s, %s)"
+            " ON CONFLICT (cluster_id, job_id) WHERE kind = 'pve_retention' AND restored_at IS NULL DO NOTHING"
+            " RETURNING id",
+            (PVE_RETENTION, key, Jsonb(remembered), at, cluster_id),
+        )
+        row = cur.fetchone()
+        if row is None:
+            cur.execute(
+                "SELECT id FROM conductor_takeover WHERE kind = %s AND cluster_id = %s AND job_id = %s"
+                " AND restored_at IS NULL",
+                (PVE_RETENTION, cluster_id, key),
+            )
+            existing = cur.fetchone()
+            conn.commit()
+            return int(existing["id"]), False
+        conn.commit()
+    return int(row["id"]), True
+
+
+def list_pve_retention(cluster_id: int | None = None, *, open_only: bool = True) -> list[dict[str, Any]]:
+    """The pve_retention rows (of one cluster, or of all), oldest first."""
+    query = "SELECT * FROM conductor_takeover WHERE kind = %s"
+    args: list[Any] = [PVE_RETENTION]
+    if cluster_id is not None:
+        query += " AND cluster_id = %s"
+        args.append(cluster_id)
+    if open_only:
+        query += " AND restored_at IS NULL"
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(query + " ORDER BY id", args)
+        return [dict(row) for row in cur.fetchall()]
+
+
+def get_takeover(takeover_id: int) -> dict[str, Any] | None:
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute("SELECT * FROM conductor_takeover WHERE id = %s", (takeover_id,))
+        row = cur.fetchone()
+        return dict(row) if row else None
+
+
+def set_pve_storage_prune(cluster_id: int, storage_id: str, text: str) -> None:
+    """Store a PVE storage's retention as read back after Sentinel's write (the sync replaces it later)."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "UPDATE pve_storages SET prune_backups = %s WHERE cluster_id = %s AND storage_id = %s",
+            (text, cluster_id, storage_id),
+        )
+        conn.commit()
+
+
+def set_backup_job_prune(cluster_id: int, job_id: str, text: str | None) -> None:
+    """Store a PVE backup job's `prune-backups` as read back after Sentinel's write (None: it has none) in its
+    stored raw config."""
+    with connect() as conn, conn.cursor() as cur:
+        if text is None:
+            cur.execute(
+                "UPDATE scheduled_jobs SET raw = raw - 'prune-backups'"
+                " WHERE owner_kind = 'cluster' AND owner_id = %s AND kind = 'backup' AND job_id = %s",
+                (cluster_id, job_id),
+            )
+        else:
+            cur.execute(
+                "UPDATE scheduled_jobs SET raw = raw || jsonb_build_object('prune-backups', %s::text)"
+                " WHERE owner_kind = 'cluster' AND owner_id = %s AND kind = 'backup' AND job_id = %s",
+                (text, cluster_id, job_id),
+            )
+        conn.commit()
 
 
 def update_takeover_original(takeover_id: int, original: dict[str, Any]) -> None:

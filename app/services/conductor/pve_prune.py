@@ -138,6 +138,12 @@ def for_datastore(host: str, store: str) -> list[Entry]:
 def _pbs_keeps(place: Place) -> list[dict[str, int]]:
     """The keep values of the enabled, scheduled PBS prune jobs (not Sentinel's own) covering the namespace; a job
     without any keep option keeps everything (`{}`)."""
+    return [keep for _job_id, keep in pbs_rules(place)]
+
+
+def pbs_rules(place: Place) -> list[tuple[str, dict[str, int]]]:
+    """(job id, keep values) of the enabled, scheduled PBS prune jobs (not Sentinel's own) covering the
+    namespace; a job without any keep option keeps everything (`{}`)."""
     hosts = proposal_store.pbs_hosts()
     keeps, seen = [], set()
     for job in db.list_pbs_jobs("prune"):
@@ -152,8 +158,16 @@ def _pbs_keeps(place: Place) -> list[dict[str, int]]:
         if job["job_id"] in seen or not job_retention.covers(raw, place[2]):
             continue
         seen.add(job["job_id"])
-        keeps.append(job_retention.keep_of(raw))
+        keeps.append((str(job["job_id"]), job_retention.keep_of(raw)))
     return keeps
+
+
+def mode_of(place: Place) -> str:
+    return db.get_conductor_datastore(*place[:2]).get("mode") or "off"
+
+
+def sentinel_keep(place: Place, cadence: str) -> dict[str, int] | None:
+    return _sentinel_keep(place, cadence)
 
 
 def _sentinel_keep(place: Place, cadence: str) -> dict[str, int] | None:
