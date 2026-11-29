@@ -5,6 +5,19 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v3.43.9] - 2026-11-29
+
+### Fixed
+- **No second plan of a guest right after its backup.** In the minute after a backup Sentinel had started ended, the plan was made before Sentinel had collected its result and planned the guest again; the guard held it ("Ein Backup dieses Gasts von Sentinel ist noch offen"), so nothing ran twice, but the Run tab showed an extra row. A backup that just ended now keeps its guest until its result is in; once it ended OK the guest counts as backed up tonight.
+- **Held backup rows on the Run tab** read "nicht gestartet: <reason>" with their text instead of "ausgeführt – Ergebnis nicht erfasst" and a raw text key (such as `conductor.reason.own_open`).
+- **A cluster held after PVE refused a start** names PVE and PVE's refusal, no longer "Der PBS hat dies in der letzten Stunde mangels Rechten abgelehnt".
+- **An own verify Sentinel aborted** is listed as "von Sentinel abgebrochen" with the reason (for example "Ein Backup hat Vorrang auf einem langsamen Datastore"), not "Ausgang unbekannt". A task PBS reports aborted is no failure.
+- **The Run box of an active cluster** says that Sentinel runs the cluster's backups, no longer "Der Cluster ist aus".
+- **The start page line** counts an active cluster's own backups as real also when their datastore is in Dry-Run, beside the Dry-Run's part.
+
+### Changed
+- **No verify start on a slow datastore during the backup night.** While a cluster backing up into a slow datastore is inside its night window and still has guests due there, Sentinel starts no new verify on it (it would be aborted for the next backup a minute later); verifies run once the night's backups there are through, or after the window. A running verify still yields to a backup as before.
+
 ## [v3.43.8] - 2026-11-29
 
 ### Fixed

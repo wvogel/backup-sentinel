@@ -1036,7 +1036,7 @@ class FixRoundTests(ViewTestCase):
         self.assertEqual(rows[4]["state"], "not carried out")
 
     def test_a_held_backup_row_is_not_started_with_its_reason(self) -> None:
-        # Seen live (v3.43.8): "Backup vm/21414 | carried out – result not recorded | conductor.reason.own_open".
+        # Seen live (v3.43.8): "Backup vm/100 | carried out – result not recorded | conductor.reason.own_open".
         at = NOW - timedelta(hours=1)
         rows = {r["id"]: r for r in self.view(active=[
             active_row(1, "backup", "own_open", at, None, group="vm/100"),
