@@ -1497,6 +1497,17 @@ class SwitchRoutesTestCase(unittest.TestCase):
         self.assertEqual(audit[2]["new_value"].split(" -> ")[1], "running")
         self.assertEqual(self.post("/conductor/pbs/continue", {"pbs": "pbs-zzz.example.de"}).status_code, 404)
 
+    def test_maintenance_minutes_below_15_are_refused(self) -> None:
+        self.assertEqual(self.post("/conductor/pbs/maintenance", {"pbs": self.HOST, "minutes": "14"}).status_code, 400)
+        self.assertIsNone(self.row("pbs", self.HOST))
+        self.assertEqual(self.post("/conductor/pbs/maintenance", {"pbs": self.HOST, "minutes": "15"}).status_code, 303)
+
+    def test_next_to_the_settings_tab_keeps_its_fragment(self) -> None:
+        response = self.post("/conductor/stop", {"next": "/settings#conductor"})
+        self.assertEqual(response.headers["location"], "/settings#conductor")
+        response = self.post("/conductor/continue", {"next": "/settings#nonsense"})
+        self.assertEqual(response.headers["location"], "/settings")
+
     def test_pause_never_replaces_a_live_stop(self) -> None:
         self.post("/conductor/stop")
         written = self.row()

@@ -54,6 +54,11 @@ def test_relative_path_only():
     assert validate.relative_path("/clusters/a?x=1#run") == "/clusters/a?x=1#run"
     assert validate.relative_path("/clusters/a?x=1#restore") == "/clusters/a?x=1"  # no such tab any more
     assert validate.relative_path("/clusters/a?x=1#y") == "/clusters/a?x=1"
+    for tab in ("cluster", "restore", "conductor", "benachrichtigungen", "appearance", "audit"):
+        assert validate.relative_path(f"/settings#{tab}") == f"/settings#{tab}"
+    assert validate.relative_path("/settings#run") == "/settings"  # a cluster tab is no settings tab
+    assert validate.relative_path("/settings#x") == "/settings"
+    assert validate.relative_path("/clusters/a#conductor") == "/clusters/a"  # a settings tab only there
     for bad in ("https://evil.example", "//evil.example", "evil", "/\\evil", "/a\nb", "/javascript:x"):
         assert validate.relative_path(bad) == "/"
 

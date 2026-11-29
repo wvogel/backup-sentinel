@@ -423,6 +423,18 @@ class ReachabilityTests(ClusterPageCase):
         self.assertIn("sw-running", html)
         self.assertIn('data-open-dialog="sw-stop"', html)
 
+    def test_start_page_line_shows_for_an_active_datastore_in_no_clusters_diagram(self) -> None:
+        db.set_conductor_datastore("pbs-zzz.example.de", "orphan-store", mode="active")  # in no diagram
+        html = self.start_page()
+        self.assertIn("sw-running", html)
+        self.assertIn('data-open-dialog="sw-stop"', html)
+
+    def test_settings_omits_the_line_when_the_switches_cannot_be_read(self) -> None:
+        with mock.patch("app.services.conductor.switch_view.home_line", side_effect=RuntimeError("db gone")):
+            html = self.settings()
+        self.assertNotIn("sw-line", html)
+        self.assertIn('id="panel-conductor"', html)
+
     def test_settings_always_shows_the_line_to_admins(self) -> None:
         html = self.settings()
         self.assertIn("sw-running", html)
