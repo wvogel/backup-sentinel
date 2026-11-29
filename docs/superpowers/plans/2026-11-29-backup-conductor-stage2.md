@@ -268,6 +268,21 @@
 
 ---
 
+## Amendments after the live look (2026-11-29, PBS 4.2.x; binding for tasks 7–12)
+
+Facts: `.superpowers/sdd/2026-11-29-backup-conductor-stage2/live-facts.md` (also folded into `docs/conductor-pbs-api.md` by Task 7).
+
+- **A1 (Task 7).** Update the fact sheet and `tests/fake_pbs.py` to the live facts first: systemd-style UPID escaping, `prunejob`/`verificationjob` worker types and ids, verify worker id in the root namespace, single-digit-hour calendar strings, pulled snapshots with and without `verification`. Worker ids are never parsed out of a UPID. Verify and sync jobs are disabled by removing the schedule (`delete=schedule`), prune jobs by `disable=1`.
+- **A2 (Tasks 2/8).** Migration 26: `conductor_tasks.pbs_connection_id BIGINT` — the connection that started the task. Abort and status go through the same connection (PBS lets only the starting auth-id abort without `Sys.Modify`); if that connection is gone, the task is not aborted and is settled as foreign.
+- **A3 (Task 9, retention at takeover).**
+  - New explicit namespace state **"do not prune"** (`conductor_namespace.no_prune BOOLEAN`, migration 26; shown and editable in the retention grid as a checkbox per namespace). It resolves to *no retention* (never to a default). A prune job without any `keep-*` is adopted as "do not prune".
+  - A prune job without `ns` covers every namespace of its store: its keep values are adopted for EVERY namespace of the store that has no own setting, for BOTH cadences (daily and weekly rows) — today's jobs know one retention for all guests.
+  - The takeover checklist compares, per namespace, Sentinel's resolved retention (daily and weekly) with the job it replaces. Where Sentinel would keep LESS in any keep option (or prune where the job did not), the row is ✗ "stricter than today's job" and the takeover refuses, unless the admin ticks an explicit per-namespace confirmation in the confirm box (audited).
+  - With more than one prune job covering a namespace, the most generous value per keep option is adopted.
+- **A4 (Tasks 9/12, rights).** PBS has only built-in roles; `Datastore.Modify` exists only in **`DatastoreAdmin`**. The conductor's token needs `DatastoreAdmin` on `/datastore/<store>` of each conducted datastore (not on `/`). `pbs-bootstrap.sh --conductor <store>…` grants exactly that; readiness names the role; the docs and the confirm box say plainly that this role could also delete snapshots and groups, and that Sentinel has no call that does.
+- **A5 (Task 10).** A prune JOB run (`worker_type prunejob`, worker id = store only) is attributed through the job configuration: it marks the groups of the namespaces its job covers as pruned; with more than one prune job on the store, a run marks nothing. The emergency schedule is two-step (a date first; rewritten to daily by Sentinel only while it is alive is impossible by definition) → the emergency prune job gets the daily form `*-*-* HH:MM` and is kept DISABLED (`disable=1`) while Sentinel is alive; Sentinel's push is: every tick's day, ensure it is disabled… **no** — a disabled job never fires when Sentinel dies. Therefore: schedule = the calendar date `YYYY-MM-DD HH:MM` of *last sign of life + 7 days*, pushed forward once a day; after that date has fired without Sentinel, the job has run once. Accepted limitation, stated in the docs: the emergency prune fires ONCE, 7 days after Sentinel's last sign of life, not daily (a date range such as `YYYY-MM-DD..31` may be added by Task 10 if the fake and a manual GUI check accept it).
+- **A6 (Task 12, docs + UI hint).** Groups of guests set to "no backup", of templates and of guests without a resolvable target are not pruned by Sentinel; the retention block shows a muted line with their count per namespace.
+
 ## Not in this plan (later stages)
 
 Stage 3: backups per guest, retry, emergency backup jobs, per-cluster pause/stop, node maintenance, "back up now", cluster takeover (needs: a fresh uncached vzdump check before each start; jobs without all/vmid/pool = all guests; the node-set of the progress cache). Stage 4: pulls per guest, windows, emergency sync jobs (needs: routes with an unregistered source PBS, removal of dead auto routes, `sync_est_s` per group). Stage 5: restore tests in the planner, conductor activity in the reports.
