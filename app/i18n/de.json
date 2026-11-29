@@ -1769,7 +1769,7 @@
   "conductor.ret_unplaced_one": "1 Gruppe wird nicht geprunt (Gäste ohne Backup-Ziel)",
   "conductor.ret_unplaced_other": "{count} Gruppen werden nicht geprunt (Gäste ohne Backup-Ziel)",
   "conductor_backup.box_title": "Aktiver Betrieb",
-  "conductor_backup.state_active": "Sentinel führt die Backups dieses Clusters selbst aus (experimentell).",
+  "conductor_backup.state_active": "Sentinel führt die Backups dieses Clusters selbst aus.",
   "conductor_backup.state_dry_run": "Der Cluster ist im Dry-Run: Sentinel zeigt, was es täte; die Backup-Jobs von PVE laufen weiter.",
   "conductor_backup.since": "seit {time}",
   "conductor_backup.active_hint": "Je Gast ein Backup zu seinem einen Ziel, ohne PVE-Pruning (remove=0); die Backup-Jobs des Clusters sind abgeschaltet, Notfall-Backup-Jobs übernehmen, falls Sentinel ausfällt.",

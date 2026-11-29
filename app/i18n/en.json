@@ -1769,7 +1769,7 @@
   "conductor.ret_unplaced_one": "1 group is not pruned (guests without a backup target)",
   "conductor.ret_unplaced_other": "{count} groups are not pruned (guests without a backup target)",
   "conductor_backup.box_title": "Active operation",
-  "conductor_backup.state_active": "Sentinel runs this cluster's backups itself (experimental).",
+  "conductor_backup.state_active": "Sentinel runs this cluster's backups itself.",
   "conductor_backup.state_dry_run": "The cluster is in dry run: Sentinel shows what it would do; PVE's backup jobs keep running.",
   "conductor_backup.since": "since {time}",
   "conductor_backup.active_hint": "One backup per guest to its one target, without PVE pruning (remove=0); the cluster's backup jobs are switched off, emergency backup jobs take over should Sentinel fail.",

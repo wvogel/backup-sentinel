@@ -23,7 +23,7 @@ Stage 3 (backups) adds exactly these calls, each as narrow, validated and refusi
 
 - `start_vzdump`: `POST /nodes/{node}/vzdump` for ONE guest - `vmid`, `storage`, `remove=0` ALWAYS (the node
   defaults would prune by the storage's rule), `lockwait=1`, the job's `mode`, `notes-template`, `performance`,
-  `bwlimit`, `fleecing` where given, and `notification-mode=none` (PVE 9; Sentinel reports). The answer must be a
+  `bwlimit`, `fleecing` where given, and NO `notification-mode` (PVE 9.2 refuses `none`; PVE reports the run itself). The answer must be a
   UPID of this guest on this node, else `NotStarted` (PVE answers "OK" for a guest on another node).
 - `abort_backup`: `DELETE /nodes/{node}/tasks/{upid}` of a vzdump started by this connection's user/token only.
 - `set_backup_job_enabled`: `PUT /cluster/backup/{id}` with only `enabled=0|1` (takeover / hand-back); never of
@@ -384,7 +384,7 @@ def start_vzdump(
     cluster: Mapping[str, Any], node: str, vmid: int, storage: str, options: VzdumpOptions, *, notify_none: bool
 ) -> str:
     """Start the backup of ONE guest on its node to `storage` (see the module docstring); returns the UPID.
-    `notify_none`: send `notification-mode=none` (PVE 9.0 or newer). PVE's answer must be a vzdump UPID of this
+    `notify_none` is ignored (kept for callers): no `notification-mode` is sent. PVE's answer must be a vzdump UPID of this
     guest on this node, else `NotStarted` (the call went out, nothing runs)."""
     node = _node_name(node)
     vmid = _vmid(vmid)
