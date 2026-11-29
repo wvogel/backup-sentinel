@@ -22,7 +22,7 @@ from app.i18n import ts
 from app.services import email_assets, pbs_space, topology_store, weekly_report
 from app.services.backup_location import CachedLookups, assign_pbs_servers, match_pbs_connection
 from app.services.backup_status import assess_slow_backup
-from app.services.conductor import dryrun, proposal_store
+from app.services.conductor import engine, proposal_store
 from app.services.conductor.settings import HISTORY_DAYS
 from app.services.job_inventory import normalise_pve_jobs
 from app.services.notifications import (
@@ -845,11 +845,11 @@ _conductor_failure: str | None = None
 
 
 def conductor_tick() -> None:
-    """One dry-run cycle of the conductor. A failure is logged once (with its
-    traceback) and again only when it changes; it never reaches the loop."""
+    """One cycle of the conductor (no executor yet). A failure is logged once
+    (with its traceback) and again only when it changes; it never reaches the loop."""
     global _conductor_failure
     try:
-        dryrun.tick(datetime.now(UTC))
+        engine.tick(datetime.now(UTC), act=None)
     except Exception as exc:
         failure = f"{type(exc).__name__}: {exc}"
         if failure != _conductor_failure:

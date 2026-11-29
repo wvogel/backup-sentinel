@@ -144,6 +144,14 @@ class OverlayTests(unittest.TestCase):
         (snap,) = state.snaps[self.KEY]
         self.assertEqual((snap.verified, snap.verify_failed_at), (NOW - timedelta(hours=2), None))
 
+    def test_rows_of_another_mode_are_not_laid_over(self) -> None:
+        rows = [
+            row(1, "start_backup", NOW - timedelta(minutes=5), NOW + timedelta(minutes=5), mode="active"),
+            row(2, "start_backup", NOW - timedelta(hours=2), NOW - timedelta(hours=1), mode="active"),
+        ]
+        state = dryrun.overlay(make_state(NOW), rows)
+        self.assertEqual((state.tasks, dict(state.snaps)), ((), {}))
+
     def test_aborted_and_old_effects_are_ignored(self) -> None:
         rows = [
             row(
@@ -381,7 +389,7 @@ class LoopTests(unittest.TestCase):
     def test_a_raising_tick_does_not_kill_the_loop(self) -> None:
         ticks = []
 
-        def boom(now: datetime) -> None:
+        def boom(now: datetime, act=None) -> None:
             ticks.append(now)
             raise RuntimeError("observer exploded")
 
@@ -393,7 +401,7 @@ class LoopTests(unittest.TestCase):
                 raise asyncio.CancelledError
 
         with (
-            mock.patch.object(sync.dryrun, "tick", side_effect=boom),
+            mock.patch.object(sync.engine, "tick", side_effect=boom),
             mock.patch.object(sync.asyncio, "sleep", side_effect=fake_sleep),
             self.assertLogs(sync.logger, "ERROR") as logs,
         ):
@@ -554,6 +562,13 @@ class TimelineTests(unittest.TestCase):
         self.assertEqual((by_id[2]["aborted"], by_id[2]["abort_reason"]), (True, "backup_due"))
         self.assertEqual(by_id[1]["abort_reason"], "")
 
+    def test_timeline_shows_only_dry_run_rows(self) -> None:
+        db.insert_conductor_decisions(
+            [{**row(0, "start_gc", NOW - timedelta(minutes=5), NOW + timedelta(hours=1)), "mode": "active"}]
+        )
+        data = dryrun.timeline(self.cid, NOW - timedelta(hours=24), NOW + timedelta(hours=12), now=NOW)
+        self.assertNotIn("gc", {d["kind"] for d in data["decisions"]})
+
     def test_dry_run_since_is_stamped_when_the_switch_goes_to_dry_run(self) -> None:
         db.set_conductor_cluster(self.cid, mode="off")
         self.assertIsNone(db.get_conductor_cluster(self.cid)["dry_run_since"])
@@ -573,6 +588,15 @@ class TimelineTests(unittest.TestCase):
         self.assertIsNotNone(stamp)
 
     def test_running_decisions_in_one_query(self) -> None:
+        db.insert_conductor_decisions(
+            [
+                {
+                    **row(0, "start_gc", NOW - timedelta(minutes=5), NOW + timedelta(hours=1)),
+                    "cluster_id": None,
+                    "mode": "active",
+                }
+            ]
+        )
         rows = db.list_running_decisions(NOW)
         self.assertEqual(
             [(r["cluster_id"], r["kind"]) for r in rows], [(self.cid, "start_backup")]

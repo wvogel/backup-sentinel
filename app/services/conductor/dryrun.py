@@ -1,9 +1,10 @@
 """The conductor's dry run: every minute, plan as if Sentinel were in charge
 and record what it would start — nothing is started or changed anywhere.
 
-`tick(now)`: observe → overlay the virtual state → `plan()` → record the new
-decisions. Each recorded start is a *virtual task* (`ours=True`, upid
-`virtual:<id>`) until its estimated end; once ended, its effect (a snapshot,
+`record(obs, now)` (the second half of `engine.tick`): overlay the virtual
+state on the observation → `plan()` → record the new decisions. Each
+recorded start is a *virtual task* (`ours=True`, upid `virtual:<id>`) until
+its estimated end; once ended, its effect (a snapshot,
 a verification, a pull, a GC, a prune) is laid over what is observed until
 real data supersedes it, so the next plan moves on instead of deciding the
 same thing every minute. The real scheduled jobs keep running meanwhile: the
@@ -44,6 +45,7 @@ TASK_KIND = {
 }
 _CLUSTER_KINDS = ("start_backup", "start_sync")  # gated by the cluster's switch; the rest by the datastore's
 VIRTUAL_PREFIX = "virtual:"
+MODE = "dry_run"  # conductor_decisions.mode of the dry run's rows; the rest is not virtual
 
 _lock = threading.Lock()  # one tick at a time, whoever calls it
 
@@ -79,7 +81,7 @@ def overlay(
     verified: list[tuple[GroupKey, datetime, datetime]] = []
     for row in sorted(rows, key=lambda r: r["id"]):
         kind = TASK_KIND.get(row["kind"])
-        if kind is None:  # an abort row: its effect is on the aborted row
+        if kind is None or row.get("mode", MODE) != MODE:  # an abort row: its effect is on the aborted row
             continue
         key = _key(row)
         if row["aborted_at"] is None and row["virtual_end"] > now and kind != "prune":
@@ -209,13 +211,20 @@ def _same(row: Mapping[str, Any], new: Mapping[str, Any]) -> bool:
 
 
 def tick(now: datetime) -> None:
-    """One cycle of the dry run (see the module docstring). Nothing happens —
-    no observation, no API call — while no cluster and no datastore is in dry run."""
+    """One cycle of the conductor without an executor (`engine.tick`): kept
+    for callers of the dry run alone."""
+    from app.services.conductor import engine  # engine imports this module
+
+    engine.tick(now, act=None)
+
+
+def record(obs: observer.Observation, now: datetime) -> None:
+    """The dry-run half of a cycle (see the module docstring): lay the dry
+    run's virtual tasks over the observation, plan, record what a switch in
+    dry run would start. A datastore in mode `active` gets no rows (its real
+    tasks are Sentinel's own)."""
     with _lock:
-        if not db.conductor_dry_run_active():
-            return
-        obs = observer.observe_full(now)
-        rows = db.list_conductor_decisions(now - timedelta(days=EFFECT_DAYS))
+        rows = db.list_conductor_decisions(now - timedelta(days=EFFECT_DAYS), mode=MODE)
         state = overlay(obs.state, rows, obs.verify_failed)
         running = [r for r in rows if r["aborted_at"] is None and r["virtual_end"] > now and r["kind"] in TASK_KIND]
         new: list[dict[str, Any]] = []
@@ -331,7 +340,7 @@ def timeline(
 
     virtual: list[dict[str, Any]] = []
     decisions: list[dict[str, Any]] = []
-    rows = db.list_conductor_decisions(since)
+    rows = db.list_conductor_decisions(since, mode=MODE)
     abort_reasons = {  # an abort row names the virtual task it ended in its upid
         int(r["upid"].removeprefix(VIRTUAL_PREFIX)): r["reason"]
         for r in rows

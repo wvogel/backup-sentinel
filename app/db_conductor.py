@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection
+from collections.abc import Collection, Iterator
+from contextlib import contextmanager
 from datetime import datetime
 from typing import Any
 
+import psycopg
 from psycopg.types.json import Jsonb
 
+from app.config import DATABASE_URL
 from app.db_core import connect
 
 
@@ -495,6 +498,24 @@ def conductor_active() -> bool:
         return bool(cur.fetchone()["active"])
 
 
+@contextmanager
+def advisory_lock(lock_id: int) -> Iterator[bool]:
+    """Try a session-level advisory lock and hold it for the block; yields
+    whether it was acquired. It lives on a connection of its own, outside the
+    pool: closing that connection on the way out releases the lock even when
+    the unlock fails, so a pooled connection can never keep it held."""
+    with psycopg.connect(DATABASE_URL, autocommit=True) as conn:
+        acquired = bool(conn.execute("SELECT pg_try_advisory_lock(%s)", (lock_id,)).fetchone()[0])
+        try:
+            yield acquired
+        finally:
+            if acquired and not conn.closed:
+                try:
+                    conn.execute("SELECT pg_advisory_unlock(%s)", (lock_id,))
+                except psycopg.Error:
+                    pass  # the connection closes below: that releases it as well
+
+
 # --- What Sentinel started itself, the switches and the takeover (stage 2) ---
 
 _TASK_JSON = {"keep"}
@@ -752,12 +773,13 @@ def insert_conductor_decisions(rows: list[dict[str, Any]]) -> None:
         conn.commit()
 
 
-def list_conductor_decisions(ending_since: datetime) -> list[dict[str, Any]]:
-    """Every decision whose virtual task ends at or after `ending_since`."""
+def list_conductor_decisions(ending_since: datetime, mode: str | None = None) -> list[dict[str, Any]]:
+    """Every decision whose virtual task ends at or after `ending_since`
+    (only those of `mode`, e.g. 'dry_run', when given)."""
     with connect() as conn, conn.cursor() as cur:
         cur.execute(
-            "SELECT * FROM conductor_decisions WHERE virtual_end >= %s ORDER BY id",
-            (ending_since,),
+            "SELECT * FROM conductor_decisions WHERE virtual_end >= %s AND (%s::text IS NULL OR mode = %s) ORDER BY id",
+            (ending_since, mode, mode),
         )
         return [dict(row) for row in cur.fetchall()]
 
@@ -785,10 +807,10 @@ def finish_conductor_decisions(now: datetime, older_than: datetime) -> None:
 
 
 def list_running_decisions(now: datetime) -> list[dict[str, Any]]:
-    """The decisions whose virtual task runs at `now` (not aborted, no prune): one query."""
+    """The dry run's decisions whose virtual task runs at `now` (not aborted, no prune): one query."""
     with connect() as conn, conn.cursor() as cur:
         cur.execute(
-            "SELECT cluster_id, pbs_host, store, kind FROM conductor_decisions WHERE aborted_at IS NULL"
+            "SELECT cluster_id, pbs_host, store, kind FROM conductor_decisions WHERE mode = 'dry_run' AND aborted_at IS NULL"
             " AND virtual_start <= %s AND virtual_end > %s"
             " AND kind IN ('start_backup', 'start_sync', 'start_verify', 'start_gc')",
             (now, now),
