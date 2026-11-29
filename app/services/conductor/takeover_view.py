@@ -153,9 +153,13 @@ def _undo_line(row: Mapping[str, Any]) -> str:
     return t(f"takeover.undo_{kind}", id=row["job_id"], schedule=original.get("schedule") or "?")
 
 
-def dialog_state(row: Mapping[str, Any], open_rows: list[Mapping[str, Any]]) -> dict[str, Any]:
+def dialog_state(
+    row: Mapping[str, Any], open_rows: list[Mapping[str, Any]], pve: list[dict[str, Any]] | None = None
+) -> dict[str, Any]:
     """The takeover part of a datastore dialog: its mode, since when it is active, and what a hand-back
-    switches on again (the open takeover rows; also after a takeover stopped half-way)."""
+    switches on again (the open takeover rows; also after a takeover stopped half-way). `pve`: what Sentinel
+    switched off in PVE for clusters backing up into this datastore (pve_retention.for_datastore) - the
+    hand-back dialog OFFERS to restore each, never does it by itself."""
     mode = row.get("mode") or "off"
     duties = [r for r in open_rows if r["kind"] in ("prune_job", "verify_job", "gc_schedule")]
     changed = [r for r in duties if (r.get("original") or {}).get("skipped") == "changed"]
@@ -174,6 +178,7 @@ def dialog_state(row: Mapping[str, Any], open_rows: list[Mapping[str, Any]]) -> 
         "can_hand_back": mode == "active" or bool(undo) or bool(still_off),
         "min_hours": readiness.MIN_DRY_RUN_HOURS,
         "emergency_removing": emergency_removing,
+        "pve_restore": list(pve or []),
     }
 
 
@@ -207,12 +212,18 @@ def notice(request_query: Mapping[str, str]) -> dict[str, Any] | None:
         return None
     ds = str(request_query.get("ds") or "")[:200]
     msg = t(f"takeover.notice_{outcome}", ds=ds)
+    host, _, store = ds.partition("/")
     if outcome == "handed_back_skipped":
         from app import db
 
-        host, _, store = ds.partition("/")
         lines = [_still_off(r) for r in db.list_takeover(host, store) if (r.get("original") or {}).get("skipped")]
         msg = " ".join([msg, *lines])
+    if outcome in ("handed_back", "handed_back_skipped", "hand_back_partial") and host and store:
+        from app.services.conductor import pve_retention
+
+        left = pve_retention.for_datastore(host, store)
+        if left:
+            msg = " ".join([msg, t("pve_retention.hand_back_left", list=", ".join(r["label"] for r in left))])
     return {
         "ok": outcome in ("ok", "ok_emergency_later", "handed_back", "pve_adopted"),
         "title": t(f"takeover.notice_{outcome}_title"),

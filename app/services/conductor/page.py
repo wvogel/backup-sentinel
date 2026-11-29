@@ -4,6 +4,7 @@ fixed number of queries; no per-guest queries)."""
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -19,6 +20,8 @@ from app.services.conductor.prefill import KEEP_KEYS
 from app.services.conductor.settings import GuestPlan, resolve_guest
 from app.services.conductor.storages import fleecing_candidates
 from app.services.proxmox_progress import APP_TIMEZONE
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -258,9 +261,20 @@ def _datastores(
                     "verify": _inherited(inh, "verify_recheck_days", host),
                     "namespaces": namespaces,
                     "routes": mine,
-                    "takeover": takeover_view.dialog_state(row, undo.get((host, store), [])),
+                    "takeover": takeover_view.dialog_state(row, undo.get((host, store), []), _pve_left(host, store)),
                 }
     return result
+
+
+def _pve_left(host: str, store: str) -> list[dict[str, Any]]:
+    """What Sentinel switched off in PVE for clusters backing up into (host, store), for the hand-back dialog."""
+    from app.services.conductor import pve_retention  # it reaches pve_prune, which imports this module
+
+    try:
+        return pve_retention.for_datastore(host, store)
+    except Exception:
+        logger.exception("The PVE retention rows of %s/%s could not be read", host, store)
+        return []
 
 
 def inherited_windows(inh: Inherit) -> list[dict]:

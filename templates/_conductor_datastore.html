@@ -171,6 +171,26 @@
       <button type="submit" class="button-primary">{{ t('takeover.hand_back_submit') }}</button>
     </div>
   </form>
+  {%- if tk.pve_restore %}
+  {#- Task 9d: what Sentinel switched off in PVE for this datastore - offered to restore, never automatic. #}
+  <div class="conductor-dialog-body">
+    <fieldset class="dash-section conductor-take-section pve-retention-hand-back">
+      <legend>{{ t('pve_retention.hand_back_title') }}</legend>
+      <p class="muted conductor-hint">{{ t('pve_retention.hand_back_hint') }}</p>
+      <ul class="conductor-take-list">
+        {%- for item in tk.pve_restore %}
+        <li><strong>{{ item.label }}</strong> – {{ item.when }}; {{ item.original }}
+          <form action="/conductor/pve-retention/restore" method="post" class="conductor-dismiss">
+            <input type="hidden" name="takeover_id" value="{{ item.id }}">
+            <input type="hidden" name="next" value="/clusters/{{ cluster.slug }}#overview">
+            <button type="submit" class="button-secondary">{{ t('pve_retention.restore_hand_back') }}</button>
+          </form>
+        </li>
+        {%- endfor %}
+      </ul>
+    </fieldset>
+  </div>
+  {%- endif %}
 </dialog>
 {%- endif %}
 {% endmacro %}

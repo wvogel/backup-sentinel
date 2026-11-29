@@ -771,3 +771,41 @@ async def adopt_pve_retention(request: Request) -> RedirectResponse:
         return _redirect(_with_query(back, takeover="pve_adopted", ds=f"{host}/{store}"))
 
     return await _run(handle)
+
+
+@router.post("/conductor/pve-retention/off")
+async def pve_retention_off(request: Request) -> RedirectResponse:
+    """ "In PVE abstellen" (task 9d): set `prune-backups=keep-all=1` on ONE PVE storage or backup job the box "PVE
+    prunt selbst" offers (app.services.conductor.pve_retention.switch_off: remembers the original first, then the
+    one PVE write, audited old -> new). Admin only."""
+    form = await request.form()
+
+    def handle() -> RedirectResponse:
+        from app.services.conductor import pve_retention
+
+        cluster = _cluster(_text(form, "cluster"))
+        back = validate.relative_path(_text(form, "next"))
+        outcome = pve_retention.switch_off(cluster, _text(form, "kind"), _text(form, "id"), settings_actor(request))
+        return _redirect(_with_query(back, pve=outcome.code, pve_what=outcome.what))
+
+    return await _run(handle)
+
+
+@router.post("/conductor/pve-retention/restore")
+async def pve_retention_restore(request: Request) -> RedirectResponse:
+    """ "PVE-Aufbewahrung wiederherstellen" (task 9d): put back the remembered original of one pve_retention row
+    (from the box or a datastore's hand-back dialog; never automatic). Admin only, audited."""
+    form = await request.form()
+
+    def handle() -> RedirectResponse:
+        from app.services.conductor import pve_retention
+
+        back = validate.relative_path(_text(form, "next"))
+        try:
+            takeover_id = int(_text(form, "takeover_id"))
+        except ValueError as error:
+            raise Invalid("takeover_id: not a number") from error
+        outcome = pve_retention.restore(takeover_id, settings_actor(request))
+        return _redirect(_with_query(back, pve=outcome.code, pve_what=outcome.what))
+
+    return await _run(handle)

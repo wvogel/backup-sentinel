@@ -559,10 +559,11 @@ class ConductorOwnStateTestCase(unittest.TestCase):
             cur.execute("DROP TABLE conductor_tasks, conductor_switches, conductor_takeover")
             cur.execute("ALTER TABLE conductor_datastore DROP COLUMN active_since")
             cur.execute("ALTER TABLE conductor_decisions DROP COLUMN task_id")
-            cur.execute("DELETE FROM schema_migrations WHERE version IN (25, 26, 28)")
+            cur.execute("DELETE FROM schema_migrations WHERE version IN (25, 26, 28, 30)")
             conn.commit()
         before = (db.list_conductor_datastores(), db.list_conductor_decisions(self.T0))
-        self.assertEqual(db_migrations.run_migrations(), [25, 26, 28])  # 26 and 28 add to a table 25 creates
+        # 26, 28 and 30 add to tables 25 creates
+        self.assertEqual(db_migrations.run_migrations(), [25, 26, 28, 30])
         (statements,) = [s for v, _d, s in db_migrations.MIGRATIONS if v == 25]
         with db.connect() as conn, conn.cursor() as cur:
             for statement in statements:
@@ -573,3 +574,4 @@ class ConductorOwnStateTestCase(unittest.TestCase):
         strip = lambda rows: [{k: v for k, v in r.items() if k not in ("active_since", "task_id")} for r in rows]  # noqa: E731
         self.assertEqual((strip(after[0]), strip(after[1])), (strip(before[0]), strip(before[1])))
         db.record_own_task(pbs_host="h", store="s", kind="gc", started_at=self.T0)  # the tables work again
+        db.remember_pve_retention(1, "storage", "pbs-a", "keep-last=3", "a", self.T0)  # migration 30 again too

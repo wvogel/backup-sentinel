@@ -1,9 +1,24 @@
 {#- "PVE prunt selbst" (task 9c, read-only): the PVE storages and backup jobs of this cluster that make PVE prune
     on a PBS after each backup, each with its keep values, the guests it covers and, per namespace, which rule
-    decides there. `pve_box` is app/services/conductor/pve_prune.py box(); shown to admins and operators. -#}
-<fieldset class="dash-section pve-prune-box" id="pve-prune">
+    decides there. Task 9d: per card the button "In PVE abstellen" (admins; disabled with the reason while the
+    token lacks a right) with its confirm box, the state of an earlier switch-off, and the storages/jobs Sentinel
+    switched off (to restore). `pve_box` is app/services/conductor/pve_prune.py box(); shown to admins and
+    operators. -#}
+{%- set back = '/clusters/' ~ cluster.slug ~ '#run' %}
+<fieldset class="dash-section pve-prune-box{% if not pve_box['items'] %} is-off-only{% endif %}" id="pve-prune">
+  {%- if pve_box['items'] %}
   <legend><span class="pve-prune-mark" aria-hidden="true">!</span> {{ t('pve_prune.title') }}</legend>
+  {%- else %}
+  <legend>{{ t('pve_retention.off_title') }}</legend>
+  {%- endif %}
+  {%- if pve_notice %}
+  <p class="pve-retention-notice {{ 'is-ok' if pve_notice.ok else 'is-bad' }}" role="status">{{ pve_notice.text }}</p>
+  {%- endif %}
+  {%- if pve_box['items'] %}
   <p class="pve-prune-intro">{{ t('pve_prune.intro') }}</p>
+  {%- else %}
+  <p class="pve-prune-intro">{{ t('pve_retention.off_intro') }}</p>
+  {%- endif %}
   <p class="muted pve-prune-asof">{% if pve_box.as_of %}{{ t('pve_prune.as_of', time=pve_box.as_of|datetime_local) }}{% else %}{{ t('pve_prune.as_of_never') }}{% endif %}</p>
   <div class="pve-prune-list">
   {% for item in pve_box["items"] %}
@@ -20,11 +35,85 @@
         <p class="muted pve-prune-note">{{ ns.note }}</p>
         {% endfor %}
       </div>
-      {#- Task 9d puts the button "In PVE abstellen" (and "PVE-Aufbewahrung wiederherstellen") for this storage/job
-          here; until then the block stays empty. -#}
-      {% block pve_switch_off scoped %}{% endblock %}
+      {#- Task 9d: the button "In PVE abstellen" and the state of an earlier switch-off of this storage/job. -#}
+      {% block pve_switch_off scoped %}
+      {%- set card = item.card %}
+      <div class="pve-retention-actions">
+        {%- if card.text %}
+        <p class="pve-retention-state is-{{ card.state }}">{{ card.text }}</p>
+        {%- endif %}
+        {%- if pve_box.admin %}
+        <button type="button" class="button-secondary pve-retention-off" data-open-dialog="{{ item.dom }}"{% if card.reason %} disabled aria-describedby="{{ item.dom }}-why"{% endif %}>{{ t('pve_retention.button_off') }}</button>
+        {%- if card.reason %}
+        <p class="muted pve-retention-why" id="{{ item.dom }}-why">{{ card.reason }}</p>
+        {%- endif %}
+        {%- endif %}
+      </div>
+      {% endblock %}
+    </div>
+  {% endfor %}
+  {% for off in pve_box.off %}
+    <div class="pve-prune-item pve-retention-off-item">
+      <div class="pve-prune-head"><strong>{{ off.title }}</strong> <code>keep-all=1</code></div>
+      <p class="pve-retention-state is-{{ off.state }}">{{ off.text }}</p>
+      <p class="muted pve-retention-original">{{ off.original }}</p>
+      {%- if pve_box.admin %}
+      <form action="/conductor/pve-retention/restore" method="post" class="pve-retention-actions">
+        <input type="hidden" name="takeover_id" value="{{ off.row_id }}">
+        <input type="hidden" name="next" value="{{ back }}">
+        <button type="submit" class="button-secondary"{% if off.reason %} disabled aria-describedby="pve-restore-{{ off.row_id }}-why"{% endif %}>{{ t('pve_retention.restore_hand_back') }}</button>
+        {%- if off.reason %}
+        <p class="muted pve-retention-why" id="pve-restore-{{ off.row_id }}-why">{{ off.reason }}</p>
+        {%- endif %}
+      </form>
+      {%- endif %}
     </div>
   {% endfor %}
   </div>
+  {%- if pve_box['items'] %}
   <p class="pve-prune-fix"><strong>{{ t('readiness.fix_label') }}</strong> {{ t('pve_prune.fix') }}</p>
+  {%- endif %}
 </fieldset>
+{%- if pve_box.admin %}
+{%- for item in pve_box["items"] if not item.card.reason %}
+<dialog class="log-dialog conductor-dialog pve-retention-dialog" id="{{ item.dom }}" aria-labelledby="{{ item.dom }}-title">
+  <div class="log-dialog-head">
+    <h3 id="{{ item.dom }}-title">{{ t('pve_retention.confirm_title', what=item.title) }}</h3>
+    <button type="button" class="log-dialog-btn" data-close-dialog title="{{ t('common.close') }}" aria-label="{{ t('common.close') }}">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+    </button>
+  </div>
+  <form action="/conductor/pve-retention/off" method="post" class="conductor-dialog-form">
+    <input type="hidden" name="cluster" value="{{ cluster.slug }}">
+    <input type="hidden" name="kind" value="{{ item.kind }}">
+    <input type="hidden" name="id" value="{{ item.id }}">
+    <input type="hidden" name="next" value="{{ back }}">
+    <div class="conductor-dialog-body">
+      <p>{{ t('pve_retention.confirm_intro', what=item.title, text=item.text) }}</p>
+      <div class="pve-retention-table-wrap">
+      <table class="pve-retention-table">
+        <thead><tr><th>{{ t('pve_prune.where_label')|replace(':', '') }}</th><th>{{ t('pve_retention.col_cadence') }}</th><th class="num">{{ t('pve_retention.col_before') }}</th><th class="num">{{ t('pve_retention.col_after') }}</th></tr></thead>
+        <tbody>
+        {%- for line in item.confirm %}
+          <tr><td>{{ line.place }}</td><td>{{ line.cadence_text }}</td><td class="num">{{ line.before }}</td><td class="num">{{ line.after if line.after is not none else t('pve_retention.all') }}</td></tr>
+        {%- endfor %}
+        </tbody>
+      </table>
+      </div>
+      {%- for line in item.confirm %}
+      <p class="pve-retention-line"><strong>{{ line.cadence_text }}:</strong> {{ line.text }}</p>
+      {%- if line.warning %}
+      <p class="pve-retention-warn"><span class="rd-state is-missing"><span class="rd-mark" aria-hidden="true">!</span></span> {{ line.warning }}</p>
+      {%- endif %}
+      {%- if line.dry_run %}<p class="muted pve-prune-note">{{ line.dry_run }}</p>{% endif %}
+      <p class="muted pve-prune-note">{{ line.note }}</p>
+      {%- endfor %}
+    </div>
+    <div class="conductor-dialog-foot">
+      <button type="button" class="button-secondary" data-close-dialog>{{ t('pve_retention.cancel') }}</button>
+      <button type="submit" class="button-primary">{{ t('pve_retention.confirm_submit') }}</button>
+    </div>
+  </form>
+</dialog>
+{%- endfor %}
+{%- endif %}

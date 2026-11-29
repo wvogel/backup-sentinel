@@ -283,14 +283,40 @@ def item(entry: Entry, names: Mapping[str, str]) -> dict[str, Any]:
     }
 
 
-def box(cluster: Mapping[str, Any]) -> dict[str, Any] | None:
-    """The warning box "PVE prunt selbst" of the cluster page (None: PVE prunes nowhere)."""
+def box(cluster: Mapping[str, Any], admin: bool = False) -> dict[str, Any] | None:
+    """The warning box "PVE prunt selbst" of the cluster page (None: PVE prunes nowhere and Sentinel switched
+    nothing off). Per storage/job its card state (task 9d, app.services.conductor.pve_retention); for an admin
+    also the token's rights (the button's disabled reason) and the confirm box's numbers. `off`: what Sentinel
+    switched off in PVE (to restore)."""
+    from app.services.conductor import pve_retention  # it builds on this module
+
     found = entries(cluster["id"], cluster.get("name") or "")
-    if not found:
+    granted = None
+    if admin:
+        objects = [(e.kind, e.ident) for e in found] + [
+            (r["original"]["object_kind"], r["original"]["object_id"]) for r in db.list_pve_retention(cluster["id"])
+        ]
+        granted = pve_retention.rights(cluster, list(dict.fromkeys(objects))) if objects else None
+    off = pve_retention.off_items(cluster, found, granted)
+    if not found and not off:
         return None
     names = pbs_topology.display_names(db.list_pbs_connections())
+    cards = pve_retention.cards(cluster, found, granted)
+    items = []
+    for e in found:
+        shown = item(e, names)
+        shown["card"] = cards[(e.kind, e.ident)]
+        shown["kind"], shown["id"] = e.kind, e.ident
+        shown["dom"] = "pve-off-" + e.kind + "-" + "".join(c if c.isalnum() else "-" for c in e.ident)
+        if admin:
+            shown["confirm"] = [
+                {**line, "place": _place_label(e.place, names)} for line in pve_retention.consequence(e)
+            ]
+        items.append(shown)
     return {
-        "items": [item(e, names) for e in found],
+        "items": items,
+        "off": off,
+        "admin": admin,
         "as_of": cluster.get("last_pve_sync_success_at"),
         "count": len(found),
     }

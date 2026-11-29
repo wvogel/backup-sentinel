@@ -67,6 +67,8 @@ def test_admin_wins_over_operator():
         ("POST", "/conductor/datastore/hand-back", "admin"),
         ("POST", "/conductor/datastore/takeover-dismiss", "admin"),
         ("POST", "/conductor/datastore/adopt-pve", "admin"),
+        ("POST", "/conductor/pve-retention/off", "admin"),  # task 9d: the one write to PVE
+        ("POST", "/conductor/pve-retention/restore", "admin"),
         ("GET", "/conductor/datastore/activate-preview", "admin"),  # asks the PBS: admins only
         ("POST", "/conductor/retention", "admin"),
         ("POST", "/conductor/pbs", "admin"),
