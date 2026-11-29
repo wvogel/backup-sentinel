@@ -337,3 +337,32 @@ class Why(TakeCase):
         self.fake.permissions["/"] = {"Sys.Audit": 1}
         self.take()
         self.assertTrue(ct.page_view(self.cid, NOW)["refused"]["lines"])
+
+
+class TakeEdges(TakeCase):
+    def test_a_disable_of_unknown_outcome_is_undone_too(self) -> None:
+        calls = {"n": 0}
+
+        def flaky(method, path, params):  # the second job's PUT goes through, but the answer is lost
+            if method == "PUT" and path.endswith("backup-b"):
+                calls["n"] += 1
+                if calls["n"] == 1:
+                    self.fake.jobs["backup-b"]["enabled"] = "0"
+                    self.fake.fail_next["PUT"] = ct.APIError("timed out")
+
+        self.fake.before.append(flaky)
+        result = self.take()
+        self.assertFalse(result.done)
+        self.assertEqual({j: str(self.fake.jobs[j]["enabled"]) for j in ("backup-a", "backup-b")},
+                         {"backup-a": "1", "backup-b": "1"})  # fmt: skip
+        self.assertEqual(self.mode(), "dry_run")
+
+    def test_a_job_switched_off_since_the_preview_is_not_switched_on_at_hand_back(self) -> None:
+        self.fake.jobs["backup-b"]["enabled"] = 0  # a human switched it off; the preview showed it on
+        self.mp.setattr(
+            ct, "to_disable", lambda jobs: [{**j, "enabled": 1} for j in jobs if j["id"].startswith("backup-")]
+        )
+        self.assertTrue(self.take().done)
+        self.assertEqual([r["job_id"] for r in db.list_cluster_takeover(self.cid, kind="pve_backup_job")], ["backup-a"])
+        ct.hand_back(self.cid, BY, NOW + timedelta(hours=1))
+        self.assertEqual(str(self.fake.jobs["backup-b"]["enabled"]), "0")  # stays off: Sentinel never changed it

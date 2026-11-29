@@ -388,7 +388,11 @@ def _take(cluster_id: int, by: str, now: datetime, confirmed: set[str], t: Any) 
             if jid not in remembered_open:  # an open row keeps the true original (an earlier take stopped half-way)
                 row_id = db.remember_cluster_takeover(cluster_id, KIND, jid, job, now)
             switch = pve_write.set_backup_job_enabled(cluster, jid, False)
-            if row_id is not None and switch.sent:
+            if not switch.sent:  # I3: off already (someone switched it off since the preview): Sentinel changed nothing
+                if row_id is not None:
+                    db.mark_restored(row_id, now)
+                continue
+            if row_id is not None:
                 db.update_takeover_original(row_id, switch.config)
             rows.append((jid, row_id))
             result.disabled.append(jid)
@@ -397,6 +401,8 @@ def _take(cluster_id: int, by: str, now: datetime, confirmed: set[str], t: Any) 
             refused = isinstance(exc, ValueError) or (isinstance(exc, APIError) and exc.status is not None)
             if row_id is not None and refused:  # nothing was changed on this job: its row goes
                 db.mark_restored(row_id, now)
+            elif not refused:  # I2: outcome unknown - it may be off now: undone as well (a read first; on: nothing)
+                rows.append((jid, row_id))
             undone = _undo(cluster, rows, now)
             result.error = t("conductor_backup.take_stopped", job=jid, error=str(exc)[:200],
                              undone=", ".join(undone) or "-")  # fmt: skip
