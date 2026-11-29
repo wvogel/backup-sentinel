@@ -1,0 +1,503 @@
+"""The one module that writes to a PBS: exact method, path and parameters of every call, and what it refuses
+(run against the fake, which answers by the PBS schema and the shapes seen live)."""
+
+import logging
+from datetime import UTC, datetime, timedelta
+from urllib.parse import quote
+
+import pytest
+from fake_pbs import FakePbs
+
+from app.services.api_client import APIError
+from app.services.conductor import pbs_write
+from app.services.conductor.settings import MARK
+
+HOST = "pbs-frankfurt.example.com"
+CONN = {"api_url": f"https://{HOST}:8007", "api_token_id": "sentinel@pbs!conductor", "api_token_secret": "s3cr3t-xyz"}
+T0 = datetime(2026, 11, 29, 12, 0, tzinfo=UTC)
+GC_UPID = "UPID:pbs-frankfurt:00001001:00002001:00000001:6A000000:garbage_collection:nas\\x2da:sentinel@pbs!conductor:"
+
+
+@pytest.fixture
+def fake(monkeypatch) -> FakePbs:
+    f = FakePbs(HOST)
+    f.add_datastore("nas-a", **{"gc-schedule": "sat 03:00"})
+    f.patch(monkeypatch)
+    return f
+
+
+def writes(fake: FakePbs) -> list[tuple[str, str, dict]]:
+    return [c for c in fake.calls if c[0] != "GET"]
+
+
+def snaps(fake: FakePbs, n: int = 4, ns: str = "") -> list[int]:
+    return [fake.add_snapshot("nas-a", "vm", "100", T0 - timedelta(days=i + 1), ns=ns) for i in range(n)]
+
+
+# ----- GC ------------------------------------------------------------------------------
+
+
+def test_start_gc_posts_without_parameters_and_returns_the_upid(fake: FakePbs) -> None:
+    upid = pbs_write.start_gc(CONN, "nas-a")
+    assert upid.startswith("UPID:pbs-frankfurt:") and ":garbage_collection:" in upid
+    assert writes(fake) == [("POST", "/admin/datastore/nas-a/gc", {})]
+
+
+def test_a_second_gc_is_pbs_400_and_nothing_else_is_sent(fake: FakePbs) -> None:
+    pbs_write.start_gc(CONN, "nas-a")
+    with pytest.raises(APIError, match="already running") as caught:
+        pbs_write.start_gc(CONN, "nas-a")
+    assert caught.value.status == 400
+
+
+def test_gc_schedule_is_set_and_removed_one_property_per_call(fake: FakePbs) -> None:
+    pbs_write.set_gc_schedule(CONN, "nas-a", None)
+    pbs_write.set_gc_schedule(CONN, "nas-a", "sun 4:00")
+    assert writes(fake) == [
+        ("PUT", "/config/datastore/nas-a", {"delete": "gc-schedule"}),
+        ("PUT", "/config/datastore/nas-a", {"gc-schedule": "sun 4:00"}),
+    ]
+    assert fake.datastores["nas-a"]["gc-schedule"] == "sun 4:00"
+    with pytest.raises(ValueError):
+        pbs_write.set_gc_schedule(CONN, "nas-a", "  ")
+    assert len(writes(fake)) == 2
+
+
+# ----- verify --------------------------------------------------------------------------
+
+
+def test_verify_of_a_group_in_the_root_namespace_sends_no_ns_and_no_time(fake: FakePbs) -> None:
+    snaps(fake, 1)
+    upid = pbs_write.start_verify(
+        CONN, "nas-a", "", "vm/100", ignore_verified=True, outdated_after_days=None, read_threads=None
+    )
+    assert upid.startswith("UPID:")
+    assert writes(fake) == [
+        ("POST", "/admin/datastore/nas-a/verify", {"backup-type": "vm", "backup-id": "100", "ignore-verified": "1"})
+    ]
+
+
+def test_verify_sends_ignore_verified_explicitly_also_when_false(fake: FakePbs) -> None:
+    snaps(fake, 1)
+    pbs_write.start_verify(
+        CONN, "nas-a", "", "vm/100", ignore_verified=False, outdated_after_days=None, read_threads=None
+    )
+    assert writes(fake)[0][2]["ignore-verified"] == "0"
+
+
+def test_verify_of_a_snapshot_in_a_namespace_with_all_options(fake: FakePbs) -> None:
+    stamp = snaps(fake, 1, ns="berlin/web")[0]
+    pbs_write.start_verify(
+        CONN,
+        "nas-a",
+        "berlin/web",
+        "ct/100" if False else "vm/100",
+        ignore_verified=False,
+        outdated_after_days=7,
+        read_threads=1,
+        snapshot=datetime.fromtimestamp(stamp, UTC),
+    )
+    assert writes(fake) == [
+        (
+            "POST",
+            "/admin/datastore/nas-a/verify",
+            {
+                "backup-type": "vm",
+                "backup-id": "100",
+                "ns": "berlin/web",
+                "backup-time": str(stamp),
+                "ignore-verified": "0",
+                "outdated-after": "7",
+                "read-threads": "1",
+            },
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"group": "100"},
+        {"group": "vm/"},
+        {"group": "vm/1/2"},
+        {"group": "xx/100"},
+        {"ns": "a//b"},
+        {"ns": "/a"},
+        {"outdated_after_days": 0},
+        {"outdated_after_days": True},
+        {"read_threads": 0},
+        {"read_threads": 33},
+        {"ignore_verified": 1},
+        {"snapshot": datetime(2026, 11, 28, 12, 0)},  # naive
+        {"store": "x"},
+    ],
+)
+def test_verify_refuses_bad_input_and_sends_nothing(fake: FakePbs, kwargs: dict) -> None:
+    args = {
+        "store": "nas-a",
+        "ns": "",
+        "group": "vm/100",
+        "ignore_verified": True,
+        "outdated_after_days": None,
+        "read_threads": None,
+    }
+    args.update(kwargs)
+    with pytest.raises(ValueError):
+        pbs_write.start_verify(CONN, **args)
+    assert fake.calls == []
+
+
+# ----- prune ---------------------------------------------------------------------------
+
+
+def test_prune_sends_the_group_and_the_valid_keep_options_only(fake: FakePbs) -> None:
+    stamps = snaps(fake, 4)
+    rows = pbs_write.prune_group(CONN, "nas-a", "", "vm/100", {"keep-last": 2, "keep-monthly": 1})
+    assert writes(fake) == [
+        (
+            "POST",
+            "/admin/datastore/nas-a/prune",
+            {"backup-type": "vm", "backup-id": "100", "keep-last": "2", "keep-monthly": "1"},
+        )
+    ]
+    assert [r["backup-time"] for r in rows] == sorted(stamps)  # PBS's rows, oldest first
+    assert sum(1 for r in rows if not r["keep"]) == 2
+    assert len(fake.datastores["nas-a"]["snapshots"]) == 2  # really pruned, the newest two stay
+
+
+def test_prune_in_a_namespace_sends_ns_and_never_use_task_or_dry_run(fake: FakePbs) -> None:
+    snaps(fake, 3, ns="berlin")
+    pbs_write.prune_group(CONN, "nas-a", "berlin", "vm/100", {"keep-last": 1})
+    (_, _, params) = writes(fake)[0]
+    assert params["ns"] == "berlin"
+    assert "dry-run" not in params and "use-task" not in params
+
+
+def test_prune_dry_run_is_only_sent_through_the_keyword_and_deletes_nothing(fake: FakePbs) -> None:
+    snaps(fake, 4)
+    rows = pbs_write.prune_group(CONN, "nas-a", "", "vm/100", {"keep-last": 1}, dry_run=True)
+    assert writes(fake)[0][2]["dry-run"] == "1"
+    assert sum(1 for r in rows if not r["keep"]) == 3
+    assert len(fake.datastores["nas-a"]["snapshots"]) == 4
+
+
+def test_prune_refuses_an_empty_retention(fake: FakePbs) -> None:
+    snaps(fake, 2)
+    for keep in ({}, None):
+        with pytest.raises(ValueError):
+            pbs_write.prune_group(CONN, "nas-a", "", "vm/100", keep)  # type: ignore[arg-type]
+    assert fake.calls == [] and len(fake.datastores["nas-a"]["snapshots"]) == 2
+
+
+@pytest.mark.parametrize(
+    "keep",
+    [
+        {"keep-last": 0},
+        {"keep-daily": 0, "keep-weekly": 0},
+        {"keep-last": -1},
+        {"keep-last": 1, "keep-daily": 0},
+        {"keep-weekly": True},
+        {"keep-last": "3"},
+        {"keep-last": 1.5},
+        {"keep-forever": 1},
+        {"keep-last": 1, "dry-run": 1},
+        {"dry-run": 1},
+        {"backup-id": 5, "keep-last": 1},
+    ],
+)
+def test_prune_refuses_an_unknown_key_or_a_value_below_one(fake: FakePbs, keep: dict) -> None:
+    snaps(fake, 2)
+    with pytest.raises(ValueError):
+        pbs_write.prune_group(CONN, "nas-a", "", "vm/100", keep)
+    assert fake.calls == []
+
+
+def test_prune_refuses_a_bad_group_and_a_bad_dry_run_flag(fake: FakePbs) -> None:
+    for group in ("100", "vm/100/x", "../vm/1", ""):
+        with pytest.raises(ValueError):
+            pbs_write.prune_group(CONN, "nas-a", "", group, {"keep-last": 1})
+    with pytest.raises(ValueError):
+        pbs_write.prune_group(CONN, "nas-a", "", "vm/100", {"keep-last": 1}, dry_run="1")  # type: ignore[arg-type]
+    assert fake.calls == []
+
+
+# ----- abort ---------------------------------------------------------------------------
+
+
+def test_abort_sends_delete_with_the_upid_as_one_encoded_path_segment(fake: FakePbs) -> None:
+    snaps(fake, 1)
+    upid = pbs_write.start_verify(
+        CONN, "nas-a", "", "vm/100", ignore_verified=False, outdated_after_days=None, read_threads=1
+    )
+    assert pbs_write.abort_task(CONN, upid) is None
+    assert writes(fake)[-1] == ("DELETE", f"/nodes/localhost/tasks/{quote(upid, safe='')}", {})
+    assert "/" not in writes(fake)[-1][1].rsplit("/tasks/", 1)[1] and ":" not in writes(fake)[-1][1]
+    assert fake.request("GET", f"/nodes/localhost/tasks/{quote(upid, safe='')}/status")["status"] == "stopped"
+
+
+def test_abort_refuses_a_garbage_collection_by_construction(fake: FakePbs) -> None:
+    upid = pbs_write.start_gc(CONN, "nas-a")
+    with pytest.raises(ValueError, match="never aborted"):
+        pbs_write.abort_task(CONN, upid)
+    with pytest.raises(ValueError):
+        pbs_write.abort_task(CONN, GC_UPID)
+    assert not any(c[0] == "DELETE" for c in fake.calls)
+    assert fake.request("GET", "/nodes/localhost/tasks", {"running": "1"})[0]["upid"] == upid  # still running
+
+
+@pytest.mark.parametrize(
+    "upid", ["", "garbage", "upid:x", "UPID", "UPID:node:1:2:3:4", "UPID:node:1:2:3:4::id:user:", "../tasks/UPID:x"]
+)
+def test_abort_refuses_what_is_not_a_upid(fake: FakePbs, upid: str) -> None:
+    with pytest.raises(ValueError):
+        pbs_write.abort_task(CONN, upid)
+    assert fake.calls == []
+
+
+# ----- jobs: disable and restore --------------------------------------------------------
+
+
+def test_a_prune_job_is_disabled_with_the_flag_and_restored_by_deleting_it(fake: FakePbs) -> None:
+    fake.add_job("prune", "s-12345678-0001", store="nas-a", schedule="daily", **{"keep-last": 3, "ns": "berlin"})
+    pbs_write.set_job_disabled(CONN, "prune", "s-12345678-0001", True, schedule=None)
+    assert fake.jobs["prune"]["s-12345678-0001"]["disable"] is True
+    pbs_write.set_job_disabled(CONN, "prune", "s-12345678-0001", False, schedule=None)
+    assert "disable" not in fake.jobs["prune"]["s-12345678-0001"]  # exactly as before
+    assert writes(fake) == [
+        ("PUT", "/config/prune/s-12345678-0001", {"disable": "1"}),
+        ("PUT", "/config/prune/s-12345678-0001", {"delete": "disable"}),
+    ]
+    job = fake.jobs["prune"]["s-12345678-0001"]
+    assert (job["keep-last"], job["ns"], job["store"], job["schedule"]) == (3, "berlin", "nas-a", "daily")
+
+
+def test_a_verify_job_is_disabled_by_removing_the_schedule_and_restored_with_it(fake: FakePbs) -> None:
+    fake.add_job("verify", "v-12345678-0001", store="nas-a", schedule="sat 1:00", **{"outdated-after": 30})
+    pbs_write.set_job_disabled(CONN, "verify", "v-12345678-0001", True, schedule="ignored")
+    assert "schedule" not in fake.jobs["verify"]["v-12345678-0001"]
+    pbs_write.set_job_disabled(CONN, "verify", "v-12345678-0001", False, schedule="sat 1:00")
+    assert fake.jobs["verify"]["v-12345678-0001"]["schedule"] == "sat 1:00"
+    assert writes(fake) == [
+        ("PUT", "/config/verify/v-12345678-0001", {"delete": "schedule"}),
+        ("PUT", "/config/verify/v-12345678-0001", {"schedule": "sat 1:00"}),
+    ]
+    assert fake.jobs["verify"]["v-12345678-0001"]["outdated-after"] == 30
+
+
+def test_restoring_a_verify_job_without_a_remembered_schedule_is_refused(fake: FakePbs) -> None:
+    fake.add_job("verify", "v-12345678-0001", store="nas-a")
+    for schedule in (None, "", "  "):
+        with pytest.raises(ValueError):
+            pbs_write.set_job_disabled(CONN, "verify", "v-12345678-0001", False, schedule=schedule)
+    assert fake.calls == []
+
+
+def test_disable_refuses_a_bad_kind_and_job_id(fake: FakePbs) -> None:
+    for kind, job in (("sync", "s-12345678-0001"), ("prune", "../x"), ("prune", "a/b"), ("prune", "x")):
+        with pytest.raises(ValueError):
+            pbs_write.set_job_disabled(CONN, kind, job, True, schedule=None)  # type: ignore[arg-type]
+    assert fake.calls == []
+
+
+# ----- jobs of our own ------------------------------------------------------------------
+
+
+def test_create_prune_job_carries_the_mark_in_its_comment(fake: FakePbs) -> None:
+    pbs_write.create_prune_job(
+        CONN, "bsentinel-emergency", "nas-a", "", "2026-12-06 03:00", {"keep-daily": 7, "keep-last": 3}, "emergency"
+    )
+    assert writes(fake) == [
+        (
+            "POST",
+            "/config/prune",
+            {
+                "id": "bsentinel-emergency",
+                "store": "nas-a",
+                "schedule": "2026-12-06 03:00",
+                "keep-last": "3",
+                "keep-daily": "7",
+                "comment": f"{MARK} emergency",
+            },
+        )
+    ]
+    assert MARK in fake.jobs["prune"]["bsentinel-emergency"]["comment"]
+
+
+def test_create_prune_job_keeps_an_existing_mark_and_sends_ns_when_given(fake: FakePbs) -> None:
+    pbs_write.create_prune_job(CONN, "own-job-1", "nas-a", "berlin", "daily", {"keep-last": 1}, f"x {MARK} y")
+    sent = writes(fake)[0][2]
+    assert sent["comment"] == f"x {MARK} y" and sent["ns"] == "berlin"
+
+
+def test_create_prune_job_refuses_a_retention_that_is_not_valid(fake: FakePbs) -> None:
+    for keep in ({}, {"keep-last": 0}, {"keep-x": 1}):
+        with pytest.raises(ValueError):
+            pbs_write.create_prune_job(CONN, "own-job-1", "nas-a", "", "daily", keep, "c")
+    with pytest.raises(ValueError):
+        pbs_write.create_prune_job(CONN, "own-job-1", "nas-a", "", " ", {"keep-last": 1}, "c")
+    assert fake.calls == []
+
+
+def test_set_job_schedule_reads_the_job_first_and_changes_only_the_schedule(fake: FakePbs) -> None:
+    fake.add_job("prune", "own-job-1", store="nas-a", schedule="daily", comment=f"{MARK} emergency", **{"keep-last": 2})
+    pbs_write.set_job_schedule(CONN, "prune", "own-job-1", "2026-12-07 03:00")
+    assert fake.calls[0][:2] == ("GET", "/config/prune/own-job-1")
+    assert writes(fake) == [("PUT", "/config/prune/own-job-1", {"schedule": "2026-12-07 03:00"})]
+    assert fake.jobs["prune"]["own-job-1"]["keep-last"] == 2
+
+
+def test_a_foreign_job_is_neither_rescheduled_nor_deleted(fake: FakePbs) -> None:
+    fake.add_job("prune", "s-12345678-0001", store="nas-a", schedule="daily", comment="the operator's job")
+    fake.add_job("verify", "v-12345678-0001", store="nas-a", schedule="daily")  # no comment at all
+    for call in (
+        lambda: pbs_write.set_job_schedule(CONN, "prune", "s-12345678-0001", "hourly"),
+        lambda: pbs_write.delete_own_job(CONN, "prune", "s-12345678-0001"),
+        lambda: pbs_write.set_job_schedule(CONN, "verify", "v-12345678-0001", "hourly"),
+        lambda: pbs_write.delete_own_job(CONN, "verify", "v-12345678-0001"),
+    ):
+        with pytest.raises(ValueError, match="not Sentinel's own"):
+            call()
+    assert writes(fake) == []
+    assert set(fake.jobs["prune"]) == {"s-12345678-0001"} and set(fake.jobs["verify"]) == {"v-12345678-0001"}
+
+
+def test_delete_refuses_a_job_without_the_mark(fake: FakePbs) -> None:
+    fake.add_job("prune", "s-12345678-0001", store="nas-a", schedule="daily", comment="backup-sentinel-not")
+    # "backup-sentinel-not" contains the mark as text: that is Sentinel's by the contract (substring), so use
+    # a comment that really lacks it
+    fake.jobs["prune"]["s-12345678-0001"]["comment"] = "someone else"
+    with pytest.raises(ValueError):
+        pbs_write.delete_own_job(CONN, "prune", "s-12345678-0001")
+    assert not any(c[0] == "DELETE" for c in fake.calls)
+
+
+def test_delete_removes_a_job_that_carries_the_mark(fake: FakePbs) -> None:
+    fake.add_job("prune", "own-job-1", store="nas-a", schedule="daily", comment=f"{MARK} emergency")
+    pbs_write.delete_own_job(CONN, "prune", "own-job-1")
+    assert writes(fake) == [("DELETE", "/config/prune/own-job-1", {})]
+    assert fake.jobs["prune"] == {}
+
+
+def test_a_missing_job_is_an_apierror_404_not_a_refusal(fake: FakePbs) -> None:
+    with pytest.raises(APIError):
+        pbs_write.delete_own_job(CONN, "prune", "own-job-9")
+    assert writes(fake) == []
+
+
+# ----- errors and logging ---------------------------------------------------------------
+
+
+def test_a_403_is_an_APIError_with_status(fake: FakePbs) -> None:
+    fake.deny("/admin/datastore/nas-a", "POST")
+    with pytest.raises(APIError) as caught:
+        pbs_write.start_gc(CONN, "nas-a")
+    assert caught.value.status == 403
+    fake.deny("/config/prune")
+    with pytest.raises(APIError) as caught:
+        pbs_write.create_prune_job(CONN, "own-job-1", "nas-a", "", "daily", {"keep-last": 1}, "c")
+    assert caught.value.status == 403
+
+
+def test_every_write_logs_one_info_line_without_the_token(fake: FakePbs, caplog) -> None:
+    snaps(fake, 2)
+    fake.add_job("prune", "s-12345678-0001", store="nas-a", schedule="daily")
+    with caplog.at_level(logging.INFO, logger=pbs_write.logger.name):
+        pbs_write.start_gc(CONN, "nas-a")
+        pbs_write.prune_group(CONN, "nas-a", "", "vm/100", {"keep-last": 1})
+        pbs_write.set_job_disabled(CONN, "prune", "s-12345678-0001", True, schedule=None)
+    lines = [r.getMessage() for r in caplog.records if r.name == pbs_write.logger.name]
+    assert len(lines) == 3 and all(m.startswith("conductor write: ") for m in lines)
+    assert lines[0] == "conductor write: start GC pbs-frankfurt.example.com/nas-a"
+    assert "nas-a/vm/100" in lines[1]
+    assert not any("s3cr3t" in r.getMessage() or "sentinel@pbs" in r.getMessage() for r in caplog.records)
+
+
+def test_the_token_goes_in_the_authorization_header_only(monkeypatch) -> None:
+    seen = {}
+
+    def fake_send(method, base_url, path, auth_header, *, data=None, timeout=0.0, label="API"):
+        seen.update(method=method, base_url=base_url, path=path, auth=auth_header, data=data, timeout=timeout)
+        return "UPID:n:1:2:3:4:garbage_collection:nas\\x2da:u@pbs:"
+
+    monkeypatch.setattr(pbs_write, "api_send", fake_send)
+    pbs_write.start_gc(CONN, "nas-a")
+    assert seen == {
+        "method": "POST",
+        "base_url": f"https://{HOST}:8007",
+        "path": "/api2/json/admin/datastore/nas-a/gc",
+        "auth": "PBSAPIToken=sentinel@pbs!conductor:s3cr3t-xyz",
+        "data": None,
+        "timeout": 20.0,
+    }
+
+
+def test_an_answer_without_a_task_id_is_an_error(monkeypatch) -> None:
+    monkeypatch.setattr(pbs_write, "api_send", lambda *a, **k: None)
+    with pytest.raises(APIError):
+        pbs_write.start_gc(CONN, "nas-a")
+
+
+# ----- protect / unprotect ---------------------------------------------------------------
+
+
+def test_set_protected_sends_exact_parameters_for_root_and_nested_namespace(fake: FakePbs) -> None:
+    root = snaps(fake, 1)[0]
+    nested = snaps(fake, 1, ns="berlin/web")[0]
+    pbs_write.set_protected(CONN, "nas-a", "", "vm/100", datetime.fromtimestamp(root, UTC), True)
+    pbs_write.set_protected(CONN, "nas-a", "berlin/web", "vm/100", datetime.fromtimestamp(nested, UTC), False)
+    assert writes(fake) == [
+        (
+            "PUT",
+            "/admin/datastore/nas-a/protected",
+            {"backup-type": "vm", "backup-id": "100", "backup-time": str(root), "protected": "1"},
+        ),
+        (
+            "PUT",
+            "/admin/datastore/nas-a/protected",
+            {"backup-type": "vm", "backup-id": "100", "backup-time": str(nested), "protected": "0", "ns": "berlin/web"},
+        ),
+    ]
+
+
+def test_a_protected_snapshot_survives_prune_and_takes_no_slot_until_unprotected(fake: FakePbs) -> None:
+    stamps = snaps(fake, 3)  # newest first: stamps[0] is the newest, stamps[2] the oldest
+    pbs_write.set_protected(CONN, "nas-a", "", "vm/100", datetime.fromtimestamp(stamps[2], UTC), True)
+    pbs_write.prune_group(CONN, "nas-a", "", "vm/100", {"keep-last": 1})
+    left = {s["backup-time"] for s in fake.datastores["nas-a"]["snapshots"]}
+    assert left == {stamps[0], stamps[2]}  # the newest takes the one slot, the protected one stays besides
+    pbs_write.set_protected(CONN, "nas-a", "", "vm/100", datetime.fromtimestamp(stamps[2], UTC), False)
+    pbs_write.prune_group(CONN, "nas-a", "", "vm/100", {"keep-last": 1})
+    assert {s["backup-time"] for s in fake.datastores["nas-a"]["snapshots"]} == {stamps[0]}
+
+
+def test_protecting_an_unknown_snapshot_is_pbs_400(fake: FakePbs) -> None:
+    snaps(fake, 1)
+    with pytest.raises(APIError, match="does not exist") as caught:
+        pbs_write.set_protected(CONN, "nas-a", "", "vm/100", T0 - timedelta(days=90), True)
+    assert caught.value.status == 400
+
+
+def test_set_protected_refuses_bad_input_and_a_403_is_an_apierror(fake: FakePbs) -> None:
+    stamp = snaps(fake, 1)[0]
+    when = datetime.fromtimestamp(stamp, UTC)
+    for args in (
+        ("nas-a", "", "100", when, True),
+        ("nas-a", "a//b", "vm/100", when, True),
+        ("nas-a", "", "vm/100", datetime(2026, 1, 1), True),
+        ("nas-a", "", "vm/100", when, 1),
+    ):
+        with pytest.raises(ValueError):
+            pbs_write.set_protected(CONN, *args)  # type: ignore[arg-type]
+    assert fake.calls == []
+    fake.deny("/admin/datastore/nas-a/protected", "PUT")
+    with pytest.raises(APIError) as caught:
+        pbs_write.set_protected(CONN, "nas-a", "", "vm/100", when, True)
+    assert caught.value.status == 403
+
+
+def test_set_protected_logs_one_line(fake: FakePbs, caplog) -> None:
+    stamp = snaps(fake, 1)[0]
+    with caplog.at_level(logging.INFO, logger=pbs_write.logger.name):
+        pbs_write.set_protected(CONN, "nas-a", "", "vm/100", datetime.fromtimestamp(stamp, UTC), True)
+    lines = [r.getMessage() for r in caplog.records if r.name == pbs_write.logger.name]
+    assert lines == [f"conductor write: protect pbs-frankfurt.example.com/nas-a/vm/100@{stamp}"]

@@ -98,8 +98,7 @@ def problems(source, name):
         if imported == "*":
             out.append(f"import * from {module}")
         if {imported, alias.asname, module.split(".")[-1]} & write_names or (
-            _is_under(full, "app.services.api_client")
-            and (pure or full not in API_CLIENT_READ_ONLY | allowed_full)
+            _is_under(full, "app.services.api_client") and (pure or full not in API_CLIENT_READ_ONLY | allowed_full)
         ):
             out.append(f"imports {full}")
         if imported in may and module != "app.services.api_client":
@@ -275,6 +274,7 @@ class ReadPaths(unittest.TestCase):
 
 # Files that may name a write function of the API client: the client itself and the restore code
 # (files named restore_*: the restore test is the one place that sends to PVE/PBS, on the user's start).
+# and the one conductor module that writes to a PBS (app/services/conductor/pbs_write.py, exactly that path).
 # Nothing else under app/services or app/web (the sync, the routes, the pages) may.
 WRITE_ALLOWED = {"api_client.py"}
 

@@ -1,0 +1,372 @@
+"""The ONE module of the conductor that writes to a Proxmox Backup Server.
+
+Every call that changes something on a PBS goes through here and nowhere else
+(tests/test_conductor_readonly.py allow-lists exactly this file for `api_send`).
+Nothing in stage 2 calls these functions yet; the executor will.
+
+What the calls do and why the parameters are what they are is in
+docs/conductor-pbs-api.md. The rules this module enforces by construction:
+
+- No call deletes a job, a group or a snapshot of someone else. A prune removes
+  snapshots only by a retention of valid `keep-*` options (each a whole number
+  >= 1, at least one), never without one.
+- A garbage collection is never aborted (`abort_task` refuses it).
+- A job Sentinel did not create is only disabled and restored (`set_job_disabled`)
+  and nothing else of it is touched; a job is changed or deleted only when its
+  comment carries `settings.MARK`.
+- A refusal of the module itself is a `ValueError` and nothing is sent; PBS's
+  refusal is an `APIError` (with `.status`). One try, no retry: a write is not
+  blindly repeatable (the next cycle observes and decides again).
+
+The connection `conn` is the dict the readers of app.services.pbs take
+(`api_url`, `api_token_id`, `api_token_secret`).
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from collections.abc import Mapping
+from datetime import datetime
+from typing import Any, Literal
+from urllib import parse
+
+from app.services.api_client import APIError, api_send
+from app.services.conductor.prefill import KEEP_KEYS
+from app.services.conductor.settings import MARK
+from app.services.pbs import PBSSyncError, _pbs_get_payload, pbs_auth_header
+
+logger = logging.getLogger(__name__)
+
+TIMEOUT = 20.0
+_API = "/api2/json"
+_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._\-]*$")
+_GROUP = re.compile(r"^(vm|ct|host)/([A-Za-z0-9_][A-Za-z0-9._\-]*)$")
+_JOB_KINDS = ("prune", "verify")
+_GC_TASK = "garbage_collection"
+
+
+# ----- validation (a refusal here sends nothing) -----------------------------------------
+
+
+def _name(what: str, value: str) -> str:
+    if not isinstance(value, str) or not 3 <= len(value) <= 32 or not _NAME.match(value):
+        raise ValueError(f"{what} {value!r} is not a valid PBS name")
+    return value
+
+
+def _ns(ns: str) -> str:
+    """The namespace path ("" = root); each segment a PBS name."""
+    if not isinstance(ns, str):
+        raise ValueError(f"namespace {ns!r} is not a string")
+    for part in ns.split("/") if ns else []:
+        if not part or not _NAME.match(part):
+            raise ValueError(f"namespace {ns!r} is not a valid PBS namespace path")
+    return ns
+
+
+def _group(group: str) -> tuple[str, str]:
+    found = _GROUP.match(group) if isinstance(group, str) else None
+    if not found:
+        raise ValueError(f"group {group!r} is not of the form vm/100, ct/7 or host/name")
+    return found.group(1), found.group(2)
+
+
+def _whole(what: str, value: object, low: int, high: int | None = None) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < low or (high is not None and value > high):
+        raise ValueError(
+            f"{what} must be a whole number >= {low}{'' if high is None else f' and <= {high}'}: {value!r}"
+        )
+    return value
+
+
+def _kind(kind: str) -> str:
+    if kind not in _JOB_KINDS:
+        raise ValueError(f"job kind must be one of {_JOB_KINDS}: {kind!r}")
+    return kind
+
+
+def _schedule(schedule: object) -> str:
+    if not isinstance(schedule, str) or not schedule.strip():
+        raise ValueError("a schedule must be a non-empty calendar event")
+    return schedule.strip()
+
+
+def _keep(keep: Mapping[str, int]) -> dict[str, str]:
+    """The retention as PBS parameters: known keep options only, each a whole number >= 1, at least one."""
+    if not keep:
+        raise ValueError("a retention needs at least one keep-* option (without one PBS keeps everything)")
+    unknown = sorted(set(keep) - set(KEEP_KEYS))
+    if unknown:
+        raise ValueError(f"unknown retention option(s): {', '.join(map(str, unknown))}")
+    return {key: str(_whole(key, keep[key], 1)) for key in KEEP_KEYS if key in keep}
+
+
+def _upid_type(upid: str) -> str:
+    """The worker TYPE of a UPID ("garbage_collection", "verify_group", ...): field 7. The worker id is never read."""
+    if not isinstance(upid, str) or not upid.startswith("UPID:"):
+        raise ValueError(f"not a UPID: {upid!r}")
+    fields = upid.split(":")
+    if len(fields) < 9 or not fields[6]:
+        raise ValueError(f"not a UPID: {upid!r}")
+    return fields[6]
+
+
+# ----- sending --------------------------------------------------------------------------
+
+
+def _host(conn: Mapping[str, Any]) -> str:
+    return parse.urlsplit(str(conn.get("api_url") or "")).hostname or "?"
+
+
+def _send(
+    conn: Mapping[str, Any], method: str, path: str, what: str, target: str, data: dict[str, str] | None = None
+) -> Any:
+    """One logged write. The log line carries the host and the target, never the token."""
+    logger.info("conductor write: %s %s/%s", what, _host(conn), target)
+    return api_send(
+        method,
+        str(conn["api_url"]).rstrip("/"),
+        _API + path,
+        pbs_auth_header(dict(conn)),
+        data=data,
+        timeout=TIMEOUT,
+        label="PBS",
+    )
+
+
+def _upid(answer: Any, what: str) -> str:
+    if not isinstance(answer, str) or not answer.startswith("UPID:"):
+        raise APIError(f"PBS answered {what} without a task id: {answer!r}")
+    return answer
+
+
+def _job_path(kind: str, job_id: str) -> str:
+    return f"/config/{_kind(kind)}/{parse.quote(_name('job id', job_id), safe='')}"
+
+
+def _own_job(conn: Mapping[str, Any], kind: str, job_id: str) -> dict[str, Any]:
+    """The job's configuration; refuses (ValueError) unless its comment carries MARK. Only a GET goes out."""
+    path = _job_path(kind, job_id)
+    try:
+        payload = _pbs_get_payload(dict(conn), _API + path, retries=0, timeout=TIMEOUT)
+    except PBSSyncError as exc:  # keep the status of the refusal (a 404 is not a 403)
+        failure = APIError(str(exc))
+        failure.status = exc.status
+        raise failure from exc
+    job = payload.get("data")
+    if not isinstance(job, dict):
+        raise APIError(f"PBS answered {kind} job {job_id} with something that is no configuration")
+    if MARK not in str(job.get("comment") or ""):
+        raise ValueError(f"{kind} job {job_id} is not Sentinel's own (its comment lacks {MARK!r}); left alone")
+    return job
+
+
+# ----- garbage collection ---------------------------------------------------------------
+
+
+def start_gc(conn: Mapping[str, Any], store: str) -> str:
+    """Start a garbage collection; returns its UPID. A second start while one runs is PBS's 400."""
+    _name("datastore", store)
+    answer = _send(conn, "POST", f"/admin/datastore/{parse.quote(store, safe='')}/gc", "start GC", store)
+    return _upid(answer, "the GC start")
+
+
+def set_gc_schedule(conn: Mapping[str, Any], store: str, schedule: str | None) -> None:
+    """Set the datastore's GC schedule, or remove it (None). Removing does not touch a running GC."""
+    _name("datastore", store)
+    path = f"/config/datastore/{parse.quote(store, safe='')}"
+    if schedule is None:
+        _send(conn, "PUT", path, "remove GC schedule", store, {"delete": "gc-schedule"})
+    else:
+        _send(conn, "PUT", path, f"set GC schedule {_schedule(schedule)!r}", store, {"gc-schedule": schedule.strip()})
+
+
+# ----- verify ---------------------------------------------------------------------------
+
+
+def start_verify(
+    conn: Mapping[str, Any],
+    store: str,
+    ns: str,
+    group: str,
+    *,
+    ignore_verified: bool,
+    outdated_after_days: int | None,
+    read_threads: int | None,
+    snapshot: datetime | None = None,
+) -> str:
+    """Verify one group (or, with `snapshot`, one snapshot of it); returns the UPID.
+
+    `ignore-verified` is always sent explicitly. PBS's filter applies at every scope, a named snapshot
+    included: with `ignore-verified=1` a snapshot with any stored state is skipped silently and the task still
+    ends OK (see the fact sheet), so the caller decides, and on a sync target it must pass False."""
+    _name("datastore", store)
+    backup_type, backup_id = _group(group)
+    data: dict[str, str] = {"backup-type": backup_type, "backup-id": backup_id}
+    if _ns(ns):
+        data["ns"] = ns
+    if snapshot is not None:
+        if snapshot.tzinfo is None:
+            raise ValueError("a snapshot time needs a time zone")
+        data["backup-time"] = str(_whole("backup-time", int(snapshot.timestamp()), 1))
+    if not isinstance(ignore_verified, bool):
+        raise ValueError("ignore_verified must be a bool")
+    data["ignore-verified"] = "1" if ignore_verified else "0"
+    if outdated_after_days is not None:
+        data["outdated-after"] = str(_whole("outdated-after", outdated_after_days, 1))  # 0 is deprecated
+    if read_threads is not None:
+        data["read-threads"] = str(_whole("read-threads", read_threads, 1, 32))
+    target = f"{store}/{ns}/{group}" if ns else f"{store}/{group}"
+    what = "start verify" if snapshot is None else f"start verify of snapshot {data['backup-time']} in"
+    answer = _send(conn, "POST", f"/admin/datastore/{parse.quote(store, safe='')}/verify", what, target, data)
+    return _upid(answer, "the verify start")
+
+
+# ----- prune ----------------------------------------------------------------------------
+
+
+def prune_group(
+    conn: Mapping[str, Any],
+    store: str,
+    ns: str,
+    group: str,
+    keep: Mapping[str, int],
+    *,
+    dry_run: bool = False,
+) -> list[dict]:
+    """Prune ONE group by a retention, synchronously (no `use-task`); returns PBS's rows.
+
+    Refuses (ValueError, nothing sent) an empty retention, an unknown option and a value below 1: without a
+    keep option PBS would keep everything and a prune with a wrong key would do something else than meant.
+    `dry_run=True` is the only way `dry-run` is sent (the preview of a checklist): nothing is deleted."""
+    _name("datastore", store)
+    backup_type, backup_id = _group(group)
+    data = {"backup-type": backup_type, "backup-id": backup_id}
+    if _ns(ns):
+        data["ns"] = ns
+    data.update(_keep(keep))
+    if not isinstance(dry_run, bool):
+        raise ValueError("dry_run must be a bool")
+    if dry_run:
+        data["dry-run"] = "1"
+    target = f"{store}/{ns}/{group}" if ns else f"{store}/{group}"
+    answer = _send(
+        conn,
+        "POST",
+        f"/admin/datastore/{parse.quote(store, safe='')}/prune",
+        "prune (dry run)" if dry_run else "prune",
+        target,
+        data,
+    )
+    if not isinstance(answer, list):
+        raise APIError(f"PBS answered the prune of {target} with something that is no list: {answer!r}")
+    return [row for row in answer if isinstance(row, dict)]
+
+
+# ----- tasks ----------------------------------------------------------------------------
+
+
+def abort_task(conn: Mapping[str, Any], upid: str) -> None:
+    """Ask PBS to stop a task. A garbage collection is never aborted: refused here, by construction.
+
+    PBS lets only the auth-id that started a task abort it (without Sys.Modify): use the connection that started it."""
+    if _upid_type(upid) == _GC_TASK:
+        raise ValueError("a garbage collection is never aborted")
+    _send(conn, "DELETE", f"/nodes/localhost/tasks/{parse.quote(upid, safe='')}", "abort task", upid)
+
+
+def set_protected(
+    conn: Mapping[str, Any], store: str, ns: str, group: str, snapshot: datetime, protected: bool
+) -> None:
+    """Protect or unprotect ONE snapshot (`PUT /admin/datastore/{store}/protected`). A protected snapshot is
+    never removed by a prune and takes no keep slot. The flag is not carried by a sync."""
+    _name("datastore", store)
+    backup_type, backup_id = _group(group)
+    if not isinstance(snapshot, datetime) or snapshot.tzinfo is None:
+        raise ValueError("a snapshot time needs a time zone")
+    if not isinstance(protected, bool):
+        raise ValueError("protected must be a bool")
+    data = {
+        "backup-type": backup_type,
+        "backup-id": backup_id,
+        "backup-time": str(_whole("backup-time", int(snapshot.timestamp()), 1)),
+        "protected": "1" if protected else "0",
+    }
+    if _ns(ns):
+        data["ns"] = ns
+    target = f"{store}/{ns}/{group}@{data['backup-time']}" if ns else f"{store}/{group}@{data['backup-time']}"
+    _send(
+        conn,
+        "PUT",
+        f"/admin/datastore/{parse.quote(store, safe='')}/protected",
+        "protect" if protected else "unprotect",
+        target,
+        data,
+    )
+
+
+# ----- jobs -----------------------------------------------------------------------------
+
+
+def set_job_disabled(
+    conn: Mapping[str, Any],
+    kind: Literal["prune", "verify"],
+    job_id: str,
+    disabled: bool,
+    *,
+    schedule: str | None,
+) -> None:
+    """Disable a job, or restore it, of any owner; no other property is touched.
+
+    prune: `disable=1`; restored by `delete=disable` (the exact state of a job that had no `disable` key).
+    verify: it has no `disable` flag; disabled by `delete=schedule`, restored by `schedule=<the remembered
+    expression>` (`schedule` is required then, ValueError without)."""
+    path = _job_path(kind, job_id)
+    if not isinstance(disabled, bool):
+        raise ValueError("disabled must be a bool")
+    if kind == "prune":
+        data = {"disable": "1"} if disabled else {"delete": "disable"}
+    elif disabled:
+        data = {"delete": "schedule"}
+    else:
+        if schedule is None:
+            raise ValueError("restoring a verify job needs the remembered schedule")
+        data = {"schedule": _schedule(schedule)}
+    _send(conn, "PUT", path, f"{'disable' if disabled else 'restore'} {kind} job", f"{job_id}", data)
+
+
+def create_prune_job(
+    conn: Mapping[str, Any],
+    job_id: str,
+    store: str,
+    ns: str,
+    schedule: str,
+    keep: Mapping[str, int],
+    comment: str,
+) -> None:
+    """Create a prune job of Sentinel's own: its comment always carries MARK, its retention is a valid one."""
+    _name("job id", job_id)
+    _name("datastore", store)
+    data = {"id": job_id, "store": store, "schedule": _schedule(schedule)}
+    if _ns(ns):
+        data["ns"] = ns
+    data.update(_keep(keep))
+    text = str(comment or "").strip()
+    data["comment"] = text if MARK in text else f"{MARK} {text}".strip()
+    _send(conn, "POST", "/config/prune", "create prune job", f"{store}/{job_id}", data)
+
+
+def set_job_schedule(conn: Mapping[str, Any], kind: Literal["prune", "verify"], job_id: str, schedule: str) -> None:
+    """Change the schedule of a job of Sentinel's own (refused for a foreign one: its comment lacks MARK)."""
+    path = _job_path(kind, job_id)
+    value = _schedule(schedule)
+    _own_job(conn, kind, job_id)
+    _send(conn, "PUT", path, f"set {kind} job schedule {value!r}", job_id, {"schedule": value})
+
+
+def delete_own_job(conn: Mapping[str, Any], kind: Literal["prune", "verify"], job_id: str) -> None:
+    """Delete a job Sentinel created (refused unless its comment carries MARK). Never a foreign job."""
+    path = _job_path(kind, job_id)
+    _own_job(conn, kind, job_id)
+    _send(conn, "DELETE", path, f"delete own {kind} job", job_id)

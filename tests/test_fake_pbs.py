@@ -494,3 +494,14 @@ def test_outdated_after_is_floor_of_elapsed_days_greater_than_n(fake: FakePbs) -
     rows = snapshot_rows(fake)
     assert rows[exactly]["verification"]["upid"] == ""  # 7.8 days: floor 7, not > 7
     assert rows[older]["verification"]["upid"] != ""  # 8.0 days: floor 8 > 7
+
+
+def test_protection_put_and_get_follow_the_source(fake: FakePbs) -> None:
+    stamp = fake.add_snapshot("nas-a", "vm", "100", T0 - timedelta(days=1))
+    params = {"backup-type": "vm", "backup-id": "100", "backup-time": str(stamp)}
+    assert fake.request("GET", "/api2/json/admin/datastore/nas-a/protected", params) is False
+    fake.request("PUT", "/api2/json/admin/datastore/nas-a/protected", {**params, "protected": "1"})
+    assert fake.request("GET", "/api2/json/admin/datastore/nas-a/protected", params) is True
+    assert snapshot_rows(fake)[stamp]["protected"] is True
+    with pytest.raises(APIError):  # protected is required
+        fake.request("PUT", "/api2/json/admin/datastore/nas-a/protected", params)

@@ -168,7 +168,9 @@ def _escape(worker_id: str) -> str:
     """The worker id as a UPID carries it, systemd-style (seen live, PBS 4.2): `/` becomes `-`, `-` becomes
     `\\x2d`, `:` becomes `\\x3a`; letters, digits, `_` and `.` stay. `nas-off:site-a:vm/111` is
     `nas\\x2doff\\x3asite\\x2da\\x3avm-111`. Nobody parses a worker id out of a UPID."""
-    return "".join("-" if c == "/" else c if re.fullmatch(r"[A-Za-z0-9_.]", c) else f"\\x{ord(c):02x}" for c in worker_id)
+    return "".join(
+        "-" if c == "/" else c if re.fullmatch(r"[A-Za-z0-9_.]", c) else f"\\x{ord(c):02x}" for c in worker_id
+    )
 
 
 def _bool(key: str, value: str) -> bool:
@@ -276,6 +278,8 @@ class FakePbs:
         self._route("POST", r"/admin/datastore/(?P<store>[^/]+)/gc", self._gc_start)
         self._route("POST", r"/admin/datastore/(?P<store>[^/]+)/verify", self._verify)
         self._route("POST", r"/admin/datastore/(?P<store>[^/]+)/prune", self._prune)
+        self._route("GET", r"/admin/datastore/(?P<store>[^/]+)/protected", self._protection_get)
+        self._route("PUT", r"/admin/datastore/(?P<store>[^/]+)/protected", self._protection_put)
         self._route("GET", r"/admin/datastore/(?P<store>[^/]+)/groups", self._groups)
         self._route("GET", r"/admin/datastore/(?P<store>[^/]+)/snapshots", self._snapshots)
         self._route("GET", r"/config/datastore", self._ds_list)
@@ -791,6 +795,36 @@ class FakePbs:
                     left -= 1
                     last = bucket
         return marks
+
+    # -- protection (schema + source: PUT/GET /admin/datastore/{store}/protected)
+
+    def _snapshot_of(self, store: str, params: dict[str, str], required: set[str]) -> dict[str, Any]:
+        entry = self._store(store)
+        self._check(
+            params,
+            {"ns", "backup-type", "backup-id", "backup-time"} | required,
+            {"backup-type", "backup-id", "backup-time"} | required,
+        )
+        btype, bid = params["backup-type"], params["backup-id"]
+        if btype not in _BACKUP_TYPES:
+            raise self._fail(400, "parameter verification errors: backup-type: value is not a valid backup type")
+        stamp, ns = _int("backup-time", params["backup-time"], 1), params.get("ns", "")
+        for snap in entry["snapshots"]:
+            if (snap["ns"], snap["backup-type"], snap["backup-id"], snap["backup-time"]) == (ns, btype, bid, stamp):
+                return snap
+        when = datetime.fromtimestamp(stamp, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        raise self._fail(400, f"snapshot {btype}/{bid}/{when} does not exist!")  # source: update_protection
+
+    def _protection_put(self, params: dict[str, str], store: str) -> Any:
+        entry = self._store(store)
+        snap = self._snapshot_of(store, params, {"protected"})
+        self._maintenance_blocks_write(store, entry)
+        snap["protected"] = _bool("protected", params["protected"])
+        return None
+
+    def _protection_get(self, params: dict[str, str], store: str) -> Any:
+        # The schema says `returns: null`; the source returns the flag (a bool). The fake follows the source.
+        return bool(self._snapshot_of(store, params, set())["protected"])
 
     # -- listings
 
