@@ -5,6 +5,16 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Added
+- **Maintenance light per PBS.** In the diagram *Backup targets and replication* on the cluster page, every registered PBS box carries a badge with a word: *Free* (green), *Busy* (yellow), *Do not interrupt* (red) or *Unreadable* (grey). A click opens *Maintenance status*: what runs since when, what an interruption costs and what is due within the next hour. Green means nothing runs and nothing is due within the hour; yellow means only a verify of one group, a prune or a backup (cheap to redo); red means a sync (also when another PBS pulls from this one), a GC (an abort loses everything) or a restore. Read-only and visible to every role. It shows only while a cluster or datastore is in dry run and the last look is at most 5 minutes old; it cannot know what the PBS's own schedules or PVE's jobs will start later.
+- **Readiness: new check *Foreign duties on the datastores* (admins).** Per datastore in dry run or active, it lists the enabled prune and verify jobs with a schedule and the GC schedule that do not carry Sentinel's mark in their comment. In dry run this is information; once a datastore is active it is *Missing* (Sentinel and the job would both work). The summary "N of M ready" no longer counts information rows.
+
+### Changed
+- **Dry run timeline: verify and re-check follow PBS more closely.** On a datastore flagged *slow*, a (virtual) verify now yields to a backup that is really running. The re-check age follows PBS's own rule (a snapshot is verified again once more than N full days have passed), and a snapshot whose verification failed is retried after 7 days.
+- **Under the hood: preparation for Sentinel conducting prune, GC and verify itself (planned as v4.0.0; nothing is started yet, a datastore still cannot be set to active).** New tables for own tasks, switches and takeover (migration 25, additive); the observer reads the PBS datastore configuration (maintenance mode) and the GC status (two more read-only calls per PBS); the planner's verify and prune decisions carry their parameters; retention is resolved per backup group and fails closed (a group whose configuration is not certain is not pruned); the real plan and the dry-run plan are computed separately; `docs/conductor-pbs-api.md` lists the PBS API calls stage 2 will use.
+
 ## [v3.39.1] - 2026-11-29
 
 ### Fixed
