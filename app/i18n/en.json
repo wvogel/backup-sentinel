@@ -1336,5 +1336,7 @@
   "offsite.vol_done": "offsite ✓",
   "offsite.vol_running": "offsite running",
   "offsite.vol_pending": "offsite pending",
-  "offsite.vol_done_tip": "Copied offsite: {detail}"
+  "offsite.vol_done_tip": "Copied offsite: {detail}",
+  "conductor.tip_backup": "Backup: {target}",
+  "conductor.tip_offsite": "Offsite: {target}"
 }

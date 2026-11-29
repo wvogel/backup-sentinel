@@ -32,12 +32,12 @@
   function setCompact(tr, info) {
     const mini = tr.querySelector(".conductor-mini");
     if (mini) {
-      mini.dataset.baseTip ??= mini.dataset.tooltip || "";
+      mini.dataset.baseTip ??= mini.dataset.tooltip || ""; // the template sets it (the plan without the sync)
       mini.classList.toggle("is-offsite-sync", !!info);
       mini.dataset.tooltip = info ? mini.dataset.baseTip + "\n" + info.tip : mini.dataset.baseTip;
       if (info) {
         mini.setAttribute("role", "img");
-        mini.setAttribute("aria-label", mini.dataset.baseTip + " · " + info.tip);
+        mini.setAttribute("aria-label", mini.dataset.baseTip.replace(/\n/g, ". ") + ". " + info.tip);
       } else {
         mini.removeAttribute("role");
         mini.removeAttribute("aria-label");
@@ -46,7 +46,7 @@
     const edit = tr.querySelector(".conductor-edit");
     if (edit) {
       edit.dataset.baseLabel ??= edit.getAttribute("aria-label") || "";
-      edit.setAttribute("aria-label", info ? edit.dataset.baseLabel + " · " + info.tip : edit.dataset.baseLabel);
+      edit.setAttribute("aria-label", info ? edit.dataset.baseLabel + ". " + info.tip : edit.dataset.baseLabel);
     }
   }
 

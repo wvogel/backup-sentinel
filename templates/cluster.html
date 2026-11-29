@@ -231,16 +231,19 @@
           <span class="conductor-warn" role="img" aria-label="{{ warn_tip }}" data-tooltip="{{ warn_tip }}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5 22 20.5H2z" fill="currentColor"/><path d="M12 9.5v5" stroke="var(--panel-alt)" stroke-width="2.2" stroke-linecap="round"/><circle cx="12" cy="17.6" r="1.25" fill="var(--panel-alt)"/></svg></span>
           {%- endif %}{% endset %}
           {%- set plan_tip = plan.tip %}
-          {%- set edit_label = t('conductor.edit_guest', name=row.vm_name) ~ ': ' ~ plan_tip ~ (' · ' ~ osync.tip if osync else '') %}
+          {%- set plan_base = plan_tip|replace('\n', '. ') %}
+          {%- set plan_aria = plan_base ~ ('. ' ~ osync.tip if osync else '') %}
+          {%- set edit_base = t('conductor.edit_guest', name=row.vm_name) ~ ': ' ~ plan_base %}
+          {%- set edit_label = edit_base ~ ('. ' ~ osync.tip if osync else '') %}
           <td class="conductor-cell col-optional{% if conductor.admin %} is-editable{% endif %}" data-label="{{ t('conductor.th_backup') }}" data-sort-value="{{ plan.storage or '' if plan.backup else '~' }}">
-            {%- if conductor.admin %}<button type="button" class="conductor-edit js-open-settings" aria-label="{{ edit_label }}">{% endif %}
+            {%- if conductor.admin %}<button type="button" class="conductor-edit js-open-settings" aria-label="{{ edit_label }}" data-base-label="{{ edit_base }}">{% endif %}
             <span class="conductor-full">
               {%- if not plan.backup %}{{ warn }}<span class="muted">{{ t('conductor.no_backup') }}</span>
               {%- else %}<span class="conductor-plan{% if plan.muted %} muted{% endif %}"><span class="conductor-line">{{ warn }}{{ plan.storage or '–' }}{% if plan.weekly %}&nbsp;·&nbsp;{{ t('conductor.weekly') }}{% endif %}</span>{% if plan.offsite %}<span class="conductor-line">→&nbsp;{{ plan.offsite }}</span>{% endif %}</span>{% endif -%}
               {{ off.line(osync) }}
             </span>
             {#- Compact form: no backup = crossed circle, offsite copy = arrow into a target, else the plain target. #}
-            <span class="conductor-mini{% if not plan.backup %} is-none{% endif %}{% if osync %} is-offsite-sync{% endif %}"{% if osync %} role="img" aria-label="{{ plan_tip }} · {{ osync.tip }}"{% endif %} data-tooltip="{{ plan_tip }}{% if osync %}&#10;{{ osync.tip }}{% endif %}"><svg class="conductor-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <span class="conductor-mini{% if not plan.backup %} is-none{% endif %}{% if osync %} is-offsite-sync{% endif %}"{% if osync %} role="img" aria-label="{{ plan_aria }}"{% endif %} data-base-tip="{{ plan_tip }}" data-tooltip="{{ plan_tip }}{% if osync %}&#10;{{ osync.tip }}{% endif %}"><svg class="conductor-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               {%- if not plan.backup %}<circle cx="12" cy="12" r="8"/><path d="M6.5 17.5 17.5 6.5"/>
               {%- elif plan.offsite %}<path class="offsite-flow" d="M3 12h9"/><path d="M9 8l4 4-4 4"/><circle cx="18" cy="12" r="3.5"/>
               {%- else %}<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/>{% endif -%}
