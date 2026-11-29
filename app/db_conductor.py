@@ -104,9 +104,10 @@ def upsert_pbs_tasks(pbs_id: int, tasks: list[dict[str, Any]]) -> None:
         cur.executemany(
             """
             INSERT INTO pbs_task_history
-                (pbs_id, upid, kind, store, ns, grp, started_at, ended_at, ok, task_user)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-            ON CONFLICT (pbs_id, upid) DO UPDATE SET ended_at = EXCLUDED.ended_at, ok = EXCLUDED.ok
+                (pbs_id, upid, kind, store, ns, grp, started_at, ended_at, ok, task_user, job_id)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            ON CONFLICT (pbs_id, upid) DO UPDATE SET ended_at = EXCLUDED.ended_at, ok = EXCLUDED.ok,
+                job_id = EXCLUDED.job_id
             """,
             [
                 (
@@ -120,6 +121,7 @@ def upsert_pbs_tasks(pbs_id: int, tasks: list[dict[str, Any]]) -> None:
                     t.get("ended"),
                     t.get("ok"),
                     t.get("user") or "",
+                    t.get("job_id") or "",  # stage 4: the sync job a `syncjob` ran
                 )
                 for t in tasks
             ],
@@ -134,7 +136,7 @@ def list_pbs_tasks(pbs_ids: list[int], since: datetime) -> list[dict[str, Any]]:
         cur.execute(
             """
             SELECT pbs_id, upid, kind, store, ns, grp AS "group", started_at AS started, ended_at AS ended,
-                   ok, task_user AS "user"
+                   ok, task_user AS "user", job_id
             FROM pbs_task_history
             WHERE pbs_id = ANY(%s) AND started_at >= %s
             ORDER BY started_at, upid
@@ -620,8 +622,11 @@ def record_own_task(
     src_host: str = "",
     src_store: str = "",
     src_ns: str = "",
+    route_id: int | None = None,
+    job_id: str = "",
 ) -> int:
     """Remember a task Sentinel started on a PBS; returns its id. The UPID is unique when not empty.
+    `route_id`, `job_id` (stage 4): an own pull's route and the slot job that ran it.
     `pbs_connection_id`: the registration that started it (status and abort go through the same one).
     `src_*`: a protect/unprotect's source namespace - which source snapshot the protection follows."""
     fields = _wrap(
@@ -642,6 +647,10 @@ def record_own_task(
             "src_host": src_host,
             "src_store": src_store,
             "src_ns": src_ns,
+            # --- stage 4: offsite --- (only when given: every other own task is written as before migration 36)
+            **({"route_id": route_id} if route_id is not None else {}),
+            **({"job_id": job_id} if job_id else {}),
+            # --- end stage 4 ---
         },
         _TASK_JSON,
     )
@@ -1140,3 +1149,131 @@ def list_running_decisions(now: datetime, mode: str = "dry_run") -> list[dict[st
             (mode, now, now),
         )
         return [dict(row) for row in cur.fetchall()]
+
+
+# --- stage 4: offsite ---
+
+ROUTE_MODES = ("off", "dry_run", "active")
+ROUTE_JOB_KINDS = ("sync_job", "emergency_sync")
+
+
+def get_conductor_route(route_id: int) -> dict[str, Any] | None:
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute("SELECT * FROM conductor_route WHERE id = %s", (route_id,))
+        row = cur.fetchone()
+    return dict(row) if row else None
+
+
+def set_route_mode(route_id: int, mode: str) -> None:
+    """A route's own switch. `dry_run_since` as for a datastore (set when it goes to dry run, kept while it
+    stays, cleared when it leaves); `active_since` = now when set to active, kept otherwise."""
+    if mode not in ROUTE_MODES:
+        raise ValueError(f"route mode must be one of {ROUTE_MODES}: {mode!r}")
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "UPDATE conductor_route SET mode = %s,"
+            " dry_run_since = CASE WHEN %s = 'dry_run' THEN COALESCE(dry_run_since, now()) END,"
+            " active_since = CASE WHEN %s = 'active' AND mode <> 'active' THEN now() ELSE active_since END"
+            " WHERE id = %s",
+            (mode, mode, mode, route_id),
+        )
+        conn.commit()
+
+
+def conductor_routes_active() -> bool:
+    """Whether any route is switched to `active` (Sentinel pulls for it)."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute("SELECT EXISTS (SELECT 1 FROM conductor_route WHERE mode = 'active') AS active")
+        return bool(cur.fetchone()["active"])
+
+
+def remember_route_job(*, route_id: int, pbs_host: str, kind: str, job_id: str, original: dict[str, Any],
+                       at: datetime) -> int:  # fmt: skip
+    """Remember a sync job a route takeover changes (or creates) BEFORE the write; one open row per job."""
+    if kind not in ROUTE_JOB_KINDS:
+        raise ValueError(f"route job kind must be one of {ROUTE_JOB_KINDS}: {kind!r}")
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO conductor_route_jobs (route_id, pbs_host, kind, job_id, original, taken_at)"
+            " VALUES (%s, %s, %s, %s, %s, %s) RETURNING id",
+            (route_id, pbs_host, kind, job_id, Jsonb(original), at),
+        )
+        row_id = cur.fetchone()["id"]
+        conn.commit()
+    return int(row_id)
+
+
+def list_route_jobs(route_id: int | None = None, *, kind: str | None = None, open_only: bool = True
+                    ) -> list[dict[str, Any]]:  # fmt: skip
+    where, params = [], []
+    if route_id is not None:
+        where.append("route_id = %s")
+        params.append(route_id)
+    if kind is not None:
+        where.append("kind = %s")
+        params.append(kind)
+    if open_only:
+        where.append("restored_at IS NULL")
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT * FROM conductor_route_jobs" + (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY id",
+            params,
+        )
+        return [dict(row) for row in cur.fetchall()]
+
+
+def update_route_job(row_id: int, original: dict[str, Any]) -> None:
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute("UPDATE conductor_route_jobs SET original = %s WHERE id = %s", (Jsonb(original), row_id))
+        conn.commit()
+
+
+def mark_route_job_restored(row_id: int, at: datetime) -> None:
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "UPDATE conductor_route_jobs SET restored_at = %s WHERE id = %s AND restored_at IS NULL", (at, row_id)
+        )
+        conn.commit()
+
+
+def upsert_pull_slot(*, job_id: str, route_id: int, pbs_host: str, store: str, slot: int, at: datetime) -> None:
+    """A route's pull slot job exists (or is about to be created): one row per job id."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO conductor_pull_slots (job_id, route_id, pbs_host, store, slot, created_at)"
+            " VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT (job_id) DO UPDATE SET route_id = EXCLUDED.route_id,"
+            " pbs_host = EXCLUDED.pbs_host, store = EXCLUDED.store, slot = EXCLUDED.slot",
+            (job_id, route_id, pbs_host, store, slot, at),
+        )
+        conn.commit()
+
+
+def prepare_pull_slot(job_id: str, *, ns: str, remote_ns: str, grp: str, owner: str, at: datetime) -> None:
+    """The group a slot job is about to be prepared for - written BEFORE the PBS write."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "UPDATE conductor_pull_slots SET ns = %s, remote_ns = %s, grp = %s, owner = %s, prepared_at = %s"
+            " WHERE job_id = %s",
+            (ns, remote_ns, grp, owner, at, job_id),
+        )
+        if cur.rowcount != 1:
+            raise ValueError(f"no pull slot {job_id!r}")
+        conn.commit()
+
+
+def list_pull_slots(route_id: int | None = None) -> list[dict[str, Any]]:
+    with connect() as conn, conn.cursor() as cur:
+        if route_id is None:
+            cur.execute("SELECT * FROM conductor_pull_slots ORDER BY route_id, slot")
+        else:
+            cur.execute("SELECT * FROM conductor_pull_slots WHERE route_id = %s ORDER BY slot", (route_id,))
+        return [dict(row) for row in cur.fetchall()]
+
+
+def delete_pull_slot(job_id: str) -> None:
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute("DELETE FROM conductor_pull_slots WHERE job_id = %s", (job_id,))
+        conn.commit()
+
+
+# --- end stage 4 ---
