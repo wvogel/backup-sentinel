@@ -250,7 +250,17 @@ class OnlyTheseCalls(unittest.TestCase):
             if isinstance(node, ast.Call) and getattr(node.func, "id", getattr(node.func, "attr", "")) == "api_send"
         ]
         self.assertEqual(len(calls), 1, "one place sends")
-        self.assertEqual(calls[0].args[0].value, "PUT")
+        # Stage 3: that one place takes the method of `_send`'s callers - PUT (stage 2's two calls and a job's
+        # enabled), POST (a vzdump, an own job) and DELETE (an own backup's abort, an own job) only.
+        self.assertEqual(calls[0].args[0].id, "method")
+        methods = {
+            kw.value.value
+            for node in ast.walk(ast.parse(source))
+            if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "_send"
+            for kw in node.keywords
+            if kw.arg == "method"
+        }
+        self.assertEqual(methods, {"POST", "DELETE"})  # every other `_send` is a PUT (the default)
 
 
 # ----- task 9d fix round 1 ------------------------------------------------------------------

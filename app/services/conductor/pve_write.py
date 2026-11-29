@@ -19,21 +19,36 @@ Errors: a failed read before the write is `NotSent` (an APIError: nothing was se
 is an `APIError` with `.status`; one WITHOUT `.status` (timeout, connection lost) means the outcome is unknown -
 the next sync shows the truth. One try, no retry; timeout 20 s; one INFO line per write, never the token.
 
+Stage 3 (backups) adds exactly these calls, each as narrow, validated and refusing before it sends:
+
+- `start_vzdump`: `POST /nodes/{node}/vzdump` for ONE guest - `vmid`, `storage`, `remove=0` ALWAYS (the node
+  defaults would prune by the storage's rule), `lockwait=1`, the job's `mode`, `notes-template`, `performance`,
+  `bwlimit`, `fleecing` where given, and `notification-mode=none` (PVE 9; Sentinel reports). The answer must be a
+  UPID of this guest on this node, else `NotStarted` (PVE answers "OK" for a guest on another node).
+- `abort_backup`: `DELETE /nodes/{node}/tasks/{upid}` of a vzdump started by this connection's user/token only.
+- `set_backup_job_enabled`: `PUT /cluster/backup/{id}` with only `enabled=0|1` (takeover / hand-back); never of
+  one of Sentinel's own jobs, never of a legacy `vzdump.cron` job.
+- `create_own_backup_job`, `update_own_backup_job`, `delete_own_backup_job`: Sentinel's emergency backup jobs
+  (`POST /cluster/backup`, `PUT`, `DELETE /cluster/backup/{id}`), only an id with OWN_JOB_PREFIX whose comment
+  starts with the MARK - a job of that id that exists and lacks the mark is never touched.
+
 The facts behind this: docs/conductor-pve-api.md. tests/test_conductor_readonly.py allow-lists this file as the
-second writer of the package and app/services/conductor/pve_retention.py as its only user.
+second writer of the package and its users by path: app/services/conductor/pve_retention.py (stage 2),
+backup_exec.py, cluster_takeover.py and emergency_backup.py (stage 3).
 """
 
 from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from typing import Any
 from urllib import parse
 
 from app.services.api_client import APIError, api_send
 from app.services.conductor.job_retention import prune_text
+from app.services.conductor.settings import MARK
 from app.services.proxmox import _pve_get_payload, build_token_header
 
 logger = logging.getLogger(__name__)
@@ -144,15 +159,15 @@ def _read(cluster: Mapping[str, Any], path: str) -> dict[str, Any]:
     return data
 
 
-def _send(cluster: Mapping[str, Any], path: str, what: str, data: dict[str, str]) -> None:
+def _send(cluster: Mapping[str, Any], path: str, what: str, data: dict[str, str], method: str = "PUT") -> Any:
     host = parse.urlsplit(_base(cluster)).hostname or "?"
     logger.info("conductor write: PVE %s %s%s", what, host, path)
     try:
-        api_send("PUT", _base(cluster), _API + path, _auth(cluster), data=data, timeout=TIMEOUT, label="PVE")
+        return api_send(method, _base(cluster), _API + path, _auth(cluster), data=data, timeout=TIMEOUT, label="PVE")
     except ValueError as exc:
-        # The PUT went out; an answer that is no JSON says nothing about whether PVE did it: outcome unknown
+        # The call went out; an answer that is no JSON says nothing about whether PVE did it: outcome unknown
         # (an APIError without a status), never "refused".
-        raise APIError(f"PVE answered the PUT of {path} with something that is no JSON: {exc}") from exc
+        raise APIError(f"PVE answered the {method} of {path} with something that is no JSON: {exc}") from exc
 
 
 def _read_back(cluster: Mapping[str, Any], path: str) -> tuple[str | None, bool]:
@@ -260,3 +275,262 @@ def restore_job(cluster: Mapping[str, Any], job_id: str, original: str | None) -
     original = _original(original)
     path, config = _job(cluster, job_id)
     return _restore(cluster, path, config, {}, original)
+
+
+# ----- stage 3: backups ---------------------------------------------------------------------
+
+OWN_JOB_PREFIX = "bs-emg-"
+# A PVE node name (pve-manager: a host name label).
+_NODE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?")
+_MODES = ("snapshot", "suspend", "stop")
+_PERFORMANCE = re.compile(r"max-workers=\d{1,3}(?:,pbs-entries-max=\d{1,9})?")
+_FLEECING_ON = re.compile(r"1,storage=(?P<storage>[^,]+)")
+_UPID = re.compile(r"UPID:([^:]+):[0-9A-Fa-f]{8}:[0-9A-Fa-f]{8,9}:[0-9A-Fa-f]{8}:([^:]+):([^:]*):([^:]+):")
+_VMID_LIST = re.compile(r"\d{1,9}(?:,\d{1,9})*")
+_SCHEDULE = re.compile(r"[A-Za-z0-9 :.,*/\-]{1,128}")
+_NOTIFICATION = ("auto", "legacy-sendmail", "notification-system", "none")
+_CREATE_KEYS = frozenset({"storage", "schedule", "all", "exclude", "vmid", "mode", "fleecing", "remove", "repeat-missed",
+                          "notification-mode", "comment", "enabled", "notes-template", "performance"})  # fmt: skip
+_UPDATE_KEYS = frozenset({"schedule", "all", "exclude", "vmid", "fleecing", "storage"})
+_DELETE_KEYS = frozenset({"exclude", "vmid", "fleecing"})
+
+
+class NotStarted(Exception):
+    """The vzdump call went out and PVE answered, but no backup of the guest was started (`detail`: the answer)."""
+
+    def __init__(self, detail: str) -> None:
+        super().__init__(f"PVE started no backup: {detail}")
+        self.detail = detail
+
+
+class NotOwn(ValueError):
+    """A backup job that is not Sentinel's own (id prefix AND comment mark): refused, nothing sent."""
+
+
+class OwnJob(ValueError):
+    """A backup job that looks like Sentinel's own (id prefix or comment mark): not switched on/off as a takeover."""
+
+
+@dataclass(frozen=True)
+class VzdumpOptions:
+    mode: str = "snapshot"
+    notes_template: str | None = None
+    performance: str | None = None  # "max-workers=<n>[,pbs-entries-max=<n>]"
+    bwlimit: int | None = None  # KiB/s; None: not sent
+    fleecing: str | None = None  # None: not sent; "0": off; "1,storage=<id>"
+
+
+@dataclass(frozen=True)
+class JobSwitch:
+    before: bool  # enabled before
+    after: bool | None  # enabled as read back (None: not read back)
+    read_back: bool
+    sent: bool
+    config: dict[str, Any]  # the job as read before
+
+
+def _node_name(value: str) -> str:
+    if not isinstance(value, str) or not _NODE.fullmatch(value):
+        raise ValueError(f"node {value!r} is not a valid PVE node name")
+    return value
+
+
+def _vmid(value: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 999_999_999:
+        raise ValueError(f"vmid {value!r} is not a valid guest id")
+    return value
+
+
+def _fleecing(value: str | None) -> str | None:
+    if value is None or value == "0":
+        return value
+    found = _FLEECING_ON.fullmatch(value) if isinstance(value, str) else None
+    if not found:
+        raise ValueError(f"fleecing {value!r} is neither 0 nor 1,storage=<id>")
+    _storage_id(found.group("storage"))
+    return value
+
+
+def _options(options: VzdumpOptions) -> dict[str, str]:
+    if not isinstance(options.mode, str) or options.mode not in _MODES:
+        raise ValueError(f"backup mode {options.mode!r} is not one of {', '.join(_MODES)}")
+    out = {"mode": options.mode}
+    if options.notes_template is not None:
+        notes = options.notes_template
+        if not isinstance(notes, str) or "\n" in notes or "\r" in notes or len(notes) > 1024:
+            raise ValueError("notes-template must be one line of at most 1024 characters")
+        out["notes-template"] = notes
+    if options.performance is not None:
+        if not isinstance(options.performance, str) or not _PERFORMANCE.fullmatch(options.performance):
+            raise ValueError(f"performance {options.performance!r} is not max-workers=<n>[,pbs-entries-max=<n>]")
+        out["performance"] = options.performance
+    if options.bwlimit is not None:
+        if isinstance(options.bwlimit, bool) or not isinstance(options.bwlimit, int) or options.bwlimit < 0:
+            raise ValueError(f"bwlimit {options.bwlimit!r} is not a whole number >= 0")
+        out["bwlimit"] = str(options.bwlimit)
+    fleecing = _fleecing(options.fleecing)
+    if fleecing is not None:
+        out["fleecing"] = fleecing
+    return out
+
+
+def _parse_upid(upid: str) -> tuple[str, str, str, str]:
+    """(node, type, id, user) of a PVE UPID; refuses anything else."""
+    found = _UPID.fullmatch(upid) if isinstance(upid, str) else None
+    if not found:
+        raise ValueError(f"{upid!r} is not a PVE task id")
+    return found.group(1), found.group(2), found.group(3), found.group(4)
+
+
+def start_vzdump(
+    cluster: Mapping[str, Any], node: str, vmid: int, storage: str, options: VzdumpOptions, *, notify_none: bool
+) -> str:
+    """Start the backup of ONE guest on its node to `storage` (see the module docstring); returns the UPID.
+    `notify_none`: send `notification-mode=none` (PVE 9.0 or newer). PVE's answer must be a vzdump UPID of this
+    guest on this node, else `NotStarted` (the call went out, nothing runs)."""
+    node = _node_name(node)
+    vmid = _vmid(vmid)
+    data = {"vmid": str(vmid), "storage": _storage_id(storage), "remove": "0", "lockwait": "1", **_options(options)}
+    if notify_none:
+        data["notification-mode"] = "none"
+    path = f"/nodes/{parse.quote(node, safe='')}/vzdump"
+    answer = _send(cluster, path, f"start backup of guest {vmid} to {storage}", data, method="POST")
+    text = answer if isinstance(answer, str) else repr(answer)
+    try:
+        found = _parse_upid(text)
+    except ValueError:
+        raise NotStarted(text[:200]) from None
+    if found[:3] != (node, "vzdump", str(vmid)):
+        raise NotStarted(text[:200])
+    return text
+
+
+def abort_backup(cluster: Mapping[str, Any], node: str, upid: str, *, auth_user: str, token_id: str) -> None:
+    """Abort a running vzdump that THIS connection started: its UPID names the node and the connection's user
+    (`user@realm`, or `user@realm!token` with the connection's token). Anything else is refused, nothing sent."""
+    node = _node_name(node)
+    task_node, kind, _id, user = _parse_upid(upid)
+    if kind != "vzdump":
+        raise ValueError(f"{upid} is not a backup task; not aborted")
+    if task_node != node:
+        raise ValueError(f"{upid} runs on {task_node}, not on {node}; not aborted")
+    if user not in (auth_user, f"{auth_user}!{token_id}"):
+        raise ValueError(f"{upid} was started by {user}, not by this connection; not aborted")
+    path = f"/nodes/{parse.quote(node, safe='')}/tasks/{parse.quote(upid, safe='')}"
+    _send(cluster, path, "abort own backup", {}, method="DELETE")
+
+
+def _enabled(config: Mapping[str, Any]) -> bool:
+    """A job's `enabled` (0/1 seen live; absent = enabled)."""
+    return str(config.get("enabled", 1)).strip().lower() not in ("0", "false", "no", "off")
+
+
+def is_own_job(config: Mapping[str, Any]) -> bool:
+    """Sentinel's own backup job: id prefix AND a comment starting with the mark."""
+    return str(config.get("id") or "").startswith(OWN_JOB_PREFIX) and str(config.get("comment") or "").startswith(MARK)
+
+
+def set_backup_job_enabled(cluster: Mapping[str, Any], job_id: str, enabled: bool) -> JobSwitch:
+    """Switch a (foreign) backup job on or off - only `enabled=0|1` is sent. Read first; a job that looks like
+    Sentinel's own (`OwnJob`), a legacy one (`LegacyJob`) or one with a dumpdir is refused. Already as wanted:
+    nothing sent."""
+    path, config = _job(cluster, job_id)
+    if str(config.get("id") or "").startswith(OWN_JOB_PREFIX) or str(config.get("comment") or "").startswith(MARK):
+        raise OwnJob(f"backup job {job_id} looks like Sentinel's own; not switched")
+    before = _enabled(config)
+    if before == bool(enabled):
+        return JobSwitch(before, before, True, False, dict(config))
+    _send(cluster, path, f"switch backup job {'on' if enabled else 'off'}", {"enabled": "1" if enabled else "0"})
+    try:
+        after: bool | None = _enabled(_read(cluster, path))
+        read_back = True
+    except APIError as exc:
+        logger.warning("PVE %s not read back after the write: %s", path, exc)
+        after, read_back = None, False
+    return JobSwitch(before, after, read_back, True, dict(config))
+
+
+def _own_spec(spec: Mapping[str, str], allowed: Collection[str]) -> dict[str, str]:
+    unknown = set(spec) - set(allowed)
+    if unknown:
+        raise ValueError(f"backup job properties not allowed: {', '.join(sorted(unknown))}")
+    out: dict[str, str] = {}
+    for key, value in spec.items():
+        if not isinstance(value, str) or "\n" in value or "\r" in value or len(value) > 4096:
+            raise ValueError(f"{key}: not a one-line value")
+        if key == "storage":
+            _storage_id(value)
+        elif key in ("vmid", "exclude") and not _VMID_LIST.fullmatch(value):
+            raise ValueError(f"{key}: {value!r} is not a list of guest ids")
+        elif key == "schedule" and not _SCHEDULE.fullmatch(value):
+            raise ValueError(f"schedule: {value!r} is not a calendar event Sentinel writes")
+        elif key == "mode" and value not in _MODES:
+            raise ValueError(f"mode: {value!r}")
+        elif key == "fleecing":
+            _fleecing(value)
+        elif key in ("all", "enabled", "repeat-missed") and value not in ("0", "1"):
+            raise ValueError(f"{key}: {value!r} is not 0 or 1")
+        elif key == "remove" and value != "0":
+            raise ValueError("remove: Sentinel's jobs never prune (remove=0)")
+        elif key == "notification-mode" and value not in _NOTIFICATION:
+            raise ValueError(f"notification-mode: {value!r}")
+        elif key == "performance" and not _PERFORMANCE.fullmatch(value):
+            raise ValueError(f"performance: {value!r}")
+        elif key == "comment" and not value.startswith(MARK):
+            raise ValueError(f"comment must start with {MARK!r}")
+        out[key] = value
+    return out
+
+
+def _own_id(job_id: str) -> str:
+    if not _job_id(job_id).startswith(OWN_JOB_PREFIX):
+        raise NotOwn(f"backup job id {job_id!r} does not start with {OWN_JOB_PREFIX}")
+    return job_id
+
+
+def create_own_backup_job(cluster: Mapping[str, Any], job_id: str, spec: Mapping[str, str]) -> None:
+    """Create one of Sentinel's own backup jobs. Refused (nothing sent): an id without OWN_JOB_PREFIX, a spec key
+    outside the list, a comment without the mark, an existing job of that id (read first)."""
+    _own_id(job_id)
+    data = _own_spec(spec, _CREATE_KEYS)
+    if "comment" not in data:
+        raise ValueError(f"comment must start with {MARK!r}")
+    path = f"/cluster/backup/{parse.quote(job_id, safe='')}"
+    try:
+        _pve_get_payload(_base(cluster), _API + path, _auth(cluster), retries=0, timeout=TIMEOUT)
+    except APIError as exc:
+        if "no such vzdump job" not in str(exc):
+            raise NotSent(f"PVE {path} could not be read; nothing was sent: {exc}") from exc
+    else:
+        raise ValueError(f"backup job {job_id} exists already; not created again")
+    _send(cluster, "/cluster/backup", f"create own backup job {job_id}", {"id": job_id, **data}, method="POST")
+
+
+def _own_job(cluster: Mapping[str, Any], job_id: str) -> tuple[str, dict[str, Any]]:
+    _own_id(job_id)
+    path, config = _job(cluster, job_id)
+    if not is_own_job(config):
+        raise NotOwn(f"backup job {job_id} does not carry Sentinel's mark; not touched")
+    return path, config
+
+
+def update_own_backup_job(
+    cluster: Mapping[str, Any], job_id: str, changes: Mapping[str, str], delete: Collection[str] = ()
+) -> None:
+    """Change one of Sentinel's own backup jobs (read first; only an own job; only the listed keys)."""
+    data = _own_spec(changes, _UPDATE_KEYS)
+    gone = sorted(set(delete))
+    if set(gone) - _DELETE_KEYS or set(gone) & set(data):
+        raise ValueError(f"cannot delete {', '.join(gone)}")
+    if not data and not gone:
+        raise ValueError("nothing to change")
+    path, _config = _own_job(cluster, job_id)
+    if gone:
+        data["delete"] = ",".join(gone)
+    _send(cluster, path, f"update own backup job ({', '.join(sorted(data))})", data)
+
+
+def delete_own_backup_job(cluster: Mapping[str, Any], job_id: str) -> None:
+    """Delete one of Sentinel's own backup jobs (read first; refused unless own)."""
+    path, _config = _own_job(cluster, job_id)
+    _send(cluster, path, f"delete own backup job {job_id}", {}, method="DELETE")

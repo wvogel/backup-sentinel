@@ -449,9 +449,13 @@ class WriterUsers(unittest.TestCase):
             self.assertTrue(pbs_write_refs(source, "app/web/sync.py"))
 
 
-# Who may use the PVE writer (task 9d): only the service module of the two routes "In PVE abstellen" and
-# "PVE-Aufbewahrung wiederherstellen". Any other reference anywhere in app/ is reported.
-PVE_WRITE_USERS = {PACKAGE / "pve_retention.py"}
+# Who may use the PVE writer (task 9d): the service module of the two routes "In PVE abstellen" and
+# "PVE-Aufbewahrung wiederherstellen" and (stage 3) the three backup modules: starting and aborting own backups,
+# the cluster's takeover and hand-back, Sentinel's own emergency backup jobs. Exactly these paths (asserted by
+# path, a file that does not exist yet is no exception). Any other reference anywhere in app/ is reported.
+PVE_RETENTION_USER = PACKAGE / "pve_retention.py"
+PVE_BACKUP_USERS = {PACKAGE / "backup_exec.py", PACKAGE / "cluster_takeover.py", PACKAGE / "emergency_backup.py"}
+PVE_WRITE_USERS = {PVE_RETENTION_USER, *PVE_BACKUP_USERS}
 
 
 def pve_write_refs(source, filename="<src>"):
@@ -469,8 +473,26 @@ class PveWriterUsers(unittest.TestCase):
             if refs:
                 offenders[str(path.relative_to(app))] = refs
         self.assertEqual(offenders, {})
-        (user,) = PVE_WRITE_USERS
-        self.assertTrue(pve_write_refs(user.read_text(encoding="utf-8")), "the retention service uses it")
+        self.assertTrue(pve_write_refs(PVE_RETENTION_USER.read_text(encoding="utf-8")), "the retention service uses it")
+
+    def test_backup_modules_are_the_only_new_pve_writer_users(self):
+        self.assertEqual(PVE_WRITE_USERS - {PVE_RETENTION_USER}, PVE_BACKUP_USERS)
+        for name in ("backup_exec.py", "cluster_takeover.py", "emergency_backup.py"):
+            self.assertIn(PACKAGE / name, PVE_WRITE_USERS)
+        for path in (
+            PACKAGE / "executor.py",
+            PACKAGE / "planner.py",
+            PACKAGE / "observer.py",
+            PACKAGE / "engine.py",
+            PACKAGE / "readiness.py",
+            PACKAGE / "readiness_backup.py",
+            PACKAGE / "job_options.py",
+            SERVICES.parent / "web" / "routes_conductor_backup.py",
+            SERVICES / "pve_tasks.py",
+            PACKAGE / "sub" / "backup_exec.py",
+        ):
+            with self.subTest(path=path):
+                self.assertNotIn(path, PVE_WRITE_USERS)
 
     def test_every_way_of_reaching_the_pve_writer_is_reported(self):
         for source in (
