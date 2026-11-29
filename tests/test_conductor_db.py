@@ -9,6 +9,8 @@ from datetime import UTC, datetime, timedelta
 if os.environ.get("BSENTINEL_DB_TESTS") != "1":
     raise unittest.SkipTest("set BSENTINEL_DB_TESTS=1 to run database tests (they truncate all tables)")
 
+import psycopg.errors
+
 from app import db
 
 
@@ -214,7 +216,7 @@ class ConductorSettingsDbTestCase(unittest.TestCase):
         self.assertEqual((d["mode"], d["default_storage"]), ("dry_run", "pbs-a"))
         with self.assertRaises(ValueError):
             db.set_conductor_cluster(self.cluster_id, bogus=1)
-        with self.assertRaises(Exception):
+        with self.assertRaises(psycopg.errors.UniqueViolation):
             db.set_conductor_cluster(self.cluster_id, mode="bogus")
 
     def test_node_fleecing(self) -> None:
@@ -447,7 +449,7 @@ class ConductorOwnStateTestCase(unittest.TestCase):
     def test_own_upid_is_unique(self) -> None:
         kwargs = {"pbs_host": "pbs-frankfurt.example.com", "store": "store-a", "kind": "gc", "started_at": self.T0}
         db.record_own_task(upid="UPID:pbs:2", **kwargs)
-        with self.assertRaises(Exception):
+        with self.assertRaises(psycopg.errors.UniqueViolation):
             db.record_own_task(upid="UPID:pbs:2", **kwargs)
         # a synchronous task has no UPID: any number of them is fine, and none is listed as a UPID
         db.record_own_task(**kwargs)
