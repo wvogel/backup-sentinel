@@ -251,6 +251,17 @@ class PveRetentionCase(unittest.TestCase):
         self.assertIn("älterer Job (vzdump.cron): bitte in PVE selbst umstellen",
                       pve_retention.notice({"pve": "legacy", "pve_what": "job:backup-2"})["text"])  # fmt: skip
 
+    def test_a_storage_with_the_legacy_maxfiles_has_its_button_disabled_with_the_true_reason(self) -> None:
+        db.replace_pve_storages(
+            self.cid, proxmox.pve_storages([{"storage": "pbs-a", "type": "pbs", "content": "backup", "maxfiles": 4}])
+        )
+        card = pve_retention.cards(self.cluster, pve_prune.entries(self.cid))[("storage", "pbs-a")]
+        self.assertEqual(card["reason"], "alte maxfiles-Einstellung – in PVE von Hand umstellen")
+        self.fake.storages["pbs-a"] = {"type": "pbs", "content": "backup", "datastore": STORE, "maxfiles": 4}
+        outcome = pve_retention.switch_off(self.cluster, "storage", "pbs-a", ADMIN, NOW)
+        self.assertNotEqual(outcome.code, "ok")  # the writer's refusal stays
+        self.assertEqual([m for m, _p, _d in self.fake.calls if m != "GET"], [])
+
     def test_a_page_render_never_waits_on_pve_for_the_rights(self) -> None:
         self.fake.calls.clear()
         rights = pve_retention.rights(self.cluster, [("storage", "pbs-a")], cached_only=True)
