@@ -623,14 +623,21 @@ def prepare_pull(
     _send(conn, "PUT", _job_path("sync", job_id), f"prepare own pull of {group} as {who}", job_id, data)
 
 
-_EXPECT_KEYS = ("store", "remote", "remote_store", "ns", "remote_ns", "group", "owner")
+_EXPECT_KEYS = (
+    "store", "remote", "remote_store", "ns", "remote_ns", "group", "owner", "encrypted_only", "verified_only",
+)  # fmt: skip
+
+
+def _on(value: object) -> bool:
+    return value in (True, 1, "1", "true", "True")
 
 
 def run_pull(conn: Mapping[str, Any], job_id: str, *, expect: Mapping[str, str]) -> str | None:
     """Run an own pull slot job now (`POST /admin/sync/{id}/run`); its UPID, or None when PBS answers without
     one (the schema says `null`, LF 7/13). The job read right before the run must be exactly what was prepared
-    (`expect`: store, remote, remote_store, ns, remote_ns, group, owner): one group filter `group:<group>`, that
-    owner, those namespaces, no schedule, `remove-vanished` not set - else refused (ValueError, nothing sent): a
+    (`expect`: store, remote, remote_store, ns, remote_ns, group, owner, encrypted_only, verified_only): one group
+    filter `group:<group>`, that owner, those namespaces, `transfer-last=1`, `max-depth=0`, the two flags as
+    prepared, no schedule, `remove-vanished` not set - else refused (ValueError, nothing sent): a
     human's edit between prepare and run must not make Sentinel pull something else. Refused for a job that is
     not ours.
 
@@ -656,6 +663,13 @@ def run_pull(conn: Mapping[str, Any], job_id: str, *, expect: Mapping[str, str])
         differs.append("schedule")
     if job.get("remove-vanished") not in (None, False, 0, "0", "false"):
         differs.append("remove-vanished")
+    if str(job.get("transfer-last")) != "1":
+        differs.append("transfer-last")
+    if str(job.get("max-depth")) != "0":
+        differs.append("max-depth")
+    for key, flag in (("encrypted-only", "encrypted_only"), ("verified-only", "verified_only")):
+        if _on(job.get(key)) != bool(expect[flag]):
+            differs.append(key)
     if differs:
         raise ValueError(f"own pull job {job_id} is not as prepared ({', '.join(differs)}); not run")
     answer = _send(conn, "POST", f"/admin/sync/{parse.quote(job_id, safe='')}/run", "run own pull job", job_id)

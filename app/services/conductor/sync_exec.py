@@ -420,6 +420,7 @@ def _start(run: Any, action: Action) -> None:
         upid = pbs_write.run_pull(conn, job_id, expect={
             "store": store, "remote": str(route["remote_name"]), "remote_store": str(route["src_store"]),
             "ns": action.ns, "remote_ns": action.src_ns, "group": action.group, "owner": owner,
+            "encrypted_only": encrypted, "verified_only": verified,
         })  # fmt: skip
     except (APIError, ValueError) as exc:
         if executor._unknown(exc):

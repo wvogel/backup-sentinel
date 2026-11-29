@@ -19,7 +19,8 @@ JOB = "bs-pull-0123456789abcdef-0"
 ESYNC = "bs-esync-0123456789abcdef"
 T0 = datetime(2026, 11, 29, 12, 0, tzinfo=UTC)
 WHERE = {"store": "nas-off", "remote": "berlin", "remote_store": "nas-a"}
-EXPECT = {**WHERE, "ns": "", "remote_ns": "", "group": "vm/100", "owner": "root@pam"}
+EXPECT = {**WHERE, "ns": "", "remote_ns": "", "group": "vm/100", "owner": "root@pam", "encrypted_only": True,
+          "verified_only": True}  # fmt: skip
 VERIFY_UPID = f"UPID:pbs-frankfurt:00001001:00002001:00000001:6A000000:verify_group:nas\\x2doff\\x3avm-100:{TOKEN}:"
 SYNCJOB_UPID_OF_ROOT = (
     "UPID:pbs-frankfurt:00001001:00002001:00000001:6A000000:syncjob:berlin\\x3anas\\x2da\\x3anas\\x2doff\\x3a\\x3a"
@@ -276,7 +277,8 @@ def test_prepare_sets_the_remote_again_and_deletes_several_keys_in_one_put(dst) 
 def test_run_refuses_a_job_edited_between_prepare_and_run(dst) -> None:
     own_job(dst)
     for edit in ({"group-filter": ["type:vm"]}, {"remote": "elsewhere"}, {"owner": "backup@pbs"},
-                 {"ns": "other"}, {"remove-vanished": True}, {"schedule": "daily"}):  # fmt: skip
+                 {"ns": "other"}, {"remove-vanished": True}, {"schedule": "daily"}, {"transfer-last": 0},
+                 {"max-depth": 7}, {"encrypted-only": False}, {"verified-only": False}):  # fmt: skip
         dst.jobs["sync"][JOB] = {k: v for k, v in dst.jobs["sync"][JOB].items() if k not in edit}
         pbs_write.prepare_pull(CONN, JOB, **WHERE, ns="", remote_ns="", group="vm/100", owner="root@pam", rate_in="")
         dst.jobs["sync"][JOB].update(edit)
