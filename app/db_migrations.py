@@ -417,6 +417,36 @@ MIGRATIONS: list[tuple[int, str, list[str]]] = [
             " ON conductor_tasks (pbs_host, store, started_at)",
         ],
     ),
+    # --- stage 3 (backups): 32-34 ---
+    (
+        32,
+        "Conductor: own backups, cluster and node switches, cluster takeover",
+        # A backup Sentinel starts on PVE is an own task of kind `backup` with its guest (cluster_id, node, vmid);
+        # at most ONE open per guest (the database's guard against two backups of one guest). A cluster can be
+        # paused/stopped and a node put into maintenance (switch scopes `cluster`, `node`). A cluster's takeover
+        # remembers the PVE backup jobs it disabled and the emergency backup jobs it created (one open row per
+        # cluster, kind and job). The CHECKs are re-created with every kind so far: a later migration that
+        # re-creates one must keep 'cluster', 'node', 'pve_backup_job' and 'emergency_backup'. Additive; running it
+        # again changes nothing.
+        [
+            "ALTER TABLE conductor_tasks ADD COLUMN IF NOT EXISTS cluster_id BIGINT",
+            "ALTER TABLE conductor_tasks ADD COLUMN IF NOT EXISTS node TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE conductor_tasks ADD COLUMN IF NOT EXISTS vmid INTEGER",
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_conductor_tasks_open_backup ON conductor_tasks (cluster_id, vmid)"
+            " WHERE kind = 'backup' AND ended_at IS NULL",
+            "ALTER TABLE conductor_switches DROP CONSTRAINT IF EXISTS conductor_switches_scope_check",
+            "ALTER TABLE conductor_switches ADD CONSTRAINT conductor_switches_scope_check CHECK (scope IN"
+            " ('global', 'pbs', 'cluster', 'node'))",
+            "ALTER TABLE conductor_takeover DROP CONSTRAINT IF EXISTS conductor_takeover_kind_check",
+            "ALTER TABLE conductor_takeover ADD CONSTRAINT conductor_takeover_kind_check CHECK (kind IN"
+            " ('gc_schedule', 'prune_job', 'verify_job', 'emergency_prune', 'pve_retention', 'pve_backup_job',"
+            " 'emergency_backup'))",
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_conductor_takeover_cluster ON conductor_takeover"
+            " (cluster_id, kind, job_id) WHERE kind IN ('pve_backup_job', 'emergency_backup') AND restored_at IS NULL",
+            "ALTER TABLE conductor_cluster ADD COLUMN IF NOT EXISTS active_since TIMESTAMPTZ",
+            "ALTER TABLE vm_policies ADD COLUMN IF NOT EXISTS c_attention_ack_at TIMESTAMPTZ",
+        ],
+    ),
 ]
 
 
