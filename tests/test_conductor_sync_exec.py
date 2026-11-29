@@ -186,10 +186,11 @@ def test_a_failed_pull_backs_off_and_notifies_once(w) -> None:
     assert [n[:2] for n in w.notified if n[0] == "offsite_pull_failed"] == [
         ("offsite_pull_failed", "pbs-frankfurt.example.com/nas-off/vm/100")
     ]
-    assert [r["grp"] for r in rows] == ["vm/100"]  # planned on the minute-old view: held, not repeated
-    assert reasons(w)[-1] == sync_exec.BACKED_OFF
-    w.tick(NOW + timedelta(minutes=2))  # the observation backs off vm/100: the next guest takes the line
+    # the plan's view still had vm/100 open: its group held (never repeated), the next guest takes the line
+    assert [r["grp"] for r in rows] == ["vm/100", "vm/101"]
+    w.tick(NOW + timedelta(minutes=2))
     assert [r["grp"] for r in syncs(w)] == ["vm/100", "vm/101"]
+    w.dst.finish(syncs(w)[1]["upid"])
     w.tick(NOW + timedelta(minutes=3))
     assert len(w.runs()) == 2  # vm/100 is backed off, not pulled again at once
 
@@ -374,3 +375,88 @@ def test_a_backup_started_on_a_slow_source_after_the_observation_holds_the_pull(
     db.set_conductor_datastore(SRC, "nas-a", slow=False)  # a fast source: the pull goes beside the backup
     w.tick(NOW + timedelta(minutes=1))
     assert len(w.runs()) == 1
+
+
+# --- v3.43.7/9 for pulls: an own pull that ended but is not settled yet ---
+
+
+def test_an_ended_unsettled_pull_holds_its_group_but_not_the_line(w2) -> None:
+    from app.services.conductor import planner
+
+    w = w2
+    w.vmids = (100, 101, 102)
+    w.src.add_snapshot("nas-a", "vm", "102", NOW - timedelta(days=1), verified="ok", encrypted=True)
+    w.tick(NOW)
+    (first, _second) = syncs(w)
+    w.dst.finish(first["upid"])  # ended on PBS, the own row still open (settled only after the next plan)
+    state = w.state(NOW + timedelta(minutes=1))
+    # the observer lists the new copy only after the next snapshot sync: the plan does not see it yet
+    state = engine.real_state(replace(state, snaps={k: v for k, v in state.snaps.items() if k[0] != DST}))
+    planned = [a.group for a in planner.plan(state) if a.kind == "start_sync"]
+    assert first["grp"] not in planned  # never planned again from the state before the settle
+    assert planned == ["vm/102"]  # the line is free: the next guest goes
+
+
+def test_an_ended_unsettled_pull_is_not_pulled_again(w2) -> None:
+    w = w2
+    w.tick(NOW)
+    assert len(syncs(w)) == 2  # two slots: both guests pulled
+    for row in syncs(w):
+        w.dst.finish(row["upid"])
+    w.tick(NOW + timedelta(minutes=1))
+    w.tick(NOW + timedelta(minutes=2))
+    assert len(w.runs()) == 2 and all(r["ok"] is True for r in syncs(w))
+
+
+def test_the_executor_refuses_a_plan_made_before_the_settle(w2) -> None:
+    w = w2
+    w.tick(NOW)
+    for row in syncs(w):
+        w.dst.finish(row["upid"])
+    early = w.state(NOW + timedelta(minutes=1))
+    # a plan that missed the open pulls' hold and the copies they made (both come with the settle)
+    old = observer.Observation(
+        replace(early, not_before={}, snaps={k: v for k, v in early.snaps.items() if k[0] != DST})
+    )
+    with mock.patch.object(engine.observer, "observe_full", return_value=old):
+        engine.tick(NOW + timedelta(minutes=1), act=executor.act)
+    assert len(w.runs()) == 2
+    assert reasons(w)[-2:] == [sync_exec.PULLED_THIS_CYCLE] * 2
+
+
+def test_an_open_pull_of_unknown_outcome_holds_its_group_while_open(w2, monkeypatch) -> None:
+    from app.services.conductor import planner
+
+    w = w2
+    w.tick(NOW)
+    (own, _other) = syncs(w)
+    w.dst.finish(own["upid"])
+    monkeypatch.setattr(executor, "settle", lambda *a, **kw: None)  # the settle keeps failing
+    later = w.state(NOW + timedelta(hours=3))
+    later = engine.real_state(replace(later, snaps={k: v for k, v in later.snaps.items() if k[0] != DST}))
+    assert own["grp"] not in [a.group for a in planner.plan(later) if a.kind == "start_sync"]
+
+
+def test_a_pull_that_found_nothing_to_copy_is_no_alarm(w) -> None:
+    w.tick(NOW)
+    (own,) = syncs(w)
+    snap = next(s for s in w.src.datastores["nas-a"]["snapshots"] if s["backup-id"] == "100")
+    w.dst.add_snapshot("nas-off", "vm", "100", snap["backup-time"])  # already there: the run copies nothing
+    w.dst.finish(own["upid"])
+    w.tick(NOW + timedelta(minutes=1))
+    assert syncs(w)[0]["ok"] is True
+    assert not [n for n in w.notified if n[0] == "offsite_pull_failed"]
+    assert ("pbs-frankfurt.example.com", "nas-off", "", "vm/100") not in sync_exec.overdue_groups(
+        w.state(NOW + timedelta(minutes=2))
+    )
+
+
+def test_the_night_summary_counts_backups_only_never_pulls(w) -> None:
+    from app.services.conductor import timeline_view
+
+    w.tick(NOW)
+    assert len(syncs(w)) == 1  # an own pull ran (with its guest's cluster on the decision row)
+    since = NOW - timedelta(days=1)
+    assert db.list_own_backups(since, w.cid) == [] and db.list_backup_decisions(w.cid, since) == []
+    detail = timeline_view.load_night_detail(w.cid, {"mode": "active"}, NOW + timedelta(minutes=1))
+    assert detail["counts"]["due"] == 0 and detail["open"] == [] and detail["failed"] == []

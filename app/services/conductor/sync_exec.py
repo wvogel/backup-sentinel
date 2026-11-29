@@ -57,9 +57,11 @@ OWNER_UNREADABLE = "offsite_owner_unreadable"
 SLOT_SCHEDULED = "offsite_slot_scheduled"
 BACKED_OFF = "offsite_backed_off"  # an own pull of the group failed just now (settled this tick, after the plan)
 CLUSTER_STOP = "offsite_cluster_stop"  # the guest's cluster was stopped: its own pulls are aborted
+# The plan saw the state before this tick's settle: an own pull of the group ended OK since the route's cycle start.
+PULLED_THIS_CYCLE = "offsite_pulled_this_cycle"
 REASONS = (
     ROUTE_NOT_ACTIVE, NO_FREE_SLOT, NAMESPACE_PULL_RUNNING, END_BUSY, OWNER_UNREADABLE, SLOT_SCHEDULED, BACKED_OFF,
-    CLUSTER_STOP,
+    CLUSTER_STOP, PULLED_THIS_CYCLE,
 )  # fmt: skip
 ROOT_OWNER = "root@pam"  # a sync job without `owner` writes as root@pam (PBS source)
 OVERDUE_AFTER = timedelta(days=7)
@@ -312,17 +314,33 @@ def _free_slot(
     return None, reason
 
 
-def _backed_off(run: Any, action: Action) -> bool:
-    """The plan saw an observation from before this tick's settle: an own pull of the group that failed (or
-    whose outcome stayed unknown) since is backed off here as the observer will next tick."""
-    rows = [
+def _group_pulls(run: Any, action: Action) -> list[dict[str, Any]]:
+    return [
         r
         for r in db.list_own_tasks(run.now - timedelta(days=2))
         if r["kind"] == "sync"
         and (r["pbs_host"], r["store"], r["ns"] or "", r["grp"] or "") == (*action.ds, action.ns, action.group)
     ]
+
+
+def _backed_off(run: Any, action: Action, rows: list[dict[str, Any]] | None = None) -> bool:
+    """The plan saw an observation from before this tick's settle: an own pull of the group that failed (or
+    whose outcome stayed unknown) since is backed off here as the observer will next tick."""
+    rows = _group_pulls(run, action) if rows is None else rows
     until = observer.backoff_until((r["started_at"], r["ended_at"], r["ok"]) for r in rows)
     return until is not None and until > run.now
+
+
+def _open_or_pulled(run: Any, action: Action, rows: list[dict[str, Any]]) -> str | None:
+    """Read after this tick's settle (the plan saw the state before it): an own pull of the group still open
+    (not settled, or of unknown outcome) -> already_running; one that ended OK since the route's cycle start ->
+    offsite_pulled_this_cycle. Never two pulls of one group per cycle, also when the plan came too early."""
+    if any(r["ended_at"] is None for r in rows):
+        return executor.ALREADY_RUNNING
+    route = next((r for r in run.obs.state.routes if r.id == action.route_id), None)
+    if route is not None and any(r["ok"] and r["ended_at"] >= route.cycle_start for r in rows):
+        return PULLED_THIS_CYCLE
+    return None
 
 
 def _start(run: Any, action: Action) -> None:
@@ -332,8 +350,12 @@ def _start(run: Any, action: Action) -> None:
         return
     if run._held("sync", action):
         return
-    if _backed_off(run, action):
+    rows = _group_pulls(run, action)
+    if _backed_off(run, action, rows):
         run.row(action, reason=BACKED_OFF)
+        return
+    if (reason := _open_or_pulled(run, action, rows)) is not None:
+        run.row(action, reason=reason)
         return
     conn = run._conn(action)
     if conn is None:

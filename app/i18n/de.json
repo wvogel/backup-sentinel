@@ -1944,6 +1944,7 @@
   "notify.conductor_offsite_overdue_title": "Offsite-Kopie überfällig: {subject}",
   "notify.conductor_offsite_overdue_message": "Für {subject} ist der neueste ziehbare Snapshot nicht offsite, und der letzte erfolgreiche Pull liegt mehr als einen Zyklus zurück.",
   "notifications.type_conductor_offsite_overdue": "Dirigent: Offsite-Kopie überfällig",
+  "conductor.reason.offsite_pulled_this_cycle": "Diese Gruppe hat Sentinel in diesem Zyklus schon gezogen (eben erst abgeschlossen): nicht noch einmal.",
   "conductor.reason.offsite_backed_off": "Ein Pull dieser Gruppe ist gerade fehlgeschlagen: wartet (Back-off).",
   "notify.conductor_offsite_emergency_ran_title": "Notfall-Sync ist gelaufen: {subject}",
   "notify.conductor_offsite_emergency_ran_message": "Der Notfall-Sync-Job der Route nach {subject} ist gelaufen (Zeitraum unten): Sentinel hat die Route so lange nicht selbst gezogen. Sentinel und seine Verbindung prüfen.",

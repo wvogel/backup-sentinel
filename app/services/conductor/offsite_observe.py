@@ -10,7 +10,10 @@ before the hourly task-history sync stored it. This fills that in from Sentinel'
     stays foreign (`ours=False`), so it occupies the group and the line and is never aborted;
 (c) the end of the latest successful own pull counts as the group's last pull (`last_sync`);
 (d) failed own pulls back off (`not_before["sync", group]`, observer.backoff_until);
-(e) the duration of the latest successful own pull is the group's estimate (`sync_est_s`).
+(e) the duration of the latest successful own pull is the group's estimate (`sync_est_s`);
+(f) an own pull still open (not settled yet, or of unknown outcome) holds its group (`not_before["sync",
+    group]` a minute ahead, renewed every observation while it is open): never planned twice. Its line and
+    ends it occupies only while observer._unsettled_own says so (5 minutes after it ended).
 """
 
 from __future__ import annotations
@@ -23,6 +26,7 @@ from typing import Any
 from app.services.conductor.model import GroupKey, State, Task
 
 SLACK = timedelta(minutes=2)
+OPEN_HOLD = timedelta(minutes=1)  # (f): renewed every observation while the own pull is open
 
 
 def _key(row: Mapping[str, Any]) -> GroupKey:
@@ -79,6 +83,12 @@ def apply(
             if key not in last_sync or row["ended_at"] > last_sync[key]:
                 last_sync[key] = row["ended_at"]
             sync_est[key] = max(1, int((row["ended_at"] - row["started_at"]).total_seconds()))
+    hold = now + OPEN_HOLD
+    for row in pulls:
+        if row["ended_at"] is None and row["grp"]:
+            key = _key(row)
+            current = not_before.get(("sync", key))
+            not_before[("sync", key)] = hold if current is None else max(current, hold)
     for key, seq in runs.items():
         until = backoff_until(seq)
         if until is not None:

@@ -137,6 +137,9 @@ class OffsiteWorld:
                         job_id=t.get("job_id") or "",
                     )
                 )
+        # as the observer: an own task that ended but is not settled yet occupies its slot (v3.43.7/9, stage 4)
+        unsettled, _groups = observer._unsettled_own(own, tasks, {SRC, DST}, set(), now)
+        tasks += unsettled
         plan = GuestPlan(True, "pbs-berlin", "daily", self.route_id, "", None, None)
         guests = tuple(
             Guest(

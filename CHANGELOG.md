@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 #### Changed
 - **Pulls beside the backups of v3.43.0:** a cluster's pause holds its guests' pulls (read again right before each write), a cluster's stop aborts Sentinel's own pulls of its guests' groups; the night window gates only backups, pulls follow their route's windows; a running pull never holds a backup (two backup writers also on a slow datastore), a backup or verify on a slow end holds a pull.
+- **An own pull that ended but is not settled yet** (as v3.43.7/9 for verify, GC and backups) holds its group, so the plan made right after its end never pulls it again. Its line and ends are free at once: PBS no longer runs it and the executor reads them fresh. The executor also refuses a group Sentinel pulled OK this cycle (read after the settle: *offsite_pulled_this_cycle*). A pull that found nothing to copy ends OK and raises no alarm. A guest gone from PVE gets its last snapshot pulled once (it stays an offsite copy) and is never "copied less than today".
 - Texts that said Sentinel starts no syncs yet now name the route's switch (the *Run* box, the timeline, the user and admin guides, ADR-0006); the readiness row on an offsite group owned by someone other than Sentinel's token says how pulls handle it (as the group's owner, never changed).
 
 ## [v3.43.11] - 2026-11-29

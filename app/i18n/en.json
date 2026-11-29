@@ -1944,6 +1944,7 @@
   "notify.conductor_offsite_overdue_title": "Offsite copy overdue: {subject}",
   "notify.conductor_offsite_overdue_message": "The newest pullable snapshot of {subject} is not offsite, and the last successful pull is more than a cycle ago.",
   "notifications.type_conductor_offsite_overdue": "Conductor: offsite copy overdue",
+  "conductor.reason.offsite_pulled_this_cycle": "Sentinel pulled this group this cycle already (just settled): not again.",
   "conductor.reason.offsite_backed_off": "A pull of this group just failed: waiting (back-off).",
   "notify.conductor_offsite_emergency_ran_title": "Emergency sync ran: {subject}",
   "notify.conductor_offsite_emergency_ran_message": "The emergency sync job of the route to {subject} ran (period below): Sentinel had not pulled the route itself for that long. Check Sentinel and its connection.",

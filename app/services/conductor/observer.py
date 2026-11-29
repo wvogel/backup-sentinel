@@ -1090,6 +1090,10 @@ def _unsettled_own(
     The same for an own BACKUP (stage 3, seen live v3.43.8): open in conductor_tasks, no longer running on PVE.
     Without it the plan right after its end plans the guest again and the executor holds it as `own_open`.
 
+    An own PULL (stage 4) is not laid in here: once it ended, its line and both ends are free (the executor reads
+    them fresh); what the settle still owes is the group's `last_sync` and copy, so offsite_observe holds the
+    GROUP of every open own pull (and sync_exec refuses one pulled this cycle, read after the settle).
+
     Bounded: the FULL occupancy (the node and a backup slot of its target; the verify/GC slot) lasts at most
     UNSETTLED_HOLD from the first tick it was found so, a backup's only while its node was read this tick and no
     PBS writer of its group is counted already (never twice). A settle that fails longer (status unreadable, a
