@@ -787,3 +787,36 @@ def test_a_running_own_verify_on_a_slow_store_is_still_aborted_for_a_backup():
     actions = plan(maint(snaps, guests=[guest(100)], datastores=SLOW, clusters=[NIGHT], tasks=[ours],
                          last_prune=pruned_now(snaps)))  # fmt: skip
     assert [a.kind for a in actions] == ["start_backup", "abort"]
+
+
+def test_a_gone_guest_does_not_hold_the_slow_store_verifies():
+    """L6: a guest gone from PVE is never due - it holds nothing back either."""
+    assert night_verifies(guests=[replace(guest(100), gone=True), guest(101)]) == ["vm/200"]
+
+
+def test_after_an_abort_for_a_backup_tonight_the_slow_store_holds_new_verifies_without_flow():
+    """L6: once an own verify was aborted for a backup this night and a guest is still due there, no new verify
+    starts on the slow datastore for the rest of the night - also when no backup flowed for a while."""
+    tonight = {DS_A: NOW - timedelta(minutes=50)}
+    assert night_verifies(ended_ago=timedelta(minutes=40), verify_aborted_for_backup=tonight) == []
+    last_night = {DS_A: DAY_START - timedelta(hours=2)}
+    assert night_verifies(ended_ago=timedelta(minutes=40), verify_aborted_for_backup=last_night) == ["vm/200"]
+    done = [guest(101)]  # nobody due any more: the verifies run
+    assert night_verifies(guests=done, verify_aborted_for_backup=tonight) == ["vm/200"]
+
+
+def test_the_observer_reads_the_abort_for_a_backup_from_the_own_tasks():
+    from app.services.conductor import observer
+
+    rows = [
+        {"kind": "verify", "detail": "aborted: backup_due: OK", "pbs_host": "pbs-a", "store": "store-a",
+         "started_at": NOW - timedelta(hours=2), "ended_at": NOW - timedelta(hours=1)},
+        {"kind": "verify", "detail": "aborted on stop", "pbs_host": "pbs-a", "store": "store-a",
+         "started_at": NOW, "ended_at": NOW},
+        {"kind": "verify", "detail": "aborted: backup_due", "pbs_host": "pbs-b", "store": "store-b",
+         "started_at": NOW - timedelta(minutes=5), "ended_at": None},
+    ]  # fmt: skip
+    assert observer.verify_aborted_for_backup(rows) == {
+        DS_A: NOW - timedelta(hours=1),
+        DS_B: NOW - timedelta(minutes=5),
+    }

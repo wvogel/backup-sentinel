@@ -196,6 +196,9 @@ class State:
     # Groups of an own backup still open in conductor_tasks that occupies nothing more (stage 3): the planner
     # starts no backup of that guest (the executor's `own_open` is the guard); node and slots are free.
     open_backup_groups: frozenset[GroupKey] = frozenset()
+    # L6: datastore -> when an own verify there was last aborted for a backup (`aborted: backup_due`; its end, else
+    # its start): on a slow datastore no new verify starts for the rest of that night while a guest is still due.
+    verify_aborted_for_backup: Mapping[DsKey, datetime] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)

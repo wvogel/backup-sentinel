@@ -658,11 +658,15 @@ def _night_still_due(ctx: _Ctx, d: Datastore) -> bool:
     and allowed to start, has a guest still due there that could start - its node online and not in maintenance
     or settling, not in its retry gap, no own backup of it still open. A hold the planner cannot see (the
     executor's guest_refused, target_differs_from_job, guest_locked, permission hold) is bounded by the flow:
-    with no backup into `d` for NIGHT_FLOW_GAP the verifies run. A running verify is still aborted for a backup."""
+    with no backup into `d` for NIGHT_FLOW_GAP the verifies run - unless an own verify on `d` was aborted for a
+    backup in this night already (L6, `State.verify_aborted_for_backup`): then the hold lasts while a guest is still
+    due, flow or not. A gone guest never counts. A running verify is still aborted for a backup."""
     now = ctx.state.now
     due = False
+    aborted = ctx.state.verify_aborted_for_backup.get(d.key)
+    aborted_tonight = False
     for g in ctx.state.guests:
-        if not g.plan.backup or g.target is None or g.needs_attention or (g.target[0], g.target[1]) != d.key:
+        if not g.plan.backup or g.target is None or g.needs_attention or g.gone or (g.target[0], g.target[1]) != d.key:
             continue
         cluster = ctx.clusters.get(g.cluster_id)
         if cluster is None or cluster.night_end is None or not _cluster_may_start(cluster, ctx.state):
@@ -676,8 +680,9 @@ def _night_still_due(ctx: _Ctx, d: Datastore) -> bool:
             continue
         if night_due(g, ctx.state.snaps.get(g.target), cluster):  # an hourly slot never holds a verify back
             due = True
-            break
-    return due and _backups_flowing(ctx, d)
+            # L6: a verify was aborted for a backup in this night already - hold the rest of it, flow or not
+            aborted_tonight = aborted_tonight or (aborted is not None and aborted >= cluster.day_start)
+    return due and (aborted_tonight or _backups_flowing(ctx, d))
 
 
 def _verify_action(ctx: _Ctx, d: Datastore, key: GroupKey) -> Action:

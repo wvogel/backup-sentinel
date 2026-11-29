@@ -1648,6 +1648,18 @@ def _own_failures(
     return out
 
 
+def verify_aborted_for_backup(own_rows: Iterable[Mapping[str, Any]]) -> dict[DsKey, datetime]:
+    """L6: datastore -> the latest end (else start) of an own verify aborted for a backup (`aborted: backup_due`)."""
+    out: dict[DsKey, datetime] = {}
+    for row in own_rows:
+        if row["kind"] != "verify" or not str(row.get("detail") or "").startswith("aborted: backup_due"):
+            continue
+        at = row.get("ended_at") or row["started_at"]
+        key = (row["pbs_host"], row["store"])
+        out[key] = max(out.get(key, at), at)
+    return out
+
+
 def _failure_counts(
     stored: Iterable[Mapping[str, Any]],
     own: Iterable[Mapping[str, Any]],
@@ -2212,6 +2224,7 @@ def _observe(now: datetime) -> Observation:
         own_unknown=own_unknown,
         copies=copies,
         open_backup_groups=open_backup_groups,
+        verify_aborted_for_backup=verify_aborted_for_backup(own_rows),
     )
     _log_ambiguous(state)
     global _not_ready, _observed
