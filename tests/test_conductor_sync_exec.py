@@ -4,6 +4,7 @@ import os
 import unittest
 from dataclasses import replace
 from datetime import timedelta
+from unittest import mock
 
 import pytest
 
@@ -15,7 +16,7 @@ from offsite_world import DST, NOW, OLD_JOB, TOKEN, OffsiteWorld
 
 from app import db
 from app.services.api_client import APIError
-from app.services.conductor import executor, sync_exec
+from app.services.conductor import engine, executor, observer, sync_exec
 from app.services.conductor.settings import MARK
 
 
@@ -293,11 +294,59 @@ def test_api_error_without_status_on_run_is_unknown_and_not_repeated(w, monkeypa
 
 def test_a_cluster_stop_aborts_with_its_own_reason(w) -> None:
     w.tick(NOW)
-    w.cluster_stopped = True
+    db.set_switch("cluster", str(w.cid), "stop", None, "alice@example.com")  # stage 3's per-cluster stop
     w.tick(NOW + timedelta(minutes=1))
     (own,) = syncs(w)
     assert own["detail"].startswith(sync_exec.CLUSTER_STOP_DETAIL)
     assert [d["reason"] for d in w.decisions() if d["kind"] == "abort"] == [sync_exec.CLUSTER_STOP]
+
+
+def test_a_cluster_stop_set_after_the_observation_aborts_from_the_fresh_switches(w) -> None:
+    w.tick(NOW)
+    stale = observer.Observation(w.state(NOW + timedelta(minutes=1)))  # observed before the stop
+    db.set_switch("cluster", str(w.cid), "stop", None, "alice@example.com")
+    with mock.patch.object(engine.observer, "observe_full", return_value=stale):
+        engine.tick(NOW + timedelta(minutes=1), act=executor.act)
+    (own,) = syncs(w)
+    assert own["detail"].startswith(sync_exec.CLUSTER_STOP_DETAIL)
+    assert [d["reason"] for d in w.decisions() if d["kind"] == "abort"] == [sync_exec.CLUSTER_STOP]
+    assert executor.GLOBAL_STOP not in [d["reason"] for d in w.decisions()]
+
+
+def test_a_cluster_pause_aborts_nothing_and_starts_nothing(w) -> None:
+    w.tick(NOW)
+    (first,) = syncs(w)
+    db.set_switch("cluster", str(w.cid), "pause", NOW + timedelta(hours=2), "alice@example.com")
+    w.dst.finish(first["upid"])
+    w.tick(NOW + timedelta(minutes=1))
+    rows = syncs(w)
+    assert len(rows) == 1 and not str(rows[0]["detail"] or "").startswith(executor.ABORT_PREFIX)
+    assert not [d for d in w.decisions() if d["kind"] == "abort"]
+
+
+def test_cluster_held_reads_stage_3s_cluster_switches(w) -> None:
+    assert sync_exec.cluster_held(w.cid, NOW) is False
+    assert sync_exec.cluster_held(None, NOW) is False
+    db.set_switch("cluster", str(w.cid), "pause", NOW + timedelta(hours=1), "alice@example.com")
+    assert sync_exec.cluster_held(w.cid, NOW) is True
+    assert sync_exec.cluster_held(w.cid, NOW + timedelta(hours=2)) is False  # the pause ran out
+    db.set_switch("cluster", str(w.cid), "stop", None, "alice@example.com")
+    assert sync_exec.cluster_held(w.cid, NOW + timedelta(days=3)) is True  # a stop holds until "continue"
+    db.clear_switch("cluster", str(w.cid))
+    assert sync_exec.cluster_held(w.cid, NOW) is False
+
+
+def test_a_cluster_pause_set_after_the_plan_holds_the_pull_before_the_write(w) -> None:
+    real = sync_exec.cluster_held
+
+    def paused_now(cluster_id, now):
+        db.set_switch("cluster", str(w.cid), "pause", now + timedelta(hours=1), "alice@example.com")
+        return real(cluster_id, now)
+
+    with mock.patch.object(sync_exec, "cluster_held", side_effect=paused_now):
+        w.tick(NOW)
+    assert not syncs(w) and not w.runs()
+    assert executor.HELD_BY_SWITCH in reasons(w)
 
 
 def test_no_slot_job_is_created_once_the_route_was_switched_back(w, monkeypatch) -> None:

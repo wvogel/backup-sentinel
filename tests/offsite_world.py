@@ -158,6 +158,7 @@ class OffsiteWorld:
         )
         route = db.get_conductor_route(self.route_id)
         pause, stopped, maintenance = observer._switches(now)
+        cluster_pause, cluster_stop = observer.cluster_switches(now)[0].get(self.cid, (None, False))  # stage 3
         stored = {(d["pbs_host"], d["store"]): d for d in db.list_conductor_datastores()}
         datastores = tuple(
             Datastore(
@@ -175,7 +176,12 @@ class OffsiteWorld:
             now=now,
             clusters=(
                 Cluster(
-                    self.cid, "dry_run", now - timedelta(hours=3), now - timedelta(days=1), None, self.cluster_stopped
+                    self.cid,
+                    "dry_run",
+                    now - timedelta(hours=3),
+                    now - timedelta(days=1),
+                    cluster_pause,
+                    self.cluster_stopped or cluster_stop,
                 ),
             ),
             guests=guests,

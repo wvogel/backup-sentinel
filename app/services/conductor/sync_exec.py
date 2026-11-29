@@ -28,8 +28,8 @@ A start, in this order - any "no" leaves one decision row with its reason and no
 
 An abort (the planner's, at window end) only of an own open pull the observation shows running, once,
 through the connection that started it; the writer refuses a run of another auth-id (it then runs to its
-end; logged once). `on_tick`: a global stop or a cluster's stop aborts own pulls (once each); overdue groups
-are announced; idle slot jobs of routes no longer `active` are deleted.
+end; logged once). `on_tick`: a global stop or a cluster's stop (both read fresh) aborts own pulls (once
+each); overdue groups are announced; idle slot jobs of routes no longer `active` are deleted.
 """
 
 from __future__ import annotations
@@ -68,9 +68,14 @@ _SLOT_COMMENT = "pull slot - run by Sentinel, do not edit"
 
 
 def cluster_held(cluster_id: int | None, now: datetime) -> bool:
-    """Whether the guest's cluster holds its pulls right now (read again before every write). The merge hook
-    for stage 3's per-cluster pause/stop switches; until then the cluster's hold comes from the observation."""
-    return False
+    """Whether the guest's cluster holds its pulls right now, read again before every write from stage 3's
+    per-cluster switches: stopped, or paused until later than `now`. A guest of no cluster is not held here
+    (the planner never plans its pull). Raises when the switches are unreadable (the caller holds the pull)."""
+    if cluster_id is None:
+        return False
+    clusters, _nodes = observer.cluster_switches(now)
+    pause, stopped = clusters.get(cluster_id, (None, False))
+    return stopped or (pause is not None and pause > now)
 
 
 # --- small helpers ---
@@ -514,17 +519,33 @@ def on_tick(run: Any) -> None:
     """Stop aborts own pulls; overdue groups are announced; idle slot jobs of routes not active are deleted."""
     state = run.obs.state
     pulls = sorted((r for r in run.own.values() if r["kind"] == "sync"), key=lambda r: r["id"])
-    if state.global_stopped:
-        _abort_all(run, pulls, executor.STOP_DETAIL, executor.GLOBAL_STOP)
-    else:
-        stopped = {c.id for c in state.clusters if c.stopped}
-        if stopped:
-            keys = {g.offsite for g in state.guests if g.cluster_id in stopped and g.offsite}
-            mine = [r for r in pulls if (r["pbs_host"], r["store"], r["ns"] or "", r["grp"] or "") in keys]
-            _abort_all(run, mine, CLUSTER_STOP_DETAIL, CLUSTER_STOP)
+    if pulls:
+        _abort_on_stop(run, pulls)
     for key in overdue_groups(state):
         executor._notify("offsite_overdue", _label(*key))
     _delete_idle_slots(run)
+
+
+def _abort_on_stop(run: Any, pulls: list[Mapping[str, Any]]) -> None:
+    """The global stop, else a cluster's stop, read fresh (as stage 3's backups do): the global stop aborts every
+    own pull (`global_stop`), a cluster's stop the own pulls of its guests' offsite groups (`offsite_cluster_stop`).
+    A pause aborts nothing. Switches unreadable: the observation's (read at the start of the tick)."""
+    state = run.obs.state
+    try:
+        _pause, global_stopped, _maintenance = observer._switches(run.now)
+        clusters, _nodes = observer.cluster_switches(run.now)
+        stopped = {cid for cid, (_p, stop) in clusters.items() if stop}
+    except Exception:
+        logger.exception("Conductor: switches unreadable; the observed stop decides the abort of own pulls")
+        global_stopped = state.global_stopped
+        stopped = {c.id for c in state.clusters if c.stopped}
+    if global_stopped:
+        _abort_all(run, pulls, executor.STOP_DETAIL, executor.GLOBAL_STOP)
+        return
+    if stopped:
+        keys = {g.offsite for g in state.guests if g.cluster_id in stopped and g.offsite}
+        mine = [r for r in pulls if (r["pbs_host"], r["store"], r["ns"] or "", r["grp"] or "") in keys]
+        _abort_all(run, mine, CLUSTER_STOP_DETAIL, CLUSTER_STOP)
 
 
 def _delete_idle_slots(run: Any) -> None:
