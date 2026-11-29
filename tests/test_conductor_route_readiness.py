@@ -267,3 +267,10 @@ def test_a_stopped_cluster_off_and_its_rows_do_not_block_the_route(w) -> None:
     after = rr.check_route(w.route_id, now=NOW)
     assert {c.kind for c in after} <= set(rr.KEYS)  # only the route's own rows
     assert [c.key for c in rr.blocking(after, True)] == [c.key for c in rr.blocking(before, True)]
+
+
+def test_a_guest_gone_from_pve_is_no_copy_less_than_today() -> None:
+    from dataclasses import replace
+
+    gone = replace(guest(100, ds=SRC, offsite=DST, offsite_ns="site-a", route_id=1), gone=True)
+    assert rr.uncovered(ROUTE, [EXACT], ["vm/100"], [gone], []) == []  # Sentinel still pulls it (its last copy)

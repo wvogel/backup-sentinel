@@ -211,3 +211,49 @@ def test_the_night_window_gates_backups_not_pulls() -> None:
     closed = route(mode="active", window_open=False, window_end=None)
     s = real_state(sstate([g], clusters=[night_open], routes=(closed,), snaps=snaps))
     assert [a.kind for a in active_actions(plan(s), s)] == ["start_backup"]
+
+
+# --- v3.43.9: no new verify on a slow datastore while the night's backups flow - and the pulls ---
+
+
+def _slow_night(snaps, night_end, tasks=()):
+    g = sguest(100)
+    due = guest(101, "pve-node-2", ds=DS_A)  # a guest of the active cluster still due tonight on DS_A
+    c = replace(cluster(mode="active"), night_end=night_end)
+    gc_done = NOW - timedelta(days=1)  # no GC due (a due GC would hold the verify on its own)
+    stores = [ds(DS_A, slow=True, mode="active", last_gc_end=gc_done), ds(DS_B, mode="active", last_gc_end=gc_done)]
+    s = state([g, due], datastores=stores, snaps={g.target: snaps}, routes=(route(mode="active"),),
+              clusters=[c], tasks=list(tasks))  # fmt: skip
+    return real_state(s)
+
+
+def test_the_slow_night_rule_holds_verifies_not_beyond_the_night_and_pulls_never_wait_for_it() -> None:
+    fresh = vsnap(NOW - timedelta(minutes=15), verified=None)  # tonight's backup of vm/100: ended 5 min ago
+    # the night flows into slow DS_A: no new verify there, and no pull out of it beside the chosen backup
+    s = _slow_night((fresh,), NOW + timedelta(hours=2))
+    actions = plan(s)
+    assert [a.group for a in kinds(actions, "start_backup")] == ["vm/101"]
+    assert not kinds(actions, "start_verify") and not kinds(actions, "start_sync")
+    # the night is over: the verify runs (the rule never holds past the night window)
+    s = _slow_night((fresh,), NOW - timedelta(minutes=1))
+    assert [a.group for a in kinds(plan(s), "start_verify")] == ["vm/100"]
+    # a pull never needs tonight's verify: it copies the newest VERIFIED snapshot (yesterday's) and goes first
+    older = vsnap(NOW - timedelta(days=1))
+    s = _slow_night((older, fresh), NOW - timedelta(minutes=1))
+    actions = plan(s)
+    assert pulls(actions) == ["vm/100"] and not kinds(actions, "start_verify")  # one heavy thing on slow DS_A
+
+
+# --- v3.43.11: guests gone from PVE ---
+
+
+def test_a_guest_gone_from_pve_gets_its_last_snapshot_pulled_once_and_no_backup() -> None:
+    g = replace(sguest(100), gone=True)
+    yesterday = vsnap(DONE - timedelta(days=1))  # its last backup, made before it was deleted in PVE
+    s = _active_both([g], datastores=[ds(DS_A, mode="active"), ds(DS_B, mode="active")],
+                     snaps={g.target: (yesterday,)})  # fmt: skip
+    actions = active_actions(plan(s), s)
+    assert [a.kind for a in actions if a.kind in ("start_backup", "start_sync")] == ["start_sync"]
+    # copied: nothing new will come (no backups of a gone guest), so nothing more is pulled; the copies stay
+    s = replace(s, snaps={g.target: (yesterday,), g.offsite: (yesterday,)})
+    assert not kinds(plan(s), "start_sync") and not kinds(plan(s), "start_backup")

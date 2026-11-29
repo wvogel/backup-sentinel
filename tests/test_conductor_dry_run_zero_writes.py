@@ -13,7 +13,7 @@ from fake_pbs import FakePbs
 from fake_pve import FakePve
 
 from app import db
-from app.services.conductor import backup_exec, emergency, emergency_backup, engine, executor, observer
+from app.services.conductor import backup_exec, emergency, emergency_backup, emergency_sync, engine, executor, observer
 from app.web import sync
 
 PVE = "pve-berlin.example.com"
@@ -26,16 +26,20 @@ def setUpModule() -> None:
 
 class ZeroWrites(unittest.TestCase):
     def setUp(self) -> None:
-        for module in (observer, engine, executor, backup_exec, emergency_backup, emergency):
+        for module in (observer, engine, executor, backup_exec, emergency_backup, emergency, emergency_sync):
             module.reset()
         from app.services import proxmox_progress
 
         with proxmox_progress._cache_lock:  # the running-backup cache other tests filled (same cluster id)
             proxmox_progress._cache.clear()
             proxmox_progress._failed_nodes.clear()
+        # stage 4: the route tables too - a route left active by another test would push its emergency sync job
         with db.connect() as conn, conn.cursor() as cur:
-            cur.execute("TRUNCATE clusters, conductor_tasks, conductor_switches, conductor_takeover, conductor_cluster,"
-                        " conductor_datastore, conductor_decisions, pbs_connections RESTART IDENTITY CASCADE")  # fmt: skip
+            cur.execute(
+                "TRUNCATE clusters, conductor_tasks, conductor_switches, conductor_takeover, conductor_cluster,"
+                " conductor_datastore, conductor_decisions, pbs_connections, conductor_route,"
+                " conductor_route_jobs, conductor_pull_slots RESTART IDENTITY CASCADE"
+            )
             conn.commit()
         db.create_cluster("pve-berlin", "pve-berlin", f"https://{PVE}:8006", "secret")
         db.finalize_cluster_registration({"cluster_slug": "pve-berlin", "api_user": "backup-sentinel@pve",
