@@ -16,10 +16,15 @@
   <p class="muted conductor-intro">{{ t('conductor.intro') }}</p>
   <form action="/clusters/{{ cluster.slug }}/conductor/cluster" method="post" class="conductor-form">
     <label><span>{{ t('conductor.mode') }}</span>
+      {%- if cs.mode == 'active' %}
+      {#- stage 3: an active cluster's mode changes only through the hand-back; the form posts no mode then -#}
+      <select disabled><option selected>{{ t('conductor.mode_active') }}</option></select>
+      {%- else %}
       <select name="mode">
         <option value="off" {% if cs.mode == 'off' %}selected{% endif %}>{{ t('conductor.mode_off') }}</option>
         <option value="dry_run" {% if cs.mode == 'dry_run' %}selected{% endif %}>{{ t('conductor.mode_dry_run') }}</option>
       </select>
+      {%- endif %}
     </label>
     {#- Empty = inherited (app defaults, then the built-in): the grey value says which, the tooltip where from. A text field: a time field cannot show a grey value. -#}
     <label><span>{{ t('conductor.start_time') }}</span><input type="text" name="start_time" value="{{ cs.start_time }}" placeholder="{{ conductor.inherit.start_time.value }}"{% if not cs.start_time %} title="{{ conductor.inherit.start_time.title }}"{% endif %} pattern="([01]?[0-9]|2[0-3]):[0-5][0-9]" maxlength="5" inputmode="numeric" autocomplete="off"></label>

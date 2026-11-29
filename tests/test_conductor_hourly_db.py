@@ -103,3 +103,14 @@ class HourlyNightAndDay(ClusterPageCase):
             ok, _ = self.obs({g.target: (f.snap(local(1, "13:10")),)})
             backup_exec._notify_hourly_missed(ok, local(1, "19:05"), {self.cid: "pve-berlin"})
             self.assertEqual(sent, [])  # one run in the window is enough
+
+    def test_an_active_clusters_form_posts_no_mode(self) -> None:
+        """Else "aus" was preselected and saving the window (or anything) was refused: "hand it back first"."""
+        from test_cluster_tabs import panel
+
+        run = panel(self.page(ADMIN), "run")
+        form = run[run.index('action="/clusters/a/conductor/cluster"') :]
+        form = form[: form.index("</form>")]
+        self.assertNotIn('name="mode"', form)
+        self.assertIn("<option selected>active</option>", form)
+        self.assertIn('name="hourly_start"', form)
