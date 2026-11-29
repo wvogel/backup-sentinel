@@ -242,7 +242,7 @@
             {%- if conductor.admin %}<button type="button" class="conductor-edit js-open-settings" aria-label="{{ edit_label }}" data-base-label="{{ edit_base }}">{% endif %}
             <span class="conductor-full">
               {%- if not plan.backup %}{{ warn }}<span class="muted">{{ t('conductor.no_backup') }}</span>
-              {%- else %}<span class="conductor-plan{% if plan.muted %} muted{% endif %}"><span class="conductor-line">{{ warn }}{{ plan.storage or '–' }}{% if plan.weekly %}&nbsp;·&nbsp;{{ t('conductor.weekly') }}{% endif %}</span>{% if plan.offsite %}<span class="conductor-line">→&nbsp;{{ plan.offsite }}</span>{% endif %}</span>{% endif -%}
+              {%- else %}<span class="conductor-plan{% if plan.muted %} muted{% endif %}"><span class="conductor-line">{{ warn }}{{ plan.storage or '–' }}{% if plan.weekly %}&nbsp;·&nbsp;{{ t('conductor.weekly') }}{% endif %}{% if plan.hourly %}&nbsp;·&nbsp;{{ t('conductor_backup.every_short', n=plan.hourly) }}{% endif %}</span>{% if plan.offsite %}<span class="conductor-line">→&nbsp;{{ plan.offsite }}</span>{% endif %}</span>{% endif -%}
               {{ off.line(osync) }}
             </span>
             {#- Compact form: no backup = crossed circle, offsite copy = arrow into a target, else the plain target. #}

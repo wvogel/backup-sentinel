@@ -90,12 +90,21 @@
 
   function openBulk(section) {
     form.reset();
+    for (const box of form.querySelectorAll(".js-hourly")) box.hidden = true;
     updateBar();
     setFleecing(selected().map((box) => (data.guests[box.value] || {}).node));
     field("fleecing").value = "";
     showSection(section);
     dialog.showModal();
   }
+
+  // stage 3 (D1/D2): the fields of the hourly cadence show while "hourly" is chosen.
+  document.addEventListener("change", (event) => {
+    const el = event.target;
+    if (!el.matches('select[name="cadence"]')) return;
+    const box = el.form?.querySelector(".js-hourly");
+    if (box) box.hidden = el.value !== "hourly";
+  });
 
   document.addEventListener("change", (event) => {
     const el = event.target;
@@ -234,6 +243,14 @@
       openTakeover(opener);
     }
   });
+  // stage 3 (D1/D2): the fields of the hourly cadence show while "hourly" is chosen.
+  document.addEventListener("change", (event) => {
+    const el = event.target;
+    if (!el.matches('select[name="cadence"]')) return;
+    const box = el.form?.querySelector(".js-hourly");
+    if (box) box.hidden = el.value !== "hourly";
+  });
+
   document.addEventListener("change", (event) => {
     const el = event.target;
     if (el.classList.contains("js-conductor-no-prune")) applyNoPrune(el);

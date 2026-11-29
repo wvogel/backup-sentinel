@@ -87,6 +87,9 @@ class Guest:
     # v3.43.11: no longer in PVE (`db_clusters.gone_sql`: missing at the last PVE sync, not merely on an offline
     # node). Never due, never started; its groups stay observed (retention, verify, copies).
     gone: bool = False
+    # Stage 3 (D1): the latest slot of the hourly cadence at or before now while now lies in the cluster's daytime
+    # window (`cadence.hourly_slot`); None outside it and for a guest that is not hourly.
+    hourly_slot: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)

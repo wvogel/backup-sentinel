@@ -270,7 +270,8 @@ class ConductorRoutesTestCase(unittest.TestCase):
             ({"vm_ids": [one], "target": "storage:"}, 400),
             ({"vm_ids": [one], "target": "storage"}, 400),
             ({"vm_ids": [one], "target": "sometimes"}, 400),
-            ({"vm_ids": [one], "cadence": "hourly"}, 400),
+            ({"vm_ids": [one], "cadence": "hourly"}, 400),  # no keep-hourly in the built-in retention (D3)
+            ({"vm_ids": [one], "cadence": "every_minute"}, 400),
             ({"vm_ids": [one], "offsite": "elsewhere"}, 400),
             ({"vm_ids": [one], "offsite": "route"}, 400),
             ({"vm_ids": [one], "offsite": "route:x"}, 400),
@@ -285,6 +286,48 @@ class ConductorRoutesTestCase(unittest.TestCase):
         ):
             self.assertEqual(self.post("/clusters/a/conductor/guests", data).status_code, expected, data)
         self.assertEqual(self.policies(), {})
+
+    # --- stage 3: the hourly cadence (D1-D3) ------------------------------------
+
+    def test_hourly_without_keep_hourly_in_the_resolved_retention_is_refused(self) -> None:
+        one = str(self.ids[100])
+        response = self.post(
+            "/clusters/a/conductor/guests", {"vm_ids": [one], "cadence": "hourly", "hourly_every": "2"}
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("keep-hourly", response.text)
+        self.assertEqual(self.policies(), {})
+
+    def test_hourly_with_keep_hourly_stores_n_and_the_nightly_flag(self) -> None:
+        one = str(self.ids[100])
+        db.set_conductor_cluster(self.cid, default_storage="pbs-a")
+        db.set_conductor_namespace("pbs-a.example.de", "store-a", "", {"keep-hourly": 12, "keep-daily": 30}, None)
+        data = {"vm_ids": [one], "cadence": "hourly", "hourly_every": "3"}  # the nightly box not ticked
+        self.assertEqual(self.post("/clusters/a/conductor/guests", data).status_code, 303)
+        policy = self.policies()[100]
+        self.assertEqual(
+            (policy["c_cadence"], policy["c_hourly_every"], policy["c_hourly_nightly"]), ("hourly", 3, False)
+        )
+        self.assertEqual(policy["backup_policy_override"], "daily")  # monitoring expects it daily
+        # the guest's own retention without keep-hourly: refused, nothing changes
+        bad = {"vm_ids": [one], "retention_change": "1", "keep-daily": "7"}
+        self.assertEqual(self.post("/clusters/a/conductor/guests", bad).status_code, 400)
+        self.assertIsNone(self.policies()[100]["c_retention"])
+        for n in ("0", "13"):
+            data = {"vm_ids": [one], "cadence": "hourly", "hourly_every": n, "hourly_nightly": "1"}
+            self.assertEqual(self.post("/clusters/a/conductor/guests", data).status_code, 400)
+        data = {"vm_ids": [one], "cadence": "hourly", "hourly_every": "1", "hourly_nightly": "1"}
+        self.assertEqual(self.post("/clusters/a/conductor/guests", data).status_code, 303)
+        self.assertEqual((self.policies()[100]["c_hourly_every"], self.policies()[100]["c_hourly_nightly"]), (1, True))
+
+    def test_the_hourly_window_is_validated_and_saved(self) -> None:
+        bad = {"hourly_start": "19:00", "hourly_end": "07:00"}
+        self.assertEqual(self.post("/clusters/a/conductor/cluster", bad).status_code, 400)
+        self.assertEqual(self.post("/clusters/a/conductor/cluster", {"hourly_end": "06:00"}).status_code, 400)
+        ok = {"hourly_start": "6:00", "hourly_end": ""}
+        self.assertEqual(self.post("/clusters/a/conductor/cluster", ok).status_code, 303)
+        row = db.get_conductor_cluster(self.cid)
+        self.assertEqual((row["hourly_start"].strftime("%H:%M"), row["hourly_end"]), ("06:00", None))
 
     # --- one cadence for monitoring and the conductor ---------------------------
 

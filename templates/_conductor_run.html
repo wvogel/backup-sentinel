@@ -94,6 +94,7 @@
   {% if run.night %}<p class="rt-night">{{ run.night }}</p>
   {% for line in run.night_lists %}<p class="rt-night-list">{{ line.label }} {% for g in line.guests %}{{ g.name }} ({{ g.vmid }}) – {{ g.reason }}{% if not loop.last %}; {% endif %}{% endfor %}</p>
   {% endfor %}{% endif %}
+  {% if run.day %}<p class="rt-night">{{ run.day }}</p>{% endif %}
   {% if run.decisions %}
   <h4 class="conductor-sub">{{ t('conductor.rt_decisions') }}</h4>
   <div class="table-scroll">

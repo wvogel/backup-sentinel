@@ -72,7 +72,9 @@ class GuestSettingsTestCase(ClusterPageCase):
             ],
         )
         self.assertEqual([o for o in options(html, "cadence") if o[2]], [("weekly", "weekly", True)])
-        self.assertEqual([o[0] for o in options(html, "cadence")], ["inferred", "daily", "weekly"])  # always three
+        self.assertEqual(
+            [o[0] for o in options(html, "cadence")], ["inferred", "daily", "weekly", "hourly"]
+        )  # always four
         self.assertEqual([o for o in options(self.fragment(102), "target") if o[2]], [("none", "no backup", True)])
 
     def test_one_form_posts_to_the_guests_route_for_this_guest_only(self) -> None:
@@ -89,7 +91,12 @@ class GuestSettingsTestCase(ClusterPageCase):
         html = self.fragment(100)
         self.assertEqual(
             options(html, "cadence"),
-            [("inferred", "automatic (detected: daily)", True), ("daily", "daily", False), ("weekly", "weekly", False)],
+            [
+                ("inferred", "automatic (detected: daily)", True),
+                ("daily", "daily", False),
+                ("weekly", "weekly", False),
+                ("hourly", "every N hours (daytime)", False),
+            ],
         )
         with db.connect() as conn, conn.cursor() as cur:
             cur.execute("UPDATE vms SET backup_kind = 'weekly' WHERE vmid = 100")
@@ -102,6 +109,20 @@ class GuestSettingsTestCase(ClusterPageCase):
         options_ = options(self.fragment(100), "cadence")
         self.assertEqual([o for o in options_ if o[2]], [("weekly", "weekly", True)])
         self.assertIn("inferred", [o[0] for o in options_])  # the way back is always there
+
+    def test_an_hourly_guest_shows_its_cadence_n_and_the_nightly_box(self) -> None:
+        """Stage 3 (D1/D2): "hourly" selected, N selected, the box as stored; viewers read it in words."""
+        db.upsert_guest_conductor(self.ids[100], c_cadence="hourly", c_hourly_every=4, c_hourly_nightly=False,
+                                  backup_policy_override="daily")  # fmt: skip
+        html = self.fragment(100)
+        self.assertEqual([o for o in options(html, "cadence") if o[2]], [("hourly", "every N hours (daytime)", True)])
+        self.assertEqual([o for o in options(html, "hourly_every") if o[2]], [("4", "every 4 h", True)])
+        box = re.search(r'<input type="checkbox" name="hourly_nightly"[^>]*>', html).group(0)
+        self.assertNotIn("checked", box)
+        self.assertNotIn('class="conductor-hourly js-hourly" hidden', html)
+        text = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", self.fragment(100, VIEWER))).strip()
+        self.assertIn("Cadence: every 4 h in the day (not at night)", text)
+        self.assertIn('class="conductor-hourly js-hourly" hidden', self.fragment(103))  # not hourly: hidden
 
     def test_saving_an_untouched_form_pins_nothing(self) -> None:
         html = self.fragment(100)

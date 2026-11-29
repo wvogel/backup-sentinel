@@ -19,7 +19,7 @@ CLUSTER_MODES = ("off", "dry_run", "active")
 # A datastore's switch. "active" is reached only through the checked takeover (POST /conductor/datastore/activate)
 # and left only through the hand-back; the ordinary datastore form offers MODES alone.
 DATASTORE_MODES = ("off", "dry_run", "active")
-CADENCES = ("daily", "weekly")
+CADENCES = ("daily", "weekly", "hourly")  # hourly: every N hours within the cluster's daytime window (D1)
 # What the guest form posts for the cadence: "inferred" = as the backup jobs say (no cadence of its own).
 CADENCE_CHOICES = (*CADENCES, "inferred")
 TABS = ("overview", "run")  # the cluster page's tabs, as URL fragments
@@ -63,6 +63,19 @@ def hhmm(value: str, name: str = "time") -> str:
     if not match:
         raise Invalid(f"{name}: not a time (HH:MM)")
     return f"{int(match.group(1)):02d}:{match.group(2)}"
+
+
+def hourly_every(value: str) -> int:
+    """N of the cadence "every N hours" (1..12)."""
+    return number(value, 1, 12, "hourly_every")
+
+
+def hourly_window(start: str, end: str) -> tuple[str, str]:
+    """The daytime window of the hourly cadence: two times, start before end (no wrap past midnight)."""
+    begin, finish = hhmm(start, "hourly_start"), hhmm(end, "hourly_end")
+    if begin >= finish:
+        raise Invalid("hourly window: the start must lie before the end (no wrap past midnight)")
+    return begin, finish
 
 
 def storage_name(value: str, name: str = "storage") -> str:

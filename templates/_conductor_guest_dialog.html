@@ -2,7 +2,7 @@
     edited in its expanded row (templates/_vm_backup_settings.html) with the same fields (_conductor_macros.html).
     static/js/conductor.js fills it from #conductor-data (the "unchanged" fleecing choice exists here only).
     `conductor` comes from app/services/conductor/page.py. -#}
-{% from "_conductor_macros.html" import target_field, cadence_field, offsite_field, fleecing_field, retention_fields %}
+{% from "_conductor_macros.html" import target_field, cadence_field, hourly_fields, offsite_field, fleecing_field, retention_fields %}
 <script type="application/json" id="conductor-data">{{ conductor.dialog|tojson }}</script>
 <dialog class="log-dialog conductor-dialog" id="conductor-bulk" aria-labelledby="conductor-bulk-title">
   <form action="/clusters/{{ cluster.slug }}/conductor/guests" method="post" id="conductor-bulk-form" class="conductor-dialog-form">
@@ -19,7 +19,7 @@
         {{ offsite_field(conductor, none) }}
         {% if not conductor.routes %}<p class="muted conductor-hint">{{ t('conductor.routes_hint') }}</p>{% endif %}
       </div>
-      <div class="conductor-fields" data-section="cadence">{{ cadence_field(conductor, none) }}</div>
+      <div class="conductor-fields" data-section="cadence">{{ cadence_field(conductor, none) }}{{ hourly_fields(none) }}</div>
       <div class="conductor-fields conductor-more" data-section="more">
         {{ fleecing_field(conductor, none, conductor.fleecing.default.options) }}
         <div class="conductor-retention">

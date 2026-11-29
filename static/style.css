@@ -5416,3 +5416,10 @@ button.topo-light:hover { transform: none; box-shadow: none; background: var(--p
   .pve-retention-table td::before { content: attr(data-label); color: var(--muted); text-align: left; }
 }
 .pve-retention-warn { display: flex; gap: 6px; align-items: baseline; margin: 4px 0 0; font-size: 0.85rem; font-weight: 600; }
+
+/* --- stage 3: the hourly cadence's fields (N, the nightly backup) in a row of their own --- */
+.conductor-hourly { display: flex; flex-wrap: wrap; align-items: end; gap: 8px 16px; }
+.conductor-hourly[hidden] { display: none; }
+.conductor-hourly > label:first-child { min-width: 9rem; }
+.conductor-hourly .conductor-hint { flex-basis: 100%; margin: 0; }
+/* --- end stage 3 --- */

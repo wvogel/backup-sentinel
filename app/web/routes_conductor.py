@@ -35,6 +35,8 @@ logger = logging.getLogger(__name__)
 
 _FLEECING_DEFAULT, _FLEECING_OFF = "default", "off"
 _INFERRED = "inferred"  # cadence choice: as the backup jobs say
+_HOURLY = "hourly"  # stage 3 (D1): every N hours within the cluster's daytime window
+_KINDS = ("daily", "weekly")  # what monitoring's expected kind knows
 _NODE_FLEECING = "node_fleecing."
 
 
@@ -127,6 +129,15 @@ async def update_cluster(request: Request, cluster_slug: str) -> RedirectRespons
             fields["night_end"] = _optional(_text(form, "night_end"), validate.hhmm, "night_end")
         if "weekly_day" in form:
             fields["weekly_day"] = _optional(_text(form, "weekly_day"), validate.weekday, "weekly_day")
+        if "hourly_start" in form or "hourly_end" in form:  # D1: the daytime window; empty = the built-in
+            start = _optional(_text(form, "hourly_start"), validate.hhmm, "hourly_start")
+            end = _optional(_text(form, "hourly_end"), validate.hhmm, "hourly_end")
+            app = app_defaults.load()
+            validate.hourly_window(
+                start or chain.resolve_cluster_value("hourly_start", None, app).value,
+                end or chain.resolve_cluster_value("hourly_end", None, app).value,
+            )
+            fields["hourly_start"], fields["hourly_end"] = start, end
         if "default_storage" in form:
             value = _text(form, "default_storage")
             # An unchanged stale value (no longer a PBS storage) may stay; a new one must exist.
@@ -225,6 +236,9 @@ async def update_guests(request: Request, cluster_slug: str) -> RedirectResponse
         cadence = _text(form, "cadence")
         if cadence:
             validate.choice(cadence, validate.CADENCE_CHOICES, "cadence")
+        if cadence == _HOURLY:  # D1/D2: N (1..12) and whether the nightly backup stays (the box; on by default)
+            fields["c_hourly_every"] = validate.hourly_every(_text(form, "hourly_every") or str(chain.HOURLY_EVERY))
+            fields["c_hourly_nightly"] = bool(_text(form, "hourly_nightly"))
         offsite = _text(form, "offsite")
         if offsite:
             if offsite in ("default", "none"):
@@ -269,7 +283,10 @@ async def update_guests(request: Request, cluster_slug: str) -> RedirectResponse
         for i in ids:
             stored = policies.get(own[i]) or {}
             override = stored.get("backup_policy_override")
-            shown_cadence = override if override in validate.CADENCES else _INFERRED
+            # an hourly guest shows its own cadence; monitoring expects it daily (it has no hourly kind)
+            shown_cadence = (
+                _HOURLY if stored.get("c_cadence") == _HOURLY else override if override in _KINDS else _INFERRED
+            )
             stored_none = (stored.get("c_backup") or "default") == "none"
             switched = bool(target) and (target == "none") != stored_none
             changed = bool(cadence) and cadence != shown_cadence
@@ -278,13 +295,16 @@ async def update_guests(request: Request, cluster_slug: str) -> RedirectResponse
                 if (target == "none") if target else stored_none:
                     extra["backup_policy_override"] = "none"
                 else:
-                    extra["backup_policy_override"] = None if cadence in ("", _INFERRED) else cadence
+                    extra["backup_policy_override"] = (
+                        None if cadence in ("", _INFERRED) else "daily" if cadence == _HOURLY else cadence
+                    )
             if cadence and (changed or switched or (cadence != _INFERRED and cadence != stored.get("c_cadence"))):
                 extra["c_cadence"] = detected[i] if cadence == _INFERRED else cadence
             per_guest[i] = extra
         expected = {i: e["backup_policy_override"] for i, e in per_guest.items() if "backup_policy_override" in e}
         if not fields and not any(per_guest.values()):
             raise Invalid("nothing to change")
+        _refuse_hourly_without_keep(cluster, ids, own, policies, fields, per_guest, storages)
 
         for vm_id in ids:
             db.upsert_guest_conductor(vm_id, **fields, **per_guest[vm_id])
@@ -297,6 +317,38 @@ async def update_guests(request: Request, cluster_slug: str) -> RedirectResponse
         return _redirect(f"/clusters/{cluster_slug}#overview")
 
     return await _run(handle)
+
+
+def _refuse_hourly_without_keep(
+    cluster: dict[str, Any],
+    ids: list[int],
+    own: dict[int, int],
+    policies: dict[int, dict[str, Any]],
+    fields: dict[str, Any],
+    per_guest: dict[int, dict[str, Any]],
+    storages: set[str],
+) -> None:
+    """D3: a guest that is hourly after this save must keep hourly snapshots - its resolved retention (its own,
+    else its namespace's chain) contains keep-hourly >= 1; otherwise the prune after the next snapshot would leave
+    one of the day's runs. Refused as a whole (nothing is stored)."""
+    resolve = None
+    missing = []
+    cluster_row = db.get_conductor_cluster(cluster["id"])
+    for i in ids:
+        merged = {**(policies.get(own[i]) or {}), **fields, **per_guest[i]}
+        if merged.get("c_cadence") != _HOURLY:
+            continue
+        plan = chain.resolve_guest({}, merged, cluster_row, None, storages)
+        if not plan.backup:
+            continue
+        resolve = resolve or page.keep_resolver(cluster["id"])
+        if int(resolve(plan.storage, merged.get("c_retention")).get("keep-hourly") or 0) < 1:
+            missing.append(str(own[i]))
+    if missing:
+        raise Invalid(
+            "cadence hourly: the retention of guest(s) " + ", ".join(missing) + " keeps no hourly snapshots"
+            " (keep-hourly) - set keep-hourly in the guest's or the namespace's retention first"
+        )
 
 
 @router.post("/clusters/{cluster_slug}/conductor/apply-proposal")

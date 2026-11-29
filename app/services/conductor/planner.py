@@ -120,12 +120,29 @@ def finished(snaps: Iterable[Snap] | None) -> tuple[Snap, ...]:
     return tuple(s for s in snaps or () if s.ended is not None)
 
 
-def is_due(g: Guest, snaps: Iterable[Snap] | None, cluster: Cluster) -> bool:
-    """Daily: no backup that ended within the current backup day. Weekly: none
-    that ended within the current backup week. A running backup of the group
-    (see `_Occupancy`), not its unfinished snapshot, keeps it from starting twice."""
+def night_due(g: Guest, snaps: Iterable[Snap] | None, cluster: Cluster) -> bool:
+    """Due by the night's rule. Daily: no backup that ended within the current backup day. Weekly: none
+    that ended within the current backup week. Hourly (D2): as daily while the guest keeps its nightly backup
+    (`plan.hourly_nightly`), never otherwise. A running backup of the group (see `_Occupancy`), not its
+    unfinished snapshot, keeps it from starting twice."""
+    if g.plan.cadence == "hourly" and not g.plan.hourly_nightly:
+        return False
     since = cluster.week_start if g.plan.cadence == "weekly" else cluster.day_start
     return not any(s.ended >= since for s in finished(snaps))
+
+
+def hourly_due(g: Guest, snaps: Iterable[Snap] | None) -> bool:
+    """Due by its daytime slot (D1): an hourly guest while now lies in its cluster's window (`hourly_slot`) and no
+    backup of it ended at or after the latest slot. Missed slots coalesce: the latest slot counts, none is caught
+    up later."""
+    if g.plan.cadence != "hourly" or g.hourly_slot is None:
+        return False
+    return not any(s.ended >= g.hourly_slot for s in finished(snaps))
+
+
+def is_due(g: Guest, snaps: Iterable[Snap] | None, cluster: Cluster) -> bool:
+    """Due by its slot (hourly guests, inside the daytime window) or by the night's rule (`night_due`)."""
+    return hourly_due(g, snaps) or night_due(g, snaps, cluster)
 
 
 def _last_backup(snaps: Iterable[Snap] | None) -> datetime:
@@ -314,7 +331,10 @@ def _backup_candidates(ctx: _Ctx) -> list[Guest]:
             continue
         if not _cluster_may_start(cluster, ctx.state):
             continue
-        if not in_night(cluster, ctx.state.now):  # stage 3: no new backup outside the night window
+        snaps = ctx.state.snaps.get(g.target)
+        # stage 3: no new backup outside the night window - but an hourly guest's slot (D1: the exception, it
+        # starts inside the daytime window only)
+        if not in_night(cluster, ctx.state.now) and not hourly_due(g, snaps):
             continue
         if g.attempts and _held_back(ctx, "backup", g.target):  # stage 3 A8: a gap before the retry
             continue
@@ -322,14 +342,21 @@ def _backup_candidates(ctx: _Ctx) -> list[Guest]:
             continue
         if g.target in ctx.state.open_backup_groups:  # an own backup of it is still open (not settled yet)
             continue
-        if is_due(g, ctx.state.snaps.get(g.target), cluster):
+        if is_due(g, snaps, cluster):
             out.append(g)
     return out
 
 
+def _due_class(ctx: _Ctx, g: Guest) -> int:
+    """D2: hourly-due first, then daily, then weekly."""
+    if hourly_due(g, ctx.state.snaps.get(g.target)):
+        return 0
+    return 2 if g.plan.cadence == "weekly" else 1
+
+
 def _sort_key(ctx: _Ctx, g: Guest) -> tuple:
     return (
-        g.plan.cadence == "weekly",  # all dailies first
+        _due_class(ctx, g),  # hourly-due, then all dailies, then the weeklies
         expected_backup_s(g),
         _last_backup(ctx.state.snaps.get(g.target)),  # never backed up = oldest
         g.cluster_id,
@@ -377,6 +404,8 @@ def _plan_backups(ctx: _Ctx) -> None:
             continue
         if g.attempts >= 1:
             reason = "retry"
+        elif hourly_due(g, ctx.state.snaps.get(g.target)):
+            reason = "due_hourly"
         else:
             reason = "due_weekly" if g.plan.cadence == "weekly" else "due_daily"
         ctx.emit(
@@ -645,7 +674,7 @@ def _night_still_due(ctx: _Ctx, d: Datastore) -> bool:
             continue
         if (g.attempts and _held_back(ctx, "backup", g.target)) or g.target in ctx.state.open_backup_groups:
             continue
-        if is_due(g, ctx.state.snaps.get(g.target), cluster):
+        if night_due(g, ctx.state.snaps.get(g.target), cluster):  # an hourly slot never holds a verify back
             due = True
             break
     return due and _backups_flowing(ctx, d)

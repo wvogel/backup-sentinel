@@ -219,13 +219,15 @@ def pbs_connection_labels(pbs_ids: Collection[int]) -> dict[int, dict[str, str]]
 
 _CLUSTER_FIELDS = {
     "mode", "start_time", "night_end", "weekly_day", "default_storage", "default_offsite_route", "default_fleecing",
-    "active_since",  # stage 3
+    "active_since", "hourly_start", "hourly_end",  # stage 3
 }  # fmt: skip
 _CLUSTER_DEFAULTS: dict[str, Any] = {
     "mode": "off",
     "start_time": None,  # None = inherit (app.services.conductor.settings): the chain gives the value
     "night_end": None,
     "weekly_day": None,
+    "hourly_start": None,  # stage 3 (D1): None = the built-in 07:00-19:00
+    "hourly_end": None,
     "default_storage": None,
     "default_offsite_route": None,
     "default_fleecing": "",
@@ -241,6 +243,8 @@ _GUEST_FIELDS = {
     "c_fleecing",
     "c_retention",
     "backup_policy_override",
+    "c_hourly_every",  # stage 3 (D1/D2)
+    "c_hourly_nightly",
 }
 _GUEST_JSON = {"c_retention"}
 _DATASTORE_FIELDS = {"mode", "slow", "gc_interval_days", "verify_recheck_days", "active_since"}
@@ -368,7 +372,7 @@ def list_guest_conductor(cluster_id: int) -> dict[int, dict[str, Any]]:
     with connect() as conn, conn.cursor() as cur:
         cur.execute(
             "SELECT v.vmid, p.c_backup, p.c_storage, p.c_cadence, p.c_offsite, p.c_route_id, p.c_fleecing,"
-            " p.c_retention, p.backup_policy_override FROM vm_policies p JOIN vms v ON v.id = p.vm_id"
+            " p.c_retention, p.backup_policy_override, p.c_hourly_every, p.c_hourly_nightly FROM vm_policies p JOIN vms v ON v.id = p.vm_id"
             " WHERE v.cluster_id = %s",
             (cluster_id,),
         )
@@ -380,7 +384,7 @@ def get_guest_conductor(vm_id: int) -> dict[str, Any] | None:
     with connect() as conn, conn.cursor() as cur:
         cur.execute(
             "SELECT c_backup, c_storage, c_cadence, c_offsite, c_route_id, c_fleecing, c_retention,"
-            " backup_policy_override FROM vm_policies WHERE vm_id = %s",
+            " backup_policy_override, c_hourly_every, c_hourly_nightly FROM vm_policies WHERE vm_id = %s",
             (vm_id,),
         )
         row = cur.fetchone()

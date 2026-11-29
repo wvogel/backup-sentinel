@@ -678,6 +678,16 @@ def init_db() -> None:
             )
             cur.execute("ALTER TABLE conductor_cluster ADD COLUMN IF NOT EXISTS active_since TIMESTAMPTZ")
             cur.execute("ALTER TABLE vm_policies ADD COLUMN IF NOT EXISTS c_attention_ack_at TIMESTAMPTZ")
+            # The hourly cadence (migration 33).
+            cur.execute(
+                "ALTER TABLE vm_policies ADD COLUMN IF NOT EXISTS c_hourly_every SMALLINT"
+                " CHECK (c_hourly_every BETWEEN 1 AND 12)"
+            )
+            cur.execute(
+                "ALTER TABLE vm_policies ADD COLUMN IF NOT EXISTS c_hourly_nightly BOOLEAN NOT NULL DEFAULT TRUE"
+            )
+            cur.execute("ALTER TABLE conductor_cluster ADD COLUMN IF NOT EXISTS hourly_start TIME")
+            cur.execute("ALTER TABLE conductor_cluster ADD COLUMN IF NOT EXISTS hourly_end TIME")
             # --- end stage 3 ---
             cur.execute("ALTER TABLE pbs_sync_jobs ADD COLUMN IF NOT EXISTS remote_pbs_id BIGINT")
             cur.execute("ALTER TABLE pbs_sync_jobs ADD COLUMN IF NOT EXISTS running_since TIMESTAMPTZ")

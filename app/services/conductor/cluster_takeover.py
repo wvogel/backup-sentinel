@@ -185,7 +185,9 @@ def coverage_of(
             changes.append(Changed(g.vmid, g.name, "new", "", g.cadence))
             continue
         on_target = {job_options.job_cadence(j) for j in covering if str(j.get("storage")) == g.storage}
-        wanted = "weekly" if g.cadence == "weekly" else "daily"
+        # stage 3 (D1): no PVE job is hourly (`classify_schedule` knows daily/weekly) - an hourly guest always
+        # changes its cadence
+        wanted = g.cadence if g.cadence in ("weekly", "hourly") else "daily"
         if on_target and wanted not in on_target:
             changes.append(Changed(g.vmid, g.name, "cadence", sorted(on_target)[0], g.cadence))
     return Coverage(targets, sorted(dropped.values(), key=lambda d: (d.vmid, d.storage)), changes)

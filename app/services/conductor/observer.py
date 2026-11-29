@@ -31,7 +31,7 @@ from app.config import DEFAULT_TIMEZONE
 from app.services import job_view, pve_tasks
 from app.services.api_client import APIError, quiet_reads
 from app.services.backup_location import connection_location
-from app.services.conductor import app_defaults, job_retention, page, planner, proposal_store
+from app.services.conductor import app_defaults, cadence, job_retention, page, planner, proposal_store
 from app.services.conductor import settings as chain
 from app.services.conductor.model import (
     Cluster,
@@ -873,6 +873,7 @@ def _observe_cluster(
                 attempts=0,
                 needs_attention=False,
                 gone=bool(vm.get("gone")),
+                hourly_slot=hourly_slot(plan, settings, tz, now),  # stage 3 (D1)
             )
         )
     groups = {g.vmid: g.group for g in guests}
@@ -1616,10 +1617,15 @@ def _overlay_own_backups(
 
 
 def _own_failures(
-    rows: Iterable[Mapping[str, Any]], stored: Iterable[Mapping[str, Any]], day_starts: Mapping[int, datetime]
+    rows: Iterable[Mapping[str, Any]],
+    stored: Iterable[Mapping[str, Any]],
+    day_starts: Mapping[int, datetime],
+    ends: Mapping[int, datetime | None] | None = None,
 ) -> dict[tuple[int, int], int]:
     """Own backups of the current backup day that failed as an attempt (not node busy, not started, manual) and
-    are not among the stored failures already (same UPID, or one without a UPID that started this close)."""
+    are not among the stored failures already (same UPID, or one without a UPID that started this close).
+    With `ends`: only those started before the cluster's end (the night's, D1: a daytime hourly run's failure is
+    no attempt of the night)."""
     upids = {r["upid"] for r in stored if r.get("upid")}
     times: dict[tuple[int, int], list[datetime]] = {}
     for r in stored:
@@ -1633,15 +1639,58 @@ def _own_failures(
         start = day_starts.get(r["cluster_id"])
         if start is None or r["started_at"] < start or (r["upid"] and r["upid"] in upids):
             continue
+        end = (ends or {}).get(r["cluster_id"])
+        if end is not None and r["started_at"] >= end:
+            continue
         if any(abs(t - r["started_at"]) <= _SAME_FAILURE for t in times.get(key, ())):
             continue
         out[key] = out.get(key, 0) + 1
     return out
 
 
+def _failure_counts(
+    stored: Iterable[Mapping[str, Any]],
+    own: Iterable[Mapping[str, Any]],
+    starts: Mapping[int, datetime],
+    ends: Mapping[int, datetime | None],
+    now: datetime,
+) -> dict[tuple[int, int], int]:
+    """(cluster, vmid) -> failed attempts started in [the cluster's start, its end) (no end: until now): the
+    stored PVE failures and Sentinel's own."""
+    stored = list(stored)
+    out: dict[tuple[int, int], int] = {}
+    for row in stored:
+        start, end = starts.get(row["cluster_id"]), ends.get(row["cluster_id"])
+        if start is None or row["started_at"] < start or (end is not None and row["started_at"] >= end):
+            continue
+        out[(row["cluster_id"], row["vmid"])] = out.get((row["cluster_id"], row["vmid"]), 0) + 1
+    for key, count in _own_failures(own, stored, starts, ends).items():
+        out[key] = out.get(key, 0) + count
+    return out
+
+
+def _in_day(g: Guest, night_ends: Mapping[int, datetime | None], now: datetime) -> bool:
+    """An hourly guest after its cluster's night ended: its attempts are its daytime runs'."""
+    end = night_ends.get(g.cluster_id)
+    return g.plan.cadence == "hourly" and end is not None and now >= end
+
+
 def attention(state: State) -> list[tuple[int, int]]:
     """(cluster id, vmid) of every guest that needs attention (two failed attempts this backup day)."""
     return sorted((g.cluster_id, g.vmid) for g in state.guests if g.needs_attention)
+
+
+def hourly_slot(plan: Any, settings: Mapping[str, Any], tz: ZoneInfo, now: datetime) -> datetime | None:
+    """D1: an hourly guest's latest slot at or before `now` inside its cluster's daytime window (else None)."""
+    if plan.cadence != "hourly":
+        return None
+    start = settings.get("hourly_start") or chain.HOURLY_START
+    end = settings.get("hourly_end") or chain.HOURLY_END
+    return cadence.hourly_slot(now, tz, plan.hourly_every or chain.HOURLY_EVERY, _hhmm(_text(start)), _hhmm(_text(end)))
+
+
+def _text(value: Any) -> str:
+    return value.strftime("%H:%M") if hasattr(value, "strftime") else str(value)
 
 
 # --- end stage 3 ---
@@ -1918,7 +1967,10 @@ def _observe(now: datetime) -> Observation:
         try:
             effective = {
                 **s,
-                **{f: chain.resolve_cluster_value(f, s, app).value for f in ("start_time", "night_end", "weekly_day")},
+                **{
+                    f: chain.resolve_cluster_value(f, s, app).value
+                    for f in ("start_time", "night_end", "weekly_day", "hourly_start", "hourly_end")
+                },
             }
             parts.append(_observe_cluster(clusters[cid], effective, tz, now, hosts, routes))
         except Exception as exc:
@@ -2043,13 +2095,14 @@ def _observe(now: datetime) -> Observation:
     snaps, laid_over = _overlay_own_backups(snaps, own_backups)
 
     estimates = {cid: _estimates(rows) for cid, rows in stored.durations.items()}
-    failures: dict[tuple[int, int], int] = {}
     day_starts = {p.cluster.id: p.cluster.day_start for p in parts}
-    for row in stored.failures:
-        if row["started_at"] >= day_starts.get(row["cluster_id"], now):
-            failures[(row["cluster_id"], row["vmid"])] = failures.get((row["cluster_id"], row["vmid"]), 0) + 1
-    for key, count in _own_failures(own_backups, stored.failures, day_starts).items():  # stage 3
-        failures[key] = failures.get(key, 0) + count
+    # stage 3 (D1): the night's failures (before night_end) make the attempts and the attention mark; after the
+    # night ends only an hourly guest's daytime runs fail - their count is the attempts in the day, never a mark.
+    night_ends = {p.cluster.id: p.cluster.night_end for p in parts}
+    failures = _failure_counts(stored.failures, own_backups, day_starts, night_ends, now)
+    daytime = _failure_counts(
+        stored.failures, own_backups, {c: e for c, e in night_ends.items() if e is not None and e <= now}, {}, now
+    )
     powers = {p.cluster.id: p.power for p in parts}
     guests = [
         replace(
@@ -2057,7 +2110,12 @@ def _observe(now: datetime) -> Observation:
             est_incremental_s=estimates.get(g.cluster_id, {}).get(g.vmid, (0, 0))[0],
             est_full_s=estimates.get(g.cluster_id, {}).get(g.vmid, (0, 0))[1],
             bitmap_intact=_bitmap_intact(g, snaps, powers.get(g.cluster_id)),
-            attempts=min(failures.get((g.cluster_id, g.vmid), 0), 2),
+            attempts=min(
+                daytime.get((g.cluster_id, g.vmid), 0)
+                if _in_day(g, night_ends, now)
+                else failures.get((g.cluster_id, g.vmid), 0),
+                2,
+            ),
             needs_attention=failures.get((g.cluster_id, g.vmid), 0) >= 2,
         )
         for g in guests

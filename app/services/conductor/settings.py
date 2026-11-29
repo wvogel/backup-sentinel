@@ -49,6 +49,10 @@ START_TIME = "18:30"  # the backup day starts
 NIGHT_END = "07:00"  # the night ends, the working day starts
 WEEKLY_DAY = 4  # Friday
 PULLS_PER_DIRECTION = 1
+# The daytime window of the hourly cadence (per cluster; stage 3, D1) and N when a guest has none stored.
+HOURLY_START = "07:00"
+HOURLY_END = "19:00"
+HOURLY_EVERY = 1
 
 _WEEK_MINUTES = 7 * 24 * 60
 
@@ -63,11 +67,15 @@ APP_PREFIX = "conductor."  # the keys of the app defaults in the app settings st
 class GuestPlan:
     backup: bool
     storage: str | None
-    cadence: str  # "daily" | "weekly"
+    cadence: str  # "daily" | "weekly" | "hourly"
     route_id: int | None
     fleecing: str  # "" = off
     retention_override: Retention | None
     problem: str | None  # "no_default_target" | "unknown_storage" | None
+    # Stage 3 (D1/D2): N of "every N hours" (None unless hourly) and whether the hourly guest keeps its nightly
+    # (daily) backup as well.
+    hourly_every: int | None = None
+    hourly_nightly: bool = True
 
 
 def _get(row: Mapping | None, key: str, default=None):
@@ -96,9 +104,11 @@ def resolve_guest(
     else:
         fleecing = cluster.get("default_fleecing") or ""
     override = _get(policy, "c_retention")
+    every = int(_get(policy, "c_hourly_every", HOURLY_EVERY)) if cadence == "hourly" else None
+    nightly = bool(_get(policy, "c_hourly_nightly", True))
 
     def plan(backup: bool, storage: str | None, problem: str | None = None) -> GuestPlan:
-        return GuestPlan(backup, storage, cadence, route_id, fleecing, override, problem)
+        return GuestPlan(backup, storage, cadence, route_id, fleecing, override, problem, every, nightly)
 
     if mode == "none" or (mode == "default" and vm.get("is_template")):
         return plan(False, None)
@@ -131,6 +141,8 @@ BUILTINS: dict[str, Any] = {
     "windows": DEFAULT_WINDOWS,
     "cycle_start": DEFAULT_CYCLE,
     "pulls_per_direction": PULLS_PER_DIRECTION,
+    "hourly_start": HOURLY_START,  # per cluster only (no app default): `resolve_cluster_value`
+    "hourly_end": HOURLY_END,
 }
 
 
@@ -215,7 +227,7 @@ def resolve_value(
     result = _pick(chain, field)
     if field == "gc_interval_days":
         return Resolved(min(int(result.value), GC_INTERVAL_MAX_DAYS), result.source)
-    if field in ("start_time", "night_end"):
+    if field in ("start_time", "night_end", "hourly_start", "hourly_end"):
         return Resolved(_hhmm(result.value), result.source)
     return result
 
@@ -233,7 +245,8 @@ def resolve_pulls(pbs_row: Mapping | None, app: Mapping | None) -> Resolved:
 
 
 def resolve_cluster_value(field: str, cluster_row: Mapping | None, app: Mapping | None) -> Resolved:
-    """start_time, night_end or weekly_day of a cluster: its own value, else the app's, else the built-in."""
+    """start_time, night_end, weekly_day, hourly_start or hourly_end of a cluster: its own value, else the app's,
+    else the built-in."""
     return resolve_value(field, [(OWN, cluster_row)], app)
 
 
