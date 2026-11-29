@@ -25,29 +25,42 @@ def setUpModule() -> None:
 
 
 class StoredRetention(unittest.TestCase):
-    def test_each_pbs_storage_is_read_on_its_own_and_unknown_is_not_none(self) -> None:
+    def test_the_sync_takes_the_retention_from_the_storage_list_without_a_single_read(self) -> None:
+        # GET /storage/<id> needs Datastore.Allocate (a normal token lacks it); the list GET /storage carries
+        # each storage's full config (pve-storage Config.pm `index`: the same `api_storage_config` as `read`)
         from unittest import mock
 
-        from app.services.proxmox import ProxmoxSyncError
+        listed = [
+            storage("pbs-a", **{"prune-backups": {"keep-last": "3", "keep-daily": "7"}}),
+            storage("pbs-b", maxfiles=2),
+            storage("pbs-c"),
+            {"storage": "local", "type": "dir"},
+        ]
+        asked = []
 
-        def payload(base, path, auth, **kw):
-            if path.endswith("/pbs-a"):
-                return {
-                    "data": {"storage": "pbs-a", "type": "pbs", "prune-backups": {"keep-last": "3", "keep-daily": "7"}}
-                }
-            if path.endswith("/pbs-b"):
-                return {"data": {"storage": "pbs-b", "type": "pbs", "maxfiles": 2}}
-            raise ProxmoxSyncError("timed out")
+        def fake(base_url, path, auth_header, **kwargs):
+            asked.append(path)
+            if path.endswith("/api2/json/storage"):
+                return listed
+            return []
 
-        config = [storage("pbs-a"), storage("pbs-b"), storage("pbs-c"), {"storage": "local", "type": "dir"}]
-        with mock.patch.object(proxmox, "_pve_get_payload", side_effect=payload) as seen:
-            found = proxmox.fetch_storage_retention("https://pve", "auth", config)
+        def no_single_read(base_url, path, auth_header, **kwargs):
+            raise AssertionError(f"single storage read: {path}")
+
+        with (
+            mock.patch.object(proxmox, "_pve_get_json", side_effect=fake),
+            mock.patch.object(proxmox, "_pve_get_payload", side_effect=no_single_read),
+            mock.patch.object(proxmox, "fetch_backup_details", return_value=({}, [], [])),
+            mock.patch.object(proxmox, "fetch_qdevice", return_value={}),
+            mock.patch.object(proxmox, "fetch_ha", return_value={}),
+        ):
+            inventory = proxmox.fetch_cluster_inventory(
+                {"api_url": "https://pve", "api_user": "u", "token_id": "t", "token_secret": "s"}
+            )
         self.assertEqual(
-            found, {"pbs-a": "keep-last=3,keep-daily=7", "pbs-b": "maxfiles=2", "pbs-c": proxmox.RETENTION_UNKNOWN}
+            [r["prune_backups"] for r in inventory.storages], ["keep-last=3,keep-daily=7", "maxfiles=2", "", ""]
         )
-        self.assertEqual(seen.call_count, 3)  # PBS storages only
-        rows = proxmox.pve_storages(config, found)
-        self.assertEqual([r["prune_backups"] for r in rows], ["keep-last=3,keep-daily=7", "maxfiles=2", "?", ""])
+        self.assertEqual([p for p in asked if "/storage/" in p], [])
 
     def test_the_storage_retention_is_kept_from_the_config(self) -> None:
         rows = proxmox.pve_storages(
@@ -84,6 +97,13 @@ class PvePruneCase(unittest.TestCase):
             self.cid,
             [{"storage_id": "pbs-a", "server": HOST, "fingerprint": "x", "datastore": STORE, "namespace": "berlin",
               "pbs_id": self.pid}],
+        )  # fmt: skip
+
+    def two_targets(self) -> None:
+        db.replace_pve_pbs_targets(
+            self.cid,
+            [{"storage_id": sid, "server": HOST, "fingerprint": "x", "datastore": STORE, "namespace": "berlin",
+              "pbs_id": self.pid} for sid in ("pbs-a", "pbs-b")],
         )  # fmt: skip
 
     def storages(self, text: str = "") -> None:
@@ -172,16 +192,47 @@ class PvePruneCase(unittest.TestCase):
         self.assertEqual(dict(found[("job", "legacy")].keep), {"keep-last": 5})
         self.assertNotIn(("job", "no-remove"), found)
 
-    def test_an_unknown_storage_retention_is_said(self) -> None:
+    def test_an_unknown_storage_retention_is_one_muted_line_not_a_card(self) -> None:
+        self.two_targets()
         db.replace_pve_storages(
-            self.cid, proxmox.pve_storages([storage("pbs-a")], {"pbs-a": proxmox.RETENTION_UNKNOWN})
+            self.cid,
+            proxmox.pve_storages(
+                [storage("pbs-a"), storage("pbs-b")],
+                {"pbs-a": proxmox.RETENTION_UNKNOWN, "pbs-b": proxmox.RETENTION_UNKNOWN},
+            ),
         )
         self.jobs({"id": "backup-1", "vmids": [100]})
-        (entry,) = pve_prune.entries(self.cid)
-        self.assertTrue(entry.unknown)
-        (item,) = pve_prune.box(db.get_cluster_by_slug("pve-berlin"))["items"]
-        self.assertIn("kann nicht festgestellt werden", item["keep"])
-        self.assertEqual(item["namespaces"], [])
+        (entry, _b) = pve_prune.entries(self.cid)
+        self.assertTrue(entry.unknown)  # the takeover still asks (unknown is not "none")
+        box = pve_prune.box(db.get_cluster_by_slug("pve-berlin"), admin=True)
+        self.assertEqual(box["items"], [])
+        self.assertEqual(box["unreadable"], ["pbs-a", "pbs-b"])
+        self.assertEqual(box["count"], 0)
+        self.assertEqual(pve_prune.counts(), {})
+        from app.web.common import templates
+
+        html = templates.env.get_template("_pve_prune.html").render(
+            pve_box=box, cluster={"slug": "pve-berlin"}, pve_notice=None
+        )
+        self.assertIn("2 Storages nicht lesbar: pbs-a, pbs-b", html)
+        self.assertIn("proxmox-bootstrap.sh --conductor", html)
+        self.assertNotIn("In PVE abstellen", html)
+        self.assertNotIn("pve-prune-mark", html)
+
+    def test_a_known_card_and_an_unreadable_line_side_by_side(self) -> None:
+        self.two_targets()
+        db.replace_pve_storages(
+            self.cid,
+            proxmox.pve_storages(
+                [storage("pbs-a", **{"prune-backups": "keep-last=3"}), storage("pbs-b")],
+                {"pbs-b": proxmox.RETENTION_UNKNOWN},
+            ),
+        )
+        self.jobs({"id": "backup-1", "vmids": [100]})
+        box = pve_prune.box(db.get_cluster_by_slug("pve-berlin"))
+        self.assertEqual([i["id"] for i in box["items"]], ["pbs-a"])
+        self.assertEqual(box["unreadable"], ["pbs-b"])
+        self.assertEqual(box["count"], 1)
         self.assertEqual(pve_prune.counts(), {self.cid: 1})
 
     def test_three_rules_are_named_and_a_dry_run_sentinel_is_only_shown(self) -> None:

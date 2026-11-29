@@ -38,7 +38,7 @@ from app.services.conductor import app_defaults, job_retention, page, proposal_s
 from app.services.conductor import settings as chain
 from app.services.conductor.settings import MARK
 from app.services.pbs import _pbs_get_payload, may_list_all_tasks
-from app.services.proxmox import _pve_get_payload, build_token_header
+from app.services.proxmox import _pve_get_payload, build_token_header, storage_retention
 from app.services.proxmox_progress import running_backups
 
 logger = logging.getLogger(__name__)
@@ -477,7 +477,7 @@ def _missing_rights(wanted: list[tuple[str, tuple[str, ...]]], read: Callable[[s
     for path, privileges in wanted:
         have = _privileges(read(path), path)
         missing += [(p, path) for p in privileges if p not in have]
-    return missing
+    return list(dict.fromkeys(missing))  # two pulls into one datastore ask for the same right twice
 
 
 def _list_missing(missing: list[tuple[str, str]]) -> str:
@@ -500,7 +500,7 @@ def _pve_rights(ctx: Context, rd: _Reader) -> list[Check]:
                 False,
                 title,
                 t("readiness.rights_missing", list=_list_missing(missing)),
-                t("readiness.fix_rights_script"),
+                t("readiness.fix_pve_rights_script"),
             )
         ]
     return [Check("pve_rights", True, title, t("readiness.pve_rights_ok"), "")]
@@ -541,25 +541,10 @@ def _pbs_rights(ctx: Context, rd: _Reader) -> list[Check]:
     return rows or [Check("pbs_rights", None, t("readiness.kind_pbs_rights"), t("readiness.no_pbs"), "", info=True)]
 
 
-def _keep_limit(storage: Mapping[str, Any]) -> str | None:
-    """The retention a PVE storage carries, None when it keeps everything."""
-    prune = str(storage.get("prune-backups") or "").strip()
-    if prune:
-        items = dict(part.split("=", 1) for part in prune.split(",") if "=" in part)
-        if str(items.get("keep-all", "")).strip() in ("1", "true"):
-            return None
-        if any(k.startswith("keep-") and k != "keep-all" for k in items):
-            return prune
-    try:
-        files = int(storage.get("maxfiles") or 0)
-    except (TypeError, ValueError):
-        files = 0
-    return f"maxfiles={files}" if files > 0 else None
-
-
 def _storage_keep(ctx: Context, rd: _Reader) -> list[Check]:
-    """The keep limit is read from each PBS storage's own config (`/storage/<id>`):
-    the list is not relied on to carry `prune-backups` or `maxfiles`."""
+    """The keep limit of each PBS storage, from the list `GET /storage`: it carries every storage's full config
+    (`prune-backups`, `maxfiles`) with Datastore.Audit/AllocateSpace - the single read `GET /storage/<id>` would
+    need Datastore.Allocate. The same source as the sync (`proxmox.storage_retention`)."""
     title = t("readiness.storage_keep_title")
     try:
         storages = rd.pve(ctx.cluster, "/storage")
@@ -567,27 +552,16 @@ def _storage_keep(ctx: Context, rd: _Reader) -> list[Check]:
         return [_unknown("storage_keep", title, exc)]
     if not isinstance(storages, list):
         return [_unk("storage_keep", title, t("readiness.bad_answer"))]
-    limited, unreadable = [], []
+    limited = []
     for item in storages:
         if not (isinstance(item, dict) and item.get("type") == "pbs" and item.get("storage")):
             continue
-        name = str(item["storage"])
-        try:
-            config = rd.pve(ctx.cluster, f"/storage/{name}")
-        except APIError:
-            unreadable.append(name)
-            continue
-        if not isinstance(config, dict):
-            unreadable.append(name)
-        elif limit := _keep_limit(config):
-            limited.append(f"{name} ({limit})")
+        text = storage_retention(item)
+        if job_retention.parse_pve(text):  # keep-all=1, maxfiles=0 or nothing: PVE prunes nothing
+            limited.append(f"{item['storage']} ({text})")
     if limited:
         detail = t("readiness.storage_keep_limited", list=_join(limited))
-        if unreadable:
-            detail += " " + t("readiness.storage_keep_unreadable", list=_join(unreadable))
         return [Check("storage_keep", False, title, detail, t("readiness.fix_storage_keep"))]
-    if unreadable:
-        return [_unk("storage_keep", title, t("readiness.storage_keep_unreadable", list=_join(unreadable)))]
     return [Check("storage_keep", True, title, t("readiness.storage_keep_ok"), "")]
 
 
@@ -631,7 +605,8 @@ def _offsite_route(ctx: Context, rd: _Reader, route: dict[str, Any]) -> Check:
     if owner == token:
         return Check(key, True, title, t("readiness.offsite_owner_ok", group=where, owner=owner), "")
     # A fact for the stage that pulls (how a pull works when Sentinel is not the owner), not a defect.
-    return Check(key, None, title, t("readiness.offsite_owner_differs", group=where, owner=owner, token=token), "")
+    detail = t("readiness.offsite_owner_differs", group=where, owner=owner, token=token)
+    return Check(key, None, title, detail, "", info=True)  # a fact, nothing unknown
 
 
 def _foreign_jobs(ctx: Context, rd: _Reader) -> list[Check]:
