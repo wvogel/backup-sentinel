@@ -1249,6 +1249,20 @@ class TakeoverRoutesTestCase(unittest.TestCase):
         self.assertEqual([c for c in self.fake.calls if c[0] != "GET"], [])
         self.assertEqual(db.get_conductor_datastore(self.HOST, self.STORE)["mode"], "dry_run")
 
+    def test_a_concurrent_switch_is_a_409(self) -> None:
+        from app.services.conductor import takeover
+
+        with takeover.switching(self.HOST, self.STORE):
+            self.assertEqual(self.post("/conductor/datastore/activate", self.form()).status_code, 409)
+            self.assertEqual(self.post("/conductor/datastore/hand-back", self.form()).status_code, 409)
+        self.assertEqual(db.get_conductor_datastore(self.HOST, self.STORE)["mode"], "dry_run")
+
+    def test_a_hand_back_that_left_a_changed_job_off_says_so(self) -> None:
+        self.post("/conductor/datastore/activate", self.form())
+        self.fake.jobs["prune"]["daily-prune"]["keep-daily"] = 99
+        response = self.post("/conductor/datastore/hand-back", self.form())
+        self.assertEqual(parse_qs(urlsplit(response.headers["location"]).query)["takeover"], ["handed_back_skipped"])
+
     def test_bad_requests(self) -> None:
         self.assertEqual(
             self.post("/conductor/datastore/activate", self.form(pbs="unknown.example.de")).status_code, 404

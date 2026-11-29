@@ -60,6 +60,10 @@
       {%- else %}
       <p class="muted conductor-hint">{{ t('takeover.off_hint', hours=tk.min_hours) }}</p>
       {%- endif %}
+      {%- if tk.still_off %}
+      <p class="conductor-takeover-warn">{{ t('takeover.still_off_title') }}</p>
+      <ul class="conductor-take-list conductor-takeover-warn">{% for line in tk.still_off %}<li>{{ line }}</li>{% endfor %}</ul>
+      {%- endif %}
       {%- if tk.undo and tk.mode != 'active' %}
       <p class="conductor-takeover-warn">{{ t('takeover.half_way', count=tk.undo|length) }}</p>
       {%- endif %}

@@ -23,7 +23,7 @@ import threading
 import time as _time
 from collections.abc import Callable, Iterable, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor, wait
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib import parse
@@ -922,6 +922,13 @@ class NsPlan:
     stricter: bool
     overrides: int  # guests of the namespace with a retention of their own (not compared)
     valid: bool = True  # every resolved retention is a valid keep set (or "do not prune")
+    # What "keep" adopts: today's jobs of the namespace; for a pull root, the most generous over the root and
+    # every sub-namespace that follows it.
+    adopt_keep: Mapping[str, int] = field(default_factory=dict)
+    # A sub-namespace of a pull root (no guest backs up into it): its offsite copies are pruned by the nearest
+    # root's offsite retention, so `sentinel` is that one and the comparison is against it.
+    follows: str = ""
+    strict_guests: tuple[str, ...] = ()  # "guest: own retention instead of today's" (information)
 
 
 def confirm_token(store: str, ns: str) -> str:
@@ -983,21 +990,31 @@ def today_text(now: job_retention.Today) -> str:
     return f"{keep_text(now.keep)} ({', '.join(now.jobs)})"
 
 
-def _override_counts(host: str, store: str) -> dict[str, int]:
-    """ns -> guests (all clusters) that back up into (host, store, ns) with a retention of their own."""
-    counts: dict[str, int] = {}
+@dataclass
+class _Guests:
+    """The guests (all clusters) that back up into the datastore, per namespace."""
+
+    direct: set[str] = field(default_factory=set)  # namespaces some guest backs up into
+    overrides: dict[str, list[tuple[str, dict[str, int]]]] = field(default_factory=dict)  # ns -> (guest, own keep)
+
+
+def _guest_places(host: str, store: str) -> _Guests:
+    found = _Guests()
     hosts = proposal_store.pbs_hosts()
     for cluster in db.list_clusters():
-        plans, targets = page.load_plans(cluster["id"], db.list_cluster_guests(cluster["id"]))
+        rows = db.list_cluster_guests(cluster["id"])
+        names = {r["vmid"]: (f"{r['name']} ({r['vmid']})" if r.get("name") else str(r["vmid"])) for r in rows}
+        plans, targets = page.load_plans(cluster["id"], rows)
         by_storage = {tg["storage_id"]: tg for tg in targets}
-        for plan in plans.values():
+        for vmid, plan in plans.items():
             target = by_storage.get(plan.storage) if plan.backup and plan.storage else None
-            if not target or not plan.retention_override:
+            if not target or proposal_store.target_host(target, hosts) != host or target["datastore"] != store:
                 continue
-            if proposal_store.target_host(target, hosts) == host and target["datastore"] == store:
-                ns = str(target.get("namespace") or "")
-                counts[ns] = counts.get(ns, 0) + 1
-    return counts
+            ns = str(target.get("namespace") or "")
+            found.direct.add(ns)
+            if plan.retention_override:
+                found.overrides.setdefault(ns, []).append((names[vmid], dict(plan.retention_override)))
+    return found
 
 
 def _plan_namespace(
@@ -1025,9 +1042,64 @@ def _plan_namespace(
     own = bool(ns_row and (ns_row.get("retention_daily") or ns_row.get("retention_weekly") or ns_row.get("no_prune")))
     if not own:
         adopt = "keep" if now.kind == job_retention.KEEP else "no_prune"
-        return NsPlan(ns, pull, now, resolved, False, adopt, False, overrides, valid)
+        return NsPlan(ns, pull, now, resolved, False, adopt, False, overrides, valid, adopt_keep=dict(now.keep))
     strict = any(job_retention.stricter(now, keep) for _kind, keep in resolved)
     return NsPlan(ns, pull, now, resolved, True, "", strict, overrides, valid)
+
+
+def _under(ns: str, root: str) -> bool:
+    return (root == "" and ns != "") or ns.startswith(root + "/")
+
+
+def _plan_all(
+    names: Iterable[str],
+    jobs: list[dict[str, Any]],
+    rows: Mapping[str, Mapping[str, Any]],
+    roots: set[str],
+    guests: _Guests,
+    pbs_row: Mapping[str, Any] | None,
+    app: Mapping[str, Any],
+) -> tuple[NsPlan, ...]:
+    """Every namespace's plan. A pull root adopts (when it has no setting of its own) the most generous
+    retention over itself and the sub-namespaces that follow it; a follower is compared with what its root
+    will keep afterwards."""
+    names = sorted(names)
+    plans = {
+        ns: _plan_namespace(ns, ns in roots, jobs, rows.get(ns), pbs_row, app, len(guests.overrides.get(ns, [])))
+        for ns in names
+    }
+    follows: dict[str, str] = {}
+    for ns in names:
+        above = [r for r in roots if r in plans and _under(ns, r)]
+        if ns not in roots and ns not in guests.direct and above:
+            follows[ns] = max(above, key=len)
+    after: dict[str, dict[str, int]] = {}
+    for root in [r for r in names if r in roots]:
+        plan = plans[root]
+        if plan.own:
+            after[root] = dict(plan.sentinel[0][1])
+            continue
+        merged = job_retention.merge([plan.today] + [plans[f].today for f, r in follows.items() if r == root])
+        keep = dict(merged.keep) if merged.kind == job_retention.KEEP else {}
+        plans[root] = replace(plan, adopt="keep" if keep else "no_prune", adopt_keep=keep)
+        after[root] = keep
+    for ns, root in follows.items():
+        mine = after[root]
+        plans[ns] = replace(
+            plans[ns],
+            follows=root,
+            sentinel=(("offsite", mine),),
+            stricter=job_retention.stricter(plans[ns].today, mine),
+        )
+    for ns, plan in plans.items():
+        strict = [
+            t("readiness.ds_guest_stricter", guest=name, keep=keep_text(keep), today=today_text(plan.today))
+            for name, keep in guests.overrides.get(ns, [])
+            if job_retention.stricter(plan.today, keep)
+        ]
+        if strict:
+            plans[ns] = replace(plan, strict_guests=tuple(strict))
+    return tuple(plans[ns] for ns in names)
 
 
 def _ns_check(store: str, plan: NsPlan) -> Check:
@@ -1039,6 +1111,16 @@ def _ns_check(store: str, plan: NsPlan) -> Check:
         return Check(
             key, False, title, t("readiness.ds_retention_invalid", sentinel=mine), t("readiness.fix_retention")
         )
+    if plan.follows:
+        follow = t("readiness.ds_follows", root=_ns_label(plan.follows), keep=keep_text(plan.sentinel[0][1]))
+        if plan.stricter:
+            return Check(
+                key, False, title, t("readiness.ds_stricter", today=today, sentinel=follow), t("readiness.fix_stricter"),
+                confirm=confirm_token(store, plan.ns),
+            )  # fmt: skip
+        return Check(key, True, title, t("readiness.ds_retention_ok", today=today, sentinel=follow), "")
+    if plan.adopt == "keep" and plan.pull and dict(plan.adopt_keep) != dict(plan.today.keep):
+        return Check(key, True, title, t("readiness.ds_adopt_root", keep=keep_text(plan.adopt_keep)), "")
     if plan.adopt == "keep":
         return Check(key, True, title, t("readiness.ds_adopt_keep", today=today), "")
     if plan.adopt == "no_prune":
@@ -1182,9 +1264,18 @@ def _inspect(host: str, store: str, now: datetime, conn: Mapping[str, Any] | Non
     foreign_verify = [j for j in verify_rows if not _own_job(j)]
     prune = [j for j in foreign_prune if not _disabled(j) and str(j.get("schedule") or "").strip()]
     verify = [j for j in foreign_verify if str(j.get("schedule") or "").strip()]
-    left_off = tuple(("prune", str(j["id"])) for j in foreign_prune if j not in prune) + tuple(
-        ("verify", str(j["id"])) for j in foreign_verify if j not in verify
+    # Jobs Sentinel switched off itself (an open takeover row, e.g. after a takeover stopped half-way) are not
+    # "already off": their remembered configuration still counts for today's retention.
+    mine = {(r["kind"], str(r["job_id"])): r for r in base["open_takeover"]}
+    left_off = tuple(
+        ("prune", str(j["id"])) for j in foreign_prune if j not in prune and ("prune_job", str(j["id"])) not in mine
+    ) + tuple(
+        ("verify", str(j["id"])) for j in foreign_verify if j not in verify and ("verify_job", str(j["id"])) not in mine
     )
+    coverage = prune + [
+        dict(r["original"]) for (kind, job_id), r in mine.items()
+        if kind == "prune_job" and job_id not in {str(j["id"]) for j in prune}
+    ]  # fmt: skip
     if config_ok:
         parts = [t("readiness.duties_prune", count=len(prune)), t("readiness.duties_verify", count=len(verify))]
         if gc_schedule:
@@ -1206,13 +1297,9 @@ def _inspect(host: str, store: str, now: datetime, conn: Mapping[str, Any] | Non
         )  # fmt: skip
     rows = {n["ns"]: n for n in db.list_conductor_namespaces() if (n["pbs_host"], n["store"]) == (host, store)}
     names = {str(r.get("ns") or "") for r in listed if isinstance(r, dict)} | set(rows)
-    pulled = proposal_store.pull_targets()
+    roots = {ns for h, s, ns in proposal_store.pull_targets() if (h, s) == (host, store)}
     pbs_row, app = db.get_conductor_pbs(host), app_defaults.load()
-    overrides = _override_counts(host, store)
-    plans = tuple(
-        _plan_namespace(ns, (host, store, ns) in pulled, prune, rows.get(ns), pbs_row, app, overrides.get(ns, 0))
-        for ns in sorted(names)
-    )
+    plans = _plan_all(names, coverage, rows, roots, _guest_places(host, store), pbs_row, app)
     checks += [_ns_check(store, plan) for plan in plans]
     return Inspection(
         host, store, checks, conn=conn, prune_jobs=tuple(prune), verify_jobs=tuple(verify), left_off=left_off,

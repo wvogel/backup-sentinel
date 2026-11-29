@@ -60,7 +60,9 @@
           <dt>{{ t('takeover.today') }}</dt><dd>{{ ns.today }}</dd>
           {% for s in ns.sentinel %}<dt>{{ t('takeover.sentinel', kind=s.label) }}</dt><dd>{{ s.keep }}</dd>{% endfor %}
         </dl>
+        {% if ns.follow_keep %}<p class="muted conductor-hint">{{ t('takeover.follows_hint', keep=ns.follow_keep) }}</p>{% endif %}
         {% if ns.overrides %}<p class="muted conductor-hint">{{ ns.overrides }}</p>{% endif %}
+        {% if ns.strict_guests %}<ul class="conductor-take-list">{% for line in ns.strict_guests %}<li>{{ line }}</li>{% endfor %}</ul>{% endif %}
         {% if ns.stricter %}
         <label class="conductor-checkline conductor-take-confirm"><input type="checkbox" name="confirm_stricter" value="{{ ns.token }}" class="js-takeover-confirm"><span>{{ t('takeover.confirm_stricter', ns=ns.ns) }}</span></label>
         {% endif %}
@@ -77,5 +79,5 @@
     <button type="button" class="button-secondary" data-close-dialog>{{ t('conductor.cancel') }}</button>
     <button type="submit" class="button-primary js-takeover-submit" data-blocked="{{ '1' if tv.blocked else '0' }}"{% if tv.blocked or tv.stricter %} disabled{% endif %}>{{ t('takeover.take_submit') }}</button>
   </div>
-  {% if tv.blocked %}<p class="muted conductor-hint conductor-take-why">{{ t('takeover.blocked') }}</p>{% elif tv.stricter %}<p class="muted conductor-hint conductor-take-why">{{ t('takeover.confirm_needed') }}</p>{% endif %}
+  {% if tv.blocked %}<p class="muted conductor-hint conductor-take-why">{{ t('takeover.blocked') }}</p>{% elif tv.stricter %}<p class="muted conductor-hint conductor-take-why js-takeover-confirm-why">{{ t('takeover.confirm_needed') }}</p>{% endif %}
 </form>

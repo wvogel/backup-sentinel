@@ -100,3 +100,19 @@ def stricter(now: Today, sentinel: Mapping[str, int] | None) -> bool:
     if now.kind in (NONE, ALL):
         return True
     return any(sentinel.get(key) is None or sentinel[key] < value for key, value in now.keep.items())
+
+
+def merge(found: Iterable[Today]) -> Today:
+    """The most generous of several namespaces' retentions (a pull root and the sub-namespaces its offsite
+    retention covers): any that prunes nothing (no job, or a job that keeps everything) makes the whole keep
+    everything; else the largest value per keep option."""
+    found = list(found)
+    ids = tuple(dict.fromkeys(job for now in found for job in now.jobs))
+    loose = [now for now in found if now.kind != KEEP]
+    if loose:
+        return Today(loose[0].kind, {}, tuple(dict.fromkeys(job for now in loose for job in now.jobs)))
+    merged: dict[str, int] = {}
+    for now in found:
+        for key, value in now.keep.items():
+            merged[key] = max(merged.get(key, 0), value)
+    return Today(KEEP, {k: merged[k] for k in KEEP_KEYS if k in merged}, ids)

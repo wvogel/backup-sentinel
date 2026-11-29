@@ -1395,7 +1395,7 @@
   "takeover.dry_run_since": "Dry run since {since}",
   "takeover.take_hint": "After at least {hours} h of dry run Sentinel can take the datastore over: today's prune and verify jobs and the GC schedule are switched off and remembered, nothing is deleted.",
   "takeover.off_hint": "Switching to active needs at least {hours} h of dry run first.",
-  "takeover.half_way": "A takeover stopped half-way: {count} items are switched off and remembered. “Hand back” switches them on again.",
+  "takeover.half_way": "{count} items are still switched off on the PBS and remembered. “Hand back …” switches them on again.",
   "takeover.take_button": "Switch to active …",
   "takeover.hand_back_button": "Hand back …",
   "takeover.confirm_title": "Switch {ds} to active",
@@ -1447,5 +1447,15 @@
   "takeover.notice_handed_back_title": "Handed back",
   "takeover.notice_handed_back": "{ds} is in dry run; the remembered jobs are switched on again (the change log names them).",
   "takeover.notice_hand_back_partial_title": "Not everything handed back",
-  "takeover.notice_hand_back_partial": "{ds} is in dry run, but not every remembered job could be switched on again. Try “Hand back …” again; the change log names what is missing."
+  "takeover.notice_hand_back_partial": "{ds} is in dry run, but not every remembered job could be switched on again. Try “Hand back …” again; the change log names what is missing.",
+  "readiness.ds_follows": "offsite copies follow {root}: {keep}",
+  "readiness.ds_adopt_root": "Sentinel has no setting of its own here and adopts for the offsite copies the most generous of this namespace and the namespaces below it: {keep}.",
+  "readiness.ds_guest_stricter": "Guest {guest}: {keep} instead of today's {today}",
+  "takeover.follows": "follows {root}",
+  "takeover.follows_hint": "After the takeover: {keep}.",
+  "takeover.still_off": "{what} was changed on the PBS and is still switched off – please switch it on by hand.",
+  "takeover.still_off_title": "Still switched off:",
+  "takeover.busy": "This datastore is being switched right now.",
+  "takeover.notice_handed_back_skipped_title": "Handed back – not everything switched on",
+  "takeover.notice_handed_back_skipped": "{ds} is in dry run."
 }

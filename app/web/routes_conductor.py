@@ -22,6 +22,7 @@ from starlette import status
 from starlette.datastructures import FormData
 
 from app import db
+from app.i18n import t
 from app.services.conductor import app_defaults, page, proposal_store, takeover, takeover_view, validate
 from app.services.conductor import settings as chain
 from app.services.conductor.prefill import KEEP_KEYS
@@ -573,6 +574,8 @@ async def activate_datastore(request: Request) -> RedirectResponse:
         back = validate.relative_path(_text(form, "next"))
         confirmed = [str(v) for v in form.getlist("confirm_stricter") if isinstance(v, str)]
         result = takeover.take(host, store, settings_actor(request), datetime.now(UTC), confirmed=confirmed)
+        if result.busy:
+            raise HTTPException(status_code=409, detail=t("takeover.busy"))
         outcome = "ok" if result.ok else ("stopped" if result.failed else "refused")
         return _redirect(_with_query(back, takeover=outcome, ds=f"{host}/{store}"))
 
@@ -588,8 +591,9 @@ async def hand_back_datastore(request: Request) -> RedirectResponse:
         host, store = _datastore_of(_text(form, "pbs"), _text(form, "store"))
         back = validate.relative_path(_text(form, "next"))
         result = takeover.hand_back(host, store, settings_actor(request), datetime.now(UTC))
-        return _redirect(
-            _with_query(back, takeover="handed_back" if result.ok else "hand_back_partial", ds=f"{host}/{store}")
-        )
+        if result.busy:
+            raise HTTPException(status_code=409, detail=t("takeover.busy"))
+        outcome = "hand_back_partial" if not result.ok else ("handed_back_skipped" if result.changed else "handed_back")
+        return _redirect(_with_query(back, takeover=outcome, ds=f"{host}/{store}"))
 
     return await _run(handle)

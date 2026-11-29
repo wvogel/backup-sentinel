@@ -70,7 +70,7 @@ class TakeoverDialog(ClusterPageCase):
         db.set_conductor_datastore(HOST, STORE, mode="dry_run")
         db.remember_takeover(HOST, STORE, "prune_job", "daily-prune", {"id": "daily-prune", "schedule": "0:30"}, NOW)
         part = self.dialog(self.page(ADMIN))
-        self.assertIn("A takeover stopped half-way", part)
+        self.assertIn("1 items are still switched off on the PBS and remembered", part)
         self.assertIn("Hand back …", part)
         self.assertNotIn("Switch to active …", part)
 
@@ -90,3 +90,17 @@ class TakeoverDialog(ClusterPageCase):
         self.assertRegex(part, r'name="ret.0.no_prune" value="1" class="js-conductor-no-prune" checked')
         self.assertIn("conductor-keepgrid is-no-prune", part)
         self.assertRegex(part, r'name="ret.0.daily.keep-daily" value="9"[^>]* disabled')
+
+    def test_a_job_left_off_at_hand_back_is_listed_until_it_is_back(self) -> None:
+        db.set_conductor_datastore(HOST, STORE, mode="dry_run")
+        original = {"id": "daily-prune", "schedule": "0:30", "skipped": "changed"}
+        db.remember_takeover(HOST, STORE, "prune_job", "daily-prune", original, NOW)
+        part = self.dialog(self.page(ADMIN))
+        self.assertIn("Still switched off:", part)
+        self.assertIn(
+            "Prune job daily-prune was changed on the PBS and is still switched off – please switch it on by hand.",
+            part,
+        )
+        html = self.page(ADMIN, f"?takeover=handed_back_skipped&ds={HOST}/{STORE}")
+        self.assertIn('data-title="Handed back – not everything switched on"', html)
+        self.assertIn("Prune job daily-prune was changed on the PBS", html)

@@ -368,9 +368,154 @@ class TakeoverTestCase(unittest.TestCase):
         )
         self.assertIs(self.fake.jobs["prune"]["edited"]["disable"], True)  # left as it is
         self.assertEqual(self.fake.jobs["verify"]["v-1234abcd-0001"]["schedule"], "sat 1:00")
-        self.assertEqual(db.list_takeover(HOST, STORE), [])
+        # The gone one is closed; the changed one stays open, marked, so the dialog lists it as still off.
+        (still,) = db.list_takeover(HOST, STORE)
+        self.assertEqual((still["job_id"], still["original"]["skipped"]), ("edited", "changed"))
         (audit,) = self.audits("conductor.hand_back")
         self.assertIn("skipped: prune job edited (changed), prune job daily-prune (gone)", audit["new_value"])
+
+    def test_a_changed_job_is_reported_and_restored_once_it_is_back_as_it_was(self) -> None:
+        self.jobs()
+        self.assertTrue(self.take().ok)
+        self.fake.jobs["prune"]["daily-prune"]["keep-daily"] = 99
+        with mock.patch.object(emergency, "remove") as remove:
+            back = takeover.hand_back(HOST, STORE, BY, NOW)
+            self.assertEqual([(i.job_id, why) for i, why in back.skipped], [("daily-prune", "changed")])
+            remove.assert_not_called()  # the emergency job stays: the datastore's only pruning now
+            # The operator puts it back as it was and switches it on by hand: the next hand-back closes it.
+            self.fake.jobs["prune"]["daily-prune"]["keep-daily"] = 14
+            del self.fake.jobs["prune"]["daily-prune"]["disable"]
+            self.fake.calls.clear()
+            again = takeover.hand_back(HOST, STORE, BY, NOW)
+            self.assertEqual([i.job_id for i in again.restored], ["daily-prune"])
+            self.assertEqual(again.skipped, [])
+            self.assertEqual(self.writes(), [])  # already as it was: nothing sent
+            remove.assert_called_once_with(HOST, STORE)
+        self.assertEqual(db.list_takeover(HOST, STORE), [])
+
+    def test_the_emergency_job_stays_when_a_restore_fails(self) -> None:
+        self.jobs()
+        self.assertTrue(self.take().ok)
+        self.fake.deny("/config/verify/", method="PUT")
+        with mock.patch.object(emergency, "remove") as remove:
+            back = takeover.hand_back(HOST, STORE, BY, NOW)
+        self.assertFalse(back.ok)
+        remove.assert_not_called()
+
+    # --- fix round 1 ---
+
+    def pull_root(self) -> None:
+        db.upsert_conductor_route(
+            src_host="pbs-berlin.example.com", src_store="nas-b", src_ns="", dst_host=HOST, dst_store=STORE,
+            dst_ns="offsite", remote_name="r",
+        )  # fmt: skip
+        self.fake.add_snapshot(STORE, "vm", "100", NOW - timedelta(days=1), ns="offsite")
+        self.fake.add_snapshot(STORE, "vm", "100", NOW - timedelta(days=1), ns="offsite/site-a")
+
+    def test_a_pull_root_adopts_the_most_generous_retention_of_its_sub_namespaces(self) -> None:
+        self.pull_root()
+        self.fake.add_job(
+            "prune", "root", store=STORE, schedule="daily", ns="offsite", **{"max-depth": 0, "keep-last": 1}
+        )
+        self.fake.add_job("prune", "site-a", store=STORE, schedule="daily", ns="offsite/site-a", **{"keep-daily": 30})
+        insp = readiness.datastore_inspection(HOST, STORE, now=NOW)
+        sub = next(p for p in insp.namespaces if p.ns == "offsite/site-a")
+        self.assertEqual((sub.follows, sub.stricter), ("offsite", False))
+        self.assertTrue(self.take().ok)
+        root = db.get_conductor_namespace(HOST, STORE, "offsite")
+        merged = {"keep-last": 1, "keep-daily": 30}
+        self.assertEqual((root["retention_daily"], root["retention_weekly"], root["no_prune"]), (merged, merged, False))
+
+    def test_a_sub_namespace_no_job_prunes_makes_the_root_do_not_prune(self) -> None:
+        self.pull_root()
+        self.fake.add_job(
+            "prune", "root", store=STORE, schedule="daily", ns="offsite", **{"max-depth": 0, "keep-last": 1}
+        )
+        self.assertTrue(self.take().ok)
+        self.assertTrue(db.get_conductor_namespace(HOST, STORE, "offsite")["no_prune"])
+
+    def test_a_root_with_its_own_stricter_offsite_setting_makes_the_sub_namespace_confirmable(self) -> None:
+        self.pull_root()
+        self.fake.add_job(
+            "prune", "root", store=STORE, schedule="daily", ns="offsite", **{"max-depth": 0, "keep-last": 1}
+        )
+        self.fake.add_job("prune", "site-a", store=STORE, schedule="daily", ns="offsite/site-a", **{"keep-daily": 30})
+        db.set_conductor_namespace(HOST, STORE, "offsite", {"keep-last": 1}, {"keep-last": 1})
+        result = self.take()
+        self.assertEqual([c.confirm for c in result.refused], [f"{STORE}/offsite/site-a"])
+        self.assertTrue(self.take(confirmed=[f"{STORE}/offsite/site-a"]).ok)
+
+    def test_the_preview_says_a_sub_namespace_follows_its_root(self) -> None:
+        from app.i18n import set_language
+        from app.services.conductor import takeover_view
+
+        set_language("de")
+        self.addCleanup(set_language, "de")
+        self.pull_root()
+        view = takeover_view.preview_of(readiness.datastore_inspection(HOST, STORE, now=NOW), "x")
+        sub = next(n for n in view["namespaces"] if n["ns"] == "offsite/site-a")
+        self.assertEqual([(s["label"], s["keep"]) for s in sub["sentinel"]], [("Offsite-Kopien", "folgt offsite")])
+
+    def test_a_weekly_cadence_falling_to_a_stricter_default_is_refused(self) -> None:
+        self.fake.add_job("prune", "all", store=STORE, schedule="daily", **{"keep-daily": 30})
+        db.set_conductor_namespace(HOST, STORE, "", {"keep-daily": 30}, None)  # weekly guests: built-in 5w + 6m
+        self.assertEqual([c.key for c in self.take().refused], ["ds_retention:"])
+
+    def test_a_disabled_job_is_not_adopted(self) -> None:
+        self.fake.add_job("prune", "off", store=STORE, schedule="daily", disable=True, **{"keep-last": 1})
+        self.assertTrue(self.take().ok)
+        row = db.get_conductor_namespace(HOST, STORE, "")
+        self.assertEqual((row["retention_daily"], row["no_prune"]), (None, True))
+
+    def test_the_remembered_original_is_read_right_before_it_is_remembered(self) -> None:
+        self.jobs()
+        real = readiness.datastore_inspection
+
+        def stale(*args, **kwargs):
+            found = real(*args, **kwargs)
+            self.fake.jobs["prune"]["daily-prune"]["keep-daily"] = 21  # edited after the checklist was read
+            return found
+
+        with mock.patch.object(readiness, "datastore_inspection", side_effect=stale):
+            self.assertTrue(self.take().ok)
+        self.assertEqual(db.list_takeover(HOST, STORE)[0]["original"]["keep-daily"], 21)
+
+    def test_a_second_concurrent_switch_is_refused_as_busy(self) -> None:
+        with takeover.switching(HOST, STORE) as mine:
+            self.assertTrue(mine)
+            result = self.take()
+            self.assertTrue(result.busy)
+            self.assertTrue(takeover.hand_back(HOST, STORE, BY, NOW).busy)
+        self.assertEqual(self.writes(), [])
+        self.assertTrue(self.take().ok)
+
+    def test_jobs_sentinel_disabled_are_not_listed_as_already_off(self) -> None:
+        self.jobs()
+        self.fake.deny("/config/verify/", method="PUT")
+        self.assertFalse(self.take().ok)
+        insp = readiness.datastore_inspection(HOST, STORE, now=NOW)
+        self.assertNotIn(("prune", "daily-prune"), insp.left_off)
+
+    def test_guest_overrides_stricter_than_today_are_named(self) -> None:
+        self.fake.add_snapshot(STORE, "vm", "100", NOW - timedelta(days=1), ns="a")
+        self.fake.add_job("prune", "all", store=STORE, schedule="daily", **{"keep-daily": 30})
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO vms (cluster_id, node_name, vmid, name, backup_kind) VALUES (%s, 'node-a', 100, 'vm100',"
+                " 'daily') RETURNING id",
+                (self.cid,),
+            )
+            vm_id = cur.fetchone()["id"]
+            conn.commit()
+        db.replace_pve_pbs_targets(
+            self.cid,
+            [{"storage_id": "pbs-a", "server": HOST, "fingerprint": "x", "datastore": STORE, "namespace": "a"}],
+        )
+        db.set_conductor_cluster(self.cid, default_storage="pbs-a")
+        db.upsert_guest_conductor(vm_id, c_retention={"keep-last": 1})
+        (plan,) = [p for p in readiness.datastore_inspection(HOST, STORE, now=NOW).namespaces if p.ns == "a"]
+        self.assertEqual(len(plan.strict_guests), 1)
+        self.assertIn("vm100", plan.strict_guests[0])
 
     def test_hand_back_never_aborts_a_gc(self) -> None:
         self.fake.add_snapshot(STORE, "vm", "100", NOW - timedelta(days=1))
@@ -384,7 +529,7 @@ class TakeoverTestCase(unittest.TestCase):
         self.fake.calls.clear()
         back = takeover.hand_back(HOST, STORE, BY, NOW)
         self.assertEqual(back.aborted, [verify])
-        deletes = [p for m, p, _d in self.fake.calls if m == "DELETE"]
+        deletes = [p for m, p, _d in self.fake.calls if m == "DELETE" and p.startswith("/nodes/")]  # task aborts
         self.assertEqual(len(deletes), 1)
         self.assertNotIn("garbage_collection", deletes[0])
         own = {r["kind"]: r for r in db.open_own_tasks()}

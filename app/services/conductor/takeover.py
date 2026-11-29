@@ -24,8 +24,11 @@ refusal stops.
 
 `hand_back(pbs_host, store, by, now)`: mode -> `dry_run` first (nothing new starts), aborts Sentinel's own
 running verifies (never a GC), restores every remembered job and schedule - one that is gone or was
-changed on the PBS since is left alone, reported in `skipped` and closed -, calls `emergency.remove` and
-audits `conductor.hand_back`. A restore that fails stays open (the hand-back can be repeated).
+changed on the PBS since is left alone and reported in `skipped` (a gone one is closed; a changed one stays
+open with the marker `skipped` and is closed by a later hand-back once it is back as remembered and switched
+on), calls `emergency.remove` only when everything was restored (else the emergency job stays: it is then
+the datastore's only pruning) and audits `conductor.hand_back`. A restore that fails stays open (the
+hand-back can be repeated). One take or hand-back per datastore at a time (`switching`).
 
 The only writes are `pbs_write.set_job_disabled`, `pbs_write.set_gc_schedule` and `pbs_write.abort_task`.
 """
@@ -33,7 +36,8 @@ The only writes are `pbs_write.set_job_disabled`, `pbs_write.set_gc_schedule` an
 from __future__ import annotations
 
 import logging
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -51,6 +55,8 @@ READ_TIMEOUT = 10.0
 _DIGEST_CHANGED = "modified configuration"  # PBS: "detected modified configuration - file changed by ..."
 HAND_BACK_DETAIL = "aborted: hand back"
 _KIND = {"prune": "prune_job", "verify": "verify_job"}
+SKIPPED = "skipped"  # key in a takeover row's remembered JSON: left alone at a hand-back ("changed")
+_LOCK = "bsentinel.takeover"
 
 
 @dataclass(frozen=True)
@@ -76,6 +82,7 @@ class TakeResult:
     adopted: list[str] = field(default_factory=list)  # "ns: what was adopted"
     confirmed: list[str] = field(default_factory=list)  # "store/ns" of each confirmed stricter retention
     failed: str = ""  # what stopped the takeover
+    busy: bool = False  # another switch of this datastore is running: nothing done
 
 
 @dataclass
@@ -87,6 +94,29 @@ class HandBackResult:
     aborted: list[str] = field(default_factory=list)  # UPIDs of own verifies aborted
     old_mode: str = ""
     new_mode: str = ""
+    busy: bool = False  # another switch of this datastore is running: nothing done
+
+    @property
+    def changed(self) -> list[Item]:
+        """Jobs left off because they were changed on the PBS since the takeover (to be switched on by hand)."""
+        return [item for item, why in self.skipped if why == "changed"]
+
+
+@contextmanager
+def switching(pbs_host: str, store: str) -> Iterator[bool]:
+    """Hold the switch of one datastore (a Postgres advisory lock on the pair, so also across processes);
+    yields False when another take or hand-back holds it."""
+    key = f"{pbs_host}/{store}"
+    with db.connect() as conn, conn.cursor() as cur:
+        cur.execute("SELECT pg_try_advisory_lock(hashtext(%s), hashtext(%s)) AS got", (_LOCK, key))
+        got = bool(cur.fetchone()["got"])
+        conn.commit()
+        try:
+            yield got
+        finally:
+            if got:
+                cur.execute("SELECT pg_advisory_unlock(hashtext(%s), hashtext(%s))", (_LOCK, key))
+                conn.commit()
 
 
 class _Stop(Exception):
@@ -137,7 +167,14 @@ def _disable_job(conn: Mapping[str, Any], host: str, store: str, kind: str, job:
     """Remember, then disable one job. True = disabled; False = it was switched off on the PBS meanwhile
     (nothing to do, nothing remembered). Raises _Stop on a failure."""
     job_id = str(job["id"])
-    row_id = db.remember_takeover(host, store, _KIND[kind], job_id, job, now)
+    # Read the job once more right before remembering it: what is remembered is what is on the PBS now.
+    try:
+        current = _jobs(conn, kind, store).get(job_id)
+    except APIError as exc:
+        raise _Stop(f"{kind} job {job_id}: {executor.short(exc)}") from exc
+    if not _still_on(kind, current):
+        return False
+    row_id = db.remember_takeover(host, store, _KIND[kind], job_id, current, now)
     for attempt in (1, 2):
         try:
             pbs_write.set_job_disabled(conn, kind, job_id, True, schedule=None)
@@ -191,7 +228,7 @@ def _adopt(insp: Inspection) -> list[str]:
     adopted = []
     for plan in insp.namespaces:
         if plan.adopt == "keep":
-            keep = dict(plan.today.keep)
+            keep = dict(plan.adopt_keep)
             db.set_conductor_namespace(insp.host, insp.store, plan.ns, keep, keep, no_prune=False)
             adopted.append(f"{plan.ns or '/'}: {keep}")
         elif plan.adopt == "no_prune":
@@ -205,7 +242,15 @@ def _adopt(insp: Inspection) -> list[str]:
 
 
 def take(pbs_host: str, store: str, by: str, now: datetime, *, confirmed: Collection[str] = ()) -> TakeResult:
-    """Switch (pbs_host, store) to active through a checked takeover (see the module docstring)."""
+    """Switch (pbs_host, store) to active through a checked takeover (see the module docstring). One switch
+    of a datastore at a time: a second concurrent call returns `busy`."""
+    with switching(pbs_host, store) as mine:
+        if not mine:
+            return TakeResult(busy=True)
+        return _take(pbs_host, store, by, now, confirmed)
+
+
+def _take(pbs_host: str, store: str, by: str, now: datetime, confirmed: Collection[str]) -> TakeResult:
     insp = readiness.datastore_inspection(pbs_host, store, fresh=True, now=now)
     result = TakeResult()
     blocking = insp.blocking(confirmed)
@@ -264,17 +309,21 @@ def _item(row: Mapping[str, Any]) -> Item:
 
 def _same(a: Mapping[str, Any], b: Mapping[str, Any], ignore: set[str]) -> bool:
     def norm(d: Mapping[str, Any]) -> dict[str, str]:
-        return {k: str(v) for k, v in d.items() if k not in ignore and k != "digest"}
+        return {k: str(v) for k, v in d.items() if k not in ignore and k not in ("digest", SKIPPED)}
 
     return norm(a) == norm(b)
 
 
 def _restore(conn: Mapping[str, Any], store: str, row: Mapping[str, Any]) -> str:
-    """Restore one remembered item; returns "restored", "gone" or "changed". Raises APIError/ValueError."""
+    """Restore one remembered item; returns "restored", "gone" or "changed". Raises APIError/ValueError.
+    An item that is on the PBS exactly as remembered and switched on already (the operator did it by hand)
+    counts as restored; nothing is sent then."""
     kind, original = row["kind"], dict(row.get("original") or {})
     if kind == "gc_schedule":
-        if _gc_schedule(conn, store) is not None:
-            return "changed"  # someone set a GC schedule meanwhile: theirs stays
+        current = _gc_schedule(conn, store)
+        if current is not None:
+            # As remembered: restored already; anything else: someone set their own, it stays.
+            return "restored" if current == str(original.get("gc-schedule")) else "changed"
         for attempt in (1, 2):
             try:
                 pbs_write.set_gc_schedule(conn, store, str(original["gc-schedule"]))
@@ -292,8 +341,12 @@ def _restore(conn: Mapping[str, Any], store: str, row: Mapping[str, Any]) -> str
         if current is None:
             return "gone"
         if job_kind == "prune":
+            if not readiness._disabled(current) and _same(current, original, {"disable"}):
+                return "restored"
             unchanged = readiness._disabled(current) and _same(current, original, {"disable"})
         else:
+            if _same(current, original, set()):
+                return "restored"
             unchanged = not str(current.get("schedule") or "").strip() and _same(current, original, {"schedule"})
         if not unchanged:
             return "changed"
@@ -331,7 +384,15 @@ def _abort_own_verifies(host: str, store: str) -> list[str]:
 
 
 def hand_back(pbs_host: str, store: str, by: str, now: datetime) -> HandBackResult:
-    """Give the datastore back to its own jobs (see the module docstring)."""
+    """Give the datastore back to its own jobs (see the module docstring). One switch of a datastore at a
+    time: a second concurrent call returns `busy`."""
+    with switching(pbs_host, store) as mine:
+        if not mine:
+            return HandBackResult(busy=True)
+        return _hand_back(pbs_host, store, by, now)
+
+
+def _hand_back(pbs_host: str, store: str, by: str, now: datetime) -> HandBackResult:
     result = HandBackResult()
     result.old_mode = db.get_conductor_datastore(pbs_host, store).get("mode") or "off"
     if result.old_mode == "active":
@@ -351,13 +412,20 @@ def hand_back(pbs_host: str, store: str, by: str, now: datetime) -> HandBackResu
             result.failed.append((item, executor.short(exc)))
             logger.warning("Conductor hand-back of %s/%s: %s not restored: %s", pbs_host, store, item.text(), exc)
             continue
-        db.mark_restored(row["id"], now)
+        if outcome == "changed":
+            # Changed on the PBS since: left as it is, and still off. The row stays open with the marker so the
+            # dialog keeps listing it ("noch abgeschaltet") until it is back as remembered.
+            db.update_takeover_original(row["id"], {**dict(row.get("original") or {}), SKIPPED: "changed"})
+        else:
+            db.mark_restored(row["id"], now)
         if outcome == "restored":
             result.restored.append(item)
         else:
             result.skipped.append((item, outcome))
-    emergency.remove(pbs_host, store)
     result.ok = not result.failed
+    # The emergency prune job goes only when everything is back: otherwise it is the datastore's only pruning.
+    if result.ok and not result.skipped:
+        emergency.remove(pbs_host, store)
     details = f"mode {result.old_mode} -> {result.new_mode}; restored: {_items(result.restored)}"
     if result.skipped:
         details += "; skipped: " + ", ".join(f"{i.text()} ({why})" for i, why in result.skipped)

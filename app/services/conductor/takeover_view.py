@@ -15,7 +15,7 @@ from app.services.conductor import job_retention, readiness
 from app.services.conductor.readiness import Inspection
 from app.services.proxmox_progress import APP_TIMEZONE
 
-NOTICES = ("ok", "refused", "stopped", "handed_back", "hand_back_partial")
+NOTICES = ("ok", "refused", "stopped", "handed_back", "handed_back_skipped", "hand_back_partial")
 
 
 def _when(value: datetime | None) -> str:
@@ -38,8 +38,10 @@ def _job_line(kind: str, job: Mapping[str, Any]) -> dict[str, str]:
 
 
 def _after(plan: readiness.NsPlan, keep: Mapping[str, int]) -> Mapping[str, int]:
+    if plan.follows:
+        return keep
     if plan.adopt == "keep":
-        return plan.today.keep
+        return plan.adopt_keep
     if plan.adopt == "no_prune":
         return {}
     return keep
@@ -48,6 +50,10 @@ def _after(plan: readiness.NsPlan, keep: Mapping[str, int]) -> Mapping[str, int]
 def _namespace(store: str, plan: readiness.NsPlan) -> dict[str, Any]:
     if not plan.valid:
         state, word = "missing", t("takeover.ns_invalid")
+    elif plan.stricter:
+        state, word = "missing", t("takeover.ns_stricter")
+    elif plan.follows:
+        state, word = "ok", t("takeover.ns_ok")
     elif plan.adopt == "keep":
         state, word = "ok", t("takeover.ns_adopt_keep")
     elif plan.adopt == "no_prune":
@@ -62,10 +68,16 @@ def _namespace(store: str, plan: readiness.NsPlan) -> dict[str, Any]:
         "word": word,
         "today": readiness.today_text(plan.today),
         # What Sentinel keeps once it has taken over: an adopted retention replaces what it would inherit.
-        "sentinel": [
-            {"label": t(f"conductor.ret_{kind}"), "keep": readiness.keep_text(_after(plan, keep))}
-            for kind, keep in plan.sentinel
-        ],
+        "sentinel": (
+            [{"label": t("conductor.ret_offsite"), "keep": t("takeover.follows", root=plan.follows)}]
+            if plan.follows
+            else [
+                {"label": t(f"conductor.ret_{kind}"), "keep": readiness.keep_text(_after(plan, keep))}
+                for kind, keep in plan.sentinel
+            ]
+        ),
+        "follow_keep": readiness.keep_text(plan.sentinel[0][1]) if plan.follows else "",
+        "strict_guests": list(plan.strict_guests),
         "own": plan.own,
         "stricter": plan.stricter,
         "token": readiness.confirm_token(store, plan.ns),
@@ -123,7 +135,9 @@ def dialog_state(row: Mapping[str, Any], open_rows: list[Mapping[str, Any]]) -> 
     switches on again (the open takeover rows; also after a takeover stopped half-way)."""
     mode = row.get("mode") or "off"
     undo = [_undo_line(r) for r in open_rows if r["kind"] in ("prune_job", "verify_job", "gc_schedule")]
+    still_off = [_still_off(r) for r in open_rows if (r.get("original") or {}).get("skipped") == "changed"]
     return {
+        "still_off": still_off,
         "mode": mode,
         "active_since": _when(row.get("active_since")) if mode == "active" else "",
         "dry_run_since": _when(row.get("dry_run_since")) if mode == "dry_run" else "",
@@ -134,14 +148,27 @@ def dialog_state(row: Mapping[str, Any], open_rows: list[Mapping[str, Any]]) -> 
     }
 
 
+def _still_off(row: Mapping[str, Any]) -> str:
+    """A job a hand-back left off because it was changed on the PBS: to be switched on by hand."""
+    if row["kind"] == "gc_schedule":
+        what = t("takeover.kind_gc")
+    else:
+        what = t("takeover.kind_" + ("prune" if row["kind"] == "prune_job" else "verify"), id=row["job_id"])
+    return t("takeover.still_off", what=what)
+
+
 def notice(request_query: Mapping[str, str]) -> dict[str, Any] | None:
-    """The result line after a takeover or hand-back (`?takeover=<outcome>&ds=<host/store>`)."""
+    """The result line after a takeover or hand-back (`?takeover=<outcome>&ds=<host/store>`). After a
+    hand-back that left changed jobs off, it names each of them (read from the open takeover rows)."""
     outcome = request_query.get("takeover")
     if outcome not in NOTICES:
         return None
     ds = str(request_query.get("ds") or "")[:200]
-    return {
-        "ok": outcome in ("ok", "handed_back"),
-        "title": t(f"takeover.notice_{outcome}_title"),
-        "msg": t(f"takeover.notice_{outcome}", ds=ds),
-    }
+    msg = t(f"takeover.notice_{outcome}", ds=ds)
+    if outcome == "handed_back_skipped":
+        from app import db
+
+        host, _, store = ds.partition("/")
+        lines = [_still_off(r) for r in db.list_takeover(host, store) if (r.get("original") or {}).get("skipped")]
+        msg = " ".join([msg, *lines])
+    return {"ok": outcome in ("ok", "handed_back"), "title": t(f"takeover.notice_{outcome}_title"), "msg": msg}

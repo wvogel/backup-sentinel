@@ -197,6 +197,9 @@
     if (!submit) return;
     const confirms = [...form.querySelectorAll(".js-takeover-confirm")];
     submit.disabled = submit.dataset.blocked === "1" || !confirms.every((box) => box.checked);
+    // "Confirm every stricter retention first" goes once they are (the "blocked" text stays).
+    const why = form.querySelector(".js-takeover-confirm-why");
+    if (why) why.hidden = confirms.every((box) => box.checked);
   }
   async function openTakeover(button) {
     const dialog = document.getElementById(button.dataset.takeoverOpen);
