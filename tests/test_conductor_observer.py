@@ -1390,20 +1390,151 @@ class ObserverTestCase(unittest.TestCase):
         prunes = {(a.ds, a.group): a.keep for a in plan(state) if a.kind == "prune"}
         self.assertEqual(prunes, {(self.B, "vm/777"): {"keep-last": 2}})  # the others are being written or verified
 
-    def test_a_failed_verification_holds_the_group_seven_days(self) -> None:
+    def test_a_failed_verification_reaches_the_planner_and_waits_seven_days(self) -> None:
         key = self.verify_setup()
         at = NOW - timedelta(days=3)
-        failed = self.upid("pbsa", "verify_group", NOW - timedelta(days=2))
+        failed_at = NOW - timedelta(days=2)
+        failed = self.upid("pbsa", "verify_group", failed_at)
         self.snapshot(self.pbs_a, "store-a", "vm/100", at, verify_state="failed", verify_upid=failed)
-        until = NOW - timedelta(days=2) + timedelta(days=observer.VERIFY_FAILED_RETRY_DAYS)
         obs = observer.observe_full(NOW)
-        self.assertEqual(obs.state.not_before[("verify", key)], until)
+        (snap,) = obs.state.snaps[key]
+        self.assertEqual((snap.verified, snap.verify_failed_at), (None, failed_at))
+        self.assertNotIn(("verify", key), obs.state.not_before)  # one mechanism: the planner's open set
         self.assertNotIn("start_verify", [a.kind for a in plan(obs.state)])
-        self.assertIn("start_verify", [a.kind for a in plan(observer.observe(until))])
-        # A new snapshot of the group is not held back by the bad one.
+        until = failed_at + timedelta(days=7)
+        (action,) = [a for a in plan(observer.observe(until)) if a.kind == "start_verify"]
+        self.assertEqual((action.group, action.snapshots, action.ignore_verified), ("vm/100", (at,), False))
+
+    # --- retention: fail closed ---
+
+    def lenient(self, vmid: int = 100, keep: dict | None = None) -> None:
+        vm_id = next(g["id"] for g in db.list_cluster_guests(self.cid) if g["vmid"] == vmid)
+        db.upsert_guest_conductor(vm_id, c_retention=keep or {"keep-last": 50})
+
+    def test_an_off_clusters_guest_keeps_its_override(self) -> None:
+        db.set_conductor_cluster(self.cid, mode="off")
+        db.set_conductor_datastore(*self.A, mode="dry_run")
         self.snapshot(self.pbs_a, "store-a", "vm/100", NOW - timedelta(days=1))
-        observer.invalidate()
-        self.assertNotIn(("verify", key), observer.observe(NOW).not_before)
+        self.lenient()
+        state = observer.observe(NOW)
+        self.assertEqual(state.guests, ())  # nothing is planned for the cluster ...
+        self.assertEqual(state.retention[(*self.A, "", "vm/100")], {"keep-last": 50})  # ... its retention counts
+
+    def test_a_cluster_whose_plans_cannot_be_read_leaves_its_datastores_unpruned(self) -> None:
+        offsite, primary = self.offsite_setup()
+        db.set_conductor_datastore("pbs-b.example.de", "store-c", mode="dry_run")
+        at = NOW - timedelta(days=1)
+        for pbs_id, store, group in ((self.pbs_a, "store-a", "vm/100"), (self.pbs_b, "store-b", "vm/100"),
+                                     (self.pbs_b, "store-c", "vm/900")):  # fmt: skip
+            self.snapshot(pbs_id, store, group, at)
+        real = observer.page.load_plans
+
+        def failing(cid, *args, **kwargs):
+            if cid == self.cid:
+                raise RuntimeError("policy table unreadable")
+            return real(cid, *args, **kwargs)
+
+        with mock.patch.object(observer.page, "load_plans", side_effect=failing):
+            state = observer.observe(NOW)
+        self.assertNotIn(primary, state.retention)  # what the cluster's guests target
+        self.assertNotIn(offsite, state.retention)  # and what a route copies them into
+        self.assertEqual(state.retention[("pbs-b.example.de", "store-c", "", "vm/900")], chain.DAILY_DEFAULT)
+        self.assertNotIn("prune", [a.kind for a in plan(state) if a.ds in (self.A, self.B)])
+        with mock.patch.object(observer.page, "load_plans", side_effect=failing), mock.patch.object(
+            observer, "_cluster_stores", side_effect=RuntimeError("no targets either")
+        ):  # fmt: skip
+            self.assertEqual(observer.observe(NOW).retention, {})  # which datastores? none is pruned
+
+    def test_a_failing_pve_observation_does_not_change_the_retention(self) -> None:
+        _, primary = self.offsite_setup()
+        self.snapshot(self.pbs_a, "store-a", "vm/100", NOW - timedelta(days=1))
+        self.lenient()
+        with mock.patch.object(observer, "_read_cluster", side_effect=RuntimeError("PVE says no")):
+            state = observer.observe(NOW)
+        self.assertEqual(state.guests, ())
+        self.assertEqual(state.retention[primary], {"keep-last": 50})
+
+    def test_below_a_pull_root_provenance_says_pull_and_retention_says_daily(self) -> None:
+        self.offsite_setup()
+        db.upsert_conductor_route(src_host="pbs-a.example.de", src_store="store-a", src_ns="",
+                                  dst_host="pbs-b.example.de", dst_store="store-c", dst_ns="off")  # fmt: skip
+        db.set_conductor_datastore("pbs-b.example.de", "store-c", mode="dry_run")
+        self.snapshot(self.pbs_b, "store-c", "vm/900", NOW - timedelta(days=1), ns="off/old")  # a guest moved away
+        state = observer.observe(NOW)
+        store_c = next(d for d in state.datastores if d.key == ("pbs-b.example.de", "store-c"))
+        self.assertIn("off/old", store_c.pull_namespaces)
+        self.assertEqual(state.retention[("pbs-b.example.de", "store-c", "off/old", "vm/900")], chain.DAILY_DEFAULT)
+
+    def test_an_offsite_copy_below_the_route_target_uses_the_route_targets_row(self) -> None:
+        db.replace_pve_pbs_targets(
+            self.cid,
+            [{"storage_id": "pbs-a", "server": "pbs-a.example.de", "fingerprint": "", "datastore": "store-a",
+              "namespace": "prod", "pbs_id": self.pbs_a}],
+        )  # fmt: skip
+        rid = db.upsert_conductor_route(src_host="pbs-a.example.de", src_store="store-a", src_ns="",
+                                        dst_host="pbs-b.example.de", dst_store="store-b", dst_ns="off")  # fmt: skip
+        db.set_conductor_cluster(self.cid, default_offsite_route=rid)
+        db.set_conductor_namespace("pbs-b.example.de", "store-b", "off", {"keep-last": 8}, None)
+        state = observer.observe(NOW)
+        copy = ("pbs-b.example.de", "store-b", "off/prod", "vm/100")
+        self.assertEqual(self.guest(state, 100).offsite, copy)
+        self.assertEqual(state.retention[copy], {"keep-last": 8})
+
+    def test_an_invalid_retention_gives_none(self) -> None:
+        db.set_conductor_datastore(*self.A, mode="dry_run")
+        self.snapshot(self.pbs_a, "store-a", "vm/100", NOW - timedelta(days=1))
+        self.snapshot(self.pbs_a, "store-a", "vm/555", NOW - timedelta(days=1))
+        db.set_conductor_namespace(*self.A, "", {"keep-last": 0}, None)  # stored before validation, say
+        self.lenient(keep={"keep-forever": 3})
+        state = observer.observe(NOW)
+        self.assertNotIn((*self.A, "", "vm/100"), state.retention)
+        self.assertNotIn((*self.A, "", "vm/555"), state.retention)
+
+    def test_two_guests_claiming_one_group_with_different_retentions_give_none(self) -> None:
+        mine = observer._RetentionGuest(("h", "s", "", "vm/1"), None, {"keep-last": 9}, "daily")
+        other = observer._RetentionGuest(("h", "s", "", "vm/1"), None, None, "daily")
+        keys = {("h", "s", "", "vm/1")}
+        self.assertEqual(
+            observer._retention(keys, [mine], set(), {}, {}, {}), {("h", "s", "", "vm/1"): {"keep-last": 9}}
+        )
+        self.assertEqual(observer._retention(keys, [mine, other], set(), {}, {}, {}), {})
+
+    def test_a_permanently_failing_task_does_not_keep_the_hosts_other_tasks_unread(self) -> None:
+        key = self.verify_setup()
+        at = NOW - timedelta(days=2)
+        started = NOW - timedelta(minutes=30)
+        upids = {}
+        for group in ("vm/100", "ct/101"):
+            self.snapshot(self.pbs_a, "store-a", group, at)
+            upids[group] = self.upid("pbsa", "verify_group", started, f"store-a:/{group}")
+            self.own("verify", started, 20, ns="", grp=group, upid=upids[group])
+        self.fresh[(*self.A, "", "vm/100")] = observer.APIError("PBS API returned HTTP 404: no such group")
+        self.fresh[(*self.A, "", "ct/101")] = [self.answer(at, "ok", upids["ct/101"])]
+        with self.assertLogs(observer.logger, "WARNING") as logs:
+            obs = observer.observe_full(NOW)
+        self.assertIn("snapshots:store-a::ct/101", self.calls)  # read in the same tick
+        self.assertEqual(obs.state.snaps[(*self.A, "", "ct/101")][0].verified, NOW - timedelta(minutes=10))
+        self.assertIsNone(obs.state.snaps[key][0].verified)
+        self.assertEqual(len([line for line in logs.output if "unreadable" in line]), 1)
+        self.calls.clear()
+        with self.assertNoLogs(observer.logger, "WARNING"):
+            observer.observe_full(NOW + timedelta(minutes=1))
+        self.assertEqual([c for c in self.calls if c.startswith("snapshots:")], [])  # the task backs off
+
+    def test_a_transport_error_backs_the_host_off(self) -> None:
+        import urllib.error
+
+        self.verify_setup()
+        at = NOW - timedelta(days=2)
+        refused = observer.APIError("PBS API request failed: connection refused")
+        refused.__cause__ = urllib.error.URLError("connection refused")
+        for group, answer in (("vm/100", refused), ("ct/101", [])):
+            self.snapshot(self.pbs_a, "store-a", group, at)
+            upid = self.upid("pbsa", "verify_group", NOW - timedelta(minutes=30), f"store-a:/{group}")
+            self.own("verify", NOW - timedelta(minutes=30), 20, ns="", grp=group, upid=upid)
+            self.fresh[(*self.A, "", group)] = answer
+        observer.observe_full(NOW)
+        self.assertEqual([c for c in self.calls if c.startswith("snapshots:")], ["snapshots:store-a::vm/100"] * 2)
 
     def test_an_unreadable_answer_leaves_the_stored_state_and_backs_off(self) -> None:
         key = self.verify_setup()

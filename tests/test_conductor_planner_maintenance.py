@@ -265,14 +265,19 @@ def test_other_groups_oldest_unverified_first_ties_by_group_key():
 
 
 def test_outdated_after_recheck_days():
+    """PBS's rule: outdated once floor(age in days) > the re-check age."""
     t = NOW - timedelta(days=40)
-    at_limit = {key(100): (vsnap(t, verified=NOW - timedelta(days=30)),)}
-    assert kinds(plan(maint(at_limit, last_prune=pruned_now(at_limit))), "start_verify")
-    fresh = {key(100): (vsnap(t, verified=NOW - timedelta(days=30) + timedelta(seconds=1)),)}
-    assert plan(maint(fresh, last_prune=pruned_now(fresh))) == []
-    short = [ds(last_gc_end=RECENT_GC, recheck_days=7)]
-    week = {key(100): (vsnap(t, verified=NOW - timedelta(days=7)),)}
-    assert kinds(plan(maint(week, datastores=short, last_prune=pruned_now(week))), "start_verify")
+
+    def planned(age, recheck=30):
+        snaps = {key(100): (vsnap(t, verified=NOW - age),)}
+        dss = [ds(last_gc_end=RECENT_GC, recheck_days=recheck)]
+        return bool(kinds(plan(maint(snaps, datastores=dss, last_prune=pruned_now(snaps))), "start_verify"))
+
+    assert not planned(timedelta(days=30))
+    assert not planned(timedelta(days=30, hours=23))
+    assert planned(timedelta(days=31))
+    assert not planned(timedelta(days=7), recheck=7)
+    assert planned(timedelta(days=8), recheck=7)
 
 
 def test_one_verify_per_datastore_per_plan():
@@ -659,25 +664,53 @@ def test_gc_respects_its_back_off():
     assert [a.kind for a in actions] == ["start_verify"]
 
 
+def failed(time, failed_at):
+    """A snapshot whose last verification (here) failed at `failed_at`."""
+    return replace(unverified(time), verify_failed_at=failed_at)
+
+
 def test_a_failed_verification_waits_seven_days():
-    from app.services.conductor.observer import VERIFY_FAILED_RETRY_DAYS, verify_failed_holds
+    from app.services.conductor.planner import VERIFY_FAILED_RETRY_DAYS
 
     assert VERIFY_FAILED_RETRY_DAYS == 7
-    bad = NOW - timedelta(days=3)
-    failed_at = NOW - timedelta(days=2)
-    snaps = {key(100): (vsnap(NOW - timedelta(days=9)), unverified(bad))}
-    dss = [ds(last_gc_end=RECENT_GC)]
+    bad, failed_at = NOW - timedelta(days=3), NOW - timedelta(days=2)
+    snaps = {key(100): (vsnap(NOW - timedelta(days=9)), failed(bad, failed_at))}
 
     def at(now):
-        holds = verify_failed_holds(snaps, {key(100): {bad: failed_at}}, {DS_A: 30}, now)
-        st = maint(
-            snaps, datastores=dss, last_prune=pruned_now(snaps), not_before={("verify", k): u for k, u in holds.items()}
-        )
-        return verifies(plan(replace(st, now=now)))
+        return verifies(plan(replace(maint(snaps, last_prune=pruned_now(snaps)), now=now)))
 
     assert at(NOW) == [], "the known-bad snapshot is not verified again the next day"
     assert at(failed_at + timedelta(days=7) - timedelta(minutes=1)) == []
-    assert [a.group for a in at(failed_at + timedelta(days=7))] == ["vm/100"]
-    # Another open snapshot of the group is not held back by the bad one.
-    snaps[key(100)] += (unverified(NOW - timedelta(days=1)),)
-    assert [a.group for a in at(NOW)] == ["vm/100"]
+    # After the wait it is open; PBS counts a failed state as verified under its filter: named, filter off.
+    (action,) = at(failed_at + timedelta(days=7))
+    assert (action.group, action.snapshots, action.ignore_verified) == ("vm/100", (bad,), False)
+    assert action.outdated_after_days is None
+
+
+def test_a_recently_failed_snapshot_does_not_hold_the_others_back():
+    bad, new = NOW - timedelta(days=3), NOW - timedelta(days=1)
+    snaps = {key(100): (failed(bad, NOW - timedelta(days=2)), unverified(new))}
+    (action,) = verifies(plan(maint(snaps, last_prune=pruned_now(snaps))))
+    # Backup namespace, the failure is recent: the filter (which skips it) does the work.
+    assert (action.snapshots, action.ignore_verified, action.outdated_after_days) == ((), True, 30)
+
+
+def test_an_old_failure_with_other_open_snapshots_is_one_group_task_without_the_filter():
+    bad, new = NOW - timedelta(days=12), NOW - timedelta(days=1)
+    snaps = {key(100): (failed(bad, NOW - timedelta(days=10)), unverified(new))}
+    (action,) = verifies(plan(maint(snaps, last_prune=pruned_now(snaps))))
+    assert (action.snapshots, action.ignore_verified, action.outdated_after_days) == ((), False, None)
+
+
+def test_on_a_pull_namespace_a_recent_failure_is_not_open():
+    bad, new = NOW - timedelta(days=4), NOW - timedelta(days=1)
+    copies = {copy_key(100): (failed(bad, NOW - timedelta(days=2)), unverified(new))}
+    (action,) = verifies(plan(maint(copies, datastores=pull_store(), last_prune=pruned_now(copies))))
+    assert (action.snapshots, action.ignore_verified) == ((new,), False)
+    only_bad = {copy_key(100): (failed(bad, NOW - timedelta(days=2)),)}
+    assert verifies(plan(maint(only_bad, datastores=pull_store(), last_prune=pruned_now(only_bad)))) == []
+
+
+def test_an_empty_retention_is_not_pruned():
+    snaps = {key(100): (vsnap(NOW - timedelta(hours=1)),)}
+    assert plan(maint(snaps, retention={key(100): {}})) == []

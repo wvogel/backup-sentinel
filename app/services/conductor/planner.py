@@ -23,7 +23,12 @@ counts for nothing: not as a backup of the day, not for verify, prune or a pull.
 
 Back-off: a sync, verify, prune or GC candidate whose `State.not_before` entry
 lies in the future is skipped, so a failing task does not block the line or
-slot (a failed verification holds its group the same way, see the observer).
+slot.
+
+A snapshot whose verification failed (`Snap.verify_failed_at`) is not open for
+VERIFY_FAILED_RETRY_DAYS: it causes no verify by itself and does not hold the
+group's other snapshots back. Afterwards it is verified again with PBS's filter
+off (PBS counts a failed state as "verified" under it).
 
 What the executor needs travels in the action: a verify names its snapshots
 (or none: the whole group), whether PBS's `ignore-verified` filter may be used
@@ -64,6 +69,8 @@ from app.services.conductor.model import (
 UNKNOWN_ESTIMATE_S = 24 * 3600
 
 MAX_PRUNES_PER_DATASTORE = 20
+# A snapshot whose verification failed is not verified again before this many days.
+VERIFY_FAILED_RETRY_DAYS = 7
 
 _ACTIVE_MODES = ("active", "dry_run")  # the dry run plans exactly like active
 # What makes a datastore busy ("heavy"): a sync counts on its source and target.
@@ -512,8 +519,20 @@ def _plan_syncs(ctx: _Ctx) -> None:
 # --- verify ---
 
 
+def _outdated(s: Snap, d: Datastore, now: datetime) -> bool:
+    """PBS's `outdated-after` rule: whole days since the verification > the re-check age."""
+    return s.verified is not None and (now - s.verified) // timedelta(days=1) > d.verify_recheck_days
+
+
+def _retry_due(s: Snap, now: datetime) -> bool:
+    return s.verify_failed_at is not None and now - s.verify_failed_at >= timedelta(days=VERIFY_FAILED_RETRY_DAYS)
+
+
 def _needs_verify(s: Snap, d: Datastore, now: datetime) -> bool:
-    return s.verified is None or now - s.verified >= timedelta(days=d.verify_recheck_days)
+    """Open: never verified here, outdated, or failed long enough ago (a recent failure waits)."""
+    if s.verify_failed_at is not None:
+        return _retry_due(s, now)
+    return s.verified is None or _outdated(s, d, now)
 
 
 def _being_written(ctx: _Ctx, key: GroupKey) -> bool:
@@ -560,11 +579,14 @@ def _verify_may_start(ctx: _Ctx, d: Datastore) -> bool:
 def _verify_action(ctx: _Ctx, d: Datastore, key: GroupKey) -> Action:
     """All open snapshots of the group in one task (PBS reads a chunk once per
     task). On a backup namespace PBS's filter picks them (`ignore-verified` +
-    `outdated-after`). On a namespace a sync writes into the filter cannot be
-    trusted, so it is off: exactly one open snapshot is named, two or more make
-    one group task that re-verifies the group (never one task per snapshot)."""
+    `outdated-after`) — unless a failed snapshot is due again, which the filter
+    would skip. On a namespace a sync writes into the filter cannot be trusted
+    at all. With the filter off exactly one open snapshot is named, two or more
+    make one group task that re-verifies the group (never one task per snapshot)."""
     read_threads = 1 if d.slow else None
-    if key[2] not in d.pull_namespaces:
+    now = ctx.state.now
+    open_snaps = [s for s in finished(ctx.state.snaps.get(key)) if _needs_verify(s, d, now)]
+    if key[2] not in d.pull_namespaces and not any(_retry_due(s, now) for s in open_snaps):
         return Action(
             kind="start_verify",
             ds=d.key,
@@ -574,7 +596,7 @@ def _verify_action(ctx: _Ctx, d: Datastore, key: GroupKey) -> Action:
             outdated_after_days=d.verify_recheck_days,
             read_threads=read_threads,
         )
-    open_ = sorted(s.time for s in finished(ctx.state.snaps.get(key)) if _needs_verify(s, d, ctx.state.now))
+    open_ = sorted(s.time for s in open_snaps)
     return Action(
         kind="start_verify",
         ds=d.key,

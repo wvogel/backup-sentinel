@@ -129,6 +129,8 @@ def assert_invariants(world, *, coverage=True, exempt=()):
     for t, a in world.log:
         if a.kind == "prune" and not a.keep:
             problems.append(f"prune of {a.group} at {t} without a retention")
+        elif a.kind == "prune" and a.keep != world.retention_of((*a.ds, a.ns, a.group)):
+            problems.append(f"prune of {a.group} at {t} with {a.keep}, not its retention")
         if a.kind == "start_verify" and a.ignore_verified and a.ns in world.pull_namespaces(a.ds):
             problems.append(f"verify of {a.group} on pull namespace {a.ds}/{a.ns} at {t} relies on ignore-verified")
 
@@ -833,6 +835,41 @@ class Scenarios(unittest.TestCase):
         self.assertEqual(sorted(a.group for t, a in pulls if a.cluster_id == 1 and t >= until), ["vm/101", "vm/102"])
 
 
+class FailuresAndRetention(unittest.TestCase):
+    def test_a_failed_snapshot_is_verified_again_after_seven_days_and_starves_nothing(self):
+        w = world_at(SAT, ("pve-node-1", "pve-node-2"))
+        w.add_guest(101, "pve-node-1", DS_A, inc_s=20 * M, full_s=H)
+        w.add_guest(102, "pve-node-2", DS_A, inc_s=20 * M, full_s=H)
+        w.seed()
+        key = w.guest(101).target
+        bad = w.snaps[key][0]
+        w.snaps[key][0] = replace(bad, verified=None, verified_on=None)
+        w.corrupt(key, bad.time)  # its next verification fails, the one after succeeds
+        w.run(SAT + timedelta(days=9), step_s=5 * M)
+        assert_invariants(w)
+
+        attempts = [(at, ok) for at, k, t, ok in w.verify_attempts if k == key and t == bad.time]
+        self.assertEqual([ok for _, ok in attempts], [False, True], "failed once, verified once more")
+        self.assertGreaterEqual(attempts[1][0] - attempts[0][0], timedelta(days=7), "not before seven days")
+        for vmid in (101, 102):
+            target = w.guest(vmid).target
+            fresh = [s for s in w.snaps[target] if s.time != bad.time and s.ended < w.now - timedelta(hours=6)]
+            self.assertTrue(fresh and all(s.verified for s in fresh), f"vm/{vmid}'s backups kept being verified")
+        self.assertTrue(intervals(w, "sync") == [] and starts(w.log), "backups ran every day")
+
+    def test_a_group_without_retention_is_never_pruned(self):
+        w = world_at(SAT)
+        w.add_guest(101, "pve-node-1", DS_A, inc_s=20 * M, full_s=H)
+        w.add_guest(102, "pve-node-1", DS_A, inc_s=20 * M, full_s=H)
+        w.seed()
+        w.no_retention.add(w.guest(101).target)
+        w.run(SAT + timedelta(days=2), step_s=5 * M)
+        assert_invariants(w)
+        pruned = {k for _, k in w.prunes}
+        self.assertNotIn(w.guest(101).target, pruned)
+        self.assertIn(w.guest(102).target, pruned)
+
+
 class SimulatedVerifyFilter(unittest.TestCase):
     """The World plays PBS's verify filter, so the scenarios can tell a verify that does nothing."""
 
@@ -850,6 +887,23 @@ class SimulatedVerifyFilter(unittest.TestCase):
     def scope(self, w, **kw):
         w.apply([Action(kind="start_verify", ds=DS_A, ns="", group="vm/101", **kw)])
         return set(w.tasks[-1].verify_scope)
+
+    def test_outdated_after_is_pbs_rule(self):
+        for age, verified in ((timedelta(days=30), False), (timedelta(days=30, hours=23), False),
+                              (timedelta(days=31), True)):  # fmt: skip
+            w, key = self.world()
+            w.snaps[key] = [replace(s, verified=SAT - age) if s.time == self.old else s for s in w.snaps[key]]
+            self.assertEqual(self.old in self.scope(w, ignore_verified=True, outdated_after_days=30), verified, age)
+
+    def test_a_failed_state_counts_as_verified_under_the_filter(self):
+        w, key = self.world()
+        w.snaps[key] = [replace(s, verified=None, verified_on=None, failed_at=SAT - timedelta(days=8))
+                        if s.time == self.old else s for s in w.snaps[key]]  # fmt: skip
+        self.assertEqual(self.scope(w, ignore_verified=True, outdated_after_days=30), set())
+        w, key = self.world()
+        w.snaps[key] = [replace(s, verified=None, verified_on=None, failed_at=SAT - timedelta(days=8))
+                        if s.time == self.old else s for s in w.snaps[key]]  # fmt: skip
+        self.assertEqual(self.scope(w, ignore_verified=False, snapshots=(self.old,)), {self.old})
 
     def test_ignore_verified_skips_any_stored_verification_inside_the_age(self):
         w, _ = self.world()

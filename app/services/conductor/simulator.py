@@ -18,10 +18,12 @@ verify state, as PBS does, so a copy carries the source's mark internally
 (`SimSnap.verified_on`) but appears unverified until it is verified there.
 
 Executor contract it plays: a verify takes the action's parameters as PBS
-does. With `ignore_verified` PBS skips every snapshot that carries a
-verification of any origin (a pulled copy's mark included) unless it is older
-than `outdated_after_days`; without it every snapshot named (or, with none
-named, every finished snapshot of the group) is verified. A prune keeps the
+does. With `ignore_verified` PBS skips every snapshot that carries a stored
+verification of any origin or outcome (a pulled copy's mark, a failed state)
+unless whole days since it exceed `outdated_after_days`; without it every
+snapshot named (or, with none named, every finished snapshot of the group) is
+verified. A snapshot `corrupt()` marks fails its next verification (the task
+then fails too, as on PBS). A prune keeps the
 newest `keep["keep-last"]` finished snapshots and is refused without `keep`.
 A stop aborts what Sentinel started, never a GC.
 """
@@ -166,6 +168,7 @@ class SimSnap:
     verified: datetime | None
     encrypted: bool
     verified_on: str | None = None
+    failed_at: datetime | None = None  # its last verification (on its own PBS) failed then
 
 
 @dataclass
@@ -241,6 +244,9 @@ class World:
         self.routes: dict[int, SimRoute] = {}
         self.pulls_per_direction: dict[str, int] = {}
         self.snaps: dict[GroupKey, list[SimSnap]] = {}  # finished snapshots as stored
+        self.no_retention: set[GroupKey] = set()  # groups the observer resolves no retention for
+        self.corrupted: dict[tuple[GroupKey, datetime], int] = {}  # snapshot -> verifications left to fail
+        self.verify_attempts: list[tuple[datetime, GroupKey, datetime, bool]] = []  # (at, group, snapshot, ok)
         self.last_prune: dict[GroupKey, datetime] = {}
         self.last_sync: dict[GroupKey, datetime] = {}
         self.not_before: dict[tuple[str, GroupKey], datetime] = {}
@@ -355,7 +361,13 @@ class World:
         """The group as the observer reports it: verified only where verified
         on its own PBS, plus the unfinished snapshot of a running backup."""
         out = [
-            Snap(s.time, s.ended, s.verified if s.verified_on == key[0] else None, s.encrypted)
+            Snap(
+                s.time,
+                s.ended,
+                s.verified if s.verified_on == key[0] else None,
+                s.encrypted,
+                s.failed_at if s.verified is None else None,
+            )
             for s in self.snaps.get(key, ())
         ]
         for t in self.tasks:
@@ -460,7 +472,7 @@ class World:
             for t in self.tasks
         )
         snaps = self.observed_snaps()
-        retention = {k: {"keep-last": self.datastores[k[:2]].keep} for k in snaps if k[:2] in self.datastores}
+        retention = {k: keep for k in snaps if (keep := self.retention_of(k)) is not None}
         return State(
             now=now,
             clusters=clusters,
@@ -480,6 +492,16 @@ class World:
             not_before=dict(self.not_before),
             retention=retention,
         )
+
+    def retention_of(self, key: GroupKey) -> dict[str, int] | None:
+        """What the observer resolves for the group: keep-last of its datastore, unless in `no_retention`."""
+        if key in self.no_retention or key[:2] not in self.datastores:
+            return None
+        return {"keep-last": self.datastores[key[:2]].keep}
+
+    def corrupt(self, key: GroupKey, time: datetime, times: int = 1) -> None:
+        """The next `times` verifications of that snapshot fail."""
+        self.corrupted[(key, time)] = self.corrupted.get((key, time), 0) + times
 
     def pull_namespaces(self, key: DsKey) -> frozenset[str]:
         """The namespaces of a datastore a route pulls into."""
@@ -565,9 +587,10 @@ class World:
         older than outdated-after."""
         if s.ended is None:  # unfinished: nothing to verify
             return False
-        if not a.ignore_verified or s.verified is None:
+        last = s.verified if s.verified is not None else s.failed_at  # a failed state is a stored state too
+        if not a.ignore_verified or last is None:
             return True
-        return a.outdated_after_days is not None and self.now - s.verified >= timedelta(days=a.outdated_after_days)
+        return a.outdated_after_days is not None and (self.now - last) // timedelta(days=1) > a.outdated_after_days
 
     def _do_start_verify(self, a: Action) -> None:
         d = self.datastores[a.ds]
@@ -682,13 +705,27 @@ class World:
         elapsed = (at - t.started).total_seconds()
         done = len(t.verify_scope) if complete else int(elapsed // max(1, t.verify_snap_s))
         marks = {
-            s_time: t.started + timedelta(seconds=(i + 1) * t.verify_snap_s)
+            s_time: min(t.started + timedelta(seconds=(i + 1) * t.verify_snap_s), at)
             for i, s_time in enumerate(t.verify_scope[:done])
         }
+        bad = set()
+        for s_time, mark in marks.items():
+            if self.corrupted.get((t.key, s_time)):
+                self.corrupted[(t.key, s_time)] -= 1
+                bad.add(s_time)
+            self.verify_attempts.append((mark, t.key, s_time, s_time not in bad))
         self.snaps[t.key] = [
-            replace(s, verified=min(marks[s.time], at), verified_on=t.ds[0]) if s.time in marks else s
+            (
+                replace(s, verified=None, verified_on=None, failed_at=marks[s.time])
+                if s.time in bad
+                else replace(s, verified=marks[s.time], verified_on=t.ds[0], failed_at=None)
+            )
+            if s.time in marks
+            else s
             for s in self.snaps.get(t.key, ())
         ]
+        if bad:  # the task ends with an error: the observer backs the group off as after any failed verify
+            self.not_before[("verify", t.key)] = at + BACKOFF
 
     def _finish_gc(self, t: RunningTask, at: datetime) -> None:
         self.datastores[t.ds].last_gc_end = at

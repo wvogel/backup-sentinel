@@ -136,6 +136,14 @@ class OverlayTests(unittest.TestCase):
         state = dryrun.overlay(make_state(NOW, snaps={self.KEY: (done, failed, running)}), rows, failures)
         self.assertEqual([s.verified for s in state.snaps[self.KEY]], [NOW - timedelta(hours=2), None, None])
 
+    def test_a_virtual_verify_after_a_real_failure_clears_it(self) -> None:
+        failed_at = NOW - timedelta(days=8)
+        bad = Snap(NOW - timedelta(days=9), NOW - timedelta(days=9), None, True, failed_at)
+        rows = [row(1, "start_verify", NOW - timedelta(hours=3), NOW - timedelta(hours=2), node="")]
+        state = dryrun.overlay(make_state(NOW, snaps={self.KEY: (bad,)}), rows, {self.KEY: {bad.time: failed_at}})
+        (snap,) = state.snaps[self.KEY]
+        self.assertEqual((snap.verified, snap.verify_failed_at), (NOW - timedelta(hours=2), None))
+
     def test_aborted_and_old_effects_are_ignored(self) -> None:
         rows = [
             row(

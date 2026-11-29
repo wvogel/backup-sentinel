@@ -133,7 +133,8 @@ def overlay(
 
     for key, started, ended in verified:  # after the virtual snapshots: they are verified too
         snaps[key] = [
-            replace(s, verified=ended) if verifiable(key, s, started, ended) else s for s in snaps.get(key, ())
+            replace(s, verified=ended, verify_failed_at=None) if verifiable(key, s, started, ended) else s
+            for s in snaps.get(key, ())
         ]
     datastores = tuple(
         replace(d, last_gc_end=max(gc_end[d.key], d.last_gc_end or gc_end[d.key])) if d.key in gc_end else d

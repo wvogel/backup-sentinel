@@ -59,6 +59,9 @@ class Snap:
     ended: datetime | None
     verified: datetime | None
     encrypted: bool
+    # When its last verification ON THIS datastore failed (None: no failure
+    # known). The observer reports `verified` None for such a snapshot.
+    verify_failed_at: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -146,8 +149,7 @@ class State:
     # it after a failure with a growing delay; the planner skips such a
     # candidate while the entry lies in the future (an entry <= now has no
     # effect), so the next candidate takes the line or slot. "gc" uses the key
-    # (pbs_host, store, "", ""). A failed verification of a snapshot holds its
-    # group's verify for VERIFY_FAILED_RETRY_DAYS (observer) through "verify".
+    # (pbs_host, store, "", "").
     not_before: Mapping[tuple[str, GroupKey], datetime] = field(default_factory=dict)
     # group -> its resolved retention (keep-* -> count), from the settings
     # chain (`settings.resolve_retention`). A group without one is not pruned.

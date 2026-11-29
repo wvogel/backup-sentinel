@@ -19,6 +19,7 @@ import logging
 import statistics
 import threading
 import time as _time
+import urllib.error
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, time, timedelta
@@ -44,7 +45,8 @@ from app.services.conductor.model import (
     State,
     Task,
 )
-from app.services.conductor.settings import in_window
+from app.services.conductor.prefill import KEEP_KEYS
+from app.services.conductor.settings import GuestPlan, in_window
 from app.services.pbs import (
     fetch_datastore_maintenance,
     fetch_gc_status,
@@ -86,9 +88,6 @@ _FOREVER = datetime.max.replace(tzinfo=UTC)
 # Provenance mismatch: an own verify ended OK, yet PBS shows no snapshot of the
 # group verified by it: no verify of the group until this long after its end.
 MISMATCH_HOLD = timedelta(hours=24)
-# A snapshot whose verification failed is not verified again before this many
-# days (a known-bad snapshot would otherwise be verified every day).
-VERIFY_FAILED_RETRY_DAYS = 7
 
 
 @dataclass(frozen=True)
@@ -230,12 +229,14 @@ _health = _Health()
 _not_ready: frozenset[DsKey] = frozenset()
 # Datastores the last observation left unknown although their PBS answered
 # (maintenance mode, configuration unreadable) -> why; per finished own verify
-# (task id) its group's snapshots as PBS listed them after it ended, and per PBS
-# host when such a read is tried again after one failed. All written under `_state_lock`.
+# (task id) its group's snapshots as PBS listed them after it ended, and when such
+# a read is tried again after one failed (per host or per task, see
+# `_read_own_verifies`). All written under `_state_lock`.
 _state_lock = threading.Lock()
 _ds_down: dict[DsKey, str] = {}
 _fresh: dict[int, list[dict[str, Any]]] = {}
-_fresh_retry: dict[str, float] = {}
+_fresh_retry: dict[tuple, float] = {}  # ("host", host) / ("task", own task id) -> try again at
+_warned: set[tuple[str, str]] = set()  # (host, error type) of an unreadable own-verify read, logged
 
 
 def unreadable() -> dict[Any, str]:
@@ -355,6 +356,7 @@ def reset() -> None:
         _ds_down.clear()
         _fresh.clear()
         _fresh_retry.clear()
+        _warned.clear()
     invalidate()
 
 
@@ -830,12 +832,7 @@ def _observe_cluster(
     guests = []
     for vm in vm_rows:
         plan = plans[vm["vmid"]]
-        target = None
-        storage = by_storage.get(plan.storage) if plan.backup and plan.storage and not plan.problem else None
-        if storage:
-            host = proposal_store.target_host(storage, hosts)
-            target = (host, storage["datastore"], storage.get("namespace") or "", _group(vm))
-        route = routes.get(plan.route_id) if plan.route_id is not None else None
+        target, offsite = _places(vm, plan, by_storage, hosts, routes)
         guests.append(
             Guest(
                 cluster_id=cid,
@@ -844,7 +841,7 @@ def _observe_cluster(
                 node=vm["node_name"],
                 plan=plan,
                 target=target,
-                offsite=_offsite(target, route) if target and route else None,
+                offsite=offsite,
                 route_id=plan.route_id,
                 est_incremental_s=0,  # estimates, attempts and bitmap: from the stored data, later
                 est_full_s=0,
@@ -872,6 +869,23 @@ def _observe_cluster(
             )
         )
     return _ClusterPart(cluster, nodes, guests, tasks, read.power)
+
+
+def _places(
+    vm: Mapping[str, Any],
+    plan: GuestPlan,
+    by_storage: Mapping[str, Mapping[str, Any]],
+    hosts: Mapping[int, str],
+    routes: Mapping[int, Mapping[str, Any]],
+) -> tuple[GroupKey | None, GroupKey | None]:
+    """(target group, offsite group) of a guest by its resolved plan."""
+    target = None
+    storage = by_storage.get(plan.storage) if plan.backup and plan.storage and not plan.problem else None
+    if storage:
+        host = proposal_store.target_host(storage, hosts)
+        target = (host, storage["datastore"], storage.get("namespace") or "", _group(vm))
+    route = routes.get(plan.route_id) if plan.route_id is not None else None
+    return target, (_offsite(target, route) if target and route else None)
 
 
 def _bitmap_intact(g: Guest, snaps: Mapping[GroupKey, tuple[Snap, ...]], power: PowerTasks | None) -> bool:
@@ -1033,12 +1047,15 @@ def _read_own_verifies(
     """(own verify, its group's snapshots as PBS listed them after it ended) for
     every finished own verify whose effect the stored listing cannot show yet
     (no snapshot of the group names a verify started at or after it). Each is
-    read from PBS once (memoised per task id). A read that fails in any way (an
-    API error, an answer that cannot be read) leaves the stored state standing
-    and backs the whole PBS host off for RETRY_AFTER_S, so a hanging endpoint
-    costs one timeout per host and back-off, not one per task. Only datastores
-    in `askable` (PBS readable, not in maintenance) are asked. A finished OK
-    verify PBS shows no effect of is logged once, when it is read."""
+    read from PBS once (memoised per task id). A read that fails in any way
+    leaves the stored state standing and is tried again after RETRY_AFTER_S: a
+    transport failure (timeout, connection) backs the whole PBS host off, so a
+    hanging endpoint costs one timeout per host and back-off; any other failure
+    (an HTTP error, an answer that cannot be read) backs off only that task, so
+    it does not keep the host's other tasks unread. Each kind of failure is
+    logged once per host at WARNING. Only datastores in `askable` (PBS readable,
+    not in maintenance) are asked. A finished OK verify PBS shows no effect of
+    is logged once, when it is read."""
     done = [r for r in own if r["kind"] == "verify" and r["ended"] is not None and r["group"] and r["upid"]]
     shown = _stored_verifies(stored, hosts, {_group_key(r) for r in done})
     pending = [r for r in done if shown.get(_group_key(r), _NEVER) < _own_start(r)]
@@ -1046,33 +1063,63 @@ def _read_own_verifies(
     with _state_lock:
         for task_id in [i for i in _fresh if i not in ids]:
             del _fresh[task_id]
-        for host in [h for h in _fresh_retry if h not in {r["host"] for r in pending}]:
-            del _fresh_retry[host]
+        live = {("host", r["host"]) for r in pending} | {("task", i) for i in ids}
+        for retry_key in [k for k in _fresh_retry if k not in live]:
+            del _fresh_retry[retry_key]
         answers = {i: _fresh[i] for i in ids if i in _fresh}
         due = [r for r in pending if r["id"] not in answers and (r["host"], r["store"]) in askable]
-    backed_off: set[str] = set()
+
+    def waiting(retry_key: tuple) -> bool:
+        return _time.monotonic() < _fresh_retry.get(retry_key, 0.0)
+
     for r in sorted(due, key=lambda r: r["id"]):
         with _state_lock:
-            if r["host"] in backed_off or _time.monotonic() < _fresh_retry.get(r["host"], 0.0):
+            if waiting(("host", r["host"])) or waiting(("task", r["id"])):
                 continue
         rows = None
+        errors: list[BaseException] = []
         for conn in by_host.get(r["host"], []):
             try:
                 rows = fetch_group_snapshots(dict(conn), r["store"], r["ns"], r["group"])
                 break
             except Exception as exc:  # whatever fails here, the stored state stands and the tick goes on
-                logger.debug("Snapshots of %s unreadable on %s: %s", _group_key(r), conn["name"], exc)
+                errors.append(exc)
+                _warn_unreadable(r["host"], exc, f"snapshots of {'/'.join(p for p in _group_key(r) if p)}")
         with _state_lock:
             if rows is None:
-                _fresh_retry[r["host"]] = _time.monotonic() + RETRY_AFTER_S
-                backed_off.add(r["host"])
+                transport = bool(errors) and all(_transport_error(e) for e in errors)
+                retry_key = ("host", r["host"]) if transport else ("task", r["id"])
+                _fresh_retry[retry_key] = _time.monotonic() + RETRY_AFTER_S
                 continue
-            _fresh_retry.pop(r["host"], None)
+            _fresh_retry.pop(("host", r["host"]), None)
+            _fresh_retry.pop(("task", r["id"]), None)
             _fresh[r["id"]] = rows
         answers[r["id"]] = rows
         if _no_effect(r, rows, now):
             logger.warning("conductor: verify provenance mismatch %s", "/".join(p for p in _group_key(r) if p))
     return [(r, answers[r["id"]]) for r in sorted(pending, key=lambda r: r["ended"]) if r["id"] in answers]
+
+
+def _transport_error(exc: BaseException) -> bool:
+    """A timeout or a failed connection (anywhere in the cause chain), not an HTTP answer or a parse error."""
+    seen: BaseException | None = exc
+    while seen is not None:
+        if isinstance(seen, urllib.error.HTTPError):
+            return False
+        if isinstance(seen, OSError):  # URLError, TimeoutError, ConnectionError, socket errors
+            return True
+        seen = seen.__cause__ or seen.__context__
+    return False
+
+
+def _warn_unreadable(host: str, exc: BaseException, what: str) -> None:
+    """WARNING once per (host, error type); later ones at debug."""
+    with _state_lock:
+        first = (host, type(exc).__name__) not in _warned
+        _warned.add((host, type(exc).__name__))
+    level = logging.WARNING if first else logging.DEBUG
+    logger.log(level, "Conductor: %s unreadable on PBS %s (%s: %s); the stored state stands", what, host,
+               type(exc).__name__, exc)  # fmt: skip
 
 
 def _no_effect(verify: Mapping[str, Any], rows: list[dict[str, Any]], now: datetime) -> bool:
@@ -1221,68 +1268,132 @@ def _pulled_from(pulled: set[Place], sources: Mapping[Place, set[str]]) -> dict[
     }
 
 
-def verify_failed_holds(
-    snaps: Mapping[GroupKey, tuple[Snap, ...]],
-    failed: Mapping[GroupKey, Mapping[datetime, datetime]],
-    recheck_days: Mapping[DsKey, int],
-    now: datetime,
-) -> dict[GroupKey, datetime]:
-    """Group -> no verify before (pure): when every snapshot of the group that
-    needs a verify (unverified here, or older than the re-check age) has a
-    failed verification younger than VERIFY_FAILED_RETRY_DAYS, the group waits
-    until the first of them is that old, so a known-bad snapshot is not
-    verified again every day. Any other open snapshot lets the group verify."""
-    retry = timedelta(days=VERIFY_FAILED_RETRY_DAYS)
-    holds: dict[GroupKey, datetime] = {}
-    for key, fails in failed.items():
-        days = recheck_days.get((key[0], key[1]))
-        if days is None:
+def _with_failures(
+    snaps: Mapping[GroupKey, tuple[Snap, ...]], failed: Mapping[GroupKey, Mapping[datetime, datetime]]
+) -> dict[GroupKey, tuple[Snap, ...]]:
+    """The snapshots with `verify_failed_at` from the failed verifications known here."""
+    return {
+        key: tuple(
+            replace(s, verify_failed_at=failed[key][s.time]) if s.time in failed.get(key, {}) else s for s in group
+        )
+        for key, group in snaps.items()
+    }
+
+
+@dataclass(frozen=True)
+class _RetentionGuest:
+    """What the retention needs of one guest (of any cluster, whatever its mode)."""
+
+    target: GroupKey | None
+    offsite: GroupKey | None
+    override: Mapping[str, int] | None
+    cadence: str
+
+
+@dataclass
+class _RetentionGuests:
+    guests: list[_RetentionGuest]
+    blocked: set[DsKey]  # datastores of a cluster whose guests could not be read: no retention there
+    blind: bool  # not even those datastores are known: no retention at all
+
+
+def _cluster_stores(cid: int, hosts: Mapping[int, str], route_rows: list[Mapping[str, Any]]) -> set[DsKey]:
+    """The datastores a cluster's guests may back up to (its PBS storages) and that routes copy those into."""
+    stores = {(proposal_store.target_host(t, hosts), t["datastore"]) for t in db.list_pve_pbs_targets(cid)}
+    return stores | {(r["dst_host"], r["dst_store"]) for r in route_rows if (r["src_host"], r["src_store"]) in stores}
+
+
+def _retention_guests(
+    clusters: Mapping[int, Mapping[str, Any]],
+    settings: Mapping[int, Mapping[str, Any]],
+    hosts: Mapping[int, str],
+    route_rows: list[Mapping[str, Any]],
+) -> _RetentionGuests:
+    """Every registered cluster's guests from the database (no API call), whatever
+    the cluster's conductor mode and whether its PVE could be observed. A cluster
+    whose guests cannot be read blocks the retention of the datastores it uses;
+    when even those cannot be told, nothing gets a retention (fail closed)."""
+    routes = {r["id"]: r for r in route_rows}
+    found = _RetentionGuests([], set(), False)
+    for cid in sorted(clusters):
+        try:
+            vm_rows = db.list_cluster_guests(cid)
+            plans, targets = page.load_plans(cid, vm_rows, settings.get(cid) or db.get_conductor_cluster(cid))
+            by_storage = {t["storage_id"]: t for t in targets}
+            for vm in sorted(vm_rows, key=lambda v: v["vmid"]):
+                plan = plans[vm["vmid"]]
+                target, offsite = _places(vm, plan, by_storage, hosts, routes)
+                found.guests.append(_RetentionGuest(target, offsite, plan.retention_override, plan.cadence))
+        except Exception as exc:
+            _once.failed(("retention", cid), f"reading the guests of cluster {clusters[cid]['name']} for prune", exc)
+            try:
+                found.blocked |= _cluster_stores(cid, hosts, route_rows)
+            except Exception as again:
+                _once.failed(("retention_stores", cid), "reading the datastores of a cluster for prune", again)
+                return _RetentionGuests([], set(), True)
             continue
-        open_ = [
-            s
-            for s in snaps.get(key, ())
-            if s.ended is not None and (s.verified is None or now - s.verified >= timedelta(days=days))
-        ]
-        retries = [fails[s.time] + retry for s in open_ if s.time in fails]
-        if open_ and len(retries) == len(open_) and min(retries) > now:
-            holds[key] = min(retries)
-    return holds
+        _once.ok(("retention", cid), f"reading the guests of cluster {clusters[cid]['name']} for prune")
+    return found
+
+
+def _valid_keep(keep: Any) -> dict[str, int] | None:
+    """A retention to prune with: known keep-* options only, each a whole number >= 1, at least one."""
+    if not isinstance(keep, Mapping) or not keep:
+        return None
+    if any(k not in KEEP_KEYS or isinstance(v, bool) or not isinstance(v, int) or v < 1 for k, v in keep.items()):
+        return None
+    return dict(keep)
 
 
 def _retention(
-    snaps: Iterable[GroupKey],
-    guests: Iterable[Guest],
-    pulled: set[Place],
+    keys: Iterable[GroupKey],
+    guests: Iterable[_RetentionGuest],
+    roots: set[Place],
     ns_rows: Mapping[Place, Mapping[str, Any]],
     pbs_rows: Mapping[str, Mapping[str, Any]],
     app: Mapping[str, Any],
 ) -> dict[GroupKey, dict[str, int]]:
-    """Group -> its resolved retention (spec "Retention"): a guest's own group
-    by its override and cadence; a guest's offsite copy and any group in a
-    namespace a sync writes into by the offsite retention; a group of no known
-    guest by the namespace's daily default. Always through the settings chain."""
-    by_target: dict[GroupKey, Guest] = {}
-    offsite: set[GroupKey] = set()
-    for g in sorted(guests, key=lambda g: (g.cluster_id, g.vmid)):
+    """Group -> its resolved retention (spec "Retention"), always through the
+    settings chain; fail closed: a group whose retention is not certain gets none.
+
+    - a guest's own group: its override, else its namespace's for its cadence
+      (the offsite one when the namespace is exactly a pull root);
+    - a guest's offsite copy: the offsite retention of the route's target
+      namespace (its nearest pull-root ancestor, the row the UI edits);
+    - any other group: the offsite retention in a pull root, else its namespace's daily default.
+    `roots` are exactly `proposal_store.pull_targets` (the UI's definition, not
+    the widened provenance one). Several guests claiming one group with different
+    retentions, or a retention that is no valid keep set, give none."""
+    claims: dict[GroupKey, list[dict[str, int] | None]] = {}
+
+    def claim(key: GroupKey, keep: Any) -> None:
+        claims.setdefault(key, []).append(_valid_keep(keep))
+
+    def chain_for(place: Place, override: Any, cadence: str | None, pull: bool) -> Any:
+        return chain.resolve_retention(
+            override, cadence, ns_rows.get(place), pbs_rows.get(place[0]), app, pull_target=pull
+        )
+
+    for g in guests:
         if g.target is not None:
-            by_target.setdefault(g.target, g)
+            claim(g.target, chain_for(g.target[:3], g.override, g.cadence, g.target[:3] in roots))
         if g.offsite is not None:
-            offsite.add(g.offsite)
+            above = [r for r in roots if r[:2] == g.offsite[:2] and _under(g.offsite[2], r[2])]
+            if not above:
+                claims.setdefault(g.offsite, []).append(None)
+                continue
+            root = max(above, key=lambda r: len(r[2]))
+            claim(g.offsite, chain_for(root, None, None, True))
     result: dict[GroupKey, dict[str, int]] = {}
-    for key in snaps:
-        place = key[:3]
-        pull = place in pulled
-        ns_row, pbs_row = ns_rows.get(place), pbs_rows.get(key[0])
-        g = by_target.get(key)
-        if g is not None:
-            keep = chain.resolve_retention(
-                g.plan.retention_override, g.plan.cadence, ns_row, pbs_row, app, pull_target=pull
-            )
-        elif key in offsite:
-            keep = chain.resolve_retention(None, None, ns_row, pbs_row, app, pull_target=True)
-        else:
-            keep = chain.resolve_retention(None, "daily", ns_row, pbs_row, app, pull_target=pull)
-        result[key] = dict(keep)
+    for key in keys:
+        if key in claims:
+            values = claims[key]
+            if values[0] is not None and all(v == values[0] for v in values):
+                result[key] = values[0]
+            continue
+        keep = _valid_keep(chain_for(key[:3], None, "daily", key[:3] in roots))
+        if keep is not None:
+            result[key] = keep
     return result
 
 
@@ -1379,8 +1490,9 @@ def _observe(now: datetime) -> Observation:
         upids.setdefault(t.ds[0], []).append(t.upid)
     sync_jobs = db.list_pbs_sync_jobs()
     sources = _pull_sources(route_rows, sync_jobs, hosts)
+    roots = proposal_store.pull_targets(route_rows, sync_jobs, hosts)
     pulled = pull_namespaces(
-        proposal_store.pull_targets(route_rows, sync_jobs, hosts),
+        roots,
         {(hosts.get(r["pbs_id"]), r["store"], r["ns"]) for r in stored.snapshot_rows}
         | {g.offsite[:3] for g in guests if g.offsite},
         {g.target[:3] for g in guests if g.target},
@@ -1391,7 +1503,7 @@ def _observe(now: datetime) -> Observation:
     askable = {k for k in stores if k[0] in readable and k not in ds_down}
     answers = _read_own_verifies(own, stored, hosts, askable, by_host, now)
     overlay = _apply_own_verifies(found.snaps, found.verify_failed, answers, own, snap_ctx, now)
-    snaps = overlay.snaps
+    snaps = _with_failures(overlay.snaps, overlay.verify_failed)
 
     estimates = {cid: _estimates(rows) for cid, rows in stored.durations.items()}
     failures: dict[tuple[int, int], int] = {}
@@ -1445,9 +1557,6 @@ def _observe(now: datetime) -> Observation:
             not_before[("gc", (*key, "", ""))] = until
     for key, until in overlay.holds.items():
         not_before[("verify", key)] = max(not_before.get(("verify", key), until), until)
-    recheck = {d.key: d.verify_recheck_days for d in datastores}
-    for key, until in verify_failed_holds(snaps, overlay.verify_failed, recheck, now).items():
-        not_before[("verify", key)] = max(not_before.get(("verify", key), until), until)
     last_sync, sync_failures = _sync_history(history, guests)
     for key, until in sync_failures.items():
         not_before[("sync", key)] = until
@@ -1485,14 +1594,7 @@ def _observe(now: datetime) -> Observation:
         sync_est_s={},
         last_sync=last_sync,
         not_before=not_before,
-        retention=_retention(
-            {*snaps, *(g.target for g in guests if g.target), *(g.offsite for g in guests if g.offsite)},
-            guests,
-            pulled,
-            {(n["pbs_host"], n["store"], n["ns"]): n for n in db.list_conductor_namespaces()},
-            pbs_rows,
-            app,
-        ),
+        retention=_state_retention(snaps, clusters, settings, hosts, route_rows, roots, pbs_rows, app),
         pbs_maintenance=pbs_maintenance,
         global_pause_until=pause_until,
         global_stopped=stopped,
@@ -1504,6 +1606,27 @@ def _observe(now: datetime) -> Observation:
         _ds_down.clear()
         _ds_down.update(ds_down)
     return Observation(state, verify_est, gc_est, overlay.verify_failed, _not_ready, frozenset(overlay.holds))
+
+
+def _state_retention(
+    snaps: Mapping[GroupKey, tuple[Snap, ...]],
+    clusters: Mapping[int, Mapping[str, Any]],
+    settings: Mapping[int, Mapping[str, Any]],
+    hosts: Mapping[int, str],
+    route_rows: list[Mapping[str, Any]],
+    roots: set[Place],
+    pbs_rows: Mapping[str, Mapping[str, Any]],
+    app: Mapping[str, Any],
+) -> dict[GroupKey, dict[str, int]]:
+    """State.retention: every observed group and every guest's group, minus the
+    datastores a cluster blocks (see `_retention_guests`); nothing when blind."""
+    found = _retention_guests(clusters, settings, hosts, route_rows)
+    if found.blind:
+        return {}
+    keys = {*snaps, *(g.target for g in found.guests if g.target), *(g.offsite for g in found.guests if g.offsite)}
+    keys = {k for k in keys if k[:2] not in found.blocked}
+    ns_rows = {(n["pbs_host"], n["store"], n["ns"]): n for n in db.list_conductor_namespaces()}
+    return _retention(keys, found.guests, roots, ns_rows, pbs_rows, app)
 
 
 def _route(r: Mapping[str, Any], now: datetime, tz: ZoneInfo, app: Mapping[str, Any]) -> Route:
