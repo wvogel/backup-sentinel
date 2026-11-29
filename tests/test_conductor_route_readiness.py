@@ -215,3 +215,20 @@ def test_the_coverage_row_reads_the_source_sub_namespaces(w) -> None:
     w.src.add_snapshot("nas-a", "vm", "300", NOW - timedelta(days=1), ns="deep", verified="ok", encrypted=True)
     coverage = by_key(rr.check_route(w.route_id, now=NOW))["route_coverage"]
     assert coverage.ok is False and "deep/vm/300" in coverage.detail
+
+
+@gated
+def test_coverage_is_unknown_without_a_recent_observation(w) -> None:
+    from offsite_world import NOW, OLD_JOB
+
+    from app.services.conductor import engine
+
+    ready(w)
+    w.dst.add_job("sync", OLD_JOB, store="nas-off", remote="berlin", owner="root@pam", schedule="sat 18:15",
+                  **{"remote-store": "nas-a", "transfer-last": 1, "encrypted-only": True, "verified-only": True})  # fmt: skip
+    engine.reset()  # no tick yet (a route alone in Dry-Run is just starting)
+    checks = by_key(rr.check_route(w.route_id, now=NOW))
+    assert checks["route_coverage"].ok is None and not checks["route_coverage"].confirm
+    assert checks["route_dry_run"].ok is True  # no minimum time
+    ready(w)
+    assert by_key(rr.check_route(w.route_id, now=NOW + timedelta(hours=1)))["route_coverage"].ok is None  # stale

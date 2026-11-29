@@ -124,7 +124,7 @@ def tick(now: datetime, act: Act | None = None) -> None:
     whose observation or real plan failed."""
     global _lock_busy_logged, _lock_lost_logged
     with _lock:
-        dry_run = db.conductor_dry_run_active()
+        dry_run = db.conductor_dry_run_active() or db.conductor_routes_dry_run()  # stage 4: a route alone too
         if not (dry_run or db.conductor_active() or db.conductor_routes_active()):  # stage 4: routes
             return
         with db.advisory_lock(CONDUCTOR_LOCK_ID) as lock:

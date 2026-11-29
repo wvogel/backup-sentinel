@@ -1180,6 +1180,13 @@ def set_route_mode(route_id: int, mode: str) -> None:
         conn.commit()
 
 
+def conductor_routes_dry_run() -> bool:
+    """Whether any route is in Dry-Run (the tick then runs, also without a cluster or datastore in Dry-Run)."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute("SELECT EXISTS (SELECT 1 FROM conductor_route WHERE mode = 'dry_run') AS active")
+        return bool(cur.fetchone()["active"])
+
+
 def conductor_routes_active() -> bool:
     """Whether any route is switched to `active` (Sentinel pulls for it)."""
     with connect() as conn, conn.cursor() as cur:

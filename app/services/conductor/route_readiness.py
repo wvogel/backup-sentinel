@@ -23,7 +23,7 @@ from app import db
 from app.i18n import t
 from app.services.conductor import emergency_sync, engine, executor, offsite_ids, readiness
 from app.services.conductor.model import Copy, Guest
-from app.services.conductor.readiness import MIN_DRY_RUN_HOURS, Check
+from app.services.conductor.readiness import Check
 from app.services.conductor.settings import MARK
 from app.services.pbs import fetch_sync_job_configs, may_list_all_tasks
 
@@ -235,6 +235,14 @@ def _row(key: str, ok: bool | None, detail: str = "", fix: str = "", *, info: bo
     return Check(key, ok, t(f"conductor_offsite.check.{key}"), detail, fix, raw=raw, info=info, confirm=confirm)
 
 
+OBSERVATION_MAX_AGE = timedelta(minutes=10)
+
+
+def _observed_at() -> datetime | None:
+    last = engine.last()
+    return last[0].state.now if last else None
+
+
 def _observed() -> tuple[list[Guest], list[Copy]]:
     last = engine.last()
     if not last:
@@ -406,9 +414,9 @@ def check_route(route_id: int, *, now: datetime | None = None) -> list[Check]:
     elif mode != "dry_run" or since is None:
         checks.append(_row("route_dry_run", False, t("conductor_offsite.detail.not_dry_run")))
     else:
+        # No time gate (operator decision 2026-11-29): looking at the Dry-Run first is advice, not a rule.
         hours = int((now - since) // timedelta(hours=1))
-        checks.append(_row("route_dry_run", hours >= MIN_DRY_RUN_HOURS,
-                           t("conductor_offsite.detail.dry_run_hours", hours=hours, min=MIN_DRY_RUN_HOURS)))  # fmt: skip
+        checks.append(_row("route_dry_run", True, t("conductor_offsite.detail.dry_run_hours", hours=hours)))
     # route_jobs, route_coverage
     if live is not None:
         _exact, overlapping, _all = live
@@ -421,7 +429,11 @@ def check_route(route_id: int, *, now: datetime | None = None) -> list[Check]:
             detail += " " + t("conductor_offsite.detail.overlapping", jobs=", ".join(str(j["id"]) for j in blocking))
         checks.append(_row("route_jobs", not blocking, detail))
         guests, copies = _observed()
-        if source_groups is None:
+        observed_at = _observed_at()
+        if observed_at is None or now - observed_at > OBSERVATION_MAX_AGE:
+            # without a recent observation every group would look like one of no guest (a spurious ✗)
+            checks.append(_row("route_coverage", None, t("conductor_offsite.detail.no_observation")))
+        elif source_groups is None:
             checks.append(_row("route_coverage", None, t("conductor_offsite.detail.unreadable")))
         else:
             missing = uncovered(route, exact, source_groups, guests, copies)

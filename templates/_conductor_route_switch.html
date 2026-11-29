@@ -26,9 +26,8 @@
   {%- endif %}
   <div class="conductor-takeover-actions">
     {%- if sw.take_ready %}
+    <p class="muted conductor-hint">{{ t('conductor_offsite.take_advice', hours=sw.dry_run_hours) }}</p>
     <button type="button" class="button-primary" data-takeover-open="conductor-route-take-{{ rdom }}" data-takeover-url="{{ sw.preview_url }}?{{ {'next': '/clusters/' ~ cluster.slug ~ '#overview'}|urlencode }}">{{ t('conductor_offsite.take_button') }}</button>
-    {%- elif sw.can_take %}
-    <p class="muted conductor-hint">{{ t('conductor_offsite.take_wait', hours=sw.dry_run_hours, min=sw.min_hours) }}</p>
     {%- endif %}
     {%- if sw.can_hand_back %}
     <button type="button" class="button-secondary" data-open-dialog="conductor-route-back-{{ rdom }}">{{ t('conductor_offsite.hand_back_button') }}</button>

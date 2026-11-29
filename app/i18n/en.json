@@ -1766,13 +1766,13 @@
   "conductor_offsite.check.route_owner": "Owners of the offsite groups",
   "conductor_offsite.check.route_remote": "Remote on the offsite PBS",
   "conductor_offsite.check.route_source": "Source datastore readable",
-  "conductor_offsite.check.route_dry_run": "At least 24 hours in Dry-Run",
+  "conductor_offsite.check.route_dry_run": "Route in Dry-Run",
   "conductor_offsite.check.route_jobs": "Sync jobs of the route",
   "conductor_offsite.check.route_coverage": "Sentinel copies at least as much as today",
   "conductor_offsite.check.route_protection": "Protected snapshots",
   "conductor_offsite.check.route_drift": "Nothing changed by hand since the takeover",
   "conductor_offsite.detail.covered": "Everything today's jobs copy, Sentinel pulls too.",
-  "conductor_offsite.detail.dry_run_hours": "In Dry-Run for {hours} h (at least {min} h).",
+  "conductor_offsite.detail.dry_run_hours": "In Dry-Run for {hours} h. There is no minimum time; looking at the Dry-Run first is advisable.",
   "conductor_offsite.detail.exact": "Lose their schedule: {jobs}.",
   "conductor_offsite.detail.groups": "{n} groups read.",
   "conductor_offsite.detail.more": "Sentinel pulls in addition (excluded today, on this route by the guest's setting): {groups}.",
@@ -1821,7 +1821,6 @@
   "conductor_offsite.mode_select": "Switch",
   "conductor_offsite.active_hint": "Sentinel pulls this route's guests itself; {n} own pulls are running now. At window end and on stop Sentinel aborts its own pulls.",
   "conductor_offsite.take_button": "Switch to active …",
-  "conductor_offsite.take_wait": "In Dry-Run for {hours} h; switching to active is possible from {min} h on.",
   "conductor_offsite.hand_back_button": "Hand back …",
   "conductor_offsite.take_title": "Switch the route to active: {route}",
   "conductor_offsite.hand_back_title": "Hand the route back: {route}",
@@ -1843,5 +1842,7 @@
   "conductor_offsite.notice_hand_back_partial": "Route {route} is in Dry-Run, but not every sync job has its schedule back. Try “Hand back …” again; the emergency sync job stays until then and keeps being pushed.",
   "notify.conductor_offsite_hand_back_incomplete_title": "Route not completely handed back: {subject}",
   "notify.conductor_offsite_hand_back_incomplete_message": "At least one taken-over sync job of the route {subject} still has no schedule (below). Try “Hand back …” again; the emergency sync job stays until then.",
-  "notifications.type_conductor_offsite_hand_back_incomplete": "Conductor: route not completely handed back"
+  "notifications.type_conductor_offsite_hand_back_incomplete": "Conductor: route not completely handed back",
+  "conductor_offsite.detail.no_observation": "No recent observation yet (the route's Dry-Run is just starting): which guests the route has is unknown.",
+  "conductor_offsite.take_advice": "In Dry-Run for {hours} h – look at the Dry-Run before switching to active."
 }

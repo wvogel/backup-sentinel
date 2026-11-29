@@ -1766,13 +1766,13 @@
   "conductor_offsite.check.route_owner": "Besitzer der Offsite-Gruppen",
   "conductor_offsite.check.route_remote": "Remote auf dem Offsite-PBS",
   "conductor_offsite.check.route_source": "Quell-Datastore lesbar",
-  "conductor_offsite.check.route_dry_run": "Mindestens 24 Stunden im Dry-Run",
+  "conductor_offsite.check.route_dry_run": "Route im Dry-Run",
   "conductor_offsite.check.route_jobs": "Sync-Jobs der Route",
   "conductor_offsite.check.route_coverage": "Sentinel kopiert mindestens so viel wie heute",
   "conductor_offsite.check.route_protection": "Geschützte Snapshots",
   "conductor_offsite.check.route_drift": "Nichts von Hand geändert seit der Übernahme",
   "conductor_offsite.detail.covered": "Alles, was die heutigen Jobs kopieren, zieht Sentinel auch.",
-  "conductor_offsite.detail.dry_run_hours": "Seit {hours} h im Dry-Run (mindestens {min} h).",
+  "conductor_offsite.detail.dry_run_hours": "Seit {hours} h im Dry-Run. Es gibt keine Mindestdauer; den Dry-Run vorher anzusehen ist ratsam.",
   "conductor_offsite.detail.exact": "Verlieren ihren Zeitplan: {jobs}.",
   "conductor_offsite.detail.groups": "{n} Gruppen gelesen.",
   "conductor_offsite.detail.more": "Zieht Sentinel zusätzlich (heute ausgeschlossen, laut Gast-Einstellung auf dieser Route): {groups}.",
@@ -1821,7 +1821,6 @@
   "conductor_offsite.mode_select": "Schalter",
   "conductor_offsite.active_hint": "Sentinel zieht die Gäste dieser Route selbst; gerade laufen {n} eigene Pulls. Am Fensterende und bei Stopp bricht Sentinel eigene Pulls ab.",
   "conductor_offsite.take_button": "Aktiv schalten …",
-  "conductor_offsite.take_wait": "Seit {hours} h im Dry-Run; Aktiv schalten ist ab {min} h möglich.",
   "conductor_offsite.hand_back_button": "Zurückgeben …",
   "conductor_offsite.take_title": "Route aktiv schalten: {route}",
   "conductor_offsite.hand_back_title": "Route zurückgeben: {route}",
@@ -1843,5 +1842,7 @@
   "conductor_offsite.notice_hand_back_partial": "Route {route} ist im Dry-Run, aber nicht jeder Sync-Job hat seinen Zeitplan zurück. „Zurückgeben …“ erneut versuchen; der Notfall-Sync-Job bleibt so lange und wird weiter vorgeschoben.",
   "notify.conductor_offsite_hand_back_incomplete_title": "Route nicht vollständig zurückgegeben: {subject}",
   "notify.conductor_offsite_hand_back_incomplete_message": "Bei der Route {subject} hat mindestens ein übernommener Sync-Job noch keinen Zeitplan (unten). „Zurückgeben …“ erneut versuchen; der Notfall-Sync-Job bleibt so lange.",
-  "notifications.type_conductor_offsite_hand_back_incomplete": "Dirigent: Route nicht vollständig zurückgegeben"
+  "notifications.type_conductor_offsite_hand_back_incomplete": "Dirigent: Route nicht vollständig zurückgegeben",
+  "conductor_offsite.detail.no_observation": "Noch keine aktuelle Beobachtung (der Dry-Run der Route läuft erst an): welche Gäste die Route hat, ist unbekannt.",
+  "conductor_offsite.take_advice": "Seit {hours} h im Dry-Run – vor dem Aktivschalten den Dry-Run ansehen."
 }

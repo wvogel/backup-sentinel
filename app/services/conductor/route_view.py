@@ -68,9 +68,9 @@ def route_switch(route: Mapping[str, Any], now: datetime) -> dict[str, Any]:
         "since_text": t("conductor_offsite.since", when=_when(since)) if since else "",
         "can_set_dry_run": mode != "active",
         "can_take": mode == "dry_run",
-        "take_ready": mode == "dry_run" and hours >= readiness.MIN_DRY_RUN_HOURS,
+        # no time gate (operator decision 2026-11-29): the hint advises looking at the Dry-Run first
+        "take_ready": mode == "dry_run",
         "dry_run_hours": hours,
-        "min_hours": readiness.MIN_DRY_RUN_HOURS,
         "can_hand_back": mode == "active" or bool(still_off),
         "still_off": still_off if mode != "active" else [],
         "preview_url": f"/conductor/route/{route['id']}/activate-preview",

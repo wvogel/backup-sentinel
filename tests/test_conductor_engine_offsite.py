@@ -17,9 +17,10 @@ def _state(mode):
                  snaps=snaps, routes=(route(mode=mode),))  # fmt: skip
 
 
-def _tick(monkeypatch, st, *, routes_active):
+def _tick(monkeypatch, st, *, routes_active, routes_dry_run=False):
     acted: list[list[Action]] = []
     monkeypatch.setattr(engine.db, "conductor_dry_run_active", lambda: False)
+    monkeypatch.setattr(engine.db, "conductor_routes_dry_run", lambda: routes_dry_run)
     monkeypatch.setattr(engine.db, "conductor_active", lambda: False)
     monkeypatch.setattr(engine.db, "conductor_routes_active", lambda: routes_active)
     monkeypatch.setattr(engine.db, "finish_conductor_decisions", lambda *a: None)
@@ -56,3 +57,12 @@ def test_a_dry_run_route_hands_the_executor_nothing(monkeypatch) -> None:
     assert acted == [[]]
     st = replace(_state("active"), clusters=(cluster(mode="dry_run", stopped=True),))
     assert _tick(monkeypatch, st, routes_active=True) == [[]]
+
+
+def test_a_route_alone_in_dry_run_starts_the_tick_and_its_dry_run(monkeypatch) -> None:
+    from app.services.conductor import dryrun
+
+    recorded = []
+    monkeypatch.setattr(dryrun, "record", lambda obs, now: recorded.append(now))
+    _tick(monkeypatch, _state("dry_run"), routes_active=False, routes_dry_run=True)
+    assert recorded and engine.last() is not None

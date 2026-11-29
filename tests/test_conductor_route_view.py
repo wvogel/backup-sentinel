@@ -14,12 +14,13 @@ def route(mode, **kw):
     return {"id": 3, "mode": mode, "dry_run_since": None, "active_since": None, **kw}
 
 
-def test_route_switch_offers_take_only_after_24h_dry_run() -> None:
+def test_route_switch_offers_take_from_dry_run_without_a_minimum_time() -> None:
     off = route_view.route_switch(route("off"), NOW)
     assert (off["can_set_dry_run"], off["can_take"], off["take_ready"], off["can_hand_back"]) == (True, False, False,
                                                                                                     False)  # fmt: skip
-    young = route_view.route_switch(route("dry_run", dry_run_since=NOW - timedelta(hours=5)), NOW)
-    assert young["can_take"] and not young["take_ready"] and young["dry_run_hours"] == 5
+    # operator decision 2026-11-29: no minimum time in Dry-Run (looking at it first is advice)
+    young = route_view.route_switch(route("dry_run", dry_run_since=NOW - timedelta(hours=1)), NOW)
+    assert young["can_take"] and young["take_ready"] and young["dry_run_hours"] == 1
     ripe = route_view.route_switch(route("dry_run", dry_run_since=NOW - timedelta(hours=25)), NOW)
     assert ripe["take_ready"] and ripe["preview_url"] == "/conductor/route/3/activate-preview"
 
