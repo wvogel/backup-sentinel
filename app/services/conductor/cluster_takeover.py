@@ -214,7 +214,8 @@ def _cluster(cluster_id: int) -> Mapping[str, Any]:
 
 
 def _plans(cluster_id: int) -> tuple[list[dict[str, Any]], dict[int, GuestPlan], dict[str, str]]:
-    vm_rows = db.list_cluster_guests(cluster_id)
+    # L9: a guest gone from PVE is neither backed up nor in any job's expansion - the preview leaves it out
+    vm_rows = [r for r in db.list_cluster_guests(cluster_id) if not r.get("gone")]
     plans, targets = page.load_plans(cluster_id, vm_rows)
     hosts = {c["id"]: c["name"] for c in db.list_pbs_connections()}
     places = {

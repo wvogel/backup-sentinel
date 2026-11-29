@@ -590,7 +590,8 @@ def build(
     )
     kinds = proposal_store.classify(proposal, policies, storages, chosen.storage, chosen.route, route_ids)
     names = {row["vmid"]: row["vm_name"] for row in vm_rows}
-    kinds = {vmid: k for vmid, k in kinds.items() if vmid in names}
+    gone = {row["vmid"] for row in vm_rows if row.get("vm_gone") or row.get("gone")}  # L9: never "entscheiden"
+    kinds = {vmid: k for vmid, k in kinds.items() if vmid in names and vmid not in gone}
     plans = _guest_plans(vm_rows, policies, settings, node_fleecing, storages, routes, kinds, proposal, pbs_names)
     conflicts = [
         {"vmid": vmid, "name": names[vmid], "storages": plan["conflict"]}

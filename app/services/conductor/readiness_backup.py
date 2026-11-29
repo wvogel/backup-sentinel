@@ -54,7 +54,7 @@ def undecided(cluster_id: int) -> list[tuple[int, str]]:
     from app.services.conductor import page
 
     settings = db.get_conductor_cluster(cluster_id)
-    vm_rows = db.list_cluster_guests(cluster_id)
+    vm_rows = [r for r in db.list_cluster_guests(cluster_id) if not r.get("gone")]  # L9: gone from PVE: no target
     targets = db.list_pve_pbs_targets(cluster_id)
     storages = {x["storage_id"] for x in targets}
     proposal = proposal_store.build(cluster_id, vm_rows, targets)
@@ -186,7 +186,7 @@ def _targets(ctx: Context) -> list[dict]:
     """The PVE storages (target rows) the cluster's backed-up guests go to."""
     from app.services.conductor import page
 
-    vm_rows = db.list_cluster_guests(ctx.cluster["id"])
+    vm_rows = [r for r in db.list_cluster_guests(ctx.cluster["id"]) if not r.get("gone")]  # L9
     plans, targets = page.load_plans(ctx.cluster["id"], vm_rows)
     used = {p.storage for p in plans.values() if p.backup and p.storage and not p.problem}
     return [x for x in targets if x["storage_id"] in used]

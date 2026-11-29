@@ -233,6 +233,20 @@ class GoneGuestTest(ClusterPageCase):
         self.backup_event(103, night["day_start"] - timedelta(hours=1))  # before the night: not tonight's
         self.assertIn(103, {g["vmid"] for g in timeline_view.load_night_detail(self.cid, settings, self.now)["open"]})
 
+    # --- L9: readiness, the takeover and the proposal leave a gone guest out ---
+
+    def test_readiness_takeover_and_proposal_ignore_a_gone_guest(self) -> None:
+        from app.services.conductor import cluster_takeover, proposal_store, readiness_backup
+
+        self.assertIn(103, [v for v, _n in readiness_backup.undecided(self.cid)])  # two jobs, two storages
+        self.missing(103)
+        self.assertNotIn(103, [v for v, _n in readiness_backup.undecided(self.cid)])
+        vm_rows, plans, _places = cluster_takeover._plans(self.cid)
+        self.assertNotIn(103, {r["vmid"] for r in vm_rows} | set(plans))
+        before = db.list_guest_conductor(self.cid).get(103)
+        proposal_store.apply(self.cid)
+        self.assertEqual(db.list_guest_conductor(self.cid).get(103), before)
+
     # --- the Run tab ---
 
     def test_the_open_and_failed_guests_are_named_with_their_reason(self) -> None:
