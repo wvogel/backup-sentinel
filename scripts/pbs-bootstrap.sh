@@ -6,6 +6,7 @@ usage() {
 Usage:
   pbs-bootstrap.sh --server-url URL --cluster-slug SLUG --enrollment-secret SECRET \
                    [--api-url URL] [--namespace NS]
+  pbs-bootstrap.sh --conductor STORE [STORE ...] --cluster-slug SLUG [--revoke] [--dry-run]
 
 Run this script on a Proxmox Backup Server node (as root).
 --namespace limits the cluster to that namespace and its children, e.g. the
@@ -13,6 +14,17 @@ target of a pull sync; without it only the root namespace is read.
 The user and token receive read-only access: role Audit on /, role
 RemoteAudit on /remote (sync jobs) and role DatastoreReader on /datastore
 (to read the snapshots' index files).
+
+--conductor (run once more, after the normal onboarding): lets Backup Sentinel
+conduct prune, garbage collection and verify on the named datastores. It gives the
+EXISTING user and token of that cluster the role DatastoreAdmin on
+/datastore/STORE for exactly the stores named (never on / or /datastore); the
+other roles stay as they are. PBS has no smaller built-in role that may start a
+garbage collection. DatastoreAdmin could also delete snapshots and groups;
+Backup Sentinel has no call that does. A datastore is only conducted once an
+admin switches it to "active" in Backup Sentinel.
+  --revoke   remove exactly these ACL lines again
+  --dry-run  print what would be done and change nothing
 EOF
 }
 
@@ -22,6 +34,10 @@ ENROLLMENT_SECRET=""
 API_URL_OVERRIDE=""
 NAMESPACE=""
 NAMESPACE_SET=0
+CONDUCTOR=0
+CONDUCTOR_STORES=()
+REVOKE=0
+DRY_RUN=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -30,11 +46,28 @@ while [[ $# -gt 0 ]]; do
     --enrollment-secret) ENROLLMENT_SECRET="$2";  shift 2 ;;
     --api-url)           API_URL_OVERRIDE="$2";   shift 2 ;;
     --namespace)         NAMESPACE="$2"; NAMESPACE_SET=1; shift 2 ;;
+    --conductor)
+      CONDUCTOR=1; shift
+      while [[ $# -gt 0 && "$1" != --* ]]; do
+        CONDUCTOR_STORES+=("$1"); shift
+      done
+      ;;
+    --revoke)            REVOKE=1;  shift ;;
+    --dry-run)           DRY_RUN=1; shift ;;
     *) usage; exit 1 ;;
   esac
 done
 
-if [[ -z "$SERVER_URL" || -z "$CLUSTER_SLUG" || -z "$ENROLLMENT_SECRET" ]]; then
+if [[ "$CONDUCTOR" == 1 ]]; then
+  # Conductor mode needs the stores and the cluster slug (it names the token); it sends nothing to the server.
+  if [[ ${#CONDUCTOR_STORES[@]} -eq 0 || -z "$CLUSTER_SLUG" ]]; then
+    usage
+    exit 1
+  fi
+elif [[ "$REVOKE" == 1 || "$DRY_RUN" == 1 ]]; then
+  usage
+  exit 1
+elif [[ -z "$SERVER_URL" || -z "$CLUSTER_SLUG" || -z "$ENROLLMENT_SECRET" ]]; then
   usage
   exit 1
 fi
@@ -44,13 +77,85 @@ if ! command -v proxmox-backup-manager >/dev/null 2>&1; then
   exit 1
 fi
 
+API_USER="backup-sentinel@pbs"
+TOKEN_NAME="${CLUSTER_SLUG}-collector"
+
+# ── Conductor mode: DatastoreAdmin on the named datastores, nothing else ─────
+if [[ "$CONDUCTOR" == 1 ]]; then
+  CONDUCTOR_ROLE="DatastoreAdmin"
+  CONDUCTOR_TOKEN_ID="${API_USER}!${TOKEN_NAME}"
+
+  for STORE in "${CONDUCTOR_STORES[@]}"; do
+    # A PBS datastore id: never a path, never "/" (the role must not reach other datastores).
+    if [[ ! "$STORE" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; then
+      echo "Not a datastore name: '${STORE}'" >&2
+      exit 1
+    fi
+  done
+
+  if ! proxmox-backup-manager user list-tokens "$API_USER" 2>/dev/null | grep -F -- "$TOKEN_NAME" >/dev/null; then
+    echo "Token ${CONDUCTOR_TOKEN_ID} not found. Onboard the cluster with the normal command first." >&2
+    exit 1
+  fi
+
+  # The current ACL, flattened to one object per line (the document is pretty-printed on a real PBS).
+  if ! ACL_JSON="$(proxmox-backup-manager acl list --output-format json 2>/dev/null)"; then
+    echo "Could not read the ACL list; nothing was changed." >&2
+    exit 1
+  fi
+  ACL_FLAT="$(printf '%s' "$ACL_JSON" | tr -d ' \n\r\t' | sed 's/}/}\n/g')"
+
+  acl_present() {  # path role auth-id
+    printf '%s\n' "$ACL_FLAT" \
+      | grep -F -- "\"path\":\"$1\"" \
+      | grep -F -- "\"roleid\":\"$2\"" \
+      | grep -F -- "\"ugid\":\"$3\"" >/dev/null
+  }
+
+  for STORE in "${CONDUCTOR_STORES[@]}"; do
+    ACL_PATH="/datastore/${STORE}"
+    for AUTH_ID in "$API_USER" "$CONDUCTOR_TOKEN_ID"; do
+      LINE="${ACL_PATH} ${CONDUCTOR_ROLE} ${AUTH_ID}"
+      if [[ "$REVOKE" == 1 ]]; then
+        if ! acl_present "$ACL_PATH" "$CONDUCTOR_ROLE" "$AUTH_ID"; then
+          echo "absent: ${LINE}"
+        elif [[ "$DRY_RUN" == 1 ]]; then
+          echo "would remove: ${LINE}"
+        else
+          proxmox-backup-manager acl update "$ACL_PATH" "$CONDUCTOR_ROLE" \
+            --auth-id "$AUTH_ID" --delete 1
+          echo "removed: ${LINE}"
+        fi
+      else
+        if acl_present "$ACL_PATH" "$CONDUCTOR_ROLE" "$AUTH_ID"; then
+          echo "present: ${LINE}"
+        elif [[ "$DRY_RUN" == 1 ]]; then
+          echo "would add: ${LINE}"
+        else
+          proxmox-backup-manager acl update "$ACL_PATH" "$CONDUCTOR_ROLE" \
+            --auth-id "$AUTH_ID" --propagate 1
+          echo "added: ${LINE}"
+        fi
+      fi
+    done
+  done
+
+  if [[ "$REVOKE" != 1 ]]; then
+    echo ""
+    echo "WARNING: the role ${CONDUCTOR_ROLE} could also delete snapshots and groups on these"
+    echo "datastores. Backup Sentinel has no call that does; it only starts prune, garbage"
+    echo "collection and verify, and only for a datastore an admin switches to 'active'."
+  fi
+  if [[ "$DRY_RUN" == 1 ]]; then
+    echo "(dry run: nothing was changed)"
+  fi
+  exit 0
+fi
+
 if ! command -v openssl >/dev/null 2>&1; then
   echo "openssl not found." >&2
   exit 1
 fi
-
-API_USER="backup-sentinel@pbs"
-TOKEN_NAME="${CLUSTER_SLUG}-collector"
 PBS_HOST="$(hostname -f)"
 if [[ -n "$API_URL_OVERRIDE" ]]; then
   PBS_API_URL="$API_URL_OVERRIDE"
