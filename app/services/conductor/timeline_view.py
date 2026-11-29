@@ -162,9 +162,18 @@ def dashboard_line(counts: Mapping[str, int] | None, own: Mapping[str, int] | No
     return " ".join(parts)
 
 
-def reason_text(kind: str, reason: str) -> str:
-    """The sentence for a planner reason; a start without one gets the one of its kind."""
-    return t(f"conductor.reason.{reason}") if reason else t(DEFAULT_REASON.get(kind, "conductor.reason_kind.backup"))
+def reason_text(kind: str, reason: str, active: bool = False) -> str:
+    """The sentence for a reason: the one written for the kind (`conductor.reason.<reason>.<kind>`) if there
+    is one, else the kind-neutral one. A (virtual) start without a reason gets the sentence of its kind; a
+    row of the executor without one has none (empty)."""
+    if reason:
+        if kind:
+            key = f"conductor.reason.{reason}.{kind}"
+            text = t(key)
+            if text != key:
+                return text
+        return t(f"conductor.reason.{reason}")
+    return "" if active else t(DEFAULT_REASON.get(kind, "conductor.reason_kind.backup"))
 
 
 class _Names:
@@ -292,14 +301,19 @@ def _active_decision(d: Mapping[str, Any], tz: tzinfo, words: _Names) -> dict[st
     what = t(f"conductor.rt_kind_{kind}")
     guest = _guest(d["group"], d["guest"])
     where = _where(d, words) if kind != "abort" else ["/".join(words.store(d["host"], d["store"], d["ns"]))]
-    reason_line = reason_text(kind if kind in dryrun.TASK_KIND.values() else "", reason)
+    reason_line = reason_text(kind, reason, active=True)
     outcome = "held" if held else _outcome(task)
+    detail = (task or {}).get("detail") or ""
     if held:
         state = t("conductor.rt_state_held" if kind in STARTS else "conductor.rt_state_held_other")
+    elif kind == "abort":
+        state = t("conductor.rt_state_abort_sent")
     elif outcome == "none":
-        state = t("conductor.rt_state_done_plain")
+        state = t("conductor.rt_state_done_plain")  # the row has no task (recording failed, or older than the window)
+    elif outcome == "failed":
+        state = _outcome_text(outcome, detail)
     else:
-        state = t("conductor.rt_state_done", result=_outcome_text(outcome, (task or {}).get("detail") or ""))
+        state = t("conductor.rt_state_done", result=_outcome_text(outcome, detail))
     lines = [f"{what}: {guest}" if guest else what]
     if task is not None and not held and kind not in INSTANT:
         end = task["end"]
@@ -318,7 +332,7 @@ def _active_decision(d: Mapping[str, Any], tz: tzinfo, words: _Names) -> dict[st
         lines.append(_clock(d["decided_at"], tz, True))
     if where:
         lines.append(" → ".join(where))
-    lines.append(f"{state}: {reason_line}" if held else state)
+    lines.append(f"{state}: {reason_line}" if held and reason_line else state)
     note = ""
     if d.get("snapshot_time") is not None:
         note = t("conductor.rt_snapshot", time=_clock(d["snapshot_time"], tz, True))
@@ -338,6 +352,8 @@ def _active_decision(d: Mapping[str, Any], tz: tzinfo, words: _Names) -> dict[st
         "mode": "active",
         "state": state,
         "outcome": outcome,
+        "host": d["host"],
+        "store": d["store"],
     }
 
 
@@ -422,8 +438,11 @@ def _bar(
         if outcome == "aborted":
             cut = _num(min(100.0, x + w))
     mark = ""
+    count = int(src.get("agg") or 1)
     if own:
         mark = "S?" if outcome in ("aborted", "unknown") else "S"
+    if count > 1:
+        mark = f"×{count}"
     return {
         "x": _num(x),
         "w": _num(w),
@@ -431,6 +450,7 @@ def _bar(
         "cut": cut,
         "cls": " ".join(classes),
         "own": own,
+        "count": count,
         "mark": mark,
         "mark_x": _num(x + w) if x + w <= 94 else _num(x),
         "mark_end": x + w > 94,
@@ -487,6 +507,68 @@ def _notes(
     return notes
 
 
+def _rank(item_cls: str, tick: bool) -> int:
+    """What a cap keeps first: failed, running, aborted or of unknown outcome, other bars, ticks."""
+    if "is-failed" in item_cls:
+        return 0
+    if "is-running" in item_cls:
+        return 1
+    if "is-muted" in item_cls or "is-aborted" in item_cls:
+        return 2
+    return 4 if tick else 3
+
+
+def _fold_text(kind: str, count: int) -> str:
+    return t(f"conductor.rt_fold_{kind}", count=count)
+
+
+def _hour(moment: datetime, tz: tzinfo) -> datetime:
+    return moment.astimezone(tz).replace(minute=0, second=0, microsecond=0)
+
+
+def _aggregate_ticks(source: list[Mapping[str, Any]], tz: tzinfo) -> list[Mapping[str, Any]]:
+    """Ticks of one kind and one origin (Sentinel's or not) that ran fine within one local hour become ONE
+    tick with a count. A failed, aborted or unknown one stays single (it must be seen)."""
+    groups: dict[tuple, list[Mapping[str, Any]]] = {}
+    rest: list[Mapping[str, Any]] = []
+    for src in source:
+        if src["kind"] in INSTANT and src.get("end") is not None and src.get("ok") is True:
+            groups.setdefault((src["kind"], bool(src.get("ours")), _hour(src["start"], tz)), []).append(src)
+        else:
+            rest.append(src)
+    for items in groups.values():
+        if len(items) == 1:
+            rest.extend(items)
+            continue
+        items.sort(key=lambda r: r["start"])
+        first = items[0]
+        rest.append(
+            {
+                **first,
+                "group": "",
+                "guest": None,
+                "agg": len(items),
+                "agg_end": items[-1]["start"],
+                "agg_names": [_guest(r["group"], r["guest"]) or r["group"] for r in items],
+            }
+        )
+    rest.sort(key=lambda r: r["start"])
+    return rest
+
+
+def _agg_tip(bar: Mapping[str, Any], tz: tzinfo) -> str:
+    kind = _kind(bar["kind"])
+    lines = [
+        f"{_fold_text(kind, bar['agg'])} {_clock(bar['start'], tz)}–{_clock(bar['agg_end'], tz)}",
+    ]
+    if bar.get("ours"):
+        lines.append(t("conductor.rt_own_tip"))
+    names = [n for n in bar["agg_names"] if n]
+    if names:
+        lines.append(", ".join(names[:10]) + (" …" if len(names) > 10 else ""))
+    return "\n".join(lines)
+
+
 def _real_jobs(
     real: list[Mapping[str, Any]], lane_names: Mapping[str, list[str]], tz: tzinfo
 ) -> tuple[list[dict[str, Any]], int]:
@@ -506,9 +588,20 @@ def _real_jobs(
             and any(abs((s - r["start"]).total_seconds()) < 600 for s in on_datastore.get(r["group"], ()))
         )
     ]
-    shown.sort(key=lambda r: r["start"], reverse=True)
+
+    def rank(r: Mapping[str, Any]) -> int:  # what the cap keeps first (see _rank): newest first inside a class
+        if r["end"] is None:
+            return 1
+        if r["ok"] is False:
+            return 0
+        if r["ok"] is None and r.get("ours"):
+            return 2
+        return 4 if r["kind"] in INSTANT else 3
+
+    kept = sorted(shown, key=lambda r: (rank(r), -r["start"].timestamp()))[:MAX_JOBS]
+    kept.sort(key=lambda r: r["start"], reverse=True)
     rows = []
-    for r in shown[:MAX_JOBS]:
+    for r in kept:
         kind = _kind(r["kind"])
         result = "running" if r["end"] is None else ("failed" if r["ok"] is False else "ok")
         if r.get("ours") and result == "ok" and r["ok"] is None:
@@ -535,6 +628,48 @@ def _own_counts(real: Iterable[Mapping[str, Any]], lanes: Collection[str]) -> di
         if r.get("ours") and r["end"] is None and r["lane"] in lanes and r["kind"] in counts:
             counts[r["kind"]] += 1
     return counts
+
+
+def _table(rows: list[dict[str, Any]], tz: tzinfo) -> list[dict[str, Any]]:
+    """The decision list: successful instantaneous rows of the executor (prune, protect, unprotect) fold into
+    one line per hour, datastore and kind ("23 prunes carried out", the rows inside); at most
+    LATEST_DECISIONS lines, newest first, where held, failed, aborted and unknown rows are kept first."""
+    groups: dict[tuple, list[dict[str, Any]]] = {}
+    lines: list[dict[str, Any]] = []
+    for row in rows:
+        if row["mode"] == "active" and row["kind"] in INSTANT and row["outcome"] == "ok":
+            groups.setdefault((row["kind"], row["host"], row["store"], _hour(row["decided_at"], tz)), []).append(row)
+        else:
+            lines.append(row)
+    for items in groups.values():
+        if len(items) == 1:
+            lines.extend(items)
+            continue
+        items.sort(key=lambda r: (r["decided_at"], r["id"]))
+        first, last = items[0], items[-1]
+        lines.append(
+            {
+                **first,
+                "id": last["id"],
+                "when": f"{first['when']}–{_clock(last['decided_at'], tz)}",
+                "guest": "",
+                "group": "",
+                "reason": "",
+                "note": "",
+                "state": _fold_text(first["kind"], len(items)),
+                "tip": "",
+                "decided_at": last["decided_at"],
+                "folded": items,
+            }
+        )
+
+    def important(r: Mapping[str, Any]) -> bool:  # held, failed, aborted, unknown: never cut
+        return r["mode"] == "active" and r["outcome"] in ("held", "failed", "aborted", "unknown")
+
+    kept = sorted(lines, key=lambda r: (not important(r), -r["decided_at"].timestamp(), -r["id"]))
+    kept = kept[:LATEST_DECISIONS]
+    kept.sort(key=lambda r: (r["decided_at"], r["id"]), reverse=True)
+    return kept
 
 
 def build(
@@ -578,6 +713,7 @@ def build(
     lane_names: dict[str, list[str]] = {}
     used_kinds: set[str] = set()
     used_own: set[str] = set()  # "S" drawn / "S?" drawn
+    used_agg = False
     order = 0
     for lane in data["lanes"]:
         if lane["kind"] == "node" and not node_lanes:
@@ -590,9 +726,10 @@ def build(
             if virtual and lane_active:
                 continue  # an active datastore draws what Sentinel did, never what it would do
             bars = []
-            for src in source:
-                if src["lane"] != lane["id"]:
-                    continue
+            lane_source = [src for src in source if src["lane"] == lane["id"]]
+            if not virtual:
+                lane_source = _aggregate_ticks(lane_source, tz)
+            for src in lane_source:
                 order += 1
                 bar = _bar(src, virtual, since, until, now, order)
                 if bar is None:
@@ -603,15 +740,20 @@ def build(
                         continue
                     bar.update(row=row, tip=row["tip"])
                 else:
-                    bar.update(row=None, tip=_real_tip(src, tz))
+                    bar.update(row=None, tip=_agg_tip(src, tz) if src.get("agg") else _real_tip(src, tz))
                 used_kinds.add(bar["kind"])
                 if bar["own"]:
-                    used_own.add(bar["mark"])
+                    used_own.add(bar["mark"] if bar["count"] == 1 else "S")
+                if bar["count"] > 1:
+                    used_agg = True
                 bars.append(bar)
             more = max(0, len(bars) - MAX_BARS)
             if more:  # keep the bars nearest to now
                 centre = float(_num(_pct(now, since, until)))
-                bars = sorted(bars, key=lambda b: abs(float(b["x"]) + float(b["w"]) / 2 - centre))[:MAX_BARS]
+                bars = sorted(
+                    bars,
+                    key=lambda b: (_rank(b["cls"], b["tick"]), abs(float(b["x"]) + float(b["w"]) / 2 - centre)),
+                )[:MAX_BARS]
                 bars.sort(key=lambda b: b["order"])
             levels = _place(bars)
             caption = t("conductor.rt_row_virtual" if virtual else "conductor.rt_row_real")
@@ -644,10 +786,9 @@ def build(
         )
 
     notes = _notes(data, info, words, node_lanes, bool(dry_lanes), bool(active_lanes))
-    if not decisions and not active_rows:
+    if not decisions and not active_rows and (dry_on or active_lanes):
         notes.insert(0, {"cls": "info", "text": t("conductor.rt_empty_new")})
-    both = [*decisions.values(), *active_rows.values()]
-    table = sorted(both, key=lambda r: (r["decided_at"], r["id"]), reverse=True)[:LATEST_DECISIONS]
+    table = _table([*decisions.values(), *active_rows.values()], tz)
     legend_kinds = [k for k in (*KNOWN, "other") if k in KINDS or k in used_kinds]
     jobs, jobs_more = _real_jobs(data["real"], lane_names, tz)
 
@@ -661,9 +802,13 @@ def build(
     dry_since = t("conductor.rt_since", time=_clock(info.since, tz, True)) if info.since else ""
     if dry_on:
         parts_text.append({"text": dry_headline(counts) if active_lanes else headline(counts), "since": dry_since})
-    show_active = bool(active_lanes) or bool(active_rows) or bool(used_own)
+    switched_back = not dry_on and not active_lanes
+    if switched_back:  # nothing is on any more; what Sentinel did meanwhile is still shown
+        parts_text.append({"text": t("conductor.rt_switched_back", days=OWN_DAYS), "since": ""})
+    show_active = bool(active_lanes) or bool(active_rows) or bool(used_own) or bool(data.get("own_recent"))
     return {
         "title": t("conductor.rt_title_run" if show_active else "conductor.rt_title"),
+        "intro": t("conductor.rt_intro" if dry_on else "conductor.rt_intro_real"),
         "headline": " ".join(p["text"] for p in parts_text),
         "headline_parts": parts_text,
         "since": dry_since if dry_on else "",
@@ -677,6 +822,7 @@ def build(
         "legend_virtual": dry_on,
         "legend_own": show_active,
         "legend_muted": "S?" in used_own,
+        "legend_agg": used_agg,
         "show_state": show_active,
         "decisions": table,
         "has_bars": bool(used_kinds),
@@ -705,8 +851,7 @@ def dry_run_on(cluster_id: int, topology: Mapping[str, Any], connections: list[M
         for d in db.list_conductor_datastores()
     ):
         return True
-    since = datetime.now(UTC) - timedelta(days=OWN_DAYS)
-    return any((t_["pbs_host"], t_["store"]) in stores for t_ in db.list_own_tasks(since))
+    return db.own_tasks_exist(stores, datetime.now(UTC) - timedelta(days=OWN_DAYS))
 
 
 def load(cluster: Mapping[str, Any], now: datetime | None = None) -> dict[str, Any] | None:

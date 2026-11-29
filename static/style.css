@@ -5126,7 +5126,15 @@ button.topo-gear svg { width: 13px; height: 13px; }
   font-weight: 700;
   text-align: center;
 }
-.rt-state { white-space: nowrap; }
+.rt-state { white-space: normal; }
+.rt-state summary { cursor: pointer; }
+.rt-fold { margin: 4px 0 0; padding-left: 16px; font-size: 0.74rem; }
+.rt-decisions { table-layout: auto; }
+.rt-decisions .rt-c-when { width: 1%; }
+.rt-decisions .rt-c-state { width: 17%; }
+.rt-decisions .rt-c-what { width: 17%; }
+.rt-decisions .rt-c-where { width: 20%; }
+.rt-decisions .rt-c-reason { width: 34%; min-width: 34%; }
 .rt-state.is-active.is-failed { color: var(--critical); }
 
 .rt-legend {

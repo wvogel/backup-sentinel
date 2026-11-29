@@ -6,7 +6,7 @@
 <fieldset class="dash-section rt-box" id="dryrun">
   <legend>{{ run.title }}</legend>
   <p class="rt-headline">{% for part in run.headline_parts %}<span class="rt-part"><strong>{{ part.text }}</strong>{% if part.since %} <span class="muted">{{ part.since }}</span>{% endif %}</span>{% endfor %}</p>
-  <p class="muted rt-intro">{{ t('conductor.rt_intro') }}</p>
+  <p class="muted rt-intro">{{ run.intro }}</p>
   {% if run.notes %}
   <ul class="rt-notes">
     {% for note in run.notes %}<li class="is-{{ note.cls }}">{{ note.text }}</li>{% endfor %}
@@ -78,6 +78,9 @@
     {% if run.legend_own %}
     <li><svg width="16" height="10" aria-hidden="true"><rect aria-hidden="true" class="rt-swatch is-real is-ink" x="1" y="1" width="14" height="8" rx="2"/></svg>{{ t('conductor.rt_legend_own') }}</li>
     {% endif %}
+    {% if run.legend_agg %}
+    <li><svg width="16" height="12" aria-hidden="true"><line class="rt-bar is-real is-prune is-tick" x1="8" x2="8" y1="1" y2="11"/></svg>{{ t('conductor.rt_legend_agg') }}</li>
+    {% endif %}
     {% if run.legend_muted %}
     <li><svg width="16" height="10" aria-hidden="true"><rect aria-hidden="true" class="rt-swatch is-real is-ink is-muted" x="1" y="1" width="14" height="8" rx="2"/></svg>{{ t('conductor.rt_legend_muted') }}</li>
     {% endif %}
@@ -91,16 +94,20 @@
   {% if run.decisions %}
   <h4 class="conductor-sub">{{ t('conductor.rt_decisions') }}</h4>
   <div class="table-scroll">
-    <table class="rt-table">
+    <table class="rt-table rt-decisions">
       <thead><tr>
-        <th>{{ t('conductor.rt_th_when') }}</th><th>{{ t('conductor.rt_th_what') }}</th>{% if run.show_state %}<th>{{ t('conductor.rt_th_state') }}</th>{% endif %}<th>{{ t('conductor.rt_th_where') }}</th><th>{{ t('conductor.rt_th_reason') }}</th>
+        <th class="rt-c-when">{{ t('conductor.rt_th_when') }}</th><th class="rt-c-what">{{ t('conductor.rt_th_what') }}</th>{% if run.show_state %}<th class="rt-c-state">{{ t('conductor.rt_th_state') }}</th>{% endif %}<th class="rt-c-where">{{ t('conductor.rt_th_where') }}</th><th class="rt-c-reason">{{ t('conductor.rt_th_reason') }}</th>
       </tr></thead>
       <tbody>
         {% for row in run.decisions %}
         <tr data-decision="{{ row.id }}" data-mode="{{ row.mode }}"{% if row.aborted %} class="is-aborted"{% endif %}>
           <td class="rt-when">{{ row.when }}</td>
           <td><span class="rt-kind is-{{ row.kind }}">{{ row.what }}</span>{% if row.guest %} <span class="nb">{{ row.guest }}</span>{% endif %}{% if row.group %} <span class="muted nb">{{ row.group }}</span>{% endif %}</td>
-          {% if run.show_state %}<td class="rt-state is-{{ row.mode }}{% if row.outcome %} is-{{ row.outcome }}{% endif %}">{{ row.state }}</td>{% endif %}
+          {% if run.show_state %}<td class="rt-state is-{{ row.mode }}{% if row.outcome %} is-{{ row.outcome }}{% endif %}">
+            {%- if row.folded %}<details><summary>{{ row.state }}</summary>
+              <ul class="rt-fold">{% for sub in row.folded %}<li><span class="rt-when">{{ sub.when }}</span>{% if sub.guest %} <span class="nb">{{ sub.guest }}</span>{% endif %}{% if sub.group %} <span class="muted nb">{{ sub.group }}</span>{% endif %}{% if sub.note %} <span class="muted">{{ sub.note }}</span>{% endif %}</li>{% endfor %}</ul>
+            </details>{% else %}{{ row.state }}{% endif -%}
+          </td>{% endif %}
           <td>{% for place in row.where %}<span class="nb">{{ place }}</span>{% if not loop.last %} → {% endif %}{% endfor %}</td>
           <td>{{ row.reason }}{% if row.note %}<span class="rt-note">{{ row.note }}</span>{% endif %}</td>
         </tr>

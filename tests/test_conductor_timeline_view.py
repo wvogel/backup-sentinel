@@ -645,7 +645,7 @@ class ActiveLaneTests(ViewTestCase):
         (bar,) = row_bars(view, DS, False)
         self.assertIn("is-failed", bar["cls"])
         self.assertNotIn("is-muted", bar["cls"])
-        self.assertIn("failed: refused: x", bar["tip"])
+        self.assertIn("attempted: failed – refused: x", bar["tip"])
 
     def test_an_aborted_or_unknown_own_task_is_muted_with_a_question_mark(self) -> None:
         start = NOW - timedelta(hours=5)
@@ -720,7 +720,7 @@ class ActiveLaneTests(ViewTestCase):
             NAMES,
             BERLIN,
         )
-        self.assertEqual(view["title"], "Run")
+        self.assertEqual(view["title"], "Activity")
         self.assertEqual(
             [p["text"] for p in view["headline_parts"]],
             [
@@ -773,17 +773,19 @@ class ActiveLaneTests(ViewTestCase):
                     at + timedelta(minutes=3),
                     {"end": end, "ok": None, "detail": "aborted on stop"},
                 ),
-                active_row(14, "gc", "gc_running", at + timedelta(minutes=4), None),
-                active_row(15, "gc", "already_running", at + timedelta(minutes=5), None),
+                active_row(14, "verify", "already_running", at + timedelta(minutes=4), None),
+                active_row(15, "prune", "gc_running", at + timedelta(minutes=5), None),
             ],
         )
         rows = {r["id"]: r for r in view["decisions"]}
         self.assertEqual(rows[10]["state"], "carried out: running")
         self.assertEqual(rows[11]["state"], "carried out: done")
-        self.assertEqual(rows[12]["state"], "carried out: failed: refused: x")
+        self.assertEqual(rows[12]["state"], "attempted: failed – refused: x")
         self.assertEqual(rows[13]["state"], "carried out: aborted")
         self.assertEqual(rows[14]["state"], "not started")
-        self.assertIn("garbage collection", rows[14]["reason"])  # the reason text of executor.GC_RUNNING
+        self.assertIn("Already running", rows[14]["reason"])
+        self.assertEqual(rows[15]["state"], "not carried out")
+        self.assertIn("garbage collection", rows[15]["reason"])  # the reason text of executor.GC_RUNNING
         self.assertEqual(rows[1]["state"], "would start")  # a dry-run row stays a "would"
         self.assertEqual({r["mode"] for r in rows.values()}, {"active", "virtual"})
         self.assertTrue(view["show_state"])
@@ -803,6 +805,184 @@ class ActiveLaneTests(ViewTestCase):
         )
         self.assertEqual(tv.dashboard_line(None, {"gc": 1}), "Sentinel is running right now: 1 GC run.")
         self.assertEqual(tv.dashboard_line({}, {}), "Dry run: at the moment Sentinel would not start anything.")
+
+
+def many(kind: str, n: int, start: datetime, step=timedelta(seconds=30), **kw) -> list[dict]:
+    return [
+        own(kind, start + i * step, start + i * step, group=f"vm/{100 + i}", guest=f"vm{100 + i}", **kw)
+        for i in range(n)
+    ]
+
+
+class FixRoundTests(ViewTestCase):
+    MODES: ClassVar[dict] = {(HOST, "store-a"): "active"}
+
+    def view(self, real_=(), active=(), decisions=(), **kw) -> dict:
+        d = data(real=real_, decisions=decisions) | {"active_decisions": list(active)}
+        return build(d, ds_modes=self.MODES, cluster_mode="off", **kw)
+
+    def test_ticks_of_one_hour_become_one_tick_with_a_count_failed_ones_stay_single(self) -> None:
+        night = NOW - timedelta(hours=8)
+        failed = own(
+            "verify", night + timedelta(minutes=5), night + timedelta(minutes=9), ok=False, detail="boom", group="vm/1"
+        )
+        view = self.view([*many("prune", 23, night), failed])
+        bars = row_bars(view, DS, False)
+        ticks = [b for b in bars if b["tick"]]
+        self.assertEqual(len(ticks), 1)
+        self.assertEqual(ticks[0]["count"], 23)
+        self.assertEqual(ticks[0]["mark"], "×23")  # a count, no S on an aggregate
+        self.assertIn("23 prunes", ticks[0]["tip"])
+        self.assertEqual(ticks[0]["tip"].count("vm/"), 10)  # at most 10 groups, then an ellipsis
+        self.assertIn("…", ticks[0]["tip"])
+        self.assertEqual(len([b for b in bars if "is-failed" in b["cls"]]), 1)
+
+    def test_a_failed_tick_stays_single_inside_an_hour_of_ticks(self) -> None:
+        night = NOW - timedelta(hours=8)
+        bad = own(
+            "prune", night + timedelta(minutes=1), night + timedelta(minutes=1), ok=False, detail="x", group="vm/1"
+        )
+        bars = row_bars(self.view([*many("prune", 5, night), bad]), DS, False)
+        self.assertEqual(sum(1 for b in bars if "is-failed" in b["cls"]), 1)
+        self.assertEqual(sorted(b.get("count", 1) for b in bars), [1, 5])
+
+    def test_the_cap_keeps_failed_and_running_before_anything_else(self) -> None:
+        base = NOW - timedelta(hours=23)  # far from now
+        oks = [
+            real("backup", base + i * timedelta(minutes=3), base + i * timedelta(minutes=3, seconds=50), ok=True)
+            for i in range(30)
+        ]
+        near = [
+            real("gc", NOW - timedelta(minutes=i * 2 + 1), NOW - timedelta(minutes=i * 2), ok=True) for i in range(160)
+        ]
+        failed = own("verify", base, base + timedelta(minutes=1), ok=False, detail="boom")
+        running = own("verify", base + timedelta(minutes=2), None, ok=None)
+        muted = own(
+            "verify", base + timedelta(minutes=4), base + timedelta(minutes=5), ok=None, detail="aborted on stop"
+        )
+        bars = row_bars(self.view([*oks, *near, failed, running, muted]), DS, False)
+        self.assertEqual(len(bars), tv.MAX_BARS)
+        classes = " ".join(b["cls"] for b in bars)
+        self.assertIn("is-failed", classes)
+        self.assertIn("is-running", classes)
+        self.assertIn("is-muted", classes)
+
+    def test_the_jobs_list_keeps_a_failed_job_beyond_its_cap(self) -> None:
+        old = NOW - timedelta(hours=20)
+        jobs = [
+            real("backup", NOW - timedelta(minutes=i + 1), NOW - timedelta(minutes=i), ok=True)
+            for i in range(tv.MAX_JOBS + 20)
+        ]
+        view = self.view([*jobs, real("sync", old, old + timedelta(minutes=5), ok=False)])
+        self.assertTrue(any(j["failed"] for j in view["jobs"]))
+        self.assertEqual(len(view["jobs"]), tv.MAX_JOBS)
+
+    def test_successful_instant_rows_fold_into_one_line_per_hour_and_important_rows_survive(self) -> None:
+        night = NOW - timedelta(hours=8)
+        folded = [active_row(100 + i, "prune", "", night + timedelta(minutes=i), {"end": night, "ok": True, "detail": ""},
+                             group=f"vm/{i}", guest=None, decided_at=night + timedelta(minutes=i)) for i in range(23)]  # fmt: skip
+        failed = active_row(
+            300, "verify", "due_daily", night, {"end": night, "ok": False, "detail": "boom"}, decided_at=night
+        )
+        held = active_row(
+            301, "verify", "already_running", night - timedelta(hours=4), None, decided_at=night - timedelta(hours=4)
+        )
+        filler = [active_row(400 + i, "gc", "due_daily", night - timedelta(hours=2, minutes=i), {"end": NOW, "ok": True, "detail": ""},
+                             decided_at=night - timedelta(hours=2, minutes=i)) for i in range(tv.LATEST_DECISIONS + 5)]  # fmt: skip
+        view = self.view(active=[*folded, failed, held, *filler])
+        rows = view["decisions"]
+        fold = [r for r in rows if r.get("folded")]
+        self.assertEqual(len(fold), 1)
+        self.assertEqual(len(fold[0]["folded"]), 23)
+        self.assertIn("23 prunes", fold[0]["state"])
+        ids = {r["id"] for r in rows}
+        self.assertIn(300, ids)
+        self.assertIn(301, ids)
+        self.assertLessEqual(len(rows), tv.LATEST_DECISIONS)
+
+    def test_reason_texts_fit_the_kind(self) -> None:
+        pairs = {
+            "no_connection": ("gc", "verify", "prune", "protect", "unprotect"),
+            "recheck_failed": ("gc", "verify", "prune", "protect", "unprotect"),
+            "permission_hold": ("gc", "verify", "prune", "protect", "unprotect"),
+            "outcome_unknown": ("gc", "verify", "prune", "protect", "unprotect"),
+            "unsupported_kind": ("backup", "sync", "protect", "unprotect"),
+            "already_running": ("gc", "verify"),
+            "guard_one_start": ("gc", "verify"),
+            "gc_running": ("prune",),
+            "guard_prune_limit": ("prune",),
+            "guard_protect_limit": ("protect", "unprotect"),
+            "already_protected": ("protect",),
+            "source_still_protected": ("unprotect",),
+            "global_stop": ("abort",),
+            "not_abortable": ("abort",),
+            "abort_failed": ("abort",),
+            "abort_sent": ("abort",),
+        }
+        from app.services.conductor import executor
+
+        self.assertEqual(
+            set(executor.REASONS) - set(pairs), set()
+        )  # every reason the executor writes has its pairs here
+        words = {
+            "de": {
+                "gc": ("Garbage", "GC"),
+                "verify": ("Verify",),
+                "prune": ("Prune",),
+                "backup": ("Backup",),
+                "sync": ("Sync",),
+            },
+            "en": {
+                "gc": ("garbage", "GC"),
+                "verify": ("verif",),
+                "prune": ("prune",),
+                "backup": ("backup",),
+                "sync": ("sync",),
+            },
+        }
+        for lang in ("de", "en"):
+            set_language(lang)
+            for reason, kinds in pairs.items():
+                if reason not in executor.REASONS:
+                    continue
+                for kind in kinds:
+                    text = tv.reason_text(kind, reason, active=True)
+                    self.assertTrue(text and text != f"conductor.reason.{reason}", (lang, kind, reason))
+                    for other, needles in words[lang].items():
+                        if other == kind or ((reason, kind) == ("gc_running", "prune") and other == "gc"):
+                            continue
+                        self.assertFalse(any(n.lower() in text.lower() for n in needles), (lang, kind, reason, text))
+
+    def test_an_empty_reason_of_an_active_row_is_empty_text(self) -> None:
+        row = active_row(1, "prune", "", NOW - timedelta(hours=1), {"end": NOW, "ok": True, "detail": ""})
+        self.assertEqual(self.view(active=[row])["decisions"][0]["reason"], "")
+        self.assertEqual(tv.reason_text("", "", active=True), "")
+
+    def test_state_texts(self) -> None:
+        at = NOW - timedelta(hours=1)
+        rows = {r["id"]: r for r in self.view(active=[
+            active_row(1, "verify", "due_daily", at, None),
+            active_row(2, "abort", "global_stop", at, None),
+            active_row(3, "verify", "unsupported_kind", at, None),
+            active_row(4, "abort", "abort_sent", at, None),
+        ])["decisions"]}  # fmt: skip
+        self.assertEqual(rows[1]["state"], "carried out – result not recorded")
+        self.assertEqual(rows[2]["state"], "Abort sent")
+        self.assertEqual(rows[3]["state"], "not started")
+        self.assertEqual(rows[4]["state"], "not carried out")
+
+    def test_titles(self) -> None:
+        dry = build(data(decisions=[decision(1, "gc", NOW - timedelta(hours=1), NOW + timedelta(hours=1))]))
+        self.assertEqual(dry["title"], "Dry run")
+        self.assertEqual(self.view()["title"], "Activity")
+
+    def test_the_switched_back_state(self) -> None:
+        view = tv.build(data(real=[own("gc", NOW - timedelta(hours=3), NOW - timedelta(hours=2))]) | {"own_recent": True},
+                        info(ds_modes={(HOST, "store-a"): "off"}, cluster_mode="off"), NAMES, BERLIN)  # fmt: skip
+        self.assertEqual(view["headline"], "Sentinel no longer conducts here – activity of the last 14 days")
+        self.assertEqual(view["title"], "Activity")
+        self.assertFalse(any("No decisions yet" in n["text"] for n in view["notes"]))
+        self.assertNotIn("atched", view["intro"])
 
 
 if __name__ == "__main__":

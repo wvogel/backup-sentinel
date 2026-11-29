@@ -993,35 +993,45 @@ def _own_row(task: Mapping[str, Any]) -> dict[str, Any]:
 
 def _with_own(history: _History, own: list[dict[str, Any]]) -> dict[str, list[Mapping[str, Any]]]:
     """GC, prune and verify rows of the stored history with Sentinel's own tasks
-    merged in, one row per task. An own task is the history's row with the same
-    UPID; one without a UPID (a synchronous prune) is the history's row of the
-    same kind and group that started within _SNAP_TASK_SLACK of it; a history
-    row is matched by one own row at most. When both show the task finished,
-    PBS's row stands; a finished own row replaces an unfinished history row (the
-    history may still show it running)."""
+def match_own(history_rows: list[Mapping[str, Any]], own_rows: Iterable[Mapping[str, Any]]) -> list[int | None]:
+    """For each own task (same kind as the history rows; keys host, store, ns, group, upid, started) the
+    index of the history row that is the same task, else None. An own task is the history's row with the
+    same UPID; one without a UPID (a synchronous prune, a start of unknown outcome) is the history's row of
+    the same group that started within _SNAP_TASK_SLACK of it; a history row is matched by one own row at
+    most. The one matcher of the observer and of the timeline."""
+    by_upid = {(r["host"], r["upid"]): i for i, r in enumerate(history_rows) if r["upid"]}
+    by_group: dict[tuple, list[int]] = {}
+    for i, r in enumerate(history_rows):
+        by_group.setdefault((r["host"], r["store"], r["ns"], r["group"]), []).append(i)
+    taken: set[int] = set()
+    matches: list[int | None] = []
+    for row in own_rows:
+        if row["upid"]:
+            same = by_upid.get((row["host"], row["upid"]))
+            same = None if same in taken else same
+        else:
+            near = [
+                i
+                for i in by_group.get((row["host"], row["store"], row["ns"], row["group"]), ())
+                if i not in taken and abs(history_rows[i]["started"] - row["started"]) <= _SNAP_TASK_SLACK
+            ]
+            same = near[0] if near else None
+        if same is not None:
+            taken.add(same)
+        matches.append(same)
+    return matches
+
+
+    merged in, one row per task (matching: `match_own`). When both show the task
+    finished, PBS's row stands; a finished own row replaces an unfinished history
+    row (the history may still show it running)."""
     rows = {kind: list(history.of(kind)) for kind in _OWN_KINDS}
     for kind, kind_rows in rows.items():
-        by_upid = {(r["host"], r["upid"]): i for i, r in enumerate(kind_rows) if r["upid"]}
-        by_group: dict[tuple, list[int]] = {}
-        for i, r in enumerate(kind_rows):
-            by_group.setdefault((r["host"], r["store"], r["ns"], r["group"]), []).append(i)
-        taken: set[int] = set()
-        for row in (r for r in own if r["kind"] == kind):
-            if row["upid"]:
-                same = by_upid.get((row["host"], row["upid"]))
-                same = None if same in taken else same
-            else:
-                near = [
-                    i
-                    for i in by_group.get((row["host"], row["store"], row["ns"], row["group"]), ())
-                    if i not in taken and abs(kind_rows[i]["started"] - row["started"]) <= _SNAP_TASK_SLACK
-                ]
-                same = near[0] if near else None
+        mine = [r for r in own if r["kind"] == kind]
+        for row, same in zip(mine, match_own(kind_rows, mine), strict=True):
             if same is None:
                 kind_rows.append(row)
-                continue
-            taken.add(same)
-            if row["ended"] is not None and kind_rows[same]["ended"] is None:
+            elif row["ended"] is not None and kind_rows[same]["ended"] is None:
                 kind_rows[same] = row
     return rows
 

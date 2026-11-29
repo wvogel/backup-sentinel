@@ -344,22 +344,45 @@ def timeline(
         )
     pbs_ids = [i for i, h in host_of.items() if h in {s[0] for s in stores}]
     seen: set[tuple[str, str]] = set()
-    # Sentinel's own tasks (one query): drawn as its own, so a history row with the same UPID is skipped.
-    own_since = min(since, now - timedelta(days=OWN_DAYS))
-    own_tasks = [t for t in db.list_own_tasks(own_since) if (t["pbs_host"], t["store"]) in stores]
-    own_upids = {t["upid"] for t in own_tasks if t["upid"]}
+    # Sentinel's own tasks: two bounded queries (this window's, filtered to the diagram's datastores in
+    # SQL; whether there is any in OWN_DAYS). A task is drawn ONCE, as Sentinel's: the PBS history row
+    # of the same task (same UPID, or for a task without UPID the same group and start: the
+    # observer's matcher) is dropped.
+    own_tasks = db.list_own_tasks_for_stores(stores, since)
+    own_recent = db.own_tasks_exist(stores, now - timedelta(days=OWN_DAYS))
     own_by_id = {t["id"]: t for t in own_tasks}
+    history: list[dict[str, Any]] = []
     for task in db.list_pbs_tasks(pbs_ids, since - timedelta(days=2)):
         host = host_of[task["pbs_id"]]
         lane = ds_lane(host, task["store"])
-        if lane is None or (host, task["upid"]) in seen or task["started"] >= until or task["upid"] in own_upids:
-            continue
-        if task["ended"] is not None and task["ended"] < since:
+        if lane is None or (host, task["upid"]) in seen:
             continue
         seen.add((host, task["upid"]))
+        history.append({**task, "host": host, "lane": lane, "ns": task["ns"] or "", "group": task["group"] or ""})
+    taken: set[int] = set()
+    own_rows: list[dict[str, Any]] = []
+    for kind in {t["kind"] for t in own_tasks}:
+        mine = [t for t in own_tasks if t["kind"] == kind]
+        of_kind = [(i, h) for i, h in enumerate(history) if h["kind"] == kind]
+        found = observer.match_own(
+            [h for _, h in of_kind],
+            [
+                {"host": t["pbs_host"], "store": t["store"], "ns": t["ns"], "group": t["grp"], "upid": t["upid"],
+                 "started": t["started_at"]}
+                for t in mine
+            ],
+        )  # fmt: skip
+        for t, hit in zip(mine, found, strict=True):
+            row = history[of_kind[hit][0]] if hit is not None else None
+            if row is not None:
+                taken.add(of_kind[hit][0])
+            own_rows.append({**t, "seen": row})
+    for i, task in enumerate(history):
+        if i in taken or task["started"] >= until or (task["ended"] is not None and task["ended"] < since):
+            continue
         real.append(
             {
-                "lane": lane,
+                "lane": task["lane"],
                 "kind": task["kind"],
                 "group": task["group"],
                 "guest": names.get(task["group"]) if task["group"] else None,
@@ -368,10 +391,13 @@ def timeline(
                 "ok": task["ok"],
             }
         )
-
-    for own in own_tasks:
+    for own in sorted(own_rows, key=lambda t: t["id"]):
         lane = ds_lane(own["pbs_host"], own["store"])
-        if lane is None or own["started_at"] >= until or (own["ended_at"] or now) < since:
+        ended, ok = own["ended_at"], own["ok"]
+        seen_row = own["seen"]
+        if ended is None and seen_row is not None and seen_row["ended"] is not None:
+            ended, ok = seen_row["ended"], seen_row["ok"]  # PBS says it is over; the executor has not noticed yet
+        if lane is None or own["started_at"] >= until or (ended or now) < since:
             continue
         real.append(
             {
@@ -380,8 +406,8 @@ def timeline(
                 "group": own["grp"],
                 "guest": names.get(own["grp"]) if own["grp"] else None,
                 "start": own["started_at"],
-                "end": own["ended_at"],
-                "ok": own["ok"],
+                "end": ended,
+                "ok": ok,
                 "ours": True,
                 "detail": own["detail"],
                 "task_id": own["id"],
@@ -478,5 +504,5 @@ def timeline(
         "decisions": decisions,
         "active_decisions": active_decisions,
         # Sentinel started something on a datastore of the diagram in the last OWN_DAYS days
-        "own_recent": bool(own_tasks),
+        "own_recent": own_recent,
     }

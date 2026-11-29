@@ -638,6 +638,40 @@ def own_upids(since: datetime) -> set[str]:
 
 
 def adopt_own_task(task_id: int, upid: str) -> None:
+_OWN_TASK_COLUMNS = "id, pbs_host, store, ns, grp, kind, upid, started_at, ended_at, ok, detail, snapshot_time"
+
+
+def list_own_tasks_for_stores(stores: Collection[tuple[str, str]], since: datetime) -> list[dict[str, Any]]:
+    """Own tasks on the given (pbs_host, store)s that the timeline from `since` shows: started at or
+    after it, ended at or after it, or still open. Filtered in SQL; explicit columns."""
+    if not stores:
+        return []
+    hosts, names = zip(*sorted(stores), strict=True)
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            f"SELECT {_OWN_TASK_COLUMNS} FROM conductor_tasks"
+            " WHERE (pbs_host, store) IN (SELECT * FROM unnest(%s::text[], %s::text[]))"
+            " AND (started_at >= %s OR ended_at IS NULL OR ended_at >= %s) ORDER BY id",
+            (list(hosts), list(names), since, since),
+        )
+        return [dict(row) for row in cur.fetchall()]
+
+
+def own_tasks_exist(stores: Collection[tuple[str, str]], since: datetime) -> bool:
+    """Whether Sentinel started a task on one of the given (pbs_host, store)s at or after `since`."""
+    if not stores:
+        return False
+    hosts, names = zip(*sorted(stores), strict=True)
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT EXISTS (SELECT 1 FROM conductor_tasks"
+            " WHERE (pbs_host, store) IN (SELECT * FROM unnest(%s::text[], %s::text[])) AND started_at >= %s LIMIT 1)"
+            " AS found",
+            (list(hosts), list(names), since),
+        )
+        return bool(cur.fetchone()["found"])
+
+
     """Give an own task of unknown outcome the UPID of the task observed for it (detail cleared)."""
     with connect() as conn, conn.cursor() as cur:
         cur.execute("UPDATE conductor_tasks SET upid = %s, detail = '' WHERE id = %s AND upid = ''", (upid, task_id))

@@ -44,6 +44,7 @@ def decision(cid: int | None, kind: str, start: datetime, end: datetime, **kw) -
         "ended": end <= datetime.now(UTC),
         "src_host": "",
         "src_store": "",
+        "src_ns": "",
     } | kw
 
 
@@ -321,7 +322,7 @@ class RunBoxTest(ClusterPageCase):
         for headers in (ADMIN, VIEWER):  # the Run tab offers it, and everybody sees it
             self.assertIn("data-run-fragment", self.page(headers))
             box = self.box(headers)
-            self.assertIn("<legend>Run</legend>", box)
+            self.assertIn("<legend>Activity</legend>", box)
             self.assertIn("Sentinel is not running anything at the moment.", box)
             self.assertIn("rt-chip is-active", box)
             self.assertNotIn('data-lane="node:', box)
@@ -356,12 +357,12 @@ class RunBoxTest(ClusterPageCase):
         start = self.now - timedelta(hours=2)
         task = self.own_task("verify", start, start + timedelta(minutes=10), ok=False, detail="refused: boom")
         row = decision(None, "start_verify", start, start, mode="active", task_id=task)
-        held = decision(None, "start_gc", self.now - timedelta(minutes=5), self.now - timedelta(minutes=5), mode="active",
+        held = decision(None, "prune", self.now - timedelta(minutes=5), self.now - timedelta(minutes=5), mode="active",
                         reason="gc_running", grp="")  # fmt: skip
         self.decide(row, held)
         box = self.box()
-        self.assertIn("carried out: failed: refused: boom", box)
-        self.assertIn("not started", box)
+        self.assertIn("attempted: failed – refused: boom", box)
+        self.assertIn("not carried out", box)
         self.assertIn("garbage collection", box)
         self.assertIn('data-mode="active"', box)
 
@@ -382,6 +383,64 @@ class RunBoxTest(ClusterPageCase):
         self.assertIn("is-virtual", run)
         self.assertIn("<legend>Dry run</legend>", run)
         self.assertNotIn("rt-chip is-active", run)
+
+    # --- fix round 1: no row twice, queries bounded ---
+
+    def history(self, kind: str, at: datetime, group: str = "vm/100", upid: str = "") -> None:
+        db.upsert_pbs_tasks(
+            db.list_pbs_connections()[0]["id"],
+            [{"upid": upid or f"UPID:h:{kind}:{at.timestamp()}", "kind": kind, "store": "store-a", "ns": "", "group": group,
+              "started": at, "ended": at + timedelta(seconds=5), "ok": True}],
+        )  # fmt: skip
+
+    def chart(self) -> str:
+        run = self.box()
+        return run[run.index('class="rt-chart"') : run.index('class="rt-legend"')]
+
+    def ticks_of(self, chart: str, kind: str) -> int:
+        """Prunes drawn: a tick counts 1, an aggregated tick its number (its tooltip says "N prunes carried out")."""
+        total = 0
+        for tag in re.findall(rf'<line class="rt-bar[^"]*is-{kind}[^"]*is-tick[^>]*>', chart):
+            counted = re.search(r'data-tooltip="(\d+) prunes carried out', tag)
+            total += int(counted.group(1)) if counted else 1
+        return total
+
+    def test_an_own_prune_is_not_drawn_again_from_the_pbs_history_row_of_the_same_action(self) -> None:
+        self.activate()
+        at = self.now - timedelta(hours=2)
+        self.own_task("prune", at, at, grp="vm/100")
+        self.history("prune", at + timedelta(seconds=20))
+        self.assertEqual(self.ticks_of(self.chart(), "prune"), 1)
+
+    def test_two_prunes_of_one_group_minutes_apart_are_two_ticks(self) -> None:
+        self.activate()
+        at = self.now - timedelta(hours=2)
+        for minutes in (0, 7):
+            self.own_task("prune", at + timedelta(minutes=minutes), at + timedelta(minutes=minutes), grp="vm/100")
+            self.history("prune", at + timedelta(minutes=minutes, seconds=10))
+        self.assertEqual(self.ticks_of(self.chart(), "prune"), 2)
+
+    def test_an_own_start_of_unknown_outcome_and_its_pbs_row_are_one_bar(self) -> None:
+        self.activate()
+        at = self.now - timedelta(hours=2)
+        self.own_task("verify", at, at, ok=None, grp="vm/100", detail="outcome unknown")
+        self.history("verify", at + timedelta(seconds=30))
+        chart = self.chart()
+        self.assertEqual(len(re.findall(r'<rect class="rt-bar[^"]*is-verify', chart)), 1)
+        self.assertIn("is-own", chart)
+
+    def test_own_tasks_are_read_for_the_clusters_stores_only_with_explicit_columns(self) -> None:
+        self.activate()
+        at = self.now - timedelta(hours=2)
+        self.own_task("gc", at, at)
+        db.record_own_task(pbs_host="other", store="x", kind="gc", started_at=at, ended_at=at, ok=True)
+        rows = db.list_own_tasks_for_stores([(HOST, "store-a")], self.now - timedelta(days=1))
+        self.assertEqual([(r["pbs_host"], r["store"]) for r in rows], [(HOST, "store-a")])
+        self.assertTrue(db.own_tasks_exist([(HOST, "store-a")], self.now - timedelta(days=14)))
+        self.assertFalse(db.own_tasks_exist([("nothing", "x")], self.now - timedelta(days=14)))
+        self.assertFalse(db.own_tasks_exist([], self.now - timedelta(days=14)))
+        with mock.patch("app.db.list_own_tasks", side_effect=AssertionError("unbounded read")):
+            self.box()
 
 
 if __name__ == "__main__":
