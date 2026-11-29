@@ -326,7 +326,7 @@ class Modes(unittest.TestCase):
         self.assertIsNot(check.ok, False)
         self.assertTrue(check.info)
         self.assertIn("2 aus", check.detail)
-        self.assertIn("1 im Trockenlauf", check.detail)
+        self.assertIn("1 im Dry-Run", check.detail)
 
     def test_the_cluster_off_is_a_note_not_missing(self) -> None:
         check = one(run(context(mode="off"), healthy()), "modes")
@@ -961,9 +961,9 @@ class View(unittest.TestCase):
     def test_german(self) -> None:
         set_language("de")
         view = readiness.view(checks_for_view())
-        self.assertEqual(view["groups"][0]["title"], "Für den Trockenlauf")
+        self.assertEqual(view["groups"][0]["title"], "Für den Dry-Run")
         self.assertEqual(view["groups"][1]["title"], "Für den aktiven Betrieb (später)")
-        self.assertTrue(view["summary"].startswith("Trockenlauf: 1 von 3 bereit · Aktiver Betrieb: 1 von 2 bereit"))
+        self.assertTrue(view["summary"].startswith("Dry-Run: 1 von 3 bereit · Aktiver Betrieb: 1 von 2 bereit"))
         self.assertEqual(view["groups"][0]["done_label"], "1 Punkt bereit")
 
 

@@ -260,8 +260,8 @@ class RunBoxTest(ClusterPageCase):
         from app.i18n import set_language
 
         set_language("de")
-        self.assertIn("Der Trockenlauf konnte nicht geladen werden. Neuer Versuch in einer Minute.", self.page(ADMIN))
-        self.assertIn("Für den Trockenlauf wird JavaScript benötigt.", self.page(ADMIN))
+        self.assertIn("Der Dry-Run konnte nicht geladen werden. Neuer Versuch in einer Minute.", self.page(ADMIN))
+        self.assertIn("Für den Dry-Run wird JavaScript benötigt.", self.page(ADMIN))
 
     def test_grid_lines_are_drawn_once_and_used_by_every_row(self) -> None:
         html = self.box()
@@ -302,7 +302,7 @@ class RunBoxTest(ClusterPageCase):
 
         set_language("de")
         run = self.box()
-        self.assertIn("<legend>Trockenlauf</legend>", run)
+        self.assertIn("<legend>Dry-Run</legend>", run)
         self.assertIn("Im Moment würde Sentinel nichts starten.", run)
         self.assertIn("Jobs heute", run)
 

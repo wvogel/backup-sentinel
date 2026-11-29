@@ -61,7 +61,7 @@ def test_dry_run_marker_on_the_backup_area():
     assert anchor, html
     assert 'href="/"' in anchor.group(0)
     assert 'data-tooltip="Overview · Dry run active"' in anchor.group(0)
-    assert "Trockenlauf aktiv" in _render("/", lang="de", conductor_state="dry_run")
+    assert "Dry-Run aktiv" in _render("/", lang="de", conductor_state="dry_run")
 
 
 def test_conductor_state_from_the_modes():

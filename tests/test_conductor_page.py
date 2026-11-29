@@ -771,7 +771,7 @@ class ConductorPageTestCase(unittest.TestCase):
         for text in (
             "<legend>Ablauf</legend>",
             "kein Backup",
-            "Trockenlauf",
+            "Dry-Run",
             "Langsamer Datastore (nur 1 schwerer Vorgang gleichzeitig)",
         ):
             self.assertIn(text, html)

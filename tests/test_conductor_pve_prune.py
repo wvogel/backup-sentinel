@@ -192,7 +192,7 @@ class PvePruneCase(unittest.TestCase):
         db.set_conductor_namespace(HOST, STORE, "berlin", {"keep-daily": 8, "keep-monthly": 1}, None)
         (entry,) = pve_prune.entries(self.cid)
         (line,) = pve_prune.sentences(entry)
-        self.assertIn("Sentinel (Trockenlauf) würde allein", line["sentence"])
+        self.assertIn("Sentinel (Dry-Run) würde allein", line["sentence"])
         self.assertIn("PVE und der PBS-Job begrenzen", line["sentence"])
         db.set_conductor_datastore(HOST, STORE, mode="active")
         (line,) = pve_prune.sentences(entry)

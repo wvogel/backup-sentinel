@@ -395,7 +395,7 @@ class PveRetentionCase(unittest.TestCase):
         db.set_conductor_namespace(HOST, STORE, "berlin", {"keep-last": 3}, {"keep-last": 3}, no_prune=False)
         (line,) = pve_retention.consequence(self.entry("storage", "pbs-a"), NOW)
         self.assertIsNone(line["after"])  # a dry run prunes nothing
-        self.assertIn("Probelauf", line["dry_run"])
+        self.assertIn("Dry-Run", line["dry_run"])
         db.set_conductor_datastore(HOST, STORE, mode="active")
         (line,) = pve_retention.consequence(self.entry("storage", "pbs-a"), NOW)
         self.assertEqual(line["before"], line["after"])  # the same rule: the same
