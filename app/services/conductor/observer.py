@@ -45,7 +45,13 @@ from app.services.conductor.model import (
     Task,
 )
 from app.services.conductor.settings import in_window
-from app.services.pbs import fetch_datastore_maintenance, fetch_gc_status, fetch_running_tasks, may_list_all_tasks
+from app.services.pbs import (
+    fetch_datastore_maintenance,
+    fetch_gc_status,
+    fetch_group_snapshots,
+    fetch_running_tasks,
+    may_list_all_tasks,
+)
 from app.services.proxmox import PowerTasks, fetch_guest_power_tasks
 from app.services.proxmox_progress import running_backups
 
@@ -76,13 +82,8 @@ NOT_READY_HOLD = timedelta(hours=1)
 _NEVER = datetime.min.replace(tzinfo=UTC)
 # A switch without a limit holds until someone says "continue".
 _FOREVER = datetime.max.replace(tzinfo=UTC)
-# Provenance mismatch: an own verify that ended OK this long ago, with the
-# snapshot listing refreshed after it (the refreshing sync finished at least
-# LISTING_SLACK after the verify ended: the sync lists before it finishes),
-# whose snapshots still do not count as verified here: no verify of the group
-# for MISMATCH_HOLD from its first detection.
-MISMATCH_AFTER = timedelta(hours=2)
-LISTING_SLACK = timedelta(minutes=30)
+# Provenance mismatch: an own verify ended OK, yet PBS shows no snapshot of the
+# group verified by it: no verify of the group until this long after its end.
 MISMATCH_HOLD = timedelta(hours=24)
 
 
@@ -224,11 +225,13 @@ _health = _Health()
 # The datastores whose verification state was not listed yet, as of the last observation.
 _not_ready: frozenset[DsKey] = frozenset()
 # Datastores the last observation left unknown although their PBS answered
-# (maintenance mode, configuration unreadable) -> why; and when each provenance
-# mismatch (group, own task) was first seen. Both written under `_state_lock`.
+# (maintenance mode, configuration unreadable) -> why; per finished own verify
+# (task id) its group's snapshots as PBS listed them after it ended, and when a
+# failed read of them is tried again. All written under `_state_lock`.
 _state_lock = threading.Lock()
 _ds_down: dict[DsKey, str] = {}
-_mismatch_seen: dict[tuple[GroupKey, Any], datetime] = {}
+_fresh: dict[int, list[dict[str, Any]]] = {}
+_fresh_retry: dict[int, float] = {}
 
 
 def unreadable() -> dict[Any, str]:
@@ -346,7 +349,8 @@ def reset() -> None:
     _observed = frozenset()
     with _state_lock:
         _ds_down.clear()
-        _mismatch_seen.clear()
+        _fresh.clear()
+        _fresh_retry.clear()
     invalidate()
 
 
@@ -431,14 +435,24 @@ def _read_pbs(host: str, conns: list[Mapping[str, Any]]) -> list[dict[str, Any]]
     return None
 
 
-def _read_maintenance(conns: list[Mapping[str, Any]]) -> dict[str, str] | None:
+def _read_maintenance(host: str, conns: list[Mapping[str, Any]]) -> dict[str, str] | None:
     """The datastores of a PBS in maintenance mode (store -> mode) through the
-    first registration that answers; None when none does."""
+    first registration that answers; None when none does (any failure), and
+    then not asked again for RETRY_AFTER_S. Never affects the running tasks."""
+    key = ("pbs_config", host)
+    label = f"datastore configuration of PBS {host}"
+    if _health.waiting(key):
+        return None
+    reasons = []
     for conn in conns:
         try:
-            return fetch_datastore_maintenance(dict(conn))
-        except APIError as exc:
-            logger.debug("Datastore configuration of %s unreadable: %s", conn["name"], exc)
+            modes = fetch_datastore_maintenance(dict(conn))
+        except Exception as exc:  # whatever fails here, the PBS's running tasks still count
+            reasons.append(f"{conn['name']}: {exc}")
+            continue
+        _health.up(key, label)
+        return modes
+    _health.down(key, label, "; ".join(reasons) or "no registration")
     return None
 
 
@@ -951,115 +965,183 @@ def _with_own(history: _History, own: list[dict[str, Any]]) -> dict[str, list[Ma
     """GC, prune and verify rows of the stored history with Sentinel's own tasks
     merged in, one row per task. An own task is the history's row with the same
     UPID; one without a UPID (a synchronous prune) is the history's row of the
-    same kind and group that started within _SNAP_TASK_SLACK of it. A finished
-    own row replaces the history's row (the history may still show it running);
-    an unfinished one leaves it."""
+    same kind and group that started within _SNAP_TASK_SLACK of it; a history
+    row is matched by one own row at most. When both show the task finished,
+    PBS's row stands; a finished own row replaces an unfinished history row (the
+    history may still show it running)."""
     rows = {kind: list(history.of(kind)) for kind in _OWN_KINDS}
     for kind, kind_rows in rows.items():
         by_upid = {(r["host"], r["upid"]): i for i, r in enumerate(kind_rows) if r["upid"]}
         by_group: dict[tuple, list[int]] = {}
         for i, r in enumerate(kind_rows):
             by_group.setdefault((r["host"], r["store"], r["ns"], r["group"]), []).append(i)
+        taken: set[int] = set()
         for row in (r for r in own if r["kind"] == kind):
             if row["upid"]:
                 same = by_upid.get((row["host"], row["upid"]))
+                same = None if same in taken else same
             else:
                 near = [
                     i
                     for i in by_group.get((row["host"], row["store"], row["ns"], row["group"]), ())
-                    if abs(kind_rows[i]["started"] - row["started"]) <= _SNAP_TASK_SLACK
+                    if i not in taken and abs(kind_rows[i]["started"] - row["started"]) <= _SNAP_TASK_SLACK
                 ]
                 same = near[0] if near else None
             if same is None:
                 kind_rows.append(row)
-            elif row["ended"] is not None:
+                continue
+            taken.add(same)
+            if row["ended"] is not None and kind_rows[same]["ended"] is None:
                 kind_rows[same] = row
     return rows
 
 
-def _covers(verify: Mapping[str, Any], snap: Snap) -> bool:
-    """Whether an own verify checked the snapshot: the one it names, else every
-    snapshot of the group that was complete when it started."""
-    if snap.ended is None:
-        return False
-    if verify.get("snapshot_time"):
-        return snap.time == verify["snapshot_time"]
-    return snap.ended <= verify["started"]
+def _own_start(row: Mapping[str, Any]) -> datetime:
+    """When an own task started, as PBS counts it (its UPID's start, whole seconds)."""
+    return _upid_started(row["upid"]) or row["started"].replace(microsecond=0)
+
+
+def _stored_verifies(stored: _Stored, hosts: Mapping[int, str], keys: set[GroupKey]) -> dict[GroupKey, datetime]:
+    """Group -> start of the newest verify task the stored listing names for one of its snapshots."""
+    newest: dict[GroupKey, datetime] = {}
+    for row in stored.snapshot_rows:
+        if not row.get("verify_upid"):
+            continue
+        key = (hosts.get(row["pbs_id"]), row["store"], row["ns"], f"{row['backup_type']}/{row['backup_id']}")
+        started = _upid_started(row["verify_upid"])
+        if key in keys and started is not None and (key not in newest or started > newest[key]):
+            newest[key] = started
+    return newest
+
+
+def _group_key(row: Mapping[str, Any]) -> GroupKey:
+    return (row["host"], row["store"], row["ns"], row["group"])
+
+
+def _read_own_verifies(
+    own: list[dict[str, Any]],
+    stored: _Stored,
+    hosts: Mapping[int, str],
+    askable: set[DsKey],
+    by_host: Mapping[str, list[Mapping[str, Any]]],
+    now: datetime,
+) -> list[tuple[dict[str, Any], list[dict[str, Any]]]]:
+    """(own verify, its group's snapshots as PBS listed them after it ended) for
+    every finished own verify whose effect the stored listing cannot show yet
+    (no snapshot of the group names a verify started at or after it). Each is
+    read from PBS once (memoised per task id); a failed read is tried again
+    after RETRY_AFTER_S and leaves the stored state standing meanwhile. Only
+    datastores in `askable` (PBS readable, not in maintenance) are asked. A
+    finished OK verify PBS shows no effect of is logged once, when it is read."""
+    done = [r for r in own if r["kind"] == "verify" and r["ended"] is not None and r["group"] and r["upid"]]
+    shown = _stored_verifies(stored, hosts, {_group_key(r) for r in done})
+    pending = [r for r in done if shown.get(_group_key(r), _NEVER) < _own_start(r)]
+    ids = {r["id"] for r in pending}
+    with _state_lock:
+        for memo in (_fresh, _fresh_retry):
+            for task_id in [i for i in memo if i not in ids]:
+                del memo[task_id]
+        answers = {i: _fresh[i] for i in ids if i in _fresh}
+        due = [
+            r
+            for r in pending
+            if r["id"] not in answers and _time.monotonic() >= _fresh_retry.get(r["id"], 0.0)
+            and (r["host"], r["store"]) in askable
+        ]  # fmt: skip
+    for r in sorted(due, key=lambda r: r["id"]):
+        rows = None
+        for conn in by_host.get(r["host"], []):
+            try:
+                rows = fetch_group_snapshots(dict(conn), r["store"], r["ns"], r["group"])
+                break
+            except APIError as exc:
+                logger.debug("Snapshots of %s unreadable on %s: %s", _group_key(r), conn["name"], exc)
+        with _state_lock:
+            if rows is None:
+                _fresh_retry[r["id"]] = _time.monotonic() + RETRY_AFTER_S
+                continue
+            _fresh_retry.pop(r["id"], None)
+            _fresh[r["id"]] = rows
+        answers[r["id"]] = rows
+        if _no_effect(r, rows, now):
+            logger.warning("conductor: verify provenance mismatch %s", "/".join(p for p in _group_key(r) if p))
+    return [(r, answers[r["id"]]) for r in sorted(pending, key=lambda r: r["ended"]) if r["id"] in answers]
+
+
+def _no_effect(verify: Mapping[str, Any], rows: list[dict[str, Any]], now: datetime) -> bool:
+    """An own verify that ended OK (within MISMATCH_HOLD) yet no snapshot PBS lists names it."""
+    return (
+        bool(verify["ok"])
+        and bool(rows)
+        and now < verify["ended"] + MISMATCH_HOLD
+        and not any(row["verify_upid"] == verify["upid"] for row in rows)
+    )
 
 
 @dataclass
 class _Overlay:
     snaps: dict[GroupKey, tuple[Snap, ...]]
     verify_failed: dict[GroupKey, dict[datetime, datetime]]
-    mismatch: dict[GroupKey, Mapping[str, Any]]  # group -> the own verify the listing does not show
+    holds: dict[GroupKey, datetime]  # group -> no verify before (provenance mismatch)
 
 
-def _own_verifies(
+def _apply_own_verifies(
     snaps: Mapping[GroupKey, tuple[Snap, ...]],
     failed: Mapping[GroupKey, Mapping[datetime, datetime]],
+    answers: list[tuple[dict[str, Any], list[dict[str, Any]]]],
     own: list[dict[str, Any]],
-    listed: Mapping[str, datetime],
+    ctx: _SnapContext,
     now: datetime,
 ) -> _Overlay:
-    """The snapshots an own verify ended OK for count as verified on this PBS
-    from its end (the listing shows it only after the next sync), and a failure
-    it superseded is gone. Unless the listing contradicts it: the latest own
-    verify of the group ended more than MISMATCH_AFTER ago, the PBS's snapshots
-    were listed since (`listed`: host -> end of its last successful sync, at
-    least LISTING_SLACK after the verify's end) and a snapshot it covered still
-    is not verified there (and did not fail a later verify) — then the listing
-    stands and the group is a mismatch."""
-    done = [r for r in own if r["kind"] == "verify" and r["ok"] and r["ended"] is not None and r["group"]]
-    latest: dict[GroupKey, dict[str, Any]] = {}
-    for r in done:
-        key = (r["host"], r["store"], r["ns"], r["group"])
-        if key not in latest or r["ended"] > latest[key]["ended"]:
-            latest[key] = r
-    mismatch: dict[GroupKey, Mapping[str, Any]] = {}
-    for key, r in latest.items():
-        since = listed.get(key[0])
-        if now - r["ended"] <= MISMATCH_AFTER or since is None or since < r["ended"] + LISTING_SLACK:
-            continue
-        fails = failed.get(key, {})
-        if any(
-            s.verified is None and not (s.time in fails and fails[s.time] >= r["started"])
-            for s in snaps.get(key, ())
-            if _covers(r, s)
-        ):
-            mismatch[key] = r
+    """PBS's fresh answer replaces the stored verify state of the group's
+    snapshots (the newest answer per group wins), with the provenance rule of
+    `verified_here`: verified here only by a task that ran on this PBS (an own
+    one counts from its end). A failure is cleared only when PBS reports the
+    snapshot verified here; a snapshot the answer does not list keeps its
+    stored state. An own OK verify PBS shows no effect of holds the group's
+    verifies back until MISMATCH_HOLD after its end (stateless)."""
+    own_end = {(r["host"], r["upid"]): r["ended"] for r in own if r["upid"] and r["ended"] is not None}
     out = dict(snaps)
     out_failed = {k: dict(v) for k, v in failed.items()}
-    for r in sorted(done, key=lambda r: r["ended"]):
-        key = (r["host"], r["store"], r["ns"], r["group"])
-        if key in mismatch or key not in out:
+    holds: dict[GroupKey, datetime] = {}
+    newest: dict[GroupKey, list[dict[str, Any]]] = {}
+    for verify, rows in answers:  # oldest end first: the newest answer wins
+        key = _group_key(verify)
+        newest[key] = rows
+        if _no_effect(verify, rows, now):
+            holds[key] = max(holds.get(key, _NEVER), verify["ended"] + MISMATCH_HOLD)
+    for key, rows in newest.items():
+        if key not in out:
             continue
-        covered = {s.time for s in out[key] if _covers(r, s)}
-        out[key] = tuple(
-            replace(s, verified=r["ended"]) if s.time in covered and (s.verified or _NEVER) < r["ended"] else s
-            for s in out[key]
-        )
-        for at in covered:
-            if at in out_failed.get(key, {}) and out_failed[key][at] < r["started"]:
-                del out_failed[key][at]
-        if key in out_failed and not out_failed[key]:
+        by_time = {datetime.fromtimestamp(row["backup_time"], UTC): row for row in rows}
+        own_node = ctx.own_nodes.get(key[0])
+        sources = ctx.pulled_from.get((key[0], key[1]))
+        ambiguous = sources is not None and own_node is not None and own_node in {ctx.own_nodes.get(h) for h in sources}
+        fails = out_failed.setdefault(key, {})
+        changed = []
+        for snap in out[key]:
+            row = by_time.get(snap.time)
+            if row is None or snap.ended is None:
+                changed.append(snap)
+                continue
+            state, upid = row["verify_state"], row["verify_upid"]
+            mine = own_end.get((key[0], upid or ""))
+            verified = None
+            if state == "failed":
+                fails[snap.time] = mine or _upid_started(upid) or snap.time
+            elif state == "ok" and mine is not None:
+                verified = mine
+            elif state == "ok" and ambiguous:
+                verified = snap.verified  # the same node name on both ends: the stored judgement stands
+            elif verified_here(state, upid, own_node, sources is not None):
+                verified = snap.verified or _upid_started(upid) or snap.time
+            if verified is not None:
+                fails.pop(snap.time, None)
+            changed.append(replace(snap, verified=verified))
+        out[key] = tuple(changed)
+        if not fails:
             del out_failed[key]
-    return _Overlay(out, out_failed, mismatch)
-
-
-def _mismatch_holds(mismatch: Mapping[GroupKey, Mapping[str, Any]], now: datetime) -> dict[GroupKey, datetime]:
-    """Group -> no verify before: MISMATCH_HOLD after the mismatch was first seen
-    (remembered here; a restart sees it anew). One log line per new mismatch."""
-    global _mismatch_seen
-    with _state_lock:
-        seen = {
-            (key, r["upid"] or r["id"]): _mismatch_seen.get((key, r["upid"] or r["id"]), now)
-            for key, r in mismatch.items()
-        }
-        new = [k for k in seen if k not in _mismatch_seen]
-        _mismatch_seen = seen
-    for key, _ident in sorted(new, key=repr):
-        logger.warning("conductor: verify provenance mismatch %s", "/".join(p for p in key if p))
-    return {key: first + MISMATCH_HOLD for (key, _ident), first in seen.items()}
+    return _Overlay(out, out_failed, holds)
 
 
 def _switches(now: datetime) -> tuple[datetime | None, bool, dict[str, datetime]]:
@@ -1153,7 +1235,6 @@ def _observe(now: datetime) -> Observation:
     for host in sorted({k[0] for k in relevant}):
         try:
             running = _read_pbs(host, by_host.get(host, []))
-            modes = _read_maintenance(by_host.get(host, [])) if running is not None else {}
         except Exception as exc:
             _once.failed(("pbs", host), f"reading PBS {host}", exc)
             continue
@@ -1162,6 +1243,7 @@ def _observe(now: datetime) -> Observation:
             continue
         readable.add(host)
         pbs_tasks += [_pbs_task(t, host, route_rows) for t in running]
+        modes = _read_maintenance(host, by_host.get(host, []))
         for key in (k for k in relevant if k[0] == host):
             if modes is None:
                 ds_down[key] = "datastore configuration unreadable"
@@ -1176,7 +1258,7 @@ def _observe(now: datetime) -> Observation:
     tasks = _merge_backups([t for p in parts for t in p.tasks], pbs_tasks, guests)
     # What Sentinel started itself: read every tick (it changes between two syncs).
     own = [_own_row(t) for t in db.list_own_tasks(now - timedelta(days=HISTORY_DAYS))]
-    mine = db.own_upids(now - timedelta(days=HISTORY_DAYS))
+    mine = {r["upid"] for r in own if r["upid"] and r["started"] >= now - timedelta(days=HISTORY_DAYS)}
     tasks = [replace(t, ours=True) if t.upid and t.upid in mine else t for t in tasks]
 
     relevant_hosts = {k[0] for k in relevant}
@@ -1194,17 +1276,14 @@ def _observe(now: datetime) -> Observation:
     upids = {h: list(u) for h, u in history.upids.items()}
     for t in pbs_tasks:
         upids.setdefault(t.ds[0], []).append(t.upid)
-    found = _snapshots(
-        stored,
-        _SnapContext(stores, hosts, observed, readable, tasks, _pull_sources(route_rows, hosts), pbs_nodes(upids)),
+    snap_ctx = _SnapContext(
+        stores, hosts, observed, readable, tasks, _pull_sources(route_rows, hosts), pbs_nodes(upids)
     )
-    # When each PBS's snapshots were listed last: the end of its last successful sync (any registration).
-    listed: dict[str, datetime] = {}
-    for conn in connections:
-        if conn.get("last_sync_ok") and conn.get("last_sync_at"):
-            host = hosts[conn["id"]]
-            listed[host] = max(listed.get(host, conn["last_sync_at"]), conn["last_sync_at"])
-    overlay = _own_verifies(found.snaps, found.verify_failed, own, listed, now)
+    found = _snapshots(stored, snap_ctx)
+    # What an own verify did: asked from PBS once after it ended (the stored listing shows it only later).
+    askable = {k for k in stores if k[0] in readable and k not in ds_down}
+    answers = _read_own_verifies(own, stored, hosts, askable, by_host, now)
+    overlay = _apply_own_verifies(found.snaps, found.verify_failed, answers, own, snap_ctx, now)
     snaps = overlay.snaps
 
     estimates = {cid: _estimates(rows) for cid, rows in stored.durations.items()}
@@ -1256,7 +1335,7 @@ def _observe(now: datetime) -> Observation:
     for key, rows in gc_rows.items():
         if (until := backoff_until((r["started"], r["ended"], r["ok"]) for r in rows)) is not None:
             not_before[("gc", (*key, "", ""))] = until
-    for key, until in _mismatch_holds(overlay.mismatch, now).items():
+    for key, until in overlay.holds.items():
         not_before[("verify", key)] = max(not_before.get(("verify", key), until), until)
     last_sync, sync_failures = _sync_history(history, guests)
     for key, until in sync_failures.items():
@@ -1305,7 +1384,7 @@ def _observe(now: datetime) -> Observation:
     with _state_lock:
         _ds_down.clear()
         _ds_down.update(ds_down)
-    return Observation(state, verify_est, gc_est, overlay.verify_failed, _not_ready, frozenset(overlay.mismatch))
+    return Observation(state, verify_est, gc_est, overlay.verify_failed, _not_ready, frozenset(overlay.holds))
 
 
 def _route(r: Mapping[str, Any], now: datetime, tz: ZoneInfo, app: Mapping[str, Any]) -> Route:

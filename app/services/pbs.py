@@ -711,9 +711,6 @@ def fetch_pbs_job_configs(conn: dict[str, Any], failed: dict[str, str] | None = 
                     continue
                 job_id, store, ns = str(row["id"]), str(row.get("store") or ""), str(row.get("ns") or "")
                 schedule = str(row.get("schedule") or "")
-            # A verify or sync job has no `disable`: it is switched off by removing its schedule
-            # (docs/conductor-pbs-api.md, decision a), and PBS never starts it then.
-            off = str(row.get("disable", 0)).lower() in {"1", "true"} or (kind in ("verify", "sync") and not schedule)
             jobs.append(
                 {
                     "kind": kind,
@@ -721,7 +718,7 @@ def fetch_pbs_job_configs(conn: dict[str, Any], failed: dict[str, str] | None = 
                     "store": store,
                     "ns": ns,
                     "schedule": schedule,
-                    "enabled": not off,
+                    "enabled": str(row.get("disable", 0)).lower() not in {"1", "true"},
                     "comment": str(row.get("comment") or ""),
                     "raw": row,
                 }
@@ -907,3 +904,38 @@ def fetch_gc_status(conn: dict[str, Any], store: str, timeout: float = MAINTENAN
     if state.upper() != "OK" and not state.upper().startswith("WARNINGS"):
         return None
     return _timestamp(data.get("last-run-endtime"))
+
+
+def fetch_group_snapshots(
+    conn: dict[str, Any], store: str, ns: str, group: str, timeout: float = MAINTENANCE_TIMEOUT
+) -> list[dict[str, Any]]:
+    """The snapshots of one group as PBS lists them now, with their verification:
+    [{"backup_time" (epoch), "verify_state" ("ok"/"failed"/None), "verify_upid"}].
+    One call, no retries."""
+    backup_type, _, backup_id = group.partition("/")
+    query = {"backup-type": backup_type, "backup-id": backup_id}
+    if ns:
+        query["ns"] = ns
+    payload = _pbs_get_payload(
+        conn,
+        f"/api2/json/admin/datastore/{parse.quote(store, safe='')}/snapshots",
+        query=query,
+        retries=0,
+        timeout=timeout,
+    )
+    rows = payload.get("data")
+    out = []
+    for snap in rows if isinstance(rows, list) else []:
+        if not isinstance(snap, dict) or snap.get("backup-time") is None:
+            continue
+        if (str(snap.get("backup-type") or ""), str(snap.get("backup-id") or "")) != (backup_type, backup_id):
+            continue
+        verification = snap.get("verification") if isinstance(snap.get("verification"), dict) else {}
+        out.append(
+            {
+                "backup_time": int(snap["backup-time"]),
+                "verify_state": str(verification.get("state") or "") or None,
+                "verify_upid": str(verification.get("upid") or "") or None,
+            }
+        )
+    return out
