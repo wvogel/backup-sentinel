@@ -40,6 +40,14 @@ class RouteLines(unittest.TestCase):
         (line,) = lines()
         self.assertEqual((line["job_id"], line["sentinel"]), ("s-1", True))
 
+    def test_an_idle_slot_job_without_namespaces_is_folded_into_its_routes_line(self):
+        # seen live (v4.0.0): the taken-over job copies into a namespace, the idle slot job carries none yet
+        taken = {**job("s-1"), "ns": "site-a"}
+        slot = job(PULL, own=True, last=None)  # ns "" until Sentinel prepares a pull
+        route = {**ROUTE, "dst_ns": "site-a"}
+        (line,) = lines([taken, slot], routes=(route,))
+        self.assertEqual(line["job_id"], "s-1")
+
     def test_the_latest_of_the_jobs_last_run_and_sentinels_own_success_is_shown(self):
         ok = NOW - timedelta(hours=2)
         (line,) = lines(pulls={1: {"last_ok": ok}})

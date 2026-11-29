@@ -39,6 +39,17 @@ def _place(job: Mapping[str, Any]) -> Place:
     )
 
 
+def _coarse(job: Mapping[str, Any]) -> Place:
+    """The place without its namespaces (PBS, datastore, remote, remote datastore, direction)."""
+    return (
+        job["pbs_id"],
+        job["store"],
+        job.get("remote_name") or "",
+        job.get("remote_store") or "",
+        job.get("direction") or "pull",
+    )
+
+
 def is_own(job: Mapping[str, Any], hosts: Mapping[int, str], recorded: set[tuple[str, str]]) -> bool:
     job_id = str(job.get("job_id") or "")
     if not (offsite_ids.is_own_pull_job(job_id) or offsite_ids.is_emergency_sync_job(job_id)):
@@ -92,11 +103,14 @@ def one_line_per_route(
     routes = list(routes)
     own = [j for j in rows if is_own(j, hosts, recorded)]
     out = [j for j in rows if not is_own(j, hosts, recorded)]
-    taken = {_place(j) for j in out}
+    # An own job is compared by where it copies from and to WITHOUT the namespaces: an idle pull slot job
+    # carries none (they are set per pull), so by the full place it never met the taken-over job of its route
+    # and drew a "never" line of its own (seen live, v4.0.0).
+    taken = {_coarse(j) for j in out}
     keep: dict[Place, dict[str, Any]] = {}
     for j in sorted(own, key=lambda j: (not offsite_ids.is_own_pull_job(j["job_id"]), j["job_id"])):
-        if _place(j) not in taken:
-            keep.setdefault(_place(j), j)
+        if _coarse(j) not in taken:
+            keep.setdefault(_coarse(j), j)
     out += list(keep.values())
     for line in out:
         route = _route_of(line, hosts, routes)

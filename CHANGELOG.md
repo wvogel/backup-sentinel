@@ -5,6 +5,11 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.0.1] - 2026-11-29
+
+### Fixed
+- The diagram no longer draws a line "never" for Sentinel's idle pull job beside the line of its route (the idle job carries no namespace yet and was not matched to the route).
+
 ## [v4.0.0] - 2026-11-29
 
 **Backup Sentinel conducts the backups completely.** With this release every part of the conductor is in place: for clusters, datastores and offsite routes an admin switches to active, Sentinel starts each guest's backup itself (nightly, weekly, or every N hours in a daytime window), prunes, verifies and garbage-collects, pulls the offsite copies, and orders its own restore tests around all of it - each part opt-in, with a dry run, a takeover that remembers what it switches off, a hand back, and emergency jobs on PVE and PBS for the case that Sentinel disappears.
