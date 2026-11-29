@@ -355,3 +355,15 @@ class FailureTests(EngineTestCase):
             with self.assertRaises(RuntimeError):
                 engine.tick(NOW + timedelta(minutes=1))
         self.assertIsNone(engine.last())
+
+
+class TrimTests(EngineTestCase):
+    def test_old_decision_rows_are_trimmed_without_a_dry_run(self) -> None:
+        """Only an active datastore (no dry run): the engine still deletes rows older than KEEP_DAYS."""
+        old = NOW - timedelta(days=dryrun.KEEP_DAYS + 1)
+        db.insert_conductor_decisions([running_backup(self.cid, old, old + timedelta(hours=1), mode="active")])
+        self.state = self.active_ds_dry_run_cluster()
+        db.set_conductor_cluster(self.cid, mode="off")
+        self.assertFalse(db.conductor_dry_run_active())
+        self.tick()
+        self.assertEqual(self.decisions(), [])

@@ -59,7 +59,7 @@ _ABORTABLE = {"verify", "verify_group", "verify_snapshot"}
 _JOB_KINDS = ("prune", "verify")
 OWN_JOB_PREFIX = "bs-"
 MAX_COMMENT = 128
-_NS_MAX_DEPTH = 8  # segments: the namespace tree is 8 levels deep at most (max-depth 0..7 below the root)
+_NS_MAX_DEPTH = 7  # segments: PBS's MAX_NAMESPACE_DEPTH (pbs-api-types) - a namespace path has at most 7 levels
 
 
 # ----- validation (a refusal here sends nothing) -----------------------------------------
@@ -125,6 +125,14 @@ def _upid_type(upid: str) -> str:
     if not found:
         raise ValueError(f"not a UPID: {upid!r}")
     return found.group("wtype")
+
+
+def upid_auth_id(upid: str) -> str:
+    """The auth-id field of a UPID (who started the task: `user@realm` or `user@realm!token`)."""
+    found = _UPID.fullmatch(upid) if isinstance(upid, str) else None
+    if not found:
+        raise ValueError(f"not a UPID: {upid!r}")
+    return found.group("authid")
 
 
 def _comment(text: str) -> str:
@@ -313,15 +321,19 @@ def prune_group(
 # ----- tasks ----------------------------------------------------------------------------
 
 
-def abort_task(conn: Mapping[str, Any], upid: str) -> None:
+def abort_task(conn: Mapping[str, Any], upid: str, *, auth_id: str) -> None:
     """Ask PBS to stop a VERIFY task (worker type `verify`, `verify_group` or `verify_snapshot`; the UPID must
     match the schema's pattern as a whole). Every other task is refused (ValueError, nothing sent): a garbage
     collection is never aborted, nor are backups, syncs, prunes or verification jobs.
 
-    PBS lets only the auth-id that started a task abort it (without Sys.Modify): use the connection that started it."""
+    PBS lets only the auth-id that started a task abort it (without Sys.Modify): use the connection that started it,
+    and pass its token id as `auth_id`; a UPID whose auth-id differs is refused (ValueError, nothing sent)."""
     wtype = _upid_type(upid)
     if wtype not in _ABORTABLE:
         raise ValueError(f"only a verify is aborted, not a {wtype!r} task")
+    started_by = upid_auth_id(upid)
+    if not isinstance(auth_id, str) or started_by != auth_id:
+        raise ValueError(f"the task was started by {started_by!r}, not by {auth_id!r}; not aborted")
     _send(conn, "DELETE", f"/nodes/localhost/tasks/{parse.quote(upid, safe='')}", "abort task", upid)
 
 

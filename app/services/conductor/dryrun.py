@@ -241,8 +241,7 @@ def record(obs: observer.Observation, now: datetime) -> None:
             if any(_same(r, candidate) for r in running):  # already running virtually (belt and braces)
                 continue
             new.append(candidate)
-        db.insert_conductor_decisions(new)
-        db.finish_conductor_decisions(now, now - timedelta(days=KEEP_DAYS))
+        db.insert_conductor_decisions(new)  # ended marks and trimming: engine.tick, for every mode
         if new:
             logger.debug("Conductor dry run: %d decision(s) recorded", len(new))
 

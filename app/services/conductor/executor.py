@@ -7,26 +7,31 @@ verify there). In this order:
 1. `settle`: every own task still open whose UPID is no longer running on its PBS gets its result from
    the task status, read through the connection that started it. An unreadable status leaves it open
    (tried again next tick); unreadable for LOST_AFTER, or its connection gone, it is closed as lost
-   (no result) and from then on looks foreign to the observer: it is never aborted.
-2. aborts: on a global stop every own running verify on an active datastore, once; then the planner's
-   aborts. Only a task the observation shows running, ours and not a GC; always through the connection
-   that started it. A GC is never aborted.
-3. starts and prunes. Before each, the PBS is asked once per tick what runs now (the observation can be
-   a minute old): a GC or verify of that datastore already running is not started a second time (the
-   guard after a crash between the start and its record). At most one start of each kind per PBS host
-   and MAX_PRUNES_PER_DATASTORE prunes per datastore per tick (the planner limits this already; the
-   guard logs when it bites).
+   (no result) and from then on looks foreign to the observer: it is never aborted. A start of unknown
+   outcome (no answer) takes the UPID of the matching task observed right after - only one started by the
+   same auth-id - or is closed after UNKNOWN_TICKS ticks.
+2. aborts: on a global stop every own OPEN verify, whatever its datastore's mode now, once; then the
+   planner's aborts (only a task the observation shows running, ours, not a GC). Always through the
+   connection that started it, and the writer refuses a UPID of another auth-id. A GC is never aborted.
+3. starts and prunes. Before each, the PBS is asked once per tick what runs now, through a connection that
+   may list ALL tasks (the observation can be a minute old): a GC or verify of that datastore already
+   running is not started a second time (the guard after a crash between the start and its record), no
+   prune while a GC runs; unreadable → nothing. At most one start of each kind per datastore and
+   MAX_PRUNES_PER_DATASTORE prunes per datastore per tick (the planner limits this already; the guard
+   logs when it bites). After PBS refused a kind on a datastore for lack of rights (403), that kind is
+   held there for PERMISSION_HOLD (in memory).
 
 Record before relying on it: the own task is written right after PBS answers with the UPID, in its own
 transaction. If that fails, the UPID is logged as an ERROR and the start is not repeated: the task then
 looks foreign, occupies its slot and is never aborted (the safe outcome). A refused start is recorded as
 a failed own task (the observer backs off from it next tick), a 403 also makes the readiness checklist
 read the rights again. Nothing sleeps or retries inside a tick, and one action's failure never stops the
-others. Every attempted action leaves one `conductor_decisions` row with mode "active".
+others. EVERY action received leaves one `conductor_decisions` row with mode "active" (a held or refused
+one with the reason why, see REASONS); the abort on stop leaves one per verify it aborted.
 
-The connection of a physical PBS host is chosen deterministically: its registration with the lowest id
-that has a token. Status and abort of a task go through the connection recorded with it
-(`conductor_tasks.pbs_connection_id`): PBS lets only the auth-id that started a task abort it.
+The connection of a physical PBS host is chosen deterministically (`connection_for`): its registration
+with the lowest id that has a token. Status and abort of a task go through the connection recorded with
+it (`conductor_tasks.pbs_connection_id`): PBS lets only the auth-id that started a task abort it.
 """
 
 from __future__ import annotations
@@ -45,7 +50,7 @@ from app.services.conductor import dryrun, pbs_write, readiness
 from app.services.conductor.model import Action, DsKey
 from app.services.conductor.observer import LOST_PREFIX, Observation
 from app.services.conductor.planner import MAX_PRUNES_PER_DATASTORE
-from app.services.pbs import fetch_running_tasks, fetch_task_status
+from app.services.pbs import fetch_running_tasks, fetch_task_status, may_list_all_tasks
 
 logger = logging.getLogger(__name__)
 
@@ -62,25 +67,46 @@ UNKNOWN_TICKS = 2
 # How far before the recorded start a task observed running may have begun to be adopted (clock skew).
 _ADOPT_SLACK = timedelta(minutes=2)
 PERMISSION = "permission"
-# Reasons of decision rows for actions that were not carried out.
+# After a 403 for a kind on a datastore: that kind is not tried there again for this long.
+PERMISSION_HOLD = timedelta(hours=1)
+# A GC that found the chunk store locked by another GC (PBS datastore.rs: "Start GC failed - (already
+# running/locked)"): no result, no alarm.
+_GC_LOCKED = ("already running/locked", "already running")
+# Reasons of decision rows (i18n: conductor.reason.<reason>) for actions not carried out as planned.
 NO_CONNECTION = "no_connection"
 ALREADY_RUNNING = "already_running"
 RECHECK_FAILED = "recheck_failed"
 GC_RUNNING = "gc_running"
+OUTCOME_UNKNOWN = "outcome_unknown"
+GLOBAL_STOP = "global_stop"
+PERMISSION_HELD = "permission_hold"
+GUARD_ONE_START = "guard_one_start"
+GUARD_PRUNE_LIMIT = "guard_prune_limit"
+NOT_ABORTABLE = "not_abortable"
+ABORT_FAILED = "abort_failed"
+ABORT_SENT = "abort_sent"
+UNSUPPORTED = "unsupported_kind"
+REASONS = (
+    NO_CONNECTION, ALREADY_RUNNING, RECHECK_FAILED, GC_RUNNING, OUTCOME_UNKNOWN, GLOBAL_STOP, PERMISSION_HELD,
+    GUARD_ONE_START, GUARD_PRUNE_LIMIT, NOT_ABORTABLE, ABORT_FAILED, ABORT_SENT, UNSUPPORTED,
+)  # fmt: skip
 _START_KINDS = {"start_gc": "gc", "start_verify": "verify"}
 _DETAIL_MAX = 200
 _HTTP_PREFIX = re.compile(r"^\S+ API returned HTTP \d+ for (?:[A-Z]+ )?\S+: ", re.S)
 
-# Own task id -> when its status was first found unreadable (in memory: a restart starts the clock again).
-_unreadable_since: dict[int, datetime] = {}
-# Own task id of a start of unknown outcome -> ticks it has waited for its task (in memory, like the above).
-_unknown_ticks: dict[int, int] = {}
+# In memory (a restart starts these again; each errs on the safe side):
+_unreadable_since: dict[int, datetime] = {}  # own task id -> status first found unreadable
+_unknown_ticks: dict[int, int] = {}  # own task id of a start of unknown outcome -> ticks waited
+_permission_held: dict[tuple[str, DsKey], datetime] = {}  # (kind, datastore) -> held until
+_abort_logged: set[str] = set()  # UPIDs whose refused or repeated abort was logged
 
 
 def reset() -> None:
     """Forget what is kept between ticks (tests)."""
     _unreadable_since.clear()
     _unknown_ticks.clear()
+    _permission_held.clear()
+    _abort_logged.clear()
 
 
 def _unknown(exc: BaseException) -> bool:
@@ -102,6 +128,12 @@ def connections_by_host(conns: Iterable[Mapping[str, Any]]) -> dict[str, Mapping
         if _has_token(conn):
             chosen.setdefault(job_view.pbs_host(conn["api_url"]), conn)
     return chosen
+
+
+def connection_for(host: str, conns: Iterable[Mapping[str, Any]] | None = None) -> Mapping[str, Any] | None:
+    """The connection the executor uses for a physical PBS host (None: no registration with a token).
+    Readiness checks the rights on exactly this one."""
+    return connections_by_host(db.list_pbs_connections() if conns is None else conns).get(host)
 
 
 # --- small helpers ---
@@ -139,12 +171,11 @@ def settle(obs: Observation, now: datetime, conns: list[Mapping[str, Any]] | Non
     by_id = {c["id"]: c for c in conns if _has_token(c)}
     running = {(t.ds[0], t.upid) for t in obs.state.tasks if t.upid}
     open_ids: set[int] = set()
-    rows = db.open_own_tasks()
-    for row in rows:
+    for row in db.open_own_tasks():
         open_ids.add(row["id"])
         try:
             if not row["upid"] and row["detail"] == UNKNOWN:
-                _adopt_or_wait(row, obs, now)
+                _adopt_or_wait(row, obs, by_id, now)
             else:
                 _settle_one(row, running, by_id, now)
         except Exception:
@@ -154,11 +185,26 @@ def settle(obs: Observation, now: datetime, conns: list[Mapping[str, Any]] | Non
             del memo[task_id]
 
 
-def _adopt_or_wait(row: Mapping[str, Any], obs: Observation, now: datetime) -> None:
+def _auth_id(upid: str) -> str | None:
+    try:
+        return pbs_write.upid_auth_id(upid)
+    except ValueError:
+        return None
+
+
+def _adopt_or_wait(
+    row: Mapping[str, Any], obs: Observation, by_id: Mapping[int, Mapping[str, Any]], now: datetime
+) -> None:
     """A start whose answer never came: a task of that kind on that datastore (and group, for a verify)
     observed running, started no earlier than the record and not anyone's own yet, is taken as it (its
-    UPID goes into the row; from then on it is an ordinary own task). Otherwise, after UNKNOWN_TICKS
-    ticks, the row is closed as failed (the observer backs off from it)."""
+    UPID goes into the row; from then on it is an ordinary own task) - but only one started by the
+    recording connection's token. Such a task of another user means ours did not start: closed without a
+    result. Otherwise, after UNKNOWN_TICKS ticks, closed as failed (the observer backs off from it)."""
+    conn = by_id.get(row["pbs_connection_id"])
+    if conn is None:
+        db.finish_own_task(row["id"], ended_at=now, ok=None,
+                           detail=f"{LOST_PREFIX} {UNKNOWN}; the PBS connection that started it is gone")  # fmt: skip
+        return
     own = db.own_upids(now - timedelta(days=35))
     candidates = sorted(
         (
@@ -173,12 +219,21 @@ def _adopt_or_wait(row: Mapping[str, Any], obs: Observation, now: datetime) -> N
         ),
         key=lambda t: t.started,
     )
-    if candidates:
-        upid = candidates[0].upid
+    mine = [t for t in candidates if _auth_id(t.upid) == conn["api_token_id"]]
+    if mine:
+        upid = mine[0].upid
         db.adopt_own_task(row["id"], upid)
         _unknown_ticks.pop(row["id"], None)
         logger.info("Conductor: own %s of unknown outcome on %s adopted as %s", row["kind"],
                     _label(row["pbs_host"], row["store"]), upid)  # fmt: skip
+        return
+    if candidates:
+        _unknown_ticks.pop(row["id"], None)
+        who = _auth_id(candidates[0].upid) or "?"
+        db.finish_own_task(row["id"], ended_at=now, ok=None,
+                           detail=f"{UNKNOWN}; the running task was started by another user ({who})"[:_DETAIL_MAX])  # fmt: skip
+        logger.info("Conductor: own %s of unknown outcome on %s: the running one is %s's; not adopted",
+                    row["kind"], _label(row["pbs_host"], row["store"]), who)  # fmt: skip
         return
     ticks = _unknown_ticks.get(row["id"], 0) + 1
     _unknown_ticks[row["id"]] = ticks
@@ -225,20 +280,24 @@ def _settle_one(
     _unreadable_since.pop(row["id"], None)
     if status["running"]:
         return
-    exit_text = status["exitstatus"] or "unknown"
+    exit_text = status["exitstatus"]
     detail = str(row["detail"] or "")
     ok: bool | None
-    if exit_text == "OK" or exit_text.startswith("WARNINGS"):  # PBS's own reading of a task's end
+    if exit_text is None:  # PBS says it stopped but not how: no result, no alarm
+        ok, detail = None, (f"{detail}: unknown" if detail else "unknown")
+    elif exit_text == "OK" or exit_text.startswith("WARNINGS"):  # PBS's own reading of a task's end
         ok, detail = True, (detail or (exit_text if exit_text != "OK" else ""))
     elif detail.startswith(ABORT_PREFIX):  # Sentinel aborted it: no result, and no failure to back off from
-        ok, detail = None, f"{detail}: {exit_text}"[:_DETAIL_MAX]
+        ok, detail = None, f"{detail}: {exit_text}"
+    elif row["kind"] == "gc" and any(text in exit_text.lower() for text in _GC_LOCKED):
+        ok, detail = None, exit_text  # another GC held the store: nothing failed
     else:
-        ok, detail = False, exit_text[:_DETAIL_MAX]
-    db.finish_own_task(row["id"], ended_at=status["ended"] or now, ok=ok, detail=detail)
+        ok, detail = False, exit_text
+    db.finish_own_task(row["id"], ended_at=status["ended"] or now, ok=ok, detail=detail[:_DETAIL_MAX])
     if ok is False and row["kind"] == "gc":
-        _notify("gc_failed", _label(row["pbs_host"], row["store"]), exit_text)
-    elif ok is False and row["kind"] == "verify":
-        _notify("verify_corrupt", _label(row["pbs_host"], row["store"], row["ns"], row["grp"]), exit_text)
+        _notify("gc_failed", _label(row["pbs_host"], row["store"]), exit_text or "")
+    elif ok is False and row["kind"] == "verify":  # the task's end; a corrupt snapshot is `verify_corrupt`
+        _notify("verify_failed", _label(row["pbs_host"], row["store"], row["ns"], row["grp"]), exit_text or "")
 
 
 # --- the state's own alerts ---
@@ -247,6 +306,8 @@ def _settle_one(
 def _notify_state(obs: Observation, now: datetime) -> None:
     for key in sorted(obs.verify_mismatch):
         _notify("provenance_mismatch", _label(*key))
+    for key, when in sorted(obs.verify_corrupt):
+        _notify("verify_corrupt", _label(*key), f"{when:%Y-%m-%d %H:%M} UTC")
     for d in obs.state.datastores:
         if d.mode != MODE or not d.known or d.last_gc_end is None:
             continue
@@ -269,7 +330,7 @@ class _Run:
         self.own = {r["upid"]: r for r in db.open_own_tasks() if r["upid"]}
         self.rows: list[dict[str, Any]] = []
         self._running: dict[str, list[dict[str, Any]] | None] = {}
-        self._started: set[tuple[str, str]] = set()
+        self._started: set[tuple[DsKey, str]] = set()
         self._prunes: dict[DsKey, int] = {}
         self._guard_logged: set[tuple[str, Any]] = set()
 
@@ -297,11 +358,25 @@ class _Run:
             self._guard_logged.add(what)
             logger.warning("Conductor executor guard: %s", text)
 
+    def _held(self, kind: str, action: Action) -> bool:
+        until = _permission_held.get((kind, action.ds))
+        if until is not None and self.now < until:
+            self.row(action, reason=PERMISSION_HELD)
+            return True
+        _permission_held.pop((kind, action.ds), None)
+        return False
+
     def running(self, host: str, conn: Mapping[str, Any]) -> list[dict[str, Any]] | None:
-        """What runs on the PBS now, asked once per host per tick; None when it cannot be read."""
+        """What runs on the PBS now, asked once per host per tick through a connection that may list every
+        user's tasks; None when it cannot be read or the connection sees only its own tasks."""
         if host not in self._running:
             try:
-                self._running[host] = fetch_running_tasks(dict(conn))
+                if not may_list_all_tasks(dict(conn)):
+                    logger.warning("Conductor: %s on PBS %s may not list all tasks (Sys.Audit on /system/tasks);"
+                                   " nothing started there", conn.get("name", conn["id"]), host)  # fmt: skip
+                    self._running[host] = None
+                else:
+                    self._running[host] = fetch_running_tasks(dict(conn))
             except Exception as exc:
                 logger.warning("Conductor: running tasks of PBS %s unreadable (%s); nothing started there", host, exc)
                 self._running[host] = None
@@ -346,6 +421,7 @@ class _Run:
         if isinstance(exc, APIError) and exc.status == 403:
             detail = PERMISSION
             readiness.reset()  # the checklist reads the rights again
+            _permission_held[(kind, action.ds)] = self.now + PERMISSION_HOLD
         elif isinstance(exc, ValueError):
             detail = f"refused: {exc}"[:_DETAIL_MAX]
         else:
@@ -363,58 +439,68 @@ class _Run:
         conn = self.by_id.get(own["pbs_connection_id"])
         if conn is None:  # settle closed it as lost already: never aborted
             return False
+        upid = own["upid"]
         try:
-            pbs_write.abort_task(conn, own["upid"])
-        except ValueError as exc:  # the writer refuses to abort this task (only a verify may be aborted)
-            logger.error("Conductor: abort of %s refused by the writer, not aborted: %s", own["upid"], exc)
+            pbs_write.abort_task(conn, upid, auth_id=str(conn["api_token_id"]))
+        except ValueError as exc:  # the writer refuses: not a verify, or not started by this token
+            if upid not in _abort_logged:
+                _abort_logged.add(upid)
+                logger.error("Conductor: abort of %s refused by the writer, not aborted: %s", upid, exc)
             return False
         except APIError as exc:
-            logger.warning("Conductor: abort of %s failed: %s", own["upid"], short(exc))
+            if upid not in _abort_logged:
+                _abort_logged.add(upid)
+                logger.warning("Conductor: abort of %s failed: %s", upid, short(exc))
             return False
         try:
             db.note_own_task(own["id"], detail)
         except Exception:
-            logger.exception("Conductor: abort of %s sent but not noted", own["upid"])
+            logger.exception("Conductor: abort of %s sent but not noted", upid)
         return True
 
-    def _abortable(self, upid: str) -> Mapping[str, Any] | None:
-        """The own open task of a UPID the observation shows running, ours, not a GC, no abort sent yet."""
-        task = next((t for t in self.obs.state.tasks if t.upid == upid), None)
-        own = self.own.get(upid)
-        if task is None or not task.ours or task.kind == "gc" or own is None or own["kind"] == "gc":
-            return None
+    def _sent_already(self, own: Mapping[str, Any]) -> bool:
         if str(own["detail"] or "").startswith(ABORT_PREFIX):
-            return None
-        return own
+            logger.debug("Conductor: abort of %s was sent already", own["upid"])
+            return True
+        return False
 
     def abort_on_stop(self) -> None:
-        """Global stop: every own running verify on an active datastore, once (never a GC)."""
-        active = {d.key for d in self.obs.state.datastores if d.mode == MODE}
+        """Global stop: every own OPEN verify, whatever its datastore's mode now (stop ends what Sentinel
+        started), once - the detail remembers it. Never a GC."""
         for upid, own in sorted(self.own.items(), key=lambda item: item[1]["id"]):
-            if own["kind"] != "verify" or (own["pbs_host"], own["store"]) not in active:
-                continue
-            if self._abortable(upid) is None:
+            if own["kind"] != "verify" or self._sent_already(own):
                 continue
             action = Action(kind="abort", ds=(own["pbs_host"], own["store"]), ns=own["ns"], group=own["grp"],
-                            upid=upid, reason="global_stop")  # fmt: skip
+                            upid=upid, reason=GLOBAL_STOP)  # fmt: skip
             if self._send_abort(own, STOP_DETAIL):
                 self.row(action, task_id=own["id"])
 
     def abort(self, action: Action) -> None:
-        own = self._abortable(action.upid)
-        if own is None:
+        """A planner abort: only a task the observation shows running, ours and not a GC, with an own open row."""
+        task = next((t for t in self.obs.state.tasks if t.upid == action.upid), None)
+        own = self.own.get(action.upid)
+        if task is None or not task.ours or task.kind == "gc" or own is None or own["kind"] == "gc":
             self._guard(("abort", action.upid), f"abort of {action.upid} refused: not an own running verify")
+            self.row(action, reason=NOT_ABORTABLE)
+            return
+        if self._sent_already(own):
+            self.row(action, task_id=own["id"], reason=ABORT_SENT)
             return
         if self._send_abort(own, f"{ABORT_PREFIX}: {action.reason}"[:_DETAIL_MAX]):
             self.row(action, task_id=own["id"])
+        else:
+            self.row(action, task_id=own["id"], reason=ABORT_FAILED)
 
     # starts
 
     def start(self, action: Action) -> None:
         kind = _START_KINDS[action.kind]
         host, store = action.ds
-        if (host, kind) in self._started:
-            self._guard((kind, host), f"a second {kind} start on PBS {host} in one tick held back")
+        if (action.ds, kind) in self._started:
+            self._guard((kind, action.ds), f"a second {kind} start on {host}/{store} in one tick held back")
+            self.row(action, reason=GUARD_ONE_START)
+            return
+        if self._held(kind, action):
             return
         conn = self._conn(action)
         if conn is None:
@@ -427,7 +513,7 @@ class _Run:
             logger.info("Conductor: a %s already runs on %s; not started again", kind, _label(host, store))
             self.row(action, reason=ALREADY_RUNNING)
             return
-        self._started.add((host, kind))
+        self._started.add((action.ds, kind))
         snapshot = action.snapshots[0] if len(action.snapshots) == 1 else None
         if len(action.snapshots) > 1:
             self._guard(("snapshots", action), f"verify of {action.group} named several snapshots: the whole group")
@@ -454,7 +540,7 @@ class _Run:
                 logger.warning("Conductor: start of %s on %s: no answer (%s); outcome unknown", kind,
                                _label(host, store, action.ns, action.group), exc)  # fmt: skip
                 task_id = self.record(kind, action, conn, detail=UNKNOWN, snapshot=snapshot)
-                self.row(action, task_id=task_id, reason=UNKNOWN.replace(" ", "_"))
+                self.row(action, task_id=task_id, reason=OUTCOME_UNKNOWN)
                 return
             self.failed(action, kind, conn, exc, snapshot=snapshot)
             return
@@ -466,6 +552,9 @@ class _Run:
         host, store = action.ds
         if self._prunes.get(action.ds, 0) >= MAX_PRUNES_PER_DATASTORE:
             self._guard(("prune", action.ds), f"more than {MAX_PRUNES_PER_DATASTORE} prunes on {host}/{store}")
+            self.row(action, reason=GUARD_PRUNE_LIMIT)
+            return
+        if self._held("prune", action):
             return
         conn = self._conn(action)
         if conn is None:
@@ -486,7 +575,7 @@ class _Run:
                 logger.warning("Conductor: prune of %s: no answer (%s); outcome unknown",
                                _label(host, store, action.ns, action.group), exc)  # fmt: skip
                 task_id = self.record("prune", action, conn, ended=True, ok=None, detail=UNKNOWN, keep=keep)
-                self.row(action, task_id=task_id, reason=UNKNOWN.replace(" ", "_"))
+                self.row(action, task_id=task_id, reason=OUTCOME_UNKNOWN)
                 return
             self.failed(action, "prune", conn, exc, keep=keep)
             return
@@ -503,6 +592,7 @@ class _Run:
                 self.prune(action)
             else:
                 self._guard(("kind", action.kind), f"{action.kind} is not carried out in stage 2")
+                self.row(action, reason=UNSUPPORTED)
         except Exception:  # one action's failure never stops the others
             logger.exception("Conductor: %s on %s failed", action.kind, _label(*(action.ds or ())))
 

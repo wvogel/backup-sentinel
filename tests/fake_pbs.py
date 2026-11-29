@@ -164,6 +164,7 @@ _RANGES = {"max-depth": (0, 7), "read-threads": (1, 32), "verify-threads": (1, 3
 _SCHEDULE_KEYS = {"schedule", "gc-schedule", "prune-schedule", "counter-reset-schedule"}
 _MAINTENANCE_TYPES = ("read-only", "offline", "delete", "unmount", "s3-refresh")
 _INTERNAL = {"snapshots", "groups", "gc"}
+_MAX_NS_DEPTH = 7  # PBS's MAX_NAMESPACE_DEPTH (pbs-api-types): a namespace path has at most 7 levels
 
 
 def _escape(worker_id: str) -> str:
@@ -431,6 +432,8 @@ class FakePbs:
             # api_send form-encodes without doseq: a list becomes its repr, which PBS refuses.
             params = {**query, **dict(parse.parse_qsl(parse.urlencode(data or {}), keep_blank_values=True))}
         self.calls.append((method, norm, dict(params)))
+        if len([part for part in params.get("ns", "").split("/") if part]) > _MAX_NS_DEPTH:
+            raise _error(400, method, API_PREFIX + norm, "parameter verification errors: ns: namespace too deep")
         for prefix, only in self._denied:
             if (norm == prefix or norm.startswith(prefix.rstrip("/") + "/")) and only in (None, method):
                 raise _error(403, method, API_PREFIX + norm, "permission check failed.")

@@ -39,12 +39,12 @@ logger = logging.getLogger(__name__)
 _DEDUP_SECONDS = 86400  # 24 hours
 
 
-def _should_send(dedup_key: str) -> bool:
-    """Return True if this alert hasn't been sent in the last 24h."""
+def _should_send(dedup_key: str, ttl_seconds: int = _DEDUP_SECONDS) -> bool:
+    """Return True if this alert hasn't been sent in the last `ttl_seconds` (24h by default)."""
     try:
         from app.db_notifications import try_claim_dedup
 
-        return try_claim_dedup(dedup_key, _DEDUP_SECONDS)
+        return try_claim_dedup(dedup_key, ttl_seconds)
     except Exception as exc:
         logger.warning("Dedup check failed (%s), allowing notification", exc)
         return True
@@ -434,16 +434,30 @@ def notify_verify_failed(cluster_name: str, vm_name: str, vmid: int, started_at:
 
 
 # What the conductor reports (app.services.conductor.executor): kind -> Gotify priority.
-CONDUCTOR_KINDS = {"gc_failed": 7, "verify_corrupt": 8, "provenance_mismatch": 6, "gc_overdue": 6}
+CONDUCTOR_KINDS = {
+    "gc_failed": 7,
+    "verify_corrupt": 8,
+    "verify_failed": 6,
+    "provenance_mismatch": 6,
+    "gc_overdue": 6,
+}
+# A corrupt snapshot is announced once per snapshot (its time is the detail, part of the key): kept 30 days.
+_CONDUCTOR_PER_DETAIL = {"verify_corrupt"}
+_CONDUCTOR_ONCE_S = 30 * 86400
 
 
 def notify_conductor(kind: str, subject: str, detail: str = "") -> None:
-    """One conductor alert: a failed GC, a verify that found a corrupt snapshot, a provenance mismatch, an
-    overdue GC. `subject` names the datastore ("pbs/store") or the group ("pbs/store/ns/vm/100"); at most
-    once per 24 h per kind and subject. `detail` is PBS's text (not translated)."""
+    """One conductor alert: a failed GC, a corrupt snapshot an own verify found (`detail` = the snapshot),
+    a verify task that ended with an error, a provenance mismatch, an overdue GC. `subject` names the
+    datastore ("pbs/store") or the group ("pbs/store/ns/vm/100"). At most once per 24 h per kind and subject;
+    a corrupt snapshot once per snapshot. `detail` is PBS's text or a time (not translated)."""
     if kind not in CONDUCTOR_KINDS:
         raise ValueError(f"unknown conductor notification {kind!r}")
-    if not _should_send(f"conductor:{kind}:{subject}"):
+    if kind in _CONDUCTOR_PER_DETAIL:
+        claimed = _should_send(f"conductor:{kind}:{subject}:{detail}", _CONDUCTOR_ONCE_S)
+    else:
+        claimed = _should_send(f"conductor:{kind}:{subject}")
+    if not claimed:
         return
     message = ts(f"notify.conductor_{kind}_message", subject=subject)
     if detail:

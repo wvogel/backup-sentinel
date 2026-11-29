@@ -25,7 +25,7 @@ import logging
 import threading
 from collections.abc import Callable, Iterable
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from app import db
 from app.services.conductor import dryrun, observer
@@ -138,5 +138,12 @@ def tick(now: datetime, act: Act | None = None) -> None:
                         failure = exc
                     else:
                         logger.exception("Conductor dry run failed as well")
+            try:  # mark ended virtual tasks, delete rows older than KEEP_DAYS: dry run and active alike
+                db.finish_conductor_decisions(now, now - timedelta(days=dryrun.KEEP_DAYS))
+            except Exception as exc:
+                if failure is None:
+                    failure = exc
+                else:
+                    logger.exception("Conductor: trimming the decisions failed as well")
             if failure is not None:
                 raise failure

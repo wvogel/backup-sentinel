@@ -170,7 +170,7 @@
 - `start_gc(conn, store: str) -> str` (UPID)
 - `start_verify(conn, store: str, ns: str, group: str, *, ignore_verified: bool, outdated_after_days: int | None, read_threads: int | None, snapshot: datetime | None = None) -> str`
 - `prune_group(conn, store: str, ns: str, group: str, keep: Mapping[str, int]) -> list[dict]` (synchronous; refuses with `ValueError` when `keep` is empty or all zero)
-- `abort_task(conn, upid: str) -> None`
+- `abort_task(conn, upid: str, *, auth_id: str) -> None` (refuses a UPID of another auth-id)
 - `set_job_disabled(conn, kind: Literal["prune","verify"], job_id: str, disabled: bool, *, schedule: str | None) -> None` (the variant Task 1 found: `disable` flag, or removing/restoring the schedule)
 - `set_gc_schedule(conn, store: str, schedule: str | None) -> None`
 - `create_prune_job(conn, job_id: str, store: str, ns: str, schedule: str, keep: Mapping[str, int], comment: str) -> None`; `set_job_schedule(conn, kind, job_id, schedule: str) -> None`; `delete_own_job(conn, kind, job_id: str) -> None` — refuses unless the job's comment carries `MARK`.

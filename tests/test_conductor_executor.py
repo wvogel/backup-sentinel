@@ -26,6 +26,7 @@ STORE = "nas-a"
 DS = (HOST, STORE)
 NOW = datetime(2026, 11, 29, 12, 0, tzinfo=UTC)
 REAL_NOTIFY = notifications.notify_conductor
+AUTHID = "sentinel@pbs!conductor"  # the token id of the registration = the fake's auth-id in its UPIDs
 
 
 def setUpModule() -> None:
@@ -63,14 +64,22 @@ class ExecutorTestCase(unittest.TestCase):
     def add_connection(self, name: str, cluster_id: int | None = None) -> int:
         cid = cluster_id or self.cid
         db.upsert_pbs_connection(
-            cid, {"name": name, "api_url": f"https://{HOST}:8007", "api_token_id": "t", "api_token_secret": "s"}
+            cid,
+            {"name": name, "api_url": f"https://{HOST}:8007", "api_token_id": AUTHID, "api_token_secret": "s"},
         )
         return next(c["id"] for c in db.list_pbs_connections(cid) if c["name"] == name)
 
     # --- what the executor sees ---
 
     def obs(
-        self, *, stopped: bool = False, mismatch: frozenset = frozenset(), extra: tuple = (), **ds
+        self,
+        *,
+        stopped: bool = False,
+        mismatch: frozenset = frozenset(),
+        corrupt: frozenset = frozenset(),
+        extra: tuple = (),
+        mode: str = "active",
+        **ds,
     ) -> observer.Observation:
         """The observation: what the fake runs now (ours = recorded own UPIDs), the datastore active."""
         mine = db.own_upids(NOW - timedelta(days=35))
@@ -88,11 +97,11 @@ class ExecutorTestCase(unittest.TestCase):
                 Task(kind=kind, ds=DS, ns="", group=group, node="", src=None,
                      started=datetime.fromtimestamp(t["starttime"], UTC), ours=t["upid"] in mine, upid=t["upid"])
             )  # fmt: skip
-        datastore = Datastore(key=DS, mode="active", slow=False, gc_interval_days=7, verify_recheck_days=30,
+        datastore = Datastore(key=DS, mode=mode, slow=False, gc_interval_days=7, verify_recheck_days=30,
                               last_gc_end=ds.get("last_gc_end", NOW - timedelta(days=1)), known=True)  # fmt: skip
         state = State(now=NOW, datastores=(datastore,), tasks=tuple(tasks) + extra, global_stopped=stopped)
         return observer.Observation(state, verify_est_s={(*DS, "", "vm/100"): 600}, gc_est_s={DS: 1800},
-                                    verify_mismatch=mismatch)  # fmt: skip
+                                    verify_mismatch=mismatch, verify_corrupt=corrupt)  # fmt: skip
 
     def act(self, actions: list[Action], obs: observer.Observation | None = None, now: datetime = NOW) -> None:
         executor.act(actions, obs or self.obs(), now)
@@ -207,14 +216,28 @@ class StartTests(ExecutorTestCase):
         with self.assertLogs(executor.logger, logging.WARNING):
             self.act([prune(f"vm/{100 + i}") for i in range(25)])
         self.assertEqual(len(self.own()), executor.MAX_PRUNES_PER_DATASTORE)
+        held = [r for r in self.decisions() if r["reason"] == "guard_prune_limit"]
+        self.assertEqual((len(held), {r["task_id"] for r in held}), (5, {None}))
 
-    def test_one_start_of_each_kind_per_host_per_tick(self) -> None:
+    def test_one_start_of_each_kind_per_datastore_per_tick(self) -> None:
         self.fake.add_datastore("nas-b")
         self.snapshot()
+        self.snapshot("101")
+        other = Action(kind="start_gc", ds=(HOST, "nas-b"))
         with self.assertLogs(executor.logger, logging.WARNING):
-            self.act([GC, Action(kind="start_gc", ds=(HOST, "nas-b")), verify()])
-        kinds = sorted(t["worker_type"] for t in self.fake.tasks)
-        self.assertEqual(kinds, ["garbage_collection", "verify_group"])
+            self.act([GC, other, GC, verify(), verify("vm/101")])
+        kinds = sorted((t["worker_type"], t["worker_id"]) for t in self.fake.tasks)
+        self.assertEqual(
+            kinds, [("garbage_collection", "nas-a"), ("garbage_collection", "nas-b"), ("verify_group", "nas-a:vm/100")]
+        )
+        self.assertEqual(
+            [r["reason"] for r in self.decisions()], ["gc_due", "", "guard_one_start", "verify_due", "guard_one_start"]
+        )
+
+    def test_every_action_leaves_a_row(self) -> None:
+        self.act([Action(kind="start_backup", ds=DS), Action(kind="abort", ds=DS, upid="UPID:x")])
+        self.assertEqual([r["reason"] for r in self.decisions()], ["not_abortable", "unsupported_kind"])  # aborts first
+        self.assertEqual(self.fake.calls, [])
 
     def test_no_connection_is_a_decision_row_and_nothing_else(self) -> None:
         with db.connect() as conn, conn.cursor() as cur:
@@ -267,6 +290,49 @@ class RefusalTests(ExecutorTestCase):
         self.assertEqual(row["reason"], "already_running")
         self.assertEqual(self.notified, [])
 
+    def test_a_403_holds_that_kind_on_that_datastore_for_an_hour(self) -> None:
+        self.snapshot()
+        self.snapshot("101")
+        self.fake.deny(f"/admin/datastore/{STORE}/prune", "POST")
+        with mock.patch.object(executor.readiness, "reset") as reset:
+            self.act([prune("vm/100"), prune("vm/101")])
+            self.act([prune("vm/100")], now=NOW + timedelta(minutes=59))
+            self.assertEqual(reset.call_count, 1)
+            self.assertEqual(len([c for c in self.fake.calls if c[0] == "POST"]), 1)
+            self.assertEqual([t["detail"] for t in self.own()], ["permission"])
+            self.assertEqual([r["reason"] for r in self.decisions()][1:], ["permission_hold", "permission_hold"])
+            self.act([GC])  # another kind is not held
+            self.fake.finish(self.fake.tasks[-1]["upid"])  # (no prune while it runs)
+            self.act([prune("vm/100")], now=NOW + timedelta(hours=1))  # the hour is over: tried once more
+            self.assertEqual(reset.call_count, 2)
+        self.assertEqual(len([c for c in self.fake.calls if c[0] == "POST"]), 3)
+
+    def test_an_unreadable_recheck_starts_and_prunes_nothing(self) -> None:
+        self.snapshot()
+        self.fake.deny("/nodes/localhost/tasks", "GET")
+        self.act([GC, verify(), prune()])
+        self.assertEqual(self.writes(), [])
+        self.assertEqual(self.own(), [])
+        self.assertEqual([r["reason"] for r in self.decisions()], ["recheck_failed"] * 3)
+
+    def test_a_connection_that_cannot_list_all_tasks_is_no_recheck(self) -> None:
+        self.snapshot()
+        self.fake.permissions = {}  # no Sys.Audit on /system/tasks: other users' GCs would be invisible
+        self.act([GC, prune()])
+        self.assertEqual(self.writes(), [])
+        self.assertEqual([r["reason"] for r in self.decisions()], ["recheck_failed"] * 2)
+        self.assertEqual(executor.connection_for(HOST)["id"], self.conn_id)
+        self.assertIsNone(executor.connection_for("pbs-elsewhere.example.com"))
+
+    def test_a_prune_is_held_when_only_the_fresh_read_shows_a_gc(self) -> None:
+        self.snapshot()
+        self.fake.request("POST", f"/api2/json/admin/datastore/{STORE}/gc")  # started a moment ago
+        stale = replace(self.obs(), state=replace(self.obs().state, tasks=()))  # the observation does not show it
+        self.act([prune()], stale)
+        self.assertEqual(self.writes(), [("POST", f"/admin/datastore/{STORE}/gc")])  # only the GC itself
+        (row,) = self.decisions()
+        self.assertEqual(row["reason"], "gc_running")
+
     def test_maintenance_mode_is_a_failed_task_with_the_short_reason(self) -> None:
         self.fake.datastores[STORE]["maintenance-mode"] = "read-only"
         self.act([GC])
@@ -286,13 +352,27 @@ class RefusalTests(ExecutorTestCase):
             (task["upid"], task["detail"], task["ended_at"], task["ok"]), ("", "outcome unknown", None, None)
         )
         (gc,) = self.fake.tasks
-        self.act([GC])  # next tick: the GC is observed running → adopted, not started again
+        self.act([GC])  # next tick: the GC is observed running → adopted, not started again (same auth-id)
         (task,) = self.own()
         self.assertEqual((task["upid"], task["ended_at"]), (gc["upid"], None))
         self.assertEqual(self.writes(), [("POST", f"/admin/datastore/{STORE}/gc")])
         self.fake.finish(gc["upid"])
         self.act([])
         self.assertTrue(self.own()[0]["ok"])
+
+    def test_a_task_of_another_user_is_never_adopted(self) -> None:
+        def lost(*_a, **_kw):  # meanwhile someone else's GC started; ours never did
+            self.fake.authid = "root@pam"
+            self.fake.request("POST", f"/api2/json/admin/datastore/{STORE}/gc")
+            self.fake.authid = AUTHID
+            raise APIError("timed out")
+
+        with mock.patch.object(executor.pbs_write, "start_gc", side_effect=lost):
+            self.act([GC])
+        self.act([])
+        (task,) = self.own()
+        self.assertEqual((task["upid"], task["ok"], task["ended_at"]), ("", None, NOW))
+        self.assertIn("another user", task["detail"])
 
     def test_no_answer_and_no_task_closes_as_failed_after_two_ticks(self) -> None:
         timeout = APIError("PBS API request failed: timed out")
@@ -316,10 +396,25 @@ class RefusalTests(ExecutorTestCase):
         self.snapshot()
         self.act([verify()])
         upid = self.fake.tasks[-1]["upid"]
+        abort = Action(kind="abort", ds=DS, upid=upid, reason="backup_starts")
         with mock.patch.object(executor.pbs_write, "abort_task", side_effect=ValueError("only a verify")):
-            with self.assertLogs(executor.logger, logging.ERROR):
-                self.act([Action(kind="abort", ds=DS, upid=upid, reason="backup_starts"), prune("vm/100")])
+            with self.assertLogs(executor.logger, logging.ERROR) as logs:
+                self.act([abort, prune("vm/100")])
+                self.act([abort])
+        self.assertEqual(len([r for r in logs.records if r.levelno >= logging.ERROR]), 1)  # once per UPID
         self.assertEqual(self.own()[0]["detail"], "")  # not noted as aborted
+        self.assertEqual([r["reason"] for r in self.decisions()][1:], ["abort_failed", "prune_due", "abort_failed"])
+
+    def test_a_verify_of_another_user_is_not_aborted_by_the_writer(self) -> None:
+        self.snapshot()
+        self.act([verify()])
+        upid = self.fake.tasks[-1]["upid"]
+        with db.connect() as conn, conn.cursor() as cur:  # the registration's token changed since the start
+            cur.execute("UPDATE pbs_connections SET api_token_id = 'other@pbs!token'")
+            conn.commit()
+        with self.assertLogs(executor.logger, logging.ERROR):
+            self.act([Action(kind="abort", ds=DS, upid=upid)])
+        self.assertFalse(any(m == "DELETE" for m, _p in self.writes()))
 
 
 class CrashAndAbortTests(ExecutorTestCase):
@@ -332,7 +427,7 @@ class CrashAndAbortTests(ExecutorTestCase):
         self.act([Action(kind="abort", ds=DS, upid=upid)])  # foreign-looking: never aborted
         self.assertEqual(self.writes(), [("POST", f"/admin/datastore/{STORE}/gc")])
         self.assertEqual(self.own(), [])
-        self.assertEqual([r["reason"] for r in self.decisions()], ["already_running"])
+        self.assertEqual([r["reason"] for r in self.decisions()], ["already_running", "not_abortable"])
         self.assertNotIn("endtime", self.fake.tasks[0])
 
     def test_abort_only_own_non_gc_tasks(self) -> None:
@@ -374,6 +469,16 @@ class CrashAndAbortTests(ExecutorTestCase):
         self.assertTrue(task["detail"].startswith("lost:"))
         self.assertTrue(observer.lost_task(task))
 
+    def test_global_stop_aborts_an_own_verify_also_on_a_datastore_no_longer_active(self) -> None:
+        self.snapshot()
+        self.act([verify()])
+        # the datastore was switched off meanwhile; the observer no longer reads it
+        off = self.obs(stopped=True, mode="off")
+        off = replace(off, state=replace(off.state, tasks=()))
+        self.act([], off)
+        self.assertEqual(len([m for m, _p in self.writes() if m == "DELETE"]), 1)
+        self.assertTrue(self.own()[0]["detail"].startswith("aborted on stop"))
+
     def test_global_stop_aborts_own_verify_but_not_gc(self) -> None:
         self.snapshot()
         self.act([GC, verify()])
@@ -410,7 +515,7 @@ class SettleTests(ExecutorTestCase):
             self.notified,
             [
                 ("gc_failed", f"{HOST}/{STORE}", "TASK ERROR: out of space"),
-                ("verify_corrupt", f"{HOST}/{STORE}/vm/100", "verification failed - please check the log"),
+                ("verify_failed", f"{HOST}/{STORE}/vm/100", "verification failed - please check the log"),
             ],
         )
         # an OK end
@@ -419,6 +524,43 @@ class SettleTests(ExecutorTestCase):
         self.fake.finish(upid)
         self.act([])
         self.assertEqual(self.own()[-1]["ok"], True)
+
+    def test_warnings_are_ok_and_an_unknown_end_has_no_result(self) -> None:
+        self.snapshot()
+        self.act([GC, verify()])
+        gc_upid, ver_upid = (t["upid"] for t in self.fake.tasks)
+        self.fake.finish(gc_upid, status="WARNINGS: 2")
+        self.fake.finish(ver_upid)
+        real = executor.fetch_task_status
+
+        def status(conn, upid, **kw):
+            answer = real(conn, upid, **kw)
+            return {**answer, "exitstatus": None} if upid == ver_upid else answer
+
+        with mock.patch.object(executor, "fetch_task_status", side_effect=status):
+            self.act([])
+        gc, ver = self.own()
+        self.assertEqual((gc["ok"], gc["detail"]), (True, "WARNINGS: 2"))
+        self.assertEqual((ver["ok"], ver["detail"]), (None, "unknown"))
+        self.assertEqual(self.notified, [])
+
+    def test_a_gc_that_found_the_store_locked_has_no_result_and_no_alarm(self) -> None:
+        self.act([GC])
+        self.fake.finish(self.fake.tasks[0]["upid"], status="Start GC failed - (already running/locked)")
+        self.act([])
+        (gc,) = self.own()
+        self.assertEqual((gc["ok"], gc["detail"]), (None, "Start GC failed - (already running/locked)"))
+        self.assertEqual(self.notified, [])
+
+    def test_a_corrupt_snapshot_is_reported_once_per_snapshot(self) -> None:
+        key = (*DS, "", "vm/100")
+        when = NOW - timedelta(days=1)
+        self.act([], self.obs(corrupt=frozenset({(key, when)})))
+        self.act([], self.obs(corrupt=frozenset({(key, when)})))
+        self.assertEqual(
+            [(k, s) for k, s, _d in self.notified], [("verify_corrupt", f"{HOST}/{STORE}/vm/100")] * 2
+        )  # the executor calls each tick; notify_conductor deduplicates (see NotifyConductorTests)
+        self.assertIn(when.strftime("%Y-%m-%d %H:%M"), self.notified[0][2])
 
     def test_a_running_task_stays_open_and_an_unreadable_status_is_retried_then_lost(self) -> None:
         self.act([GC])
@@ -461,6 +603,17 @@ class NotifyConductorTests(ExecutorTestCase):
         with self.assertRaises(ValueError):
             REAL_NOTIFY("nonsense", "x")
 
+    def test_a_corrupt_snapshot_alert_is_sent_once_per_snapshot(self) -> None:
+        sent = []
+        with mock.patch.object(notifications, "send_gotify", side_effect=lambda **kw: sent.append(kw)):
+            REAL_NOTIFY("verify_corrupt", f"{HOST}/{STORE}/vm/100", "2026-11-28 12:00 UTC")
+            REAL_NOTIFY("verify_corrupt", f"{HOST}/{STORE}/vm/100", "2026-11-28 12:00 UTC")
+            REAL_NOTIFY("verify_corrupt", f"{HOST}/{STORE}/vm/100", "2026-11-27 12:00 UTC")  # another snapshot
+        self.assertEqual(len(sent), 2)
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT dedup_key FROM notification_dedup WHERE dedup_key LIKE 'conductor:verify_corrupt:%'")
+            self.assertEqual(len(cur.fetchall()), 2)
+
     def test_texts_exist_in_both_languages(self) -> None:
         from app.i18n import tl
 
@@ -469,6 +622,12 @@ class NotifyConductorTests(ExecutorTestCase):
                 for part in ("title", "message"):
                     key = f"notify.conductor_{kind}_{part}"
                     self.assertNotEqual(tl(lang, key, subject="s"), key, (lang, key))
+                # the label of the notification list (templates/notifications.html)
+                key = f"notifications.type_conductor_{kind}"
+                self.assertNotEqual(tl(lang, key), key, (lang, key))
+            for reason in executor.REASONS:
+                key = f"conductor.reason.{reason}"
+                self.assertNotEqual(tl(lang, key), key, (lang, key))
 
 
 class EndToEndTests(ExecutorTestCase):
@@ -552,3 +711,32 @@ class EndToEndTests(ExecutorTestCase):
         rows = self.decisions()
         self.assertEqual({r["mode"] for r in rows}, {"active"})
         self.assertEqual([r["task_id"] for r in rows], [t["id"] for t in self.own()])
+
+
+class NoActiveTickTests(ExecutorTestCase):
+    """The day the executor ships no datastore is active: a tick must not be observable on the PBS."""
+
+    def test_a_tick_without_an_active_datastore_sends_nothing(self) -> None:
+        db.set_conductor_datastore(*DS, mode="dry_run")
+        self.snapshot()
+        with mock.patch.object(observer, "running_backups", return_value=({}, set())):
+            with self.assertNoLogs(executor.logger, logging.WARNING):
+                engine.tick(NOW, act=executor.act)
+                engine.tick(NOW + timedelta(minutes=1), act=executor.act)
+        self.assertEqual(self.writes(), [])
+        executor_reads = [p for m, p, _d in self.fake.calls if m == "GET" and p.endswith("/status")]
+        self.assertEqual(executor_reads, [])
+        self.assertEqual([r for r in self.decisions() if r["mode"] == "active"], [])
+        self.assertEqual(self.own(), [])
+        self.assertEqual(self.notified, [])
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT count(*) AS n FROM notification_dedup")
+            self.assertEqual(cur.fetchone()["n"], 0)
+
+    def test_the_executor_alone_asks_the_pbs_nothing_without_actions_and_own_tasks(self) -> None:
+        before = len(self.fake.calls)
+        with self.assertNoLogs(executor.logger, logging.WARNING):
+            # a GC long overdue on a dry-run datastore is the dry run's business, not an alarm of the executor
+            executor.act([], self.obs(mode="dry_run", last_gc_end=NOW - timedelta(days=60)), NOW)
+        self.assertEqual(self.fake.calls[before:], [])
+        self.assertEqual(self.notified, [])

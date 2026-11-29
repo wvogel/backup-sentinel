@@ -326,10 +326,27 @@ PBS_WRITE_USERS = {
 }
 
 
+def _docstrings(tree):
+    """The docstring nodes of the module, its classes and functions (prose may mention the writer)."""
+    found = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef) and node.body:
+            first = node.body[0]
+            if (
+                isinstance(first, ast.Expr)
+                and isinstance(first.value, ast.Constant)
+                and isinstance(first.value.value, str)
+            ):
+                found.add(id(first.value))
+    return found
+
+
 def pbs_write_refs(source, filename="<src>"):
-    """Every reference to the writer module in `source`."""
+    """Every reference to the writer module in `source` (docstrings left out)."""
     found = []
-    for node in ast.walk(ast.parse(source, filename=filename)):
+    tree = ast.parse(source, filename=filename)
+    prose = _docstrings(tree)
+    for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             found += [
                 f"import {a.name}" for a in node.names if "pbs_write" in a.name or "pbs_write" in (a.asname or "")
@@ -343,7 +360,12 @@ def pbs_write_refs(source, filename="<src>"):
             found.append(f"uses {node.id}")
         elif isinstance(node, ast.Attribute) and "pbs_write" in node.attr:
             found.append(f"uses .{node.attr}")
-        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and "pbs_write" in node.value:
+        elif (
+            isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and "pbs_write" in node.value
+            and id(node) not in prose
+        ):
             found.append("names 'pbs_write'")
     return found
 
@@ -355,7 +377,7 @@ def _may_use_pbs_write(path):
 class WriterUsers(unittest.TestCase):
     def test_only_the_listed_modules_reference_pbs_write(self):
         app = SERVICES.parent
-        files = sorted([*SERVICES.rglob("*.py"), *(app / "web").rglob("*.py")])
+        files = sorted(app.rglob("*.py"))  # all of app/, not only services and web
         self.assertIn(PACKAGE / "executor.py", files)
         offenders = {}
         for path in files:
@@ -380,6 +402,15 @@ class WriterUsers(unittest.TestCase):
             with self.subTest(source=source):
                 self.assertTrue(pbs_write_refs(source), source)
         self.assertEqual(pbs_write_refs("from app.services.conductor import observer\nobserver.observe(1)"), [])
+        # prose may name it; code may not
+        documented = (
+            '"""Module: the executor uses pbs_write."""\n'
+            'class A:\n    """Not pbs_write."""\n'
+            'def f():\n    """Calls nothing of pbs_write."""\n    return 1\n'
+        )
+        self.assertEqual(pbs_write_refs(documented), [])
+        self.assertTrue(pbs_write_refs('def f():\n    """Doc."""\n    return "pbs_write"\n'))
+        self.assertTrue(pbs_write_refs('X = 1\n"pbs_write"\n'))  # a bare string that is no docstring
 
     def test_a_reference_outside_the_allow_list_is_an_offender(self):
         # observer, dry run, page, readiness, light, a pure module and app/web may not use it
@@ -393,6 +424,7 @@ class WriterUsers(unittest.TestCase):
             PACKAGE / "sub" / "executor.py",
             SERVICES.parent / "web" / "sync.py",
             SERVICES.parent / "web" / "executor.py",
+            SERVICES.parent / "db_conductor.py",
         ):
             with self.subTest(path=path):
                 self.assertFalse(_may_use_pbs_write(path))

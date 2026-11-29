@@ -15,6 +15,7 @@ from app.services.conductor.settings import MARK
 HOST = "pbs-frankfurt.example.com"
 CONN = {"api_url": f"https://{HOST}:8007", "api_token_id": "sentinel@pbs!conductor", "api_token_secret": "s3cr3t-xyz"}
 T0 = datetime(2026, 11, 29, 12, 0, tzinfo=UTC)
+AUTH = CONN["api_token_id"]
 GC_UPID = "UPID:pbs-frankfurt:00001001:00002001:00000001:6A000000:garbage_collection:nas\\x2da:sentinel@pbs!conductor:"
 
 
@@ -230,7 +231,7 @@ def test_abort_sends_delete_with_the_upid_as_one_encoded_path_segment(fake: Fake
     upid = pbs_write.start_verify(
         CONN, "nas-a", "", "vm/100", ignore_verified=False, outdated_after_days=None, read_threads=1
     )
-    assert pbs_write.abort_task(CONN, upid) is None
+    assert pbs_write.abort_task(CONN, auth_id=AUTH, upid=upid) is None
     assert writes(fake)[-1] == ("DELETE", f"/nodes/localhost/tasks/{quote(upid, safe='')}", {})
     assert "/" not in writes(fake)[-1][1].rsplit("/tasks/", 1)[1] and ":" not in writes(fake)[-1][1]
     assert fake.request("GET", f"/nodes/localhost/tasks/{quote(upid, safe='')}/status")["status"] == "stopped"
@@ -239,9 +240,9 @@ def test_abort_sends_delete_with_the_upid_as_one_encoded_path_segment(fake: Fake
 def test_abort_refuses_a_garbage_collection_by_construction(fake: FakePbs) -> None:
     upid = pbs_write.start_gc(CONN, "nas-a")
     with pytest.raises(ValueError, match="only a verify"):
-        pbs_write.abort_task(CONN, upid)
+        pbs_write.abort_task(CONN, auth_id=AUTH, upid=upid)
     with pytest.raises(ValueError):
-        pbs_write.abort_task(CONN, GC_UPID)
+        pbs_write.abort_task(CONN, auth_id=AUTH, upid=GC_UPID)
     assert not any(c[0] == "DELETE" for c in fake.calls)
     assert fake.request("GET", "/nodes/localhost/tasks", {"running": "1"})[0]["upid"] == upid  # still running
 
@@ -251,7 +252,7 @@ def test_abort_refuses_a_garbage_collection_by_construction(fake: FakePbs) -> No
 )
 def test_abort_refuses_what_is_not_a_upid(fake: FakePbs, upid: str) -> None:
     with pytest.raises(ValueError):
-        pbs_write.abort_task(CONN, upid)
+        pbs_write.abort_task(CONN, auth_id=AUTH, upid=upid)
     assert fake.calls == []
 
 
@@ -669,7 +670,7 @@ def _upid(wtype: str, wid: str = "nas\\x2da", node: str = "pbs-frankfurt", suffi
 def test_abort_passes_the_verify_types_only(fake: FakePbs, wtype: str) -> None:
     upid = _upid(wtype, "nas\\x2da\\x3avm-100")
     with pytest.raises(APIError):  # unknown to the fake: PBS's own answer, but the module let it through
-        pbs_write.abort_task(CONN, upid)
+        pbs_write.abort_task(CONN, auth_id=AUTH, upid=upid)
     assert fake.calls[-1][0] == "DELETE"
 
 
@@ -689,7 +690,7 @@ def test_abort_passes_the_verify_types_only(fake: FakePbs, wtype: str) -> None:
 )
 def test_abort_refuses_every_other_worker_type(fake: FakePbs, wtype: str) -> None:
     with pytest.raises(ValueError):
-        pbs_write.abort_task(CONN, _upid(wtype))
+        pbs_write.abort_task(CONN, auth_id=AUTH, upid=_upid(wtype))
     assert fake.calls == []
 
 
@@ -712,7 +713,7 @@ def test_abort_refuses_every_other_worker_type(fake: FakePbs, wtype: str) -> Non
 )
 def test_abort_refuses_a_malformed_upid(fake: FakePbs, upid: str) -> None:
     with pytest.raises(ValueError):
-        pbs_write.abort_task(CONN, upid)
+        pbs_write.abort_task(CONN, auth_id=AUTH, upid=upid)
     assert fake.calls == []
 
 
@@ -723,11 +724,32 @@ def test_validators_do_not_accept_a_trailing_newline_or_a_deep_or_long_namespace
         pbs_write.start_verify(
             CONN, "nas-a", "", "vm/100\n", ignore_verified=True, outdated_after_days=None, read_threads=None
         )
-    for ns in ("a/b/c/d/e/f/g/h/i", "a" * 257, "x\n"):
+    for ns in ("a/b/c/d/e/f/g/h", "a" * 257, "x\n"):  # 8 levels: one more than PBS's MAX_NAMESPACE_DEPTH
         with pytest.raises(ValueError):
             pbs_write.prune_group(CONN, "nas-a", ns, "vm/100", {"keep-last": 1})
     with pytest.raises(ValueError):
         pbs_write.set_job_disabled(CONN, "prune", "s-12345678-0001\n", True, schedule=None)
     assert fake.calls == []
-    snaps(fake, 1, ns="/".join("abcdefgh"))  # 8 levels are allowed
-    pbs_write.prune_group(CONN, "nas-a", "/".join("abcdefgh"), "vm/100", {"keep-last": 1})
+    snaps(fake, 1, ns="/".join("abcdefg"))  # 7 levels are allowed (PBS: MAX_NAMESPACE_DEPTH = 7)
+    pbs_write.prune_group(CONN, "nas-a", "/".join("abcdefg"), "vm/100", {"keep-last": 1})
+
+
+def test_the_fake_refuses_a_namespace_deeper_than_seven_levels(fake: FakePbs) -> None:
+    with pytest.raises(APIError) as caught:
+        fake.request("POST", "/api2/json/admin/datastore/nas-a/prune",
+                     {"backup-type": "vm", "backup-id": "1", "ns": "/".join("abcdefgh"), "keep-last": "1"})  # fmt: skip
+    assert caught.value.status == 400
+
+
+def test_abort_refuses_a_verify_started_by_another_user(fake: FakePbs) -> None:
+    snaps(fake, 1)
+    fake.authid = "root@pam"
+    upid = fake.request("POST", "/api2/json/admin/datastore/nas-a/verify", {"backup-type": "vm", "backup-id": "100"})
+    fake.authid = AUTH
+    before = len(fake.calls)
+    with pytest.raises(ValueError, match="started by"):
+        pbs_write.abort_task(CONN, upid, auth_id=AUTH)
+    assert fake.calls[before:] == []
+    assert pbs_write.upid_auth_id(upid) == "root@pam"
+    with pytest.raises(TypeError):
+        pbs_write.abort_task(CONN, upid)  # auth_id is required

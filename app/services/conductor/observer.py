@@ -104,6 +104,8 @@ class Observation:
     verify_not_ready: frozenset[DsKey] = frozenset()
     # Groups an own verify ended OK for that the refreshed listing still does not show verified here.
     verify_mismatch: frozenset[GroupKey] = frozenset()
+    # (group, snapshot time) an OWN verify found failed, from PBS's answer after it ended: a corrupt snapshot.
+    verify_corrupt: frozenset[tuple[GroupKey, datetime]] = frozenset()
 
 
 # The clusters a finished round has observed (empty after a restart: `_not_ready` is not to be trusted then).
@@ -1149,6 +1151,7 @@ class _Overlay:
     snaps: dict[GroupKey, tuple[Snap, ...]]
     verify_failed: dict[GroupKey, dict[datetime, datetime]]
     holds: dict[GroupKey, datetime]  # group -> no verify before (provenance mismatch)
+    corrupt: set[tuple[GroupKey, datetime]] = field(default_factory=set)  # failed by an own verify
 
 
 def _apply_own_verifies(
@@ -1170,6 +1173,7 @@ def _apply_own_verifies(
     out = dict(snaps)
     out_failed = {k: dict(v) for k, v in failed.items()}
     holds: dict[GroupKey, datetime] = {}
+    corrupt: set[tuple[GroupKey, datetime]] = set()
     newest: dict[GroupKey, list[dict[str, Any]]] = {}
     for verify, rows in answers:  # oldest end first: the newest answer wins
         key = _group_key(verify)
@@ -1195,6 +1199,8 @@ def _apply_own_verifies(
             verified = None
             if state == "failed":
                 fails[snap.time] = mine or _upid_started(upid) or snap.time
+                if mine is not None:
+                    corrupt.add((key, snap.time))
             elif state == "ok" and mine is not None:
                 verified = mine
             elif state == "ok" and ambiguous:
@@ -1207,7 +1213,7 @@ def _apply_own_verifies(
         out[key] = tuple(changed)
         if not fails:
             del out_failed[key]
-    return _Overlay(out, out_failed, holds)
+    return _Overlay(out, out_failed, holds, corrupt)
 
 
 def _switches(now: datetime) -> tuple[datetime | None, bool, dict[str, datetime]]:
@@ -1633,7 +1639,15 @@ def _observe(now: datetime) -> Observation:
     with _state_lock:
         _ds_down.clear()
         _ds_down.update(ds_down)
-    return Observation(state, verify_est, gc_est, overlay.verify_failed, _not_ready, frozenset(overlay.holds))
+    return Observation(
+        state,
+        verify_est,
+        gc_est,
+        overlay.verify_failed,
+        _not_ready,
+        frozenset(overlay.holds),
+        frozenset(overlay.corrupt),
+    )
 
 
 def _state_retention(

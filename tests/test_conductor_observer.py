@@ -1185,6 +1185,18 @@ class ObserverTestCase(unittest.TestCase):
         self.assertEqual(obs.verify_mismatch, frozenset())
         self.assertNotIn(("verify", key), obs.state.not_before)  # the third is simply due again
 
+    def test_a_snapshot_an_own_verify_found_failed_is_reported_corrupt(self) -> None:
+        key = self.verify_setup()
+        bad, good, old = NOW - timedelta(days=2), NOW - timedelta(days=1), NOW - timedelta(days=5)
+        other = self.upid("pbsb", "verify_group", NOW - timedelta(days=3))  # someone else's verify
+        for at in (bad, good, old):
+            self.snapshot(self.pbs_a, "store-a", "vm/100", at)
+        mine = self.own_verify(NOW - timedelta(minutes=30), 20, ok=False)
+        self.fresh[(*self.A, "", "vm/100")] = [self.answer(bad, "failed", mine), self.answer(good, "ok", mine),
+                                               self.answer(old, "failed", other)]  # fmt: skip
+        obs = observer.observe_full(NOW)
+        self.assertEqual(obs.verify_corrupt, frozenset({(key, bad)}))  # only what the OWN verify found
+
     def test_an_own_verify_without_effect_marks_nothing_and_holds_the_group(self) -> None:
         key = self.verify_setup()
         ok_at, failed_at = NOW - timedelta(days=11), NOW - timedelta(days=10)
