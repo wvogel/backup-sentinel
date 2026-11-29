@@ -262,6 +262,14 @@ class StartTests(ExecutorTestCase):
         self.assertEqual(executor.connections_by_host(db.list_pbs_connections())[HOST]["id"], later)
 
 
+class MemoryTests(ExecutorTestCase):
+    def test_the_abort_log_memory_forgets_entries_older_than_a_day(self) -> None:
+        executor._abort_logged["UPID:old"] = NOW - timedelta(days=1, minutes=1)
+        executor._abort_logged["UPID:new"] = NOW - timedelta(hours=23)
+        self.act([], now=NOW)
+        self.assertEqual(set(executor._abort_logged), {"UPID:new"})
+
+
 class LiveSwitchTests(ExecutorTestCase):
     """Before each write the executor re-reads the datastore's switch and the global/PBS switches (S2b)."""
 

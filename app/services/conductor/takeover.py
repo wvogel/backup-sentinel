@@ -116,19 +116,11 @@ class HandBackResult:
 
 @contextmanager
 def switching(pbs_host: str, store: str) -> Iterator[bool]:
-    """Hold the switch of one datastore (a Postgres advisory lock on the pair, so also across processes);
-    yields False when another take or hand-back holds it."""
-    key = f"{pbs_host}/{store}"
-    with db.connect() as conn, conn.cursor() as cur:
-        cur.execute("SELECT pg_try_advisory_lock(hashtext(%s), hashtext(%s)) AS got", (_LOCK, key))
-        got = bool(cur.fetchone()["got"])
-        conn.commit()
-        try:
-            yield got
-        finally:
-            if got:
-                cur.execute("SELECT pg_advisory_unlock(hashtext(%s), hashtext(%s))", (_LOCK, key))
-                conn.commit()
+    """Hold the switch of one datastore (a Postgres advisory lock on the pair, so also across processes, on a
+    connection of its own: a failed unlock can never return a locked pooled connection); yields False when
+    another take or hand-back holds it."""
+    with db.try_named_lock(_LOCK, f"{pbs_host}/{store}") as got:
+        yield got
 
 
 class _Stop(Exception):

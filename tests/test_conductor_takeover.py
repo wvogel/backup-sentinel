@@ -356,6 +356,21 @@ class TakeoverTestCase(unittest.TestCase):
         self.assertTrue(takeover.hand_back(HOST, STORE, BY, NOW).ok)
         self.assertEqual(self.writes(), [])
 
+    def test_the_switch_lock_lives_outside_the_pool_and_goes_with_its_connection(self) -> None:
+        with takeover.switching(HOST, STORE) as got:
+            self.assertTrue(got)
+            with db.connect() as conn, conn.cursor() as cur:
+                cur.execute("SELECT pg_backend_pid() AS me")
+                pooled = cur.fetchone()["me"]
+                cur.execute("SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND granted")
+                holders = {r["pid"] for r in cur.fetchall()}
+            self.assertTrue(holders)
+            self.assertNotIn(pooled, holders)
+            with takeover.switching(HOST, STORE) as again:
+                self.assertFalse(again)
+        with takeover.switching(HOST, STORE) as got:
+            self.assertTrue(got)
+
     def test_a_tick_holding_the_lock_delays_the_hand_back_until_it_finished(self) -> None:
         import threading
         import time

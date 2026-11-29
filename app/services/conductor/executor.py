@@ -123,7 +123,8 @@ _HTTP_PREFIX = re.compile(r"^\S+ API returned HTTP \d+ for (?:[A-Z]+ )?\S+: ", r
 _unreadable_since: dict[int, datetime] = {}  # own task id -> status first found unreadable
 _unknown_ticks: dict[int, int] = {}  # own task id of a start of unknown outcome -> ticks waited
 _permission_held: dict[tuple[str, DsKey], datetime] = {}  # (kind, datastore) -> held until
-_abort_logged: set[str] = set()  # UPIDs whose refused or repeated abort was logged
+_abort_logged: dict[str, datetime] = {}  # UPID whose refused abort was logged -> when (forgotten after a day)
+_ABORT_LOG_KEEP = timedelta(days=1)
 # A held action leaves ONE row per hold: (kind, datastore, ns, group, upid or protected snapshot) -> (reason,
 # first row, last seen).
 _held_rows: dict[tuple, tuple[str, datetime, datetime]] = {}
@@ -152,6 +153,8 @@ def reset() -> None:
 
 
 def _forget_held(now: datetime) -> None:
+    for upid in [u for u, at in _abort_logged.items() if now - at > _ABORT_LOG_KEEP]:
+        del _abort_logged[upid]
     for key in [k for k, (_r, _first, seen) in _held_rows.items() if now - seen >= _HELD_UNSEEN]:
         del _held_rows[key]
     for key in [k for k, (_r, at) in _live_held.items() if now - at >= _LIVE_HOLD]:
@@ -553,12 +556,12 @@ class _Run:
             pbs_write.abort_task(conn, upid, auth_id=str(conn["api_token_id"]))
         except ValueError as exc:  # the writer refuses: not a verify, or not started by this token
             if upid not in _abort_logged:
-                _abort_logged.add(upid)
+                _abort_logged[upid] = self.now
                 logger.error("Conductor: abort of %s refused by the writer, not aborted: %s", upid, exc)
             return False
         except APIError as exc:
             if upid not in _abort_logged:
-                _abort_logged.add(upid)
+                _abort_logged[upid] = self.now
                 logger.warning("Conductor: abort of %s failed: %s", upid, short(exc))
             return False
         try:

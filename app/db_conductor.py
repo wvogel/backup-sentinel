@@ -580,6 +580,23 @@ def advisory_lock(lock_id: int, wait: float = 0.0) -> Iterator[AdvisoryLock]:
                     pass  # the connection closes below: that releases it as well
 
 
+@contextmanager
+def try_named_lock(name: str, key: str) -> Iterator[bool]:
+    """Try the session-level advisory lock (hashtext(name), hashtext(key)) once and hold it for the block;
+    yields whether it was acquired. Like `advisory_lock` on a connection of its own, outside the pool: closing
+    it releases the lock even when the unlock fails."""
+    with psycopg.connect(DATABASE_URL, autocommit=True, connect_timeout=10) as conn:
+        got = bool(conn.execute("SELECT pg_try_advisory_lock(hashtext(%s), hashtext(%s))", (name, key)).fetchone()[0])
+        try:
+            yield got
+        finally:
+            if got and not conn.closed:
+                try:
+                    conn.execute("SELECT pg_advisory_unlock(hashtext(%s), hashtext(%s))", (name, key))
+                except psycopg.Error:
+                    pass  # the connection closes below: that releases it as well
+
+
 # --- What Sentinel started itself, the switches and the takeover (stage 2) ---
 
 _TASK_JSON = {"keep"}
