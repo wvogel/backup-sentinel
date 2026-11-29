@@ -94,6 +94,12 @@ class Stricter(unittest.TestCase):
         self.assertEqual(now.rules, ({"keep-monthly": 5}, {"keep-weekly": 1}))
         self.assertTrue(jr.loses([{"keep-monthly": 5}], dict(now.keep)))  # the merged values lose against one job
 
+    def test_several_backups_a_day_are_simulated_where_keep_last_or_hourly_is_in_play(self) -> None:
+        # rev2 fuzz: keep-last 3 keeps the day's three; keep-daily 12 keeps one a day -> deletes two of them.
+        now = jr.today([job("j", keep_last=3, keep_daily=4)], "")
+        self.assertTrue(jr.stricter(now, {"keep-daily": 12}))
+        self.assertFalse(jr.stricter(now, {"keep-last": 3, "keep-daily": 4}))
+
     def test_an_invalid_retention_is_stricter(self) -> None:
         now = jr.today([job("j", keep_daily=7)], "")
         self.assertTrue(jr.stricter(now, {"keep-daily": 0}))

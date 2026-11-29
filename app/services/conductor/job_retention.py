@@ -128,6 +128,31 @@ def _valid(keep: Mapping[str, Any]) -> bool:
 # A fixed end for the synthetic histories of `loses` (pure: no clock). Every day (or week) of the HISTORY_YEARS
 # before it is checked, so every phase of week, month and year is seen.
 _LOSS_END = datetime(2030, 12, 31, 22, 0, tzinfo=UTC)
+# Several backups a day (looked at only where keep-last or keep-hourly is in play): alternately 3 and 2 a day.
+_MULTI_DAYS = 120
+_MULTI_HOURS = ((1, 9, 17), (1, 13))
+_SUB_DAILY = ("keep-last", "keep-hourly")
+
+
+def _multi_history() -> list[datetime]:
+    day = _LOSS_END.date()
+    out = []
+    for i in range(_MULTI_DAYS):
+        d = day - timedelta(days=i)
+        out += [datetime(d.year, d.month, d.day, h, 0, tzinfo=UTC) for h in _MULTI_HOURS[i % 2]]
+    return sorted(out)
+
+
+def _histories(*keeps: Mapping[str, int]) -> list[tuple[list[datetime], float]]:
+    """The synthetic histories, oldest first, each with its snapshots per day: daily and weekly always, several a
+    day where keep-last or keep-hourly is in play (one a day would never show what those keep)."""
+    found: list[tuple[list[datetime], float]] = [
+        (sorted(history(_LOSS_END, "daily")), 1.0),
+        (sorted(history(_LOSS_END, "weekly")), 1 / 7),
+    ]
+    if any(k in keep for keep in keeps for k in _SUB_DAILY):
+        found.append((_multi_history(), sum(len(h) for h in _MULTI_HOURS) / len(_MULTI_HOURS)))
+    return found
 
 
 def loses(rules: Iterable[Mapping[str, int]], mine: Mapping[str, int] | None) -> bool:
@@ -135,9 +160,10 @@ def loses(rules: Iterable[Mapping[str, int]], mine: Mapping[str, int] | None) ->
     now, could remove a snapshot `rules` would keep: True unless `mine` keeps nothing less. No rule pruning
     today and `mine` prunes: True; `mine` empty (keeps everything): False. An invalid keep set: True (fail
     closed). One rule with the same option set and every value of `mine` >= (`dominates`): False. Otherwise a
-    SIMULATION: on a regular history of one snapshot a day and one of one a week (HISTORY_YEARS long), at EVERY
-    point of it, what `rules` left so far, pruned by `mine`, must keep everything `rules` keep of it. An
-    estimate on regular histories: a real history (missed days, several a day) can differ."""
+    SIMULATION: on a regular history of one snapshot a day and one of one a week (HISTORY_YEARS long), and of
+    several a day where keep-last or keep-hourly is in play, at EVERY point of it, what `rules` left so far,
+    pruned by `mine`, must keep everything `rules` keep of it. An estimate on regular histories: a real history
+    (missed days, other times of day) can differ."""
     if not mine:
         return False
     found = [dict(r) for r in rules if r]
@@ -154,9 +180,9 @@ def loses(rules: Iterable[Mapping[str, int]], mine: Mapping[str, int] | None) ->
 def _loss(rules: tuple, mine: tuple) -> bool:
     pruning = [dict(r) for r in rules]
     keep = dict(mine)
-    for cadence in ("daily", "weekly"):
+    for times, _per_day in _histories(keep, *pruning):
         left: set[datetime] = set()
-        for t in sorted(history(_LOSS_END, cadence)):
+        for t in times:
             left.add(t)
             for rule in pruning:
                 left = kept(left, rule)
@@ -164,6 +190,49 @@ def _loss(rules: tuple, mine: tuple) -> bool:
             for rule in pruning:
                 theirs = kept(theirs, rule)
             if not theirs <= kept(left, keep):
+                return True
+    return False
+
+
+def gap_loses(rule: Mapping[str, int], job: Mapping[str, int] | None, gap_days: int) -> bool:
+    """Whether a prune JOB `job` that fires ONCE on a group `rule` has pruned until some moment, after `gap_days`
+    days in which nothing pruned (the emergency job: Sentinel is gone, the backups go on), could delete a
+    snapshot `rule` would keep - kept by `rule` applied once to that state, or by `rule`'s own regular pruning over
+    the gap. Identical keep values: never; `job` empty (keeps everything): never; an invalid keep set: True. Else a
+    simulation on the synthetic histories (`_histories`), at every point, with the next snapshots of `gap_days`
+    days (on the weekly history 1) added unpruned. An estimate like `loses`."""
+    if not job:
+        return False
+    if not rule:
+        return True
+    if not _valid(job) or not _valid(rule):
+        return True
+    if _frozen(rule) == _frozen(job):
+        return False
+    return _gap_loss(_frozen(rule), _frozen(job), int(gap_days))
+
+
+@lru_cache(maxsize=4096)
+def _gap_loss(rule_t: tuple, job_t: tuple, gap_days: int) -> bool:
+    rule, job = dict(rule_t), dict(job_t)
+    for times, per_day in _histories(rule, job):
+        gap = 1 if per_day < 1 else max(1, round(gap_days * per_day))
+        left: set[datetime] = set()
+        for i, t in enumerate(times):
+            left.add(t)
+            left = kept(left, rule)
+            extra = times[i + 1 : i + 1 + gap]
+            if len(extra) < gap:
+                break
+            state = left | set(extra)
+            fire = kept(state, job)
+            if not kept(state, rule) <= fire:
+                return True
+            regular = set(left)
+            for e in extra:
+                regular.add(e)
+                regular = kept(regular, rule)
+            if not regular <= fire:
                 return True
     return False
 

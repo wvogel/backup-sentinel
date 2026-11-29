@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from fake_pbs import FakePbs, _calendar
 
-from app.services.conductor import emergency, observer
+from app.services.conductor import emergency, job_retention, observer
 from app.services.conductor.model import Snap
 from app.services.conductor.prefill import KEEP_KEYS
 from app.services.conductor.settings import MARK
@@ -58,6 +58,23 @@ class PureTests(unittest.TestCase):
                 self.assertGreaterEqual(keep[option], value, (source, option))
         self.assertEqual(list(keep), [k for k in KEEP_KEYS if k in keep])  # PBS's order
         self.assertEqual(emergency.keep_for([daily], []), daily)
+
+    def test_the_job_fires_after_days_nothing_pruned_and_must_not_delete_more_then_either(self) -> None:
+        # rev2: a daily history pruned by {keep-monthly 8} up to a month's end, then 7 days without Sentinel:
+        # the merged job takes the new week's slots and deletes the only snapshot of the old month.
+        sources = [{"keep-monthly": 8}, {"keep-daily": 1, "keep-weekly": 2}]
+        keep = emergency.keep_for([], sources)
+        self.assertEqual(keep, {"keep-daily": 1, "keep-weekly": 2, "keep-monthly": 8})
+        self.assertTrue(emergency.mixed(keep, sources))
+        # the same options with values >= are not safe by themselves either after the unpruned gap (rev2)
+        rule, wider = {"keep-weekly": 1, "keep-monthly": 8}, {"keep-weekly": 2, "keep-monthly": 12}
+        self.assertTrue(job_retention.dominates(wider, rule))
+        self.assertTrue(job_retention.gap_loses(rule, wider, emergency.GAP_DAYS))
+
+    def test_identical_retentions_are_always_safe(self) -> None:
+        same = [{"keep-daily": 30, "keep-monthly": 6}, {"keep-daily": 30, "keep-monthly": 6}]
+        self.assertFalse(emergency.mixed(emergency.keep_for([], same), same))
+        self.assertFalse(job_retention.gap_loses({"keep-last": 3}, {"keep-last": 3}, 7))
 
     def test_a_maximum_that_could_delete_more_than_a_groups_own_rule_is_mixed(self) -> None:
         # PBS's prune is not monotone: {keep-monthly 5} + {keep-weekly 1} -> {keep-monthly 5, keep-weekly 1}
@@ -453,6 +470,15 @@ class PushTestCase(unittest.TestCase):
         self.assertEqual(open_ns, {"", "a/b"})
 
     def test_a_mixed_retention_gets_no_job_and_loses_its_job(self) -> None:
+        self._mixed({"keep-monthly": 5}, {"keep-weekly": 1})
+
+    def test_a_retention_lost_only_after_the_unpruned_gap_gets_no_job_either(self) -> None:
+        self._mixed({"keep-monthly": 8}, {"keep-daily": 1, "keep-weekly": 2})  # rev2 gap7one
+
+    def test_a_guest_with_the_namespaces_own_retention_keeps_the_job(self) -> None:
+        self._mixed({"keep-daily": 30, "keep-monthly": 6}, {"keep-daily": 30, "keep-monthly": 6}, expect_job=True)
+
+    def _mixed(self, row: dict, guest: dict, expect_job: bool = False) -> None:
         self.push()
         self.assertIn(emergency.job_id(STORE, "a"), self.fake.jobs["prune"])
         with self.db.connect() as conn, conn.cursor() as cur:
@@ -468,11 +494,15 @@ class PushTestCase(unittest.TestCase):
             [{"storage_id": "pbs-a", "server": HOST, "fingerprint": "x", "datastore": STORE, "namespace": "a"}],
         )
         self.db.set_conductor_cluster(self.cid, default_storage="pbs-a")
-        self.db.set_conductor_namespace(HOST, STORE, "a", {"keep-monthly": 5}, None)
-        self.db.upsert_guest_conductor(vm_id, c_retention={"keep-weekly": 1})
+        self.db.set_conductor_namespace(HOST, STORE, "a", row, None)
+        self.db.upsert_guest_conductor(vm_id, c_retention=guest)
         self.push(NOW + timedelta(minutes=1))
-        self.assertNotIn(emergency.job_id(STORE, "a"), self.fake.jobs["prune"])  # removed by the normal path
         self.assertIn(emergency.job_id(STORE, ""), self.fake.jobs["prune"])
+        if expect_job:
+            self.assertIn(emergency.job_id(STORE, "a"), self.fake.jobs["prune"])
+            self.assertNotIn(("a", "mixed_retention"), emergency.uncovered(HOST, STORE))
+            return
+        self.assertNotIn(emergency.job_id(STORE, "a"), self.fake.jobs["prune"])  # removed by the normal path
         self.assertIn(("a", "mixed_retention"), emergency.uncovered(HOST, STORE))
 
     def test_a_namespace_without_any_retention_row_gets_no_job(self) -> None:

@@ -149,11 +149,18 @@ def keep_for(namespace_rows: Iterable[Mapping[str, int]], guests: Iterable[Mappi
     return {key: most[key] for key in KEEP_KEYS if key in most}
 
 
+# Days of backups the emergency job finds unpruned when it fires: it fires at the first 03:00 at least AFTER
+# after the last sign of life, so up to one day more.
+GAP_DAYS = AFTER.days + 1
+
+
 def mixed(keep: Mapping[str, int], sources: Iterable[Mapping[str, int]]) -> bool:
-    """Whether the job `keep` could, firing on a group its own retention has pruned so far, delete a snapshot
-    that retention keeps, for any of `sources` (`job_retention.loses`: safe when the source has the same option
-    set with values <=, or a simulation on regular daily and weekly histories finds no loss)."""
-    return any(job_retention.loses([source], keep) for source in {_frozen(s): s for s in sources if s}.values())
+    """Whether the job `keep` could delete a snapshot some group's own retention keeps, for any of `sources`. The
+    job fires ONCE, after GAP_DAYS days in which nothing pruned (`job_retention.gap_loses`: identical keep values
+    are always safe; anything else is simulated - more options or higher values do not guarantee keeping more)."""
+    return any(
+        job_retention.gap_loses(source, keep, GAP_DAYS) for source in {_frozen(s): s for s in sources if s}.values()
+    )
 
 
 def _frozen(keep: Mapping[str, int]) -> tuple[tuple[str, int], ...]:
