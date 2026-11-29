@@ -39,8 +39,8 @@ logger = logging.getLogger(__name__)
 _DEDUP_SECONDS = 86400  # 24 hours
 
 
-def _should_send(dedup_key: str, ttl_seconds: int = _DEDUP_SECONDS) -> bool:
-    """Return True if this alert hasn't been sent in the last `ttl_seconds` (24h by default)."""
+def _should_send(dedup_key: str, ttl_seconds: int | None = _DEDUP_SECONDS) -> bool:
+    """Return True if this alert hasn't been sent in the last `ttl_seconds` (24h by default; None: ever)."""
     try:
         from app.db_notifications import try_claim_dedup
 
@@ -448,32 +448,32 @@ CONDUCTOR_KINDS = {
 # prune run once per run (its period is the detail): kept 30 days.
 _CONDUCTOR_PER_DETAIL = {"verify_corrupt", "emergency_ran"}
 _CONDUCTOR_ONCE_S = 30 * 86400
-# A protected source snapshot without an offsite copy is announced once per snapshot, for good.
+# Snapshots protected at the source without an offsite copy are announced once per offsite group and newest
+# such snapshot (the detail), for good.
 _CONDUCTOR_FOREVER = {"protected_no_copy"}
 
 
-def notify_conductor(kind: str, subject: str, detail: str = "") -> None:
+def notify_conductor(kind: str, subject: str, detail: str = "", **params: Any) -> None:
     """One conductor alert: a failed GC, a corrupt snapshot an own verify found (`detail` = the snapshot),
     a verify task that ended with an error, a provenance mismatch, an overdue GC. `subject` names the
     datastore ("pbs/store") or the group ("pbs/store/ns/vm/100"). At most once per 24 h per kind and subject;
-    a corrupt snapshot once per snapshot, a protected source snapshot without an offsite copy once for good. `detail` is PBS's text or a time (not translated)."""
+    a corrupt snapshot once per snapshot, protected source snapshots without an offsite copy once per group and
+    newest snapshot, for good. `detail` is PBS's text or a time (not translated); `params` fill the texts."""
     if kind not in CONDUCTOR_KINDS:
         raise ValueError(f"unknown conductor notification {kind!r}")
     if kind in _CONDUCTOR_FOREVER:
-        from app.db_notifications import FOREVER_PREFIX
-
-        claimed = _should_send(f"{FOREVER_PREFIX}conductor:{kind}:{subject}:{detail}")
+        claimed = _should_send(f"conductor:{kind}:{subject}:{detail}", None)
     elif kind in _CONDUCTOR_PER_DETAIL:
         claimed = _should_send(f"conductor:{kind}:{subject}:{detail}", _CONDUCTOR_ONCE_S)
     else:
         claimed = _should_send(f"conductor:{kind}:{subject}")
     if not claimed:
         return
-    message = ts(f"notify.conductor_{kind}_message", subject=subject)
+    message = ts(f"notify.conductor_{kind}_message", subject=subject, **params)
     if detail:
         message += "\n" + detail[:500]
     send_gotify(
-        title=ts(f"notify.conductor_{kind}_title", subject=subject),
+        title=ts(f"notify.conductor_{kind}_title", subject=subject, **params),
         message=message,
         priority=CONDUCTOR_KINDS[kind],
         notification_type=f"conductor_{kind}",

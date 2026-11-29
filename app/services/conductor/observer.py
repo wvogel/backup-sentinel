@@ -22,7 +22,7 @@ import time as _time
 import urllib.error
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -31,10 +31,11 @@ from app.config import DEFAULT_TIMEZONE
 from app.services import job_view
 from app.services.api_client import APIError, quiet_reads
 from app.services.backup_location import connection_location
-from app.services.conductor import app_defaults, job_retention, page, proposal_store
+from app.services.conductor import app_defaults, job_retention, page, planner, proposal_store
 from app.services.conductor import settings as chain
 from app.services.conductor.model import (
     Cluster,
+    Copy,
     Datastore,
     DsKey,
     GroupKey,
@@ -354,6 +355,7 @@ def reset() -> None:
     _once.reset()
     _not_ready = frozenset()
     _observed = frozenset()
+    _ambiguous_logged.clear()
     with _state_lock:
         _ds_down.clear()
         _fresh.clear()
@@ -991,8 +993,6 @@ def _own_row(task: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def _with_own(history: _History, own: list[dict[str, Any]]) -> dict[str, list[Mapping[str, Any]]]:
-    """GC, prune and verify rows of the stored history with Sentinel's own tasks
 def match_own(history_rows: list[Mapping[str, Any]], own_rows: Iterable[Mapping[str, Any]]) -> list[int | None]:
     """For each own task (same kind as the history rows; keys host, store, ns, group, upid, started) the
     index of the history row that is the same task, else None. An own task is the history's row with the
@@ -1022,6 +1022,8 @@ def match_own(history_rows: list[Mapping[str, Any]], own_rows: Iterable[Mapping[
     return matches
 
 
+def _with_own(history: _History, own: list[dict[str, Any]]) -> dict[str, list[Mapping[str, Any]]]:
+    """GC, prune and verify rows of the stored history with Sentinel's own tasks
     merged in, one row per task (matching: `match_own`). When both show the task
     finished, PBS's row stands; a finished own row replaces an unfinished history
     row (the history may still show it running)."""
@@ -1263,13 +1265,49 @@ def _apply_own_protections(
     return out
 
 
-def _own_protected() -> frozenset[tuple[GroupKey, datetime]]:
-    """State.own_protected: snapshots whose latest successful own protect/unprotect is a protect."""
-    return frozenset(
-        ((r["pbs_host"], r["store"], r["ns"] or "", r["grp"] or ""), r["snapshot_time"])
-        for r in db.list_own_protections()
-        if r["kind"] == "protect"
+def _own_protected() -> tuple[dict[tuple[GroupKey, datetime], Place], frozenset[tuple[GroupKey, datetime]]]:
+    """(State.own_protected, State.own_unknown) from every own protect/unprotect not refused: per snapshot
+    the latest successful one, if a protect, with the source namespace it recorded; and the snapshots whose
+    latest own task is a protect of unknown outcome after no successful protect."""
+    success: dict[tuple[GroupKey, datetime], Mapping[str, Any]] = {}
+    latest: dict[tuple[GroupKey, datetime], Mapping[str, Any]] = {}
+    for r in db.list_own_protections():  # oldest first
+        key = ((r["pbs_host"], r["store"], r["ns"] or "", r["grp"] or ""), r["snapshot_time"])
+        latest[key] = r
+        if r["ok"] is True:
+            success[key] = r
+    own = {k: (r["src_host"], r["src_store"], r["src_ns"]) for k, r in success.items() if r["kind"] == "protect"}
+    unknown = frozenset(k for k, r in latest.items() if r["kind"] == "protect" and r["ok"] is None and k not in own)
+    return own, unknown
+
+
+def _copies(found: _RetentionGuests) -> tuple[Copy, ...]:
+    """State.copies: every guest's group with an offsite copy, of every registered cluster (from the
+    database, whatever the cluster's switch), minus the datastores a cluster blocks; nothing when blind
+    (fail closed: no mapping, no protection duty)."""
+    if found.blind:
+        return ()
+    return tuple(
+        Copy(g.cluster_id, g.vmid, g.target, g.offsite)
+        for g in found.guests
+        if g.target is not None
+        and g.offsite is not None
+        and g.target[:2] not in found.blocked
+        and g.offsite[:2] not in found.blocked
     )
+
+
+_ambiguous_logged: dict[GroupKey, date] = {}
+
+
+def _log_ambiguous(state: State) -> None:
+    """An offsite group fed from different source groups: logged once per group and day."""
+    today = state.now.date()
+    for key in planner.ambiguous_offsite(state):
+        if _ambiguous_logged.get(key) != today:
+            _ambiguous_logged[key] = today
+            logger.warning("Conductor: offsite group %s is fed from more than one source group; its protection"
+                           " is not managed", "/".join(p for p in key if p))  # fmt: skip
 
 
 def _switches(now: datetime) -> tuple[datetime | None, bool, dict[str, datetime]]:
@@ -1362,6 +1400,8 @@ class _RetentionGuest:
     offsite: GroupKey | None
     override: Mapping[str, int] | None
     cadence: str
+    cluster_id: int = 0
+    vmid: int = 0
 
 
 @dataclass
@@ -1427,7 +1467,9 @@ def _retention_guests(
                         found.unplaced.add(key)
                         found.unplaced_by.setdefault(key, (label, str(clusters[cid].get("name") or cid)))
                     continue
-                found.guests.append(_RetentionGuest(target, offsite, plan.retention_override, plan.cadence))
+                found.guests.append(
+                    _RetentionGuest(target, offsite, plan.retention_override, plan.cadence, cid, vm["vmid"])
+                )
         except Exception as exc:
             _once.failed(("retention", cid), f"reading the guests of cluster {clusters[cid]['name']} for prune", exc)
             try:
@@ -1565,9 +1607,14 @@ def _observe(now: datetime) -> Observation:
         _once.ok(("cluster", cid), f"observing cluster {clusters[cid]['name']}")
     guests = [g for p in parts for g in p.guests]
 
-    # The datastores that matter: Sentinel's own duties and where guests back up and copy to.
+    # Every registered cluster's guests from the database (retention and the offsite copies): once per tick.
+    retention_guests = _retention_guests(clusters, settings, hosts, route_rows)
+    copies = _copies(retention_guests)
+    # The datastores that matter: Sentinel's own duties and where guests back up and copy to, and the
+    # source of every copy on a conducted offsite datastore (its protection follows that source).
     stores: set[DsKey] = {k for k, d in stored_ds.items() if d["mode"] != "off"}
     stores |= {(g.target[0], g.target[1]) for g in guests if g.target}
+    stores |= {c.target[:2] for c in copies if stored_ds.get(c.offsite[:2], {}).get("mode", "off") != "off"}
     used_routes = [routes[g.route_id] for g in guests if g.route_id in routes]
     relevant: set[DsKey] = stores | {(g.offsite[0], g.offsite[1]) for g in guests if g.offsite}
     relevant |= {(r["src_host"], r["src_store"]) for r in used_routes} | {
@@ -1723,6 +1770,7 @@ def _observe(now: datetime) -> Observation:
         not_before[("verify", key)] = max(not_before.get(("verify", key), now), now + NOT_READY_HOLD)
 
     pause_until, stopped, pbs_maintenance = _switches(now)
+    own_protected, own_unknown = _own_protected()
     state = State(
         now=now,
         clusters=tuple(p.cluster for p in parts),
@@ -1744,12 +1792,15 @@ def _observe(now: datetime) -> Observation:
         sync_est_s={},
         last_sync=last_sync,
         not_before=not_before,
-        retention=_state_retention(snaps, clusters, settings, hosts, route_rows, roots, pbs_rows, app),
+        retention=_state_retention(snaps, retention_guests, hosts, route_rows, roots, pbs_rows, app),
         pbs_maintenance=pbs_maintenance,
         global_pause_until=pause_until,
         global_stopped=stopped,
-        own_protected=_own_protected(),
+        own_protected=own_protected,
+        own_unknown=own_unknown,
+        copies=copies,
     )
+    _log_ambiguous(state)
     global _not_ready, _observed
     _not_ready = frozenset(not_ready)
     _observed = frozenset(p.cluster.id for p in parts)
@@ -1769,8 +1820,7 @@ def _observe(now: datetime) -> Observation:
 
 def _state_retention(
     snaps: Mapping[GroupKey, tuple[Snap, ...]],
-    clusters: Mapping[int, Mapping[str, Any]],
-    settings: Mapping[int, Mapping[str, Any]],
+    found: _RetentionGuests,
     hosts: Mapping[int, str],
     route_rows: list[Mapping[str, Any]],
     roots: set[Place],
@@ -1778,8 +1828,7 @@ def _state_retention(
     app: Mapping[str, Any],
 ) -> dict[GroupKey, dict[str, int]]:
     """State.retention: every observed group and every guest's group, minus the
-    datastores a cluster blocks (see `_retention_guests`); nothing when blind."""
-    found = _retention_guests(clusters, settings, hosts, route_rows)
+    datastores a cluster blocks (see `_retention_guests`, read once per tick); nothing when blind."""
     if found.blind:
         return {}
     keys = {*snaps, *(g.target for g in found.guests if g.target), *(g.offsite for g in found.guests if g.offsite)}

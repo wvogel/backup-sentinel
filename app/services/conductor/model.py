@@ -14,6 +14,7 @@ from app.services.conductor.settings import GuestPlan
 
 DsKey = tuple[str, str]  # (pbs_host, store)
 GroupKey = tuple[str, str, str, str]  # (pbs_host, store, ns, "vm/100")
+NsKey = tuple[str, str, str]  # (pbs_host, store, ns)
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,6 +84,17 @@ class Guest:
     bitmap_intact: bool
     attempts: int  # failures in the current backup day
     needs_attention: bool
+
+
+@dataclass(frozen=True, slots=True)
+class Copy:
+    """A guest's backup group and where a route copies it (any cluster, whatever its switch: the offsite
+    datastore's switch decides what Sentinel does with the copy). From the database, not from PVE."""
+
+    cluster_id: int
+    vmid: int
+    target: GroupKey
+    offsite: GroupKey
 
 
 @dataclass(frozen=True, slots=True)
@@ -158,10 +170,17 @@ class State:
     # group -> its resolved retention (keep-* -> count), from the settings
     # chain (`settings.resolve_retention`). A group without one is not pruned.
     retention: Mapping[GroupKey, Mapping[str, int]] = field(default_factory=dict)
-    # (offsite group, snapshot time) whose protection Sentinel set itself: its
-    # latest successful own protect/unprotect of that snapshot is a protect.
-    # Only such a protection is ever removed again (a human's never).
-    own_protected: frozenset[tuple[GroupKey, datetime]] = frozenset()
+    # (offsite group, snapshot time) whose protection Sentinel set itself -> the
+    # source namespace it was set for (stored with the own task, provenance):
+    # its latest successful own protect/unprotect of that snapshot is a protect.
+    # Only such a protection is ever removed again (a human's never), and only
+    # while the guest still backs up into exactly that source.
+    own_protected: Mapping[tuple[GroupKey, datetime], NsKey] = field(default_factory=dict)
+    # (offsite group, snapshot time) whose latest own protect/unprotect is a
+    # protect of unknown outcome (no answer) after no successful one.
+    own_unknown: frozenset[tuple[GroupKey, datetime]] = frozenset()
+    # Every guest's group with an offsite copy (see `Copy`); the protection duty works on these.
+    copies: tuple[Copy, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -175,7 +194,8 @@ class Action:
     route_id: int | None = None
     upid: str = ""  # for abort
     reason: str = ""  # i18n key suffix, e.g. "due_daily"
-    src: DsKey | None = None  # start_sync: the datastore pulled from
+    src: DsKey | None = None  # start_sync: the datastore pulled from; protect/unprotect: the source's
+    src_ns: str = ""  # protect / unprotect: the source namespace (provenance of the protection)
     # start_verify: the snapshot times to verify (empty: the whole group);
     # protect / unprotect: the one snapshot whose flag is set. For a verify:
     # whether PBS may skip what carries a verification (`ignore-verified`),

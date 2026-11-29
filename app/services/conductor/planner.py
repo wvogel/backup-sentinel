@@ -47,6 +47,10 @@ writes: no task kind, never heavy, never blocked by GC/verify/sync, never
 aborted, at most MAX_PROTECTS_PER_DATASTORE per datastore (oldest first). A
 protected source snapshot without any copy is only reported
 (`protected_without_copy`): a pull cannot fetch one chosen older snapshot.
+It works on `State.copies` (every cluster, whatever its switch); an offsite
+group fed from different source groups is left alone (`ambiguous_offsite`).
+An unprotect needs the provenance: the protection was set for exactly the
+guest's current source namespace (`State.own_protected`).
 
 Aborts are emitted only for tasks Sentinel started (`ours`): a sync whose route
 window closed (or whose guest's route no longer exists), and a verify on a slow datastore where a backup starts in the
@@ -63,6 +67,7 @@ from datetime import UTC, datetime, timedelta
 from app.services.conductor.model import (
     Action,
     Cluster,
+    Copy,
     Datastore,
     DsKey,
     GroupKey,
@@ -696,61 +701,135 @@ def _plan_gcs(ctx: _Ctx) -> None:
 # --- protection follows the source ---
 
 
-def _copies(state: State) -> list[tuple[Guest, GroupKey]]:
-    """(guest, offsite group) of every guest with an offsite copy, one per offsite group."""
-    seen: dict[GroupKey, Guest] = {}
-    for g in sorted(state.guests, key=lambda g: (g.cluster_id, g.vmid)):
-        if g.target is not None and g.offsite is not None and g.route_id is not None:
-            seen.setdefault(g.offsite, g)
-    return [(g, key) for key, g in sorted(seen.items())]
+def copies_of(guests: Iterable[Guest]) -> tuple[Copy, ...]:
+    """State.copies of guests with a target and an offsite copy (the simulator and tests; the observer
+    builds them from the database for every cluster)."""
+    return tuple(
+        Copy(g.cluster_id, g.vmid, g.target, g.offsite)
+        for g in guests
+        if g.target is not None and g.offsite is not None and g.route_id is not None
+    )
 
 
-def _protection_wanted(state: State, g: Guest, key: GroupKey) -> list[tuple[datetime, str]]:
-    """(snapshot time, "protect" | "unprotect") of one offsite group (see the module docstring)."""
-    sources = {s.time: s for s in finished(state.snaps.get(g.target))}
+def ambiguous_offsite(state: State) -> list[GroupKey]:
+    """Offsite groups that copies of DIFFERENT source groups map to: which source a snapshot came from
+    cannot be told, so their protection is not managed at all (nor reported as missing)."""
+    sources: dict[GroupKey, set[GroupKey]] = {}
+    for c in state.copies:
+        sources.setdefault(c.offsite, set()).add(c.target)
+    return sorted(k for k, v in sources.items() if len(v) > 1)
+
+
+def _copies(state: State) -> list[Copy]:
+    """One copy per offsite group (lowest cluster/vmid), the ambiguous groups left out."""
+    ambiguous = set(ambiguous_offsite(state))
+    seen: dict[GroupKey, Copy] = {}
+    for c in sorted(state.copies, key=lambda c: (c.cluster_id, c.vmid)):
+        if c.offsite not in ambiguous:
+            seen.setdefault(c.offsite, c)
+    return [seen[k] for k in sorted(seen)]
+
+
+def _protection_wanted(state: State, c: Copy) -> list[tuple[datetime, str]]:
+    """(snapshot time, "protect" | "unprotect") of one offsite group (see the module docstring). An unprotect
+    only where the protection was set for exactly the guest's current source (provenance, stored)."""
+    sources = {s.time: s for s in finished(state.snaps.get(c.target))}
     out = []
-    for copy in finished(state.snaps.get(key)):
+    for copy in finished(state.snaps.get(c.offsite)):
         source = sources.get(copy.time)
         if source is None:  # gone at the source (or never there): the copy stays as it is
             continue
         if source.protected is True and copy.protected is False:
             out.append((copy.time, "protect"))
-        elif source.protected is False and copy.protected is True and (key, copy.time) in state.own_protected:
+        elif (
+            source.protected is False
+            and copy.protected is True
+            and state.own_protected.get((c.offsite, copy.time)) == c.target[:3]
+        ):
             out.append((copy.time, "unprotect"))
     return out
 
 
 def _plan_protection(ctx: _Ctx) -> None:
     allowed = {d.key for d in ctx.maintained()}
-    per_ds: dict[DsKey, list[tuple[datetime, GroupKey, str]]] = {}
-    for g, key in _copies(ctx.state):
-        src = ctx.datastores.get((g.target[0], g.target[1]))
-        if (key[0], key[1]) not in allowed or src is None or not src.known:
+    per_ds: dict[DsKey, list[tuple[datetime, Copy, str]]] = {}
+    for c in _copies(ctx.state):
+        src = ctx.datastores.get((c.target[0], c.target[1]))
+        if (c.offsite[0], c.offsite[1]) not in allowed or src is None or not src.known:
             continue
-        for at, kind in _protection_wanted(ctx.state, g, key):
-            per_ds.setdefault((key[0], key[1]), []).append((at, key, kind))
+        for at, kind in _protection_wanted(ctx.state, c):
+            per_ds.setdefault((c.offsite[0], c.offsite[1]), []).append((at, c, kind))
     for dskey, wanted in sorted(per_ds.items()):
-        for at, key, kind in sorted(wanted)[:MAX_PROTECTS_PER_DATASTORE]:
+        for at, c, kind in sorted(wanted, key=lambda w: (w[0], w[1].offsite))[:MAX_PROTECTS_PER_DATASTORE]:
             reason = "source_protected" if kind == "protect" else "source_unprotected"
-            ctx.emit(Action(kind=kind, ds=dskey, ns=key[2], group=key[3], snapshots=(at,), reason=reason))
+            ctx.emit(
+                Action(
+                    kind=kind,
+                    ds=dskey,
+                    ns=c.offsite[2],
+                    group=c.offsite[3],
+                    snapshots=(at,),
+                    reason=reason,
+                    src=(c.target[0], c.target[1]),
+                    src_ns=c.target[2],
+                )
+            )
 
 
-def protected_without_copy(state: State) -> list[tuple[Guest, datetime]]:
-    """(guest, source snapshot time) of every snapshot protected at the source that has no copy at all on
-    the guest's offsite namespace although the group was pulled successfully after it (a newer one may simply
-    not be due yet). Only where the offsite datastore is in dry run or active and both datastores are
-    readable; an unknown flag is not reported (never claim what is not known)."""
+@dataclass(frozen=True)
+class NoCopy:
+    """Snapshots protected at the source without any offsite copy, per offsite group."""
+
+    copy: Copy
+    count: int
+    newest: datetime
+
+
+def _reportable(state: State, c: Copy) -> bool:
+    """Both datastores readable and the offsite one in dry run or active."""
     datastores = {d.key: d for d in state.datastores}
+    src, dst = datastores.get((c.target[0], c.target[1])), datastores.get((c.offsite[0], c.offsite[1]))
+    return src is not None and dst is not None and src.known and dst.known and dst.mode in _ACTIVE_MODES
+
+
+def protected_without_copy(state: State) -> list[NoCopy]:
+    """Per offsite group: the snapshots protected at the source that have no copy at all on the offsite
+    namespace although the group was pulled successfully after them (a newer one may simply not be due
+    yet) - Sentinel does not fetch them (a pull cannot select one older snapshot). Only where the offsite
+    datastore is in dry run or active and both datastores are readable; an unknown flag is not reported."""
     out = []
-    for g, key in _copies(state):
-        src, dst = datastores.get((g.target[0], g.target[1])), datastores.get((key[0], key[1]))
-        if src is None or dst is None or not (src.known and dst.known) or dst.mode not in _ACTIVE_MODES:
+    for c in _copies(state):
+        last = state.last_sync.get(c.offsite)
+        if last is None or not _reportable(state, c):
             continue
-        last = state.last_sync.get(key)
-        if last is None:
+        copies = {s.time for s in state.snaps.get(c.offsite, ())}  # one still being written is a copy too
+        missing = [
+            s.time
+            for s in finished(state.snaps.get(c.target))
+            if s.protected is True and s.time < last and s.time not in copies
+        ]
+        if missing:
+            out.append(NoCopy(c, len(missing), max(missing)))
+    return out
+
+
+def unknown_protections(state: State) -> list[tuple[Copy, int]]:
+    """Per offsite group: copies the listing shows protected after an own protect of unknown outcome while
+    the source is no longer protected - whether Sentinel set it cannot be told, so it stays (for a human
+    to lift if wanted)."""
+    out = []
+    for c in _copies(state):
+        if not _reportable(state, c):
             continue
-        copies = {s.time for s in state.snaps.get(key, ())}  # one still being written is a copy too
-        for s in finished(state.snaps.get(g.target)):
-            if s.protected is True and s.time < last and s.time not in copies:
-                out.append((g, s.time))
+        sources = {s.time: s for s in finished(state.snaps.get(c.target))}
+        count = sum(
+            1
+            for s in finished(state.snaps.get(c.offsite))
+            if s.protected is True
+            and (c.offsite, s.time) in state.own_unknown
+            and (c.offsite, s.time) not in state.own_protected
+            and getattr(sources.get(s.time), "protected", None) is False
+        )
+        if count:
+            out.append((c, count))
     return out

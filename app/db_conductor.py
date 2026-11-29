@@ -580,9 +580,13 @@ def record_own_task(
     snapshot_time: datetime | None = None,
     keep: dict[str, Any] | None = None,
     pbs_connection_id: int | None = None,
+    src_host: str = "",
+    src_store: str = "",
+    src_ns: str = "",
 ) -> int:
     """Remember a task Sentinel started on a PBS; returns its id. The UPID is unique when not empty.
-    `pbs_connection_id`: the registration that started it (status and abort go through the same one)."""
+    `pbs_connection_id`: the registration that started it (status and abort go through the same one).
+    `src_*`: a protect/unprotect's source namespace - which source snapshot the protection follows."""
     fields = _wrap(
         {
             "pbs_host": pbs_host,
@@ -598,6 +602,9 @@ def record_own_task(
             "snapshot_time": snapshot_time,
             "keep": keep,
             "pbs_connection_id": pbs_connection_id,
+            "src_host": src_host,
+            "src_store": src_store,
+            "src_ns": src_ns,
         },
         _TASK_JSON,
     )
@@ -631,13 +638,6 @@ def list_own_tasks(since: datetime) -> list[dict[str, Any]]:
         return [dict(row) for row in cur.fetchall()]
 
 
-def own_upids(since: datetime) -> set[str]:
-    """The UPIDs of own tasks started at or after `since`, plus those of every one still open
-    (synchronous tasks have none). The same rows as `list_own_tasks`: one source."""
-    return {row["upid"] for row in list_own_tasks(since) if row["upid"]}
-
-
-def adopt_own_task(task_id: int, upid: str) -> None:
 _OWN_TASK_COLUMNS = "id, pbs_host, store, ns, grp, kind, upid, started_at, ended_at, ok, detail, snapshot_time"
 
 
@@ -672,6 +672,13 @@ def own_tasks_exist(stores: Collection[tuple[str, str]], since: datetime) -> boo
         return bool(cur.fetchone()["found"])
 
 
+def own_upids(since: datetime) -> set[str]:
+    """The UPIDs of own tasks started at or after `since`, plus those of every one still open
+    (synchronous tasks have none). The same rows as `list_own_tasks`: one source."""
+    return {row["upid"] for row in list_own_tasks(since) if row["upid"]}
+
+
+def adopt_own_task(task_id: int, upid: str) -> None:
     """Give an own task of unknown outcome the UPID of the task observed for it (detail cleared)."""
     with connect() as conn, conn.cursor() as cur:
         cur.execute("UPDATE conductor_tasks SET upid = %s, detail = '' WHERE id = %s AND upid = ''", (upid, task_id))
@@ -686,13 +693,13 @@ def note_own_task(task_id: int, detail: str) -> None:
 
 
 def list_own_protections() -> list[dict[str, Any]]:
-    """Per snapshot (pbs_host, store, ns, grp, snapshot_time): the latest SUCCESSFUL own protect or unprotect,
-    however old (a protection Sentinel set years ago is still its own to take back)."""
+    """Every own protect / unprotect that succeeded or whose outcome is unknown (not the refused ones),
+    however old (a protection Sentinel set years ago is still its own to take back), oldest first."""
     with connect() as conn, conn.cursor() as cur:
         cur.execute(
-            "SELECT DISTINCT ON (pbs_host, store, ns, grp, snapshot_time) pbs_host, store, ns, grp, snapshot_time, kind"
-            " FROM conductor_tasks WHERE kind IN ('protect', 'unprotect') AND ok IS TRUE AND snapshot_time IS NOT NULL"
-            " ORDER BY pbs_host, store, ns, grp, snapshot_time, id DESC"
+            "SELECT id, pbs_host, store, ns, grp, snapshot_time, kind, ok, src_host, src_store, src_ns"
+            " FROM conductor_tasks WHERE kind IN ('protect', 'unprotect') AND ok IS NOT FALSE"
+            " AND ended_at IS NOT NULL AND snapshot_time IS NOT NULL ORDER BY id"
         )
         return [dict(row) for row in cur.fetchall()]
 
@@ -891,7 +898,7 @@ def list_cluster_backup_runs(cluster_id: int, since: datetime, until: datetime) 
 _DECISION_COLUMNS = (
     "decided_at", "cluster_id", "pbs_host", "store", "ns", "grp", "node", "kind", "reason",
     "virtual_start", "virtual_end", "mode", "upid", "route_id", "aborted_at", "ended", "src_host", "src_store",
-    "task_id", "snapshot_time",
+    "task_id", "snapshot_time", "src_ns",
 )  # fmt: skip
 
 
@@ -902,7 +909,7 @@ def insert_conductor_decisions(rows: list[dict[str, Any]]) -> None:
         cur.executemany(
             f"INSERT INTO conductor_decisions ({', '.join(_DECISION_COLUMNS)})"
             f" VALUES ({', '.join(['%s'] * len(_DECISION_COLUMNS))})",
-            [tuple(row.get(c) for c in _DECISION_COLUMNS) for row in rows],
+            [tuple((row.get(c) or "") if c == "src_ns" else row.get(c) for c in _DECISION_COLUMNS) for row in rows],
         )
         conn.commit()
 
@@ -936,8 +943,27 @@ def finish_conductor_decisions(now: datetime, older_than: datetime) -> None:
             "UPDATE conductor_decisions SET ended = TRUE WHERE NOT ended AND virtual_end <= %s AND virtual_end >= %s",
             (now, older_than),
         )
-        cur.execute("DELETE FROM conductor_decisions WHERE decided_at < %s", (older_than,))
+        # The latest protect/unprotect of a snapshot stays (the dry run's virtual flag, however old).
+        cur.execute(
+            "DELETE FROM conductor_decisions d WHERE decided_at < %s AND NOT (d.kind IN ('protect', 'unprotect')"
+            " AND NOT EXISTS (SELECT 1 FROM conductor_decisions e WHERE e.kind IN ('protect', 'unprotect')"
+            " AND e.mode = d.mode AND e.pbs_host = d.pbs_host AND e.store = d.store AND e.ns = d.ns AND e.grp = d.grp"
+            " AND e.snapshot_time = d.snapshot_time AND e.id > d.id))",
+            (older_than,),
+        )
         conn.commit()
+
+
+def latest_protection_decisions(mode: str) -> list[dict[str, Any]]:
+    """The latest protect/unprotect decision of `mode` per snapshot, however old."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT DISTINCT ON (pbs_host, store, ns, grp, snapshot_time) * FROM conductor_decisions"
+            " WHERE mode = %s AND kind IN ('protect', 'unprotect') AND snapshot_time IS NOT NULL"
+            " ORDER BY pbs_host, store, ns, grp, snapshot_time, id DESC",
+            (mode,),
+        )
+        return [dict(row) for row in cur.fetchall()]
 
 
 def list_running_decisions(now: datetime, mode: str = "dry_run") -> list[dict[str, Any]]:

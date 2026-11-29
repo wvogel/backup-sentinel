@@ -559,10 +559,10 @@ class ConductorOwnStateTestCase(unittest.TestCase):
             cur.execute("DROP TABLE conductor_tasks, conductor_switches, conductor_takeover")
             cur.execute("ALTER TABLE conductor_datastore DROP COLUMN active_since")
             cur.execute("ALTER TABLE conductor_decisions DROP COLUMN task_id")
-            cur.execute("DELETE FROM schema_migrations WHERE version IN (25, 26)")
+            cur.execute("DELETE FROM schema_migrations WHERE version IN (25, 26, 28)")
             conn.commit()
         before = (db.list_conductor_datastores(), db.list_conductor_decisions(self.T0))
-        self.assertEqual(db_migrations.run_migrations(), [25, 26])  # 26 adds to a table 25 creates
+        self.assertEqual(db_migrations.run_migrations(), [25, 26, 28])  # 26 and 28 add to a table 25 creates
         (statements,) = [s for v, _d, s in db_migrations.MIGRATIONS if v == 25]
         with db.connect() as conn, conn.cursor() as cur:
             for statement in statements:

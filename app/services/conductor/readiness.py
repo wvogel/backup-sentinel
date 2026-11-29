@@ -119,9 +119,13 @@ class Context:
     ns_rows: Mapping[tuple[str, str, str], Mapping[str, Any]] = field(default_factory=dict)
     roots: frozenset[tuple[str, str, str]] = frozenset()
     direct: frozenset[tuple[str, str, str]] = frozenset()
-    # For "protected_copy": (guest label, source snapshot time, the offsite datastore's switch) of each
-    # snapshot protected at the source without an offsite copy, from the last tick's observation.
-    protected_no_copy: tuple[tuple[str, datetime, str], ...] = ()
+    # For "protected_copy", from the last tick's observation: per offsite group (guest label, number of
+    # snapshots protected at the source without an offsite copy, the newest of them, the offsite datastore's
+    # switch); offsite groups fed from more than one source; (guest label, copies protected by an own protect
+    # of unknown outcome whose source is no longer protected).
+    protected_no_copy: tuple[tuple[str, int, datetime, str], ...] = ()
+    protection_ambiguous: tuple[str, ...] = ()
+    protection_unknown: tuple[tuple[str, int], ...] = ()
 
 
 # --- reading -------------------------------------------------------------------------------
@@ -801,44 +805,79 @@ _CHECKS["pbs_unregistered"] = _pbs_unregistered
 
 
 def _protected_copy(ctx: Context, rd: _Reader | None) -> list[Check]:
-    """A snapshot protected at the source that has no offsite copy (the pull took a newer one; a pull
-    cannot fetch one chosen older snapshot): a note per snapshot - "i" while the offsite datastore is in
-    dry run, a warning (never counted, blocks nothing) when it is active. Nothing when there is none."""
+    """Protection of the offsite copies, notes only (never counted, nothing blocked), nothing when all is
+    well: per offsite group the snapshots protected at the source without an offsite copy (Sentinel does not
+    fetch them; "i" while the offsite datastore is in dry run, a warning when active), an offsite group fed
+    from more than one source (its protection is not managed) and copies protected by an own protect of
+    unknown outcome whose source is no longer protected (they stay)."""
     tz = ZoneInfo(DEFAULT_TIMEZONE)
     rows = []
-    for label, when, mode in sorted(ctx.protected_no_copy, key=lambda r: (r[1], r[0])):
+    for label, count, newest, mode in sorted(ctx.protected_no_copy, key=lambda r: (r[2], r[0])):
         rows.append(
             Check(
-                f"protected_copy:{label}@{int(when.timestamp())}",
+                f"protected_copy:{label}",
                 False if mode == "active" else None,
-                t("readiness.protected_copy_row", guest=label, time=when.astimezone(tz).strftime("%d.%m.%Y %H:%M")),
+                t("readiness.protected_copy_row", guest=label, count=count,
+                  time=newest.astimezone(tz).strftime("%d.%m.%Y %H:%M")),
                 t("readiness.protected_copy_detail"),
                 "",
                 info=True,
             )
-        )
+        )  # fmt: skip
+    for group in sorted(ctx.protection_ambiguous):
+        rows.append(Check(f"protected_copy:{group}:ambiguous", None, t("readiness.protected_copy_ambiguous",
+                          group=group), t("readiness.protected_copy_ambiguous_detail"), "", info=True))  # fmt: skip
+    for label, count in sorted(ctx.protection_unknown):
+        rows.append(Check(f"protected_copy:{label}:unknown", None, t("readiness.protected_copy_unknown", guest=label,
+                          count=count), t("readiness.protected_copy_unknown_detail"), "", info=True))  # fmt: skip
     return rows
 
 
 _CHECKS["protected_copy"] = _protected_copy
 
 
-def protected_no_copy(cluster_id: int, names: Mapping[int, str]) -> tuple[tuple[str, datetime, str], ...]:
-    """Context.protected_no_copy of one cluster, from the last tick (nothing before the first one)."""
+def _protection_fields(notes: _Protection) -> dict[str, Any]:
+    return {
+        "protected_no_copy": notes.no_copy,
+        "protection_ambiguous": notes.ambiguous,
+        "protection_unknown": notes.unknown,
+    }
+
+
+@dataclass(frozen=True)
+class _Protection:
+    no_copy: tuple[tuple[str, int, datetime, str], ...] = ()
+    ambiguous: tuple[str, ...] = ()
+    unknown: tuple[tuple[str, int], ...] = ()
+
+
+def protection_notes(cluster_id: int, names: Mapping[int, str]) -> _Protection:
+    """What `_protected_copy` shows for one cluster, from the last tick (nothing before the first one)."""
     from app.services.conductor import engine, planner  # (lazy, like the observer in _load)
 
     last = engine.last()
     if last is None:
-        return ()
+        return _Protection()
     state = last[0].state
     modes = {d.key: d.mode for d in state.datastores}
-    out = []
-    for g, when in planner.protected_without_copy(state):
-        if g.cluster_id != cluster_id:
-            continue
-        label = f"{names[g.vmid]} ({g.vmid})" if names.get(g.vmid) else str(g.vmid)
-        out.append((label, when, modes.get((g.offsite[0], g.offsite[1]), "off")))
-    return tuple(out)
+
+    def label(vmid: int) -> str:
+        return f"{names[vmid]} ({vmid})" if names.get(vmid) else str(vmid)
+
+    mine = [c for c in state.copies if c.cluster_id == cluster_id]
+    return _Protection(
+        no_copy=tuple(
+            (label(f.copy.vmid), f.count, f.newest, modes.get(f.copy.offsite[:2], "off"))
+            for f in planner.protected_without_copy(state)
+            if f.copy.cluster_id == cluster_id
+        ),
+        ambiguous=tuple(
+            "/".join(p for p in key if p)
+            for key in planner.ambiguous_offsite(state)
+            if any(c.offsite == key for c in mine)
+        ),
+        unknown=tuple((label(c.vmid), n) for c, n in planner.unknown_protections(state) if c.cluster_id == cluster_id),
+    )
 
 
 def _guarded(kind: str, ctx: Context, rd: _Reader) -> list[Check]:
@@ -950,7 +989,7 @@ def _load(cluster_id: int) -> Context:
             if mode == "active"
             for ns in _guest_places(host, store).direct
         ),
-        protected_no_copy=protected_no_copy(cluster_id, {row["vmid"]: row.get("name") or "" for row in vm_rows}),
+        **_protection_fields(protection_notes(cluster_id, {row["vmid"]: row.get("name") or "" for row in vm_rows})),
     )
 
 

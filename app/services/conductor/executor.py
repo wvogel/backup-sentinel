@@ -24,7 +24,10 @@ verify there). In this order:
    no re-check of what runs (never blocked by GC, verify or sync), at most MAX_PROTECTS_PER_DATASTORE per
    datastore per tick. Recorded as an ended own task with its `snapshot_time` (ok True; refused: False; no
    answer: no result, "outcome unknown") - the observer lays it over the listing until the next listing
-   shows it, so it is not sent again blindly. A 403 holds both kinds on that datastore.
+   shows it, so it is not sent again blindly. A 403 holds both kinds on that datastore. Before the write the
+   live flag is read: a protect only of a copy PBS shows unprotected now (already protected: nothing sent,
+   nothing recorded), an unprotect only while the source - read through its own PBS - shows `false`. The own
+   task stores the source namespace the protection follows (provenance for a later unprotect).
 
 Record before relying on it: the own task is written right after PBS answers with the UPID, in its own
 transaction. If that fails, the UPID is logged as an ERROR and the start is not repeated: the task then
@@ -57,7 +60,7 @@ from app.services.conductor import dryrun, pbs_write, readiness
 from app.services.conductor.model import Action, DsKey
 from app.services.conductor.observer import LOST_PREFIX, Observation
 from app.services.conductor.planner import MAX_PROTECTS_PER_DATASTORE, MAX_PRUNES_PER_DATASTORE, protected_without_copy
-from app.services.pbs import fetch_running_tasks, fetch_task_status, may_list_all_tasks
+from app.services.pbs import fetch_running_tasks, fetch_snapshot_protected, fetch_task_status, may_list_all_tasks
 
 logger = logging.getLogger(__name__)
 
@@ -90,6 +93,8 @@ PERMISSION_HELD = "permission_hold"
 GUARD_ONE_START = "guard_one_start"
 GUARD_PRUNE_LIMIT = "guard_prune_limit"
 GUARD_PROTECT_LIMIT = "guard_protect_limit"
+ALREADY_PROTECTED = "already_protected"  # the copy is protected already (a human's stays a human's)
+SOURCE_STILL_PROTECTED = "source_still_protected"  # the source is protected again: no unprotect
 NOT_ABORTABLE = "not_abortable"
 ABORT_FAILED = "abort_failed"
 ABORT_SENT = "abort_sent"
@@ -97,6 +102,7 @@ UNSUPPORTED = "unsupported_kind"
 REASONS = (
     NO_CONNECTION, ALREADY_RUNNING, RECHECK_FAILED, GC_RUNNING, OUTCOME_UNKNOWN, GLOBAL_STOP, PERMISSION_HELD,
     GUARD_ONE_START, GUARD_PRUNE_LIMIT, GUARD_PROTECT_LIMIT, NOT_ABORTABLE, ABORT_FAILED, ABORT_SENT, UNSUPPORTED,
+    ALREADY_PROTECTED, SOURCE_STILL_PROTECTED,
 )  # fmt: skip
 _START_KINDS = {"start_gc": "gc", "start_verify": "verify"}
 _PROTECTION_KINDS = ("protect", "unprotect")
@@ -117,6 +123,7 @@ _held_rows: dict[tuple, tuple[str, datetime, datetime]] = {}
 _HOLD_REASONS = {
     NO_CONNECTION, ALREADY_RUNNING, RECHECK_FAILED, GC_RUNNING, PERMISSION_HELD, GUARD_ONE_START,
     GUARD_PRUNE_LIMIT, GUARD_PROTECT_LIMIT, NOT_ABORTABLE, ABORT_FAILED, ABORT_SENT, UNSUPPORTED,
+    ALREADY_PROTECTED, SOURCE_STILL_PROTECTED,
 }  # fmt: skip
 _HELD_UNSEEN = timedelta(hours=1)  # an action not seen this long is forgotten
 _HELD_RENEW = timedelta(hours=24)  # a hold lasting this long gets its row again
@@ -182,9 +189,9 @@ def _label(*parts: str) -> str:
     return "/".join(p for p in parts if p)
 
 
-def _notify(kind: str, subject: str, detail: str = "") -> None:
+def _notify(kind: str, subject: str, detail: str = "", **params: Any) -> None:
     try:
-        notifications.notify_conductor(kind, subject, detail)
+        notifications.notify_conductor(kind, subject, detail, **params)
     except Exception:  # a notification never stops the executor
         logger.exception("Conductor: notification %s for %s failed", kind, subject)
 
@@ -353,9 +360,10 @@ def _notify_state(obs: Observation, now: datetime) -> None:
     # A protected source snapshot without an offsite copy (a pull cannot fetch it): once per snapshot, where
     # the offsite datastore is active (in dry run the readiness box only notes it).
     active = {d.key for d in obs.state.datastores if d.mode == MODE}
-    for g, when in protected_without_copy(obs.state):
-        if (g.offsite[0], g.offsite[1]) in active:
-            _notify("protected_no_copy", _label(*g.target), f"{when:%Y-%m-%d %H:%M} UTC")
+    for found in protected_without_copy(obs.state):  # one per offsite group and newest such snapshot
+        if (found.copy.offsite[0], found.copy.offsite[1]) in active:
+            _notify("protected_no_copy", _label(*found.copy.target), f"{found.newest:%Y-%m-%d %H:%M} UTC",
+                    count=found.count)  # fmt: skip
 
 
 # --- 2./3. aborts, starts and prunes ---
@@ -456,6 +464,12 @@ class _Run:
                 snapshot_time=snapshot,
                 keep=dict(keep) if keep else None,
                 pbs_connection_id=conn["id"],
+                # a protection's provenance: the source namespace it follows
+                **(
+                    {"src_host": action.src[0], "src_store": action.src[1], "src_ns": action.src_ns}
+                    if action.kind in _PROTECTION_KINDS and action.src
+                    else {}
+                ),
             )
         except Exception:
             if upid:
@@ -637,6 +651,34 @@ class _Run:
         task_id = self.record("prune", action, conn, ended=True, ok=True, keep=keep)
         self.row(action, task_id=task_id)
 
+    def _live_flag_allows(self, action: Action, conn: Mapping[str, Any], snapshot: datetime) -> bool:
+        """The live flag decides, not the listing: a protect only of a copy PBS shows unprotected now (one
+        already protected is left alone and NOT recorded - a human's protection never becomes Sentinel's);
+        an unprotect only while the SOURCE (read through its own PBS's connection) shows a live `false`.
+        Unreadable: nothing."""
+        if action.kind == "protect":
+            where, read_conn = (action.ds[1], action.ns, action.group), conn
+        else:
+            read_conn = self.by_host.get(action.src[0]) if action.src else None
+            if read_conn is None:
+                self.row(action, reason=NO_CONNECTION)
+                return False
+            where = (action.src[1], action.src_ns, action.group)  # a pull keeps the group's type and id
+        try:
+            live = fetch_snapshot_protected(dict(read_conn), *where, snapshot)
+        except Exception as exc:
+            logger.warning("Conductor: protection of %s@%s unreadable (%s); %s not carried out",
+                           _label(*where), f"{snapshot:%Y-%m-%d %H:%M}", exc, action.kind)  # fmt: skip
+            self.row(action, reason=RECHECK_FAILED)
+            return False
+        if action.kind == "protect" and live:
+            self.row(action, reason=ALREADY_PROTECTED)
+            return False
+        if action.kind == "unprotect" and live:
+            self.row(action, reason=SOURCE_STILL_PROTECTED)
+            return False
+        return True
+
     def protection(self, action: Action) -> None:
         """Protect or unprotect ONE snapshot (synchronous; nothing it waits for, see the module docstring)."""
         host, store = action.ds
@@ -653,8 +695,10 @@ class _Run:
         conn = self._conn(action)
         if conn is None:
             return
-        self._protects[action.ds] = self._protects.get(action.ds, 0) + 1
         snapshot = action.snapshots[0]
+        if not self._live_flag_allows(action, conn, snapshot):
+            return
+        self._protects[action.ds] = self._protects.get(action.ds, 0) + 1
         try:
             pbs_write.set_protected(conn, store, action.ns, action.group, snapshot, action.kind == "protect")
         except (APIError, ValueError) as exc:

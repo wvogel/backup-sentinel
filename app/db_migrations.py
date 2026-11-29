@@ -365,13 +365,21 @@ MIGRATIONS: list[tuple[int, str, list[str]]] = [
     ),
     (
         28,
-        "Snapshots: the protected flag; the snapshot of a decision",
+        "Snapshots: the protected flag; protections and their source; when an alert's dedup expires",
         # Protection follows the source (the conductor protects the offsite copy of a protected snapshot):
-        # the listing's `protected` per snapshot, NULL = not listed yet (unknown, nothing is decided on it),
-        # and which snapshot a protect/unprotect decision names. Additive only.
+        # the listing's `protected` per snapshot, NULL = not listed yet (unknown, nothing is decided on it);
+        # which snapshot a protect/unprotect names and the source namespace it follows (provenance, stored
+        # with the own task and the decision). A notification's dedup key gets its own expiry ('infinity' =
+        # never); keys stored before keep 30 days from their sending. Additive; running it again changes nothing.
         [
             "ALTER TABLE pbs_snapshots ADD COLUMN IF NOT EXISTS protected BOOLEAN",
             "ALTER TABLE conductor_decisions ADD COLUMN IF NOT EXISTS snapshot_time TIMESTAMPTZ",
+            "ALTER TABLE conductor_decisions ADD COLUMN IF NOT EXISTS src_ns TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE conductor_tasks ADD COLUMN IF NOT EXISTS src_host TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE conductor_tasks ADD COLUMN IF NOT EXISTS src_store TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE conductor_tasks ADD COLUMN IF NOT EXISTS src_ns TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE notification_dedup ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ",
+            "UPDATE notification_dedup SET expires_at = sent_at + interval '30 days' WHERE expires_at IS NULL",
         ],
     ),
 ]

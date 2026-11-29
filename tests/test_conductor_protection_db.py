@@ -17,7 +17,7 @@ from app import db
 from app.services import notifications, pbs
 from app.services.api_client import APIError
 from app.services.conductor import engine, executor, observer, pbs_write, readiness
-from app.services.conductor.model import Action, Datastore, Guest, Snap, State
+from app.services.conductor.model import Action, Copy, Datastore, Guest, Snap, State
 from app.services.conductor.settings import GuestPlan
 
 SRC_HOST = "pbs-frankfurt.example.com"
@@ -48,7 +48,7 @@ def _truncate() -> None:
 
 def protect(when: datetime = T1, kind: str = "protect") -> Action:
     reason = "source_protected" if kind == "protect" else "source_unprotected"
-    return Action(kind=kind, ds=OFF_DS, group="vm/100", snapshots=(when,), reason=reason)
+    return Action(kind=kind, ds=OFF_DS, group="vm/100", snapshots=(when,), reason=reason, src=(SRC_HOST, SRC_STORE))
 
 
 class Base(unittest.TestCase):
@@ -75,8 +75,8 @@ class Base(unittest.TestCase):
         notify.start()
         self.addCleanup(notify.stop)
 
-    def _notify(self, kind: str, subject: str, detail: str = "") -> None:
-        self.notified.append((kind, subject, detail))
+    def _notify(self, kind: str, subject: str, detail: str = "", **params) -> None:
+        self.notified.append((kind, subject, detail, params))
 
     def add_connection(self, name: str, host: str) -> int:
         db.upsert_pbs_connection(
@@ -106,14 +106,25 @@ class Base(unittest.TestCase):
 
 class MigrationTests(Base):
     def test_migration_28_is_additive_and_idempotent(self) -> None:
-        from app import db_migrations
+        from app import db_core, db_migrations
 
+        def fresh_pool() -> None:  # the pooled connections cached plans of the tables as they were
+            if db_core._pool is not None:
+                db_core._pool.close()
+            db_core._pool = None
+
+        self.addCleanup(fresh_pool)
         self.addCleanup(db_migrations.run_migrations)
         db.replace_pbs_snapshots(self.src_id, {(SRC_STORE, ""): [{"backup_type": "vm", "backup_id": "100",
                                                                    "backup_time": 1000, "protected": True}]})  # fmt: skip
         with db.connect() as conn, conn.cursor() as cur:  # the schema before 28
             cur.execute("ALTER TABLE pbs_snapshots DROP COLUMN protected")
             cur.execute("ALTER TABLE conductor_decisions DROP COLUMN snapshot_time")
+            cur.execute("ALTER TABLE conductor_decisions DROP COLUMN src_ns")
+            for column in ("src_host", "src_store", "src_ns"):
+                cur.execute(f"ALTER TABLE conductor_tasks DROP COLUMN {column}")
+            cur.execute("ALTER TABLE notification_dedup DROP COLUMN expires_at")
+            cur.execute("INSERT INTO notification_dedup (dedup_key, sent_at) VALUES ('old', now() - interval '1 day')")
             cur.execute("DELETE FROM schema_migrations WHERE version = 28")
             conn.commit()
         self.assertEqual(db_migrations.run_migrations(), [28])
@@ -125,6 +136,9 @@ class MigrationTests(Base):
         self.assertEqual(db_migrations.run_migrations(), [])
         (row,) = db.list_pbs_snapshots([self.src_id])
         self.assertIsNone(row["protected"])  # stored before the column existed: unknown
+        with db.connect() as conn, conn.cursor() as cur:  # a key stored before keeps 30 days from its sending
+            cur.execute("SELECT expires_at - sent_at AS kept FROM notification_dedup WHERE dedup_key = 'old'")
+            self.assertEqual(cur.fetchone()["kept"], timedelta(days=30))
         db.replace_pbs_snapshots(self.src_id, {(SRC_STORE, ""): [{"backup_type": "vm", "backup_id": "100",
                                                                    "backup_time": 1000, "protected": False}]})  # fmt: skip
         (row,) = db.list_pbs_snapshots([self.src_id])
@@ -140,18 +154,22 @@ class MigrationTests(Base):
         )
         self.assertEqual([r["protected"] for r in rows], [True, False, False])
 
-    def test_own_protections_are_the_latest_successful_per_snapshot_however_old(self) -> None:
-        def record(kind: str, when: datetime, ok: bool | None, at: datetime) -> None:
+    def test_own_protections_are_the_latest_successful_per_snapshot_however_old_with_their_source(self) -> None:
+        def record(kind: str, when: datetime, ok: bool | None, at: datetime, src: str = SRC_STORE) -> None:
             db.record_own_task(pbs_host=OFF_HOST, store=OFF_STORE, grp="vm/100", kind=kind, started_at=at,
-                               ended_at=at, ok=ok, snapshot_time=when)  # fmt: skip
+                               ended_at=at, ok=ok, snapshot_time=when, src_host=SRC_HOST, src_store=src)  # fmt: skip
 
         old = NOW - timedelta(days=400)
+        t3, t4 = NOW - timedelta(days=1), NOW - timedelta(hours=5)
         record("protect", T1, True, old)  # years ago: still Sentinel's
         record("protect", T2, True, old)
         record("unprotect", T2, True, NOW - timedelta(days=1))  # taken back
         record("unprotect", T1, None, NOW)  # outcome unknown: still Sentinel's
-        record("protect", NOW - timedelta(days=1), False, NOW)  # refused: not Sentinel's
-        self.assertEqual(observer._own_protected(), frozenset({(COPY, T1)}))
+        record("protect", t3, False, NOW)  # refused: not Sentinel's
+        record("protect", t4, None, NOW, src="other")  # unknown outcome, never succeeded
+        own, unknown = observer._own_protected()
+        self.assertEqual(own, {(COPY, T1): (SRC_HOST, SRC_STORE, "")})
+        self.assertEqual(unknown, frozenset({(COPY, t4)}))
 
 
 class OverlayTests(unittest.TestCase):
@@ -191,8 +209,9 @@ class ExecutorTests(Base):
     def copy(self, when: datetime = T1, protected: bool = False) -> None:
         self.off.add_snapshot(OFF_STORE, "vm", "100", when, protected=protected)
 
-    def test_a_protect_is_one_put_recorded_with_its_snapshot(self) -> None:
+    def test_a_protect_is_one_put_recorded_with_its_snapshot_and_source(self) -> None:
         self.copy()
+        self.src.add_snapshot(SRC_STORE, "vm", "100", T1, protected=False)
         executor.act([protect()], self.obs(), NOW)
         (put,) = self.puts()
         self.assertEqual((put["backup-time"], put["protected"]), (str(int(T1.timestamp())), "1"))
@@ -200,6 +219,7 @@ class ExecutorTests(Base):
         (task,) = self.own()
         self.assertEqual((task["kind"], task["snapshot_time"], task["ok"], task["ended_at"], task["upid"]),
                          ("protect", T1, True, NOW, ""))  # fmt: skip
+        self.assertEqual((task["src_host"], task["src_store"], task["src_ns"]), (SRC_HOST, SRC_STORE, ""))
         (row,) = self.decisions()
         self.assertEqual((row["kind"], row["mode"], row["snapshot_time"], row["task_id"], row["reason"]),
                          ("protect", "active", T1, task["id"], "source_protected"))  # fmt: skip
@@ -213,7 +233,25 @@ class ExecutorTests(Base):
         self.off.request("POST", f"/api2/json/admin/datastore/{OFF_STORE}/gc")  # a GC runs
         before = len(self.off.calls)
         executor.act([protect()], self.obs(), NOW)
-        self.assertEqual([m for m, _p, _d in self.off.calls[before:]], ["PUT"])
+        self.assertEqual([m for m, _p, _d in self.off.calls[before:]], ["GET", "PUT"])  # the live flag, the write
+
+    def test_a_copy_protected_already_is_left_alone_and_not_recorded(self) -> None:
+        self.copy(protected=True)  # a human protected it since the listing
+        executor.act([protect()], self.obs(), NOW)
+        self.assertEqual(self.puts(), [])
+        self.assertEqual(self.own(), [])
+        self.assertEqual([r["reason"] for r in self.decisions()], ["already_protected"])
+
+    def test_an_unprotect_needs_a_live_false_at_the_source(self) -> None:
+        self.copy(protected=True)
+        self.src.add_snapshot(SRC_STORE, "vm", "100", T1, protected=True)  # protected again at the source
+        executor.act([protect(kind="unprotect")], self.obs(), NOW)
+        self.assertEqual((self.puts(), self.own()), ([], []))
+        self.src.deny(f"/admin/datastore/{SRC_STORE}/protected", "GET")  # unreadable: nothing either
+        executor.act([protect(kind="unprotect")], self.obs(), NOW + timedelta(minutes=1))
+        self.assertEqual((self.puts(), self.own()), ([], []))
+        self.assertEqual([r["reason"] for r in self.decisions()], ["source_still_protected", "recheck_failed"])
+        self.assertTrue(self.copy_flag())
 
     def test_a_403_holds_protect_and_unprotect_on_that_datastore_for_an_hour(self) -> None:
         self.copy()
@@ -237,11 +275,10 @@ class ExecutorTests(Base):
                          (None, "outcome unknown", NOW, T1))  # fmt: skip
         self.assertEqual(self.decisions()[0]["reason"], "outcome_unknown")
 
-    def test_a_snapshot_gone_meanwhile_is_a_failed_task(self) -> None:
+    def test_a_snapshot_gone_meanwhile_is_nothing(self) -> None:
         executor.act([protect()], self.obs(), NOW)  # no copy on the PBS (pruned since the listing)
-        (task,) = self.own()
-        self.assertEqual(task["ok"], False)
-        self.assertIn("does not exist", task["detail"])
+        self.assertEqual((self.puts(), self.own()), ([], []))
+        self.assertEqual([r["reason"] for r in self.decisions()], ["recheck_failed"])
 
     def test_at_most_twenty_per_datastore_per_tick(self) -> None:
         times = [T1 + timedelta(hours=i) for i in range(21)]
@@ -267,29 +304,53 @@ class NotificationTests(Base):
             Datastore((SRC_HOST, SRC_STORE), "off", False, 7, 30, NOW - timedelta(days=1), True),
             Datastore(OFF_DS, mode, False, 7, 30, NOW - timedelta(days=1), True),
         )
-        snaps = {self.guest().target: (Snap(T1, T1, None, True, protected=True),), COPY: ()}
-        return State(now=NOW, guests=(self.guest(),), datastores=stores, snaps=snaps, last_sync={COPY: T2})
+        older = T1 - timedelta(days=1)
+        source = (Snap(older, older, None, True, protected=True), Snap(T1, T1, None, True, protected=True))
+        snaps = {self.guest().target: source, COPY: ()}
+        copies = (Copy(self.cid, 100, self.guest().target, COPY),)
+        return State(now=NOW, guests=(), datastores=stores, snaps=snaps, last_sync={COPY: T2}, copies=copies)
 
-    def test_once_per_snapshot_where_the_offsite_datastore_is_active(self) -> None:
+    def test_one_per_group_with_count_and_newest_where_the_offsite_datastore_is_active(self) -> None:
         executor._notify_state(observer.Observation(self.state("dry_run"), {}, {}), NOW)
         self.assertEqual(self.notified, [])  # dry run: the readiness box notes it
         executor._notify_state(observer.Observation(self.state("active"), {}, {}), NOW)
         self.assertEqual(
-            self.notified, [("protected_no_copy", f"{SRC_HOST}/{SRC_STORE}/vm/100", "2026-11-26 12:00 UTC")]
+            self.notified,
+            [("protected_no_copy", f"{SRC_HOST}/{SRC_STORE}/vm/100", "2026-11-26 12:00 UTC", {"count": 2})],
         )
 
     def test_the_alert_is_sent_once_for_good(self) -> None:
         sent = []
         with mock.patch.object(notifications, "send_gotify", side_effect=lambda **kw: sent.append(kw)):
-            REAL_NOTIFY("protected_no_copy", "pbs/store/vm/100", "2026-11-26 12:00 UTC")
+            REAL_NOTIFY("protected_no_copy", "pbs/store/vm/100", "2026-11-26 12:00 UTC", count=2)
             with db.connect() as conn, conn.cursor() as cur:  # a year later, after another alert's clean-up
                 cur.execute("UPDATE notification_dedup SET sent_at = now() - interval '400 days'")
                 conn.commit()
             REAL_NOTIFY("gc_failed", "pbs/store", "x")
-            REAL_NOTIFY("protected_no_copy", "pbs/store/vm/100", "2026-11-26 12:00 UTC")
-            REAL_NOTIFY("protected_no_copy", "pbs/store/vm/100", "2026-11-25 12:00 UTC")  # another snapshot
+            REAL_NOTIFY("protected_no_copy", "pbs/store/vm/100", "2026-11-26 12:00 UTC", count=3)
+            REAL_NOTIFY("protected_no_copy", "pbs/store/vm/100", "2026-11-27 12:00 UTC", count=3)  # a newer one
         self.assertEqual([s["notification_type"] for s in sent],
                          ["conductor_protected_no_copy", "conductor_gc_failed", "conductor_protected_no_copy"])  # fmt: skip
+        self.assertIn("2 ", sent[0]["message"])
+        self.assertIn("NICHT", sent[0]["message"])  # Sentinel does not fetch them
+
+    def test_a_claim_lasts_its_own_ttl_whatever_other_claims_clean_up(self) -> None:
+        from app.db_notifications import try_claim_dedup
+
+        self.assertTrue(try_claim_dedup("month", 30 * 86400))
+        self.assertTrue(try_claim_dedup("forever", None))
+        self.assertTrue(try_claim_dedup("day", 86400))
+        with db.connect() as conn, conn.cursor() as cur:  # 8 days later
+            cur.execute("UPDATE notification_dedup SET sent_at = sent_at - interval '8 days',"
+                        " expires_at = expires_at - interval '8 days'")  # fmt: skip
+            conn.commit()
+        self.assertTrue(try_claim_dedup("other", 86400))  # an ordinary claim, and its clean-up
+        self.assertFalse(try_claim_dedup("month", 30 * 86400))  # 8 days old, 30 days long: still claimed
+        self.assertFalse(try_claim_dedup("forever", None))
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT dedup_key FROM notification_dedup ORDER BY dedup_key")
+            self.assertEqual([r["dedup_key"] for r in cur.fetchall()], ["forever", "month", "other"])  # "day" expired
+        self.assertTrue(try_claim_dedup("day", 86400))  # claimed again
 
     def test_texts_exist_in_both_languages(self) -> None:
         from app.i18n import tl
@@ -307,10 +368,18 @@ class NotificationTests(Base):
             "readiness.kind_protected_copy",
             "readiness.protected_copy_row",
             "readiness.protected_copy_detail",
+            "readiness.protected_copy_ambiguous",
+            "readiness.protected_copy_ambiguous_detail",
+            "readiness.protected_copy_unknown",
+            "readiness.protected_copy_unknown_detail",
+            "conductor.reason.already_protected",
+            "conductor.reason.source_still_protected",
         ]
         for lang in ("de", "en"):
             for key in keys:
-                self.assertNotEqual(tl(lang, key, subject="s", guest="g", time="t"), key, (lang, key))
+                self.assertNotEqual(
+                    tl(lang, key, subject="s", guest="g", time="t", count=2, group="g"), key, (lang, key)
+                )
         self.assertEqual(tl("de", "conductor.rt_kind_protect"), "Schutz setzen")
         self.assertEqual(tl("de", "conductor.rt_kind_unprotect"), "Schutz aufheben")
 
@@ -426,6 +495,32 @@ class EndToEndTests(Base):
         self.tick(NOW + timedelta(minutes=1))
         self.assertEqual(len(self.puts()), 1)
 
+    def test_the_offsite_datastores_switch_decides_also_for_a_cluster_that_is_off(self) -> None:
+        db.set_conductor_cluster(self.cid, mode="off")
+        db.set_conductor_datastore(*OFF_DS, mode="active")
+        self.tick(NOW)
+        self.assertTrue(self.copy_flag(T1))
+        self.assertEqual([(t["kind"], t["src_store"]) for t in self.own()], [("protect", SRC_STORE)])
+        db.set_conductor_datastore(*OFF_DS, mode="off")
+        self.off.request("PUT", f"/api2/json/admin/datastore/{OFF_STORE}/protected",
+                         {"backup-type": "vm", "backup-id": "100", "backup-time": str(int(T1.timestamp())),
+                          "protected": "0"})  # fmt: skip
+        before = len(self.puts())
+        self.tick(NOW + timedelta(minutes=1))
+        self.assertEqual(len(self.puts()), before)  # off: nothing
+
+    def test_the_latest_virtual_protect_outlives_the_decision_trimming(self) -> None:
+        db.set_conductor_datastore(*OFF_DS, mode="dry_run")
+        self.tick(NOW)
+        later = NOW + timedelta(days=20)
+        for fake in (self.src, self.off):
+            fake.now = later
+        self.sync_listing(later)
+        db.finish_conductor_decisions(later, later - timedelta(days=14))  # older rows go, the latest protect stays
+        self.tick(later)
+        rows = [r for r in self.decisions() if r["kind"] in ("protect", "unprotect")]
+        self.assertEqual([(r["kind"], r["decided_at"]) for r in rows], [("protect", NOW)])
+
     def test_a_403_holds_and_nothing_is_retried_before_the_next_listing(self) -> None:
         db.set_conductor_datastore(*OFF_DS, mode="active")
         self.off.deny(f"/admin/datastore/{OFF_STORE}/protected", "PUT")
@@ -441,24 +536,28 @@ class ReadinessTests(Base):
         ctx = readiness.Context(
             cluster={"id": self.cid}, mode="dry_run", nodes=(), pbs=(), pbs_storages=(), fleecing=(), routes=(),
             ds_modes={}, guests=1, problems=(), vmids=frozenset({100}), jobs=(), not_ready=frozenset(),
-            protected_no_copy=(("vm100 (100)", T1, "dry_run"), ("vm101 (101)", T2, "active")),
+            protected_no_copy=(("vm100 (100)", 2, T1, "dry_run"), ("vm101 (101)", 1, T2, "active")),
+            protection_ambiguous=(f"{OFF_HOST}/{OFF_STORE}/vm/102",), protection_unknown=(("vm103 (103)", 1),),
         )  # fmt: skip
         rows = readiness._CHECKS["protected_copy"](ctx, None)
-        self.assertEqual([(r.ok, r.info) for r in rows], [(None, True), (False, True)])
+        self.assertEqual([(r.ok, r.info) for r in rows], [(None, True), (False, True), (None, True), (None, True)])
         self.assertIn("vm100 (100)", rows[0].title)
         self.assertIn("26.11.2026", rows[0].title)
+        self.assertIn("2", rows[0].title)
+        self.assertIn("nicht eindeutig", rows[2].title)
+        self.assertIn("unbekanntem Ausgang", rows[3].title)
         view = readiness.view(rows)
         self.assertEqual([g["total"] for g in view["groups"]], [0, 0])  # never counted
         self.assertEqual(readiness._CHECKS["protected_copy"](replace_ctx(ctx), None), [])
 
     def test_the_context_reads_the_last_tick(self) -> None:
-        self.assertEqual(readiness.protected_no_copy(self.cid, {}), ())  # before the first tick
+        self.assertEqual(readiness.protection_notes(self.cid, {}), readiness._Protection())  # before the first tick
 
 
 def replace_ctx(ctx):
     from dataclasses import replace
 
-    return replace(ctx, protected_no_copy=())
+    return replace(ctx, protected_no_copy=(), protection_ambiguous=(), protection_unknown=())
 
 
 if __name__ == "__main__":

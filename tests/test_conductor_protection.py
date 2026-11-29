@@ -6,7 +6,7 @@ from dataclasses import replace
 from datetime import timedelta
 from zoneinfo import ZoneInfo
 
-from conductor_factories import DS_A, DS_B, NOW, backup_task, ds, guest, kinds, state, sync_task, task, vsnap
+from conductor_factories import DS_A, DS_B, NOW, backup_task, cluster, ds, guest, kinds, state, sync_task, task, vsnap
 
 from app.i18n import set_language
 from app.services.conductor import dryrun
@@ -14,8 +14,11 @@ from app.services.conductor import timeline_view as tv
 from app.services.conductor.model import Action
 from app.services.conductor.planner import (
     MAX_PROTECTS_PER_DATASTORE,
+    ambiguous_offsite,
+    copies_of,
     plan,
     protected_without_copy,
+    unknown_protections,
 )
 from app.services.conductor.simulator import World
 
@@ -23,6 +26,8 @@ T1 = NOW - timedelta(days=3)
 T2 = NOW - timedelta(days=2)
 SRC = (DS_A[0], DS_A[1], "", "vm/100")
 COPY = (DS_B[0], DS_B[1], "", "vm/100")
+DS_C = ("pbs-a", "store-c")
+MOVED = (DS_C[0], DS_C[1], "", "vm/100")
 RECENT_GC = NOW - timedelta(days=1)
 
 
@@ -44,7 +49,8 @@ def pstate(src=(), copy=(), *, offsite=True, own=(), datastores=None, last_sync=
         datastores=datastores or [ds(DS_A, last_gc_end=RECENT_GC), ds(DS_B, last_gc_end=RECENT_GC)],
         snaps=snaps,
         last_prune={k: NOW for k in snaps},
-        own_protected=frozenset(own),
+        own_protected={k: SRC[:3] for k in own} if not isinstance(own, dict) else own,
+        copies=copies_of([g]),
         last_sync=last_sync or {},
         **kw,
     )
@@ -156,21 +162,75 @@ class RuleTests(unittest.TestCase):
         a = guest(100, offsite=DS_B, route_id=1)
         b = replace(guest(100, cluster_id=2, offsite=DS_B, route_id=1), node="pve-node-9")
         s = pstate([snap(T1, True)], [snap(T1)])
-        actions = plan(replace(s, guests=(a, b)))
+        actions = plan(replace(s, guests=(a, b), copies=copies_of([a, b])))
         self.assertEqual(protections(actions), [protect(T1)])
 
-    def test_the_action_carries_no_cluster(self):
+    def test_the_action_carries_no_cluster_and_its_source(self):
         (action,) = [a for a in plan(pstate([snap(T1, True)], [snap(T1)])) if a.kind == "protect"]
         self.assertEqual(action, Action(kind="protect", ds=DS_B, group="vm/100", snapshots=(T1,),
-                                        reason="source_protected"))  # fmt: skip
+                                        reason="source_protected", src=DS_A, src_ns=""))  # fmt: skip
+
+    def test_an_unprotect_needs_the_recorded_source(self):
+        # Sentinel protected the copy because of DS_A; the guest now backs up to DS_C (a local sync A -> C
+        # carried the times over, unprotected): DS_C is not the source of that protection - nothing
+        moved = replace(guest(100, ds=DS_C, offsite=DS_B, route_id=1))
+        s = pstate([snap(T1, True)], [snap(T1, True)], own={(COPY, T1): SRC[:3]})
+        s = replace(
+            s,
+            guests=(moved,),
+            copies=copies_of([moved]),
+            snaps={**s.snaps, MOVED: (snap(T1, False),)},
+            datastores=(*s.datastores, ds(DS_C, last_gc_end=RECENT_GC)),
+            last_prune={**s.last_prune, MOVED: NOW},
+        )
+        self.assertEqual(protections(plan(s)), [])
+        # back to DS_A, and unprotected there: Sentinel takes its protection back
+        back = pstate([snap(T1, False)], [snap(T1, True)], own={(COPY, T1): SRC[:3]})
+        self.assertEqual(protections(plan(back)), [unprotect(T1)])
+        (action,) = [a for a in plan(back) if a.kind == "unprotect"]
+        self.assertEqual((action.src, action.src_ns), (DS_A, ""))
+        # a protection without provenance (an own row without its source) is never taken back
+        self.assertEqual(
+            protections(plan(pstate([snap(T1, False)], [snap(T1, True)], own={(COPY, T1): ("", "", "")}))), []
+        )
+
+    def test_an_offsite_group_fed_by_two_sources_is_not_managed(self):
+        a = guest(100, offsite=DS_B, route_id=1)
+        b = guest(100, cluster_id=2, ds=DS_C, offsite=DS_B, route_id=2)
+        s = pstate([snap(T1, True)], [snap(T1)], last_sync={COPY: NOW})
+        s = replace(s, guests=(a,), copies=copies_of([a, b]), snaps={**s.snaps, MOVED: (snap(T2, True),)},
+                    datastores=(*s.datastores, ds(DS_C, last_gc_end=RECENT_GC)))  # fmt: skip
+        self.assertEqual(ambiguous_offsite(s), [COPY])
+        self.assertEqual(protections(plan(s)), [])
+        self.assertEqual(protected_without_copy(s), [])
+
+    def test_the_offsite_datastores_switch_decides_not_the_clusters(self):
+        s = pstate([snap(T1, True)], [snap(T1)], clusters=[cluster(mode="off")])
+        self.assertEqual(protections(plan(s)), [protect(T1)])
+        datastores = [ds(DS_A, last_gc_end=RECENT_GC), ds(DS_B, mode="off")]
+        s = pstate([snap(T1, True)], [snap(T1)], clusters=[cluster(mode="off")], datastores=datastores)
+        self.assertEqual(protections(plan(s)), [])
+
+    def test_a_copy_protected_after_an_own_protect_of_unknown_outcome_is_reported_and_kept(self):
+        s = pstate([snap(T1, False), snap(T2, False)], [snap(T1, True), snap(T2, True)])
+        s = replace(s, own_unknown=frozenset({(COPY, T1), (COPY, T2)}))
+        self.assertEqual(protections(plan(s)), [])
+        self.assertEqual([(c.offsite, n) for c, n in unknown_protections(s)], [(COPY, 2)])
+        self.assertEqual(unknown_protections(replace(s, own_unknown=frozenset())), [])
 
 
 class NoCopyTests(unittest.TestCase):
     """A protected source snapshot without an offsite copy: reported (readiness, notification), never acted on."""
 
+    def test_one_finding_per_group_with_the_count_and_the_newest(self):
+        s = pstate([snap(T1, True), snap(T2, True), snap(NOW - timedelta(hours=1), True)], [],
+                   last_sync={COPY: NOW - timedelta(hours=12)})  # fmt: skip
+        (found,) = protected_without_copy(s)
+        self.assertEqual((found.copy.offsite, found.count, found.newest), (COPY, 2, T2))
+
     def test_older_than_the_last_sync_and_no_copy_is_reported(self):
         s = pstate([snap(T1, True), snap(T2)], [snap(T2)], last_sync={COPY: T2 + timedelta(hours=1)})
-        self.assertEqual([(g.vmid, at) for g, at in protected_without_copy(s)], [(100, T1)])
+        self.assertEqual([(n.copy.vmid, n.count, n.newest) for n in protected_without_copy(s)], [(100, 1, T1)])
         self.assertEqual(protections(plan(s)), [])
 
     def test_newer_than_the_last_sync_is_not_due_yet(self):
@@ -267,8 +327,8 @@ class DryRunTests(unittest.TestCase):
         return {
             "id": i, "decided_at": NOW, "cluster_id": None, "pbs_host": DS_B[0], "store": DS_B[1], "ns": "",
             "grp": "vm/100", "node": "", "kind": kind, "reason": "", "virtual_start": NOW, "virtual_end": NOW,
-            "mode": "dry_run", "upid": "", "route_id": None, "aborted_at": None, "ended": True, "src_host": "",
-            "src_store": "", "snapshot_time": when,
+            "mode": "dry_run", "upid": "", "route_id": None, "aborted_at": None, "ended": True,
+            "src_host": DS_A[0], "src_store": DS_A[1], "src_ns": "", "snapshot_time": when,
         } | kw  # fmt: skip
 
     def test_a_virtual_protect_protects_the_copy_and_makes_it_sentinels(self):
@@ -279,6 +339,7 @@ class DryRunTests(unittest.TestCase):
         self.assertEqual(
             (row["kind"], row["snapshot_time"], row["virtual_end"], row["ended"]), ("protect", T1, NOW, True)
         )
+        self.assertEqual((row["src_host"], row["src_store"], row["src_ns"]), (DS_A[0], DS_A[1], ""))
         later = replace(s, now=NOW + timedelta(minutes=1))
         virtual = dryrun.overlay(later, [self.row(1, "protect", T1)])
         self.assertTrue(virtual.snaps[COPY][0].protected)
@@ -291,11 +352,18 @@ class DryRunTests(unittest.TestCase):
         self.assertEqual(protections(plan(virtual)), [unprotect(T1)])
         virtual = dryrun.overlay(source_off, [self.row(1, "protect", T1), self.row(2, "unprotect", T1)])
         self.assertFalse(virtual.snaps[COPY][0].protected)
-        self.assertEqual(virtual.own_protected, frozenset())
+        self.assertEqual(dict(virtual.own_protected), {})
+
+    def test_the_latest_virtual_protect_counts_however_old(self):
+        old = self.row(1, "protect", T1, decided_at=NOW - timedelta(days=30), virtual_start=NOW - timedelta(days=30),
+                       virtual_end=NOW - timedelta(days=30))  # fmt: skip
+        virtual = dryrun.overlay(pstate([snap(T1, True)], [snap(T1)]), [old])
+        self.assertTrue(virtual.snaps[COPY][0].protected)
+        self.assertEqual(protections(plan(virtual)), [])
 
     def test_a_virtual_protect_of_a_copy_that_is_gone_lays_nothing_over(self):
         virtual = dryrun.overlay(pstate([snap(T2, True)], [snap(T2)]), [self.row(1, "protect", T1)])
-        self.assertEqual(virtual.own_protected, frozenset())
+        self.assertEqual(dict(virtual.own_protected), {})
 
 
 class TimelineTests(unittest.TestCase):

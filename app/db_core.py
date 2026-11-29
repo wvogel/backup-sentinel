@@ -650,8 +650,11 @@ def init_db() -> None:
             )
             cur.execute("ALTER TABLE conductor_datastore ADD COLUMN IF NOT EXISTS active_since TIMESTAMPTZ")
             cur.execute("ALTER TABLE conductor_decisions ADD COLUMN IF NOT EXISTS task_id BIGINT")
-            # The snapshot a protect/unprotect decision names (migration 28).
+            # The snapshot a protect/unprotect decision names, and the source it follows (migration 28).
             cur.execute("ALTER TABLE conductor_decisions ADD COLUMN IF NOT EXISTS snapshot_time TIMESTAMPTZ")
+            cur.execute("ALTER TABLE conductor_decisions ADD COLUMN IF NOT EXISTS src_ns TEXT NOT NULL DEFAULT ''")
+            for column in ("src_host", "src_store", "src_ns"):
+                cur.execute(f"ALTER TABLE conductor_tasks ADD COLUMN IF NOT EXISTS {column} TEXT NOT NULL DEFAULT ''")
             # The PBS connection that started an own task (migration 26).
             cur.execute("ALTER TABLE conductor_tasks ADD COLUMN IF NOT EXISTS pbs_connection_id BIGINT")
             cur.execute("ALTER TABLE pbs_sync_jobs ADD COLUMN IF NOT EXISTS remote_pbs_id BIGINT")
@@ -726,6 +729,8 @@ def init_db() -> None:
                 """
             )
             cur.execute("CREATE INDEX IF NOT EXISTS idx_notification_dedup_sent_at ON notification_dedup(sent_at)")
+            # When a claim expires ('infinity': never); filled for older rows by migration 28.
+            cur.execute("ALTER TABLE notification_dedup ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ")
 
             cur.execute("UPDATE clusters SET api_url = RTRIM(api_url, '/') WHERE api_url LIKE '%/'")
             cur.execute("UPDATE pbs_connections SET api_url = RTRIM(api_url, '/') WHERE api_url LIKE '%/'")

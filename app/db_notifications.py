@@ -5,45 +5,31 @@ from datetime import UTC, datetime
 from app.db_core import connect
 from app.types import NotificationLogRow
 
-# A dedup key with this prefix is claimed once for good: never cleaned up, never claimed again.
-FOREVER_PREFIX = "forever:"
 
-
-def try_claim_dedup(dedup_key: str, ttl_seconds: int = 86400) -> bool:
+def try_claim_dedup(dedup_key: str, ttl_seconds: int | None = 86400) -> bool:
     """Atomically claim a dedup key. Returns True if the caller should send
-    the notification (key was not claimed in last ttl_seconds), False otherwise.
-    Uses INSERT...ON CONFLICT for atomicity across restarts and threads. A key
-    starting with FOREVER_PREFIX is claimed once and kept (the clean-up spares it)."""
-    if dedup_key.startswith(FOREVER_PREFIX):
-        with connect() as conn, conn.cursor() as cur:
-            cur.execute(
-                "INSERT INTO notification_dedup (dedup_key, sent_at) VALUES (%s, now())"
-                " ON CONFLICT (dedup_key) DO NOTHING RETURNING dedup_key",
-                (dedup_key,),
-            )
-            claimed = cur.fetchone() is not None
-            conn.commit()
-            return claimed
+    the notification (the key is not claimed, or its claim expired), False otherwise.
+    A claim lasts `ttl_seconds` (None: for good) - stored with the key, so a claim of
+    another length never shortens it. Uses INSERT...ON CONFLICT for atomicity across
+    restarts and threads; expired keys are cleaned up on every successful claim."""
+    expires = "'infinity'::timestamptz" if ttl_seconds is None else "now() + make_interval(secs => %s)"
+    params: tuple = (dedup_key,) if ttl_seconds is None else (dedup_key, ttl_seconds)
     with connect() as conn, conn.cursor() as cur:
         cur.execute(
-            """
-            INSERT INTO notification_dedup (dedup_key, sent_at)
-            VALUES (%s, now())
+            f"""
+            INSERT INTO notification_dedup (dedup_key, sent_at, expires_at)
+            VALUES (%s, now(), {expires})
             ON CONFLICT (dedup_key) DO UPDATE
-              SET sent_at = EXCLUDED.sent_at
-              WHERE notification_dedup.sent_at < now() - make_interval(secs => %s)
+              SET sent_at = EXCLUDED.sent_at, expires_at = EXCLUDED.expires_at
+              WHERE notification_dedup.expires_at IS NULL OR notification_dedup.expires_at <= now()
             RETURNING dedup_key
             """,
-            (dedup_key, ttl_seconds),
+            params,
         )
         row = cur.fetchone()
         claimed = row is not None
         if claimed:
-            cur.execute(
-                "DELETE FROM notification_dedup WHERE sent_at < now() - make_interval(secs => %s)"
-                " AND dedup_key NOT LIKE %s",
-                (ttl_seconds * 7, FOREVER_PREFIX + "%"),
-            )
+            cur.execute("DELETE FROM notification_dedup WHERE expires_at <= now()")
         conn.commit()
         return claimed
 

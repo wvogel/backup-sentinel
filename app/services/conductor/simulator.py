@@ -249,8 +249,8 @@ class World:
         self.corrupted: dict[tuple[GroupKey, datetime], int] = {}  # snapshot -> verifications left to fail
         self.verify_attempts: list[tuple[datetime, GroupKey, datetime, bool]] = []  # (at, group, snapshot, ok)
         self.last_prune: dict[GroupKey, datetime] = {}
-        # (group, snapshot time) Sentinel protected itself (its own protect, no own unprotect since)
-        self.own_protected: set[tuple[GroupKey, datetime]] = set()
+        # (group, snapshot time) Sentinel protected itself -> the source namespace it was set for
+        self.own_protected: dict[tuple[GroupKey, datetime], tuple[str, str, str]] = {}
         self.last_sync: dict[GroupKey, datetime] = {}
         self.not_before: dict[tuple[str, GroupKey], datetime] = {}
         # (cluster_id, vmid) -> (backup day start, failures in that day)
@@ -499,7 +499,8 @@ class World:
             last_sync=dict(self.last_sync),
             not_before=dict(self.not_before),
             retention=retention,
-            own_protected=frozenset(self.own_protected),
+            own_protected=dict(self.own_protected),
+            copies=planner.copies_of(guests),
         )
 
     def retention_of(self, key: GroupKey) -> dict[str, int] | None:
@@ -647,9 +648,9 @@ class World:
             return self._reject(a, "no such snapshot")
         self.set_protected(key, a.snapshots[0], protected)
         if protected:
-            self.own_protected.add((key, a.snapshots[0]))
+            self.own_protected[(key, a.snapshots[0])] = (*(a.src or ("", "")), a.src_ns)
         else:
-            self.own_protected.discard((key, a.snapshots[0]))
+            self.own_protected.pop((key, a.snapshots[0]), None)
 
     def _do_unprotect(self, a: Action) -> None:
         self._do_protect(a, protected=False)

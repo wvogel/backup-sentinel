@@ -993,6 +993,29 @@ def fetch_task_status(conn: dict[str, Any], upid: str, timeout: float = MAINTENA
     return {"running": running, "exitstatus": exitstatus, "ended": None if running else _timestamp(data.get("endtime"))}
 
 
+def fetch_snapshot_protected(
+    conn: dict[str, Any], store: str, ns: str, group: str, snapshot: datetime, timeout: float = MAINTENANCE_TIMEOUT
+) -> bool:
+    """Whether one snapshot is protected right now (`GET /admin/datastore/{store}/protected`; the source
+    returns the flag although the schema says null). One call, no retries; an answer that is not a bool
+    raises PBSSyncError (never taken for "not protected")."""
+    backup_type, _, backup_id = group.partition("/")
+    query = {"backup-type": backup_type, "backup-id": backup_id, "backup-time": str(int(snapshot.timestamp()))}
+    if ns:
+        query["ns"] = ns
+    payload = _pbs_get_payload(
+        conn,
+        f"/api2/json/admin/datastore/{parse.quote(store, safe='')}/protected",
+        query=query,
+        retries=0,
+        timeout=timeout,
+    )
+    value = payload.get("data")
+    if not isinstance(value, bool):
+        raise PBSSyncError(f"protection of {group}@{query['backup-time']} unreadable: {value!r}")
+    return value
+
+
 def fetch_group_snapshots(
     conn: dict[str, Any], store: str, ns: str, group: str, timeout: float = MAINTENANCE_TIMEOUT
 ) -> list[dict[str, Any]]:
