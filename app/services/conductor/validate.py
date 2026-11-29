@@ -140,3 +140,9 @@ def relative_path(value: str, default: str = "/") -> str:
     path, _, fragment = value.partition("#")
     tabs = SETTINGS_TABS if path.split("?", 1)[0] == "/settings" else TABS
     return f"{path}#{fragment}" if fragment in tabs else path
+
+
+# --- stage 4: offsite ---
+# A route's switch as the ordinary form sets it: `active` only through the checked takeover.
+ROUTE_MODES = ("off", "dry_run")
+# --- end stage 4 ---

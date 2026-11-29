@@ -448,6 +448,7 @@ CONDUCTOR_KINDS = {
     "offsite_overdue": 6,
     "offsite_emergency_ran": 7,
     "offsite_emergency_stale": 7,
+    "offsite_foreign_job": 6,
     # --- end stage 4 ---
 }
 # A corrupt snapshot is announced once per snapshot (its time is the detail, part of the key), an emergency
