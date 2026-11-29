@@ -45,6 +45,9 @@ UPID_PREFIX = "restore-run:"
 KIND = "restore_test"
 KIND_MANUAL = "restore_test_manual"
 RENEW = timedelta(hours=24)  # a reason lasting this long gets its row again
+# A want the gate was not asked about for this long no longer reserves its datastore in the planner (the
+# queue skips it before the gate, e.g. it does not fit the disk now): it must not starve a GC.
+WANT_MAX_AGE = timedelta(hours=2)
 WAIT_UNKNOWN = "restore_wait_conductor_unknown"
 WAIT_ERROR = "restore_wait_gate_error"
 GATE_WAITS = (WAIT_UNKNOWN, WAIT_ERROR)
@@ -64,6 +67,7 @@ _NOT_GATED = GateAnswer(hold=False, reason="", mode="off", group=None)
 
 _lock = threading.Lock()
 _wants: dict[int, RestoreWant] = {}  # run id -> its want (runs the gate was asked about)
+_asked: dict[int, datetime] = {}  # run id -> when the gate was asked about it last
 _answers: dict[int, GateAnswer] = {}  # run id -> the last answer
 _held_logged: dict[int, str] = {}  # run id -> the held reason logged last
 _unresolved_logged: set[str] = set()
@@ -75,6 +79,7 @@ def reset() -> None:
     """Forget everything in memory (tests)."""
     with _lock:
         _wants.clear()
+        _asked.clear()
         _answers.clear()
         _held_logged.clear()
         _unresolved_logged.clear()
@@ -195,6 +200,7 @@ def check(run: Mapping[str, Any], plan: Any, *, now: datetime | None = None) -> 
         _log_once(_errors_logged, "record", "Conductor: recording a restore gate decision failed")
     with _lock:
         _wants[run_id] = want
+        _asked[run_id] = now
         _answers[run_id] = answer
         logged = _held_logged.get(run_id)
         if answer.hold:
@@ -239,9 +245,14 @@ def _reason(want: RestoreWant, mode: str, now: datetime) -> str:
 
 def _forget(run_id: int) -> None:
     with _lock:
-        _wants.pop(run_id, None)
-        _answers.pop(run_id, None)
-        _held_logged.pop(run_id, None)
+        _drop(run_id)
+
+
+def _drop(run_id: int) -> None:  # under _lock
+    _wants.pop(run_id, None)
+    _asked.pop(run_id, None)
+    _answers.pop(run_id, None)
+    _held_logged.pop(run_id, None)
 
 
 def record(run_id: int, want: RestoreWant, verdict_reason: str, mode: str, now: datetime) -> None:
@@ -285,9 +296,13 @@ def record(run_id: int, want: RestoreWant, verdict_reason: str, mode: str, now: 
     )
 
 
-def waiting_wants() -> tuple[RestoreWant, ...]:
+def waiting_wants(now: datetime | None = None) -> tuple[RestoreWant, ...]:
     """The remembered wants of runs still queued, in queue order (one query). Empty after a restart
-    until the next drain pass asks the gate (the last-plan check in `check` covers that gap)."""
+    until the next drain pass asks the gate (the last-plan check in `check` covers that gap), and while the
+    queue is paused (nothing starts then); a want not asked about for WANT_MAX_AGE is left out."""
+    from app.services import restore_config
+
+    now = now or datetime.now(UTC)
     with _lock:
         if not _wants:
             return ()
@@ -295,10 +310,12 @@ def waiting_wants() -> tuple[RestoreWant, ...]:
     queued = set(order)
     with _lock:
         for run_id in [r for r in _wants if r not in queued]:
-            _wants.pop(run_id, None)
-            _answers.pop(run_id, None)
-            _held_logged.pop(run_id, None)
-        return tuple(_wants[r] for r in order if r in _wants)
+            _drop(run_id)
+        fresh = [r for r in order if r in _wants and now - _asked.get(r, now) <= WANT_MAX_AGE]
+        wants = tuple(_wants[r] for r in fresh)
+    if wants and restore_config.queue_paused():
+        return ()
+    return wants
 
 
 def running_tasks(observed: Iterable[Task], conns: list[Mapping[str, Any]]) -> list[Task]:

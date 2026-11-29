@@ -306,13 +306,25 @@ class RunningTasksTest(GateCase):
         first, second = self.queued(100), self.queued(101)
         restore_gate.check(second, plan_for(101), now=NOW)
         restore_gate.check(first, plan_for(100), now=NOW)
-        wants = restore_gate.waiting_wants()
+        wants = restore_gate.waiting_wants(NOW)
         self.assertEqual([w.run_id for w in wants], [first["id"], second["id"]])  # queue order, not ask order
         self.assertIsInstance(wants[0], RestoreWant)
         self.assertEqual(wants[0].group, (HOST, STORE, "", "vm/100"))
         db_restore.update_run(first["id"], status="running")
-        self.assertEqual([w.run_id for w in restore_gate.waiting_wants()], [second["id"]])
+        self.assertEqual([w.run_id for w in restore_gate.waiting_wants(NOW)], [second["id"]])
         self.assertIsNone(restore_gate.queue_note(first["id"]))
+
+    def test_a_want_not_asked_about_for_long_or_a_paused_queue_reserves_nothing(self):
+        from app.services import restore_config
+
+        self.mode("active")
+        self.tick(tasks=self.gc_running())
+        run = self.queued()
+        restore_gate.check(run, plan_for(), now=NOW)
+        self.assertEqual(len(restore_gate.waiting_wants(NOW + timedelta(hours=1))), 1)
+        self.assertEqual(restore_gate.waiting_wants(NOW + restore_gate.WANT_MAX_AGE + timedelta(minutes=1)), ())
+        with mock.patch.object(restore_config, "queue_paused", return_value=True):
+            self.assertEqual(restore_gate.waiting_wants(NOW), ())
 
     def test_queue_note_tells_the_last_wait(self):
         self.mode("active")
