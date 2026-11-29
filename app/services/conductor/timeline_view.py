@@ -498,7 +498,14 @@ def _notes(
     notes: list[dict[str, str]] = []
     hosts = {lane["host"] for lane in _ds_lane_ids(data)}
     nodes = {lane["label"] for lane in data["lanes"] if lane["kind"] == "node"}
-    if info.cluster_mode != "dry_run":
+    if info.cluster_mode == "active":  # Sentinel runs the cluster's backups (seen live: the note said "off")
+        if active_ds and dry_ds:
+            notes.append({"cls": "info", "text": t("conductor.rt_note_cluster_active_ds_mixed")})
+        elif active_ds:
+            notes.append({"cls": "info", "text": t("conductor.rt_note_cluster_active_ds_active")})
+        elif dry_ds:
+            notes.append({"cls": "info", "text": t("conductor.rt_note_cluster_active_ds_dry")})
+    elif info.cluster_mode != "dry_run":
         if dry_ds:
             notes.append({"cls": "info", "text": t("conductor.rt_note_ds_only")})
         elif active_ds:

@@ -491,6 +491,25 @@ class EmptyStateTests(ViewTestCase):
             "The cluster is off; only the datastores in dry run are planned.", [n["text"] for n in view["notes"]]
         )
 
+    def test_the_note_of_an_active_cluster_says_sentinel_runs_its_backups(self) -> None:
+        # Seen live (v3.43.8): an active cluster's box said "The cluster is off; ...".
+        expected = {
+            ("active",): "Sentinel runs this cluster's backups and the tasks on the active datastores.",
+            ("dry_run",): "Sentinel runs this cluster's backups; the datastores in dry run are only planned.",
+            ("active", "dry_run"): "Sentinel runs this cluster's backups and the tasks on the active datastores;"
+            " the datastores in dry run are only planned.",
+        }
+        lane_b = {"id": f"ds:{HOST}/store-b", "kind": "datastore", "label": f"{HOST}/store-b", "host": HOST,
+                  "store": "store-b"}  # fmt: skip
+        for modes, text in expected.items():
+            ds_modes = dict(zip([(HOST, "store-a"), (HOST, "store-b")], modes, strict=False))
+            view = build(data(lanes=[*LANES, lane_b]), cluster_mode="active", ds_modes=ds_modes)
+            notes = [n["text"] for n in view["notes"]]
+            self.assertIn(text, notes, modes)
+            self.assertFalse(any("off" in n for n in notes), (modes, notes))
+        notes = [n["text"] for n in build(data(), cluster_mode="off", ds_modes={(HOST, "store-a"): "active"})["notes"]]
+        self.assertIn("The cluster is off; Sentinel only conducts the active datastores.", notes)
+
     def test_an_unreadable_pbs_is_named_with_its_reason(self) -> None:
         for why, text in (
             ("pbs-main: no Sys.Audit on /system/tasks", "no right to list its tasks: Sys.Audit is missing"),
