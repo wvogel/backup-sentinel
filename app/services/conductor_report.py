@@ -60,6 +60,11 @@ _EVENT_KEYS = {
     "conductor.cluster_hand_back": "cluster_hand_back",
     "conductor.cluster_hand_back_item": "pve_jobs_on",
     "conductor.cluster_switch": "cluster_switch",
+    # a cluster's maintenance windows (target = the cluster's slug; details "<action>: <window> — <reason>")
+    "conductor.maintenance_created": "maintenance_created",
+    "conductor.maintenance_changed": "maintenance_changed",
+    "conductor.maintenance_deleted": "maintenance_deleted",
+    "conductor.maintenance_ended": "maintenance_ended",
     # stage 4: a route's own pulls (target "<src host>/<store>[/ns] -> <dst host>/<store>[/ns]"; see _route_events)
     "conductor.route_activate": "route_activate",
     "conductor.route_hand_back": "route_hand_back",
@@ -74,7 +79,9 @@ EVENTS = (
     "emergency_backup_created", "emergency_backup_removed",
     "route_activate", "route_hand_back", "route_mode", "sync_jobs_off", "sync_jobs_on", "emergency_sync_created",
     "emergency_sync_removed", "other_takeover",
+    "maintenance_created", "maintenance_changed", "maintenance_deleted", "maintenance_ended",
 )  # fmt: skip
+_MAINTENANCE_EVENTS = ("maintenance_created", "maintenance_changed", "maintenance_deleted", "maintenance_ended")
 # The job lists a cluster's take / hand-back names in its audit details ("<label>: a, b; ..."): only the job
 # ids are shown, never a reason or a failure (the "skipped" part is not read at all).
 _CLUSTER_LISTS = {
@@ -91,7 +98,8 @@ _PVE_NOT_DONE = ("NOT changed", "NOT restored", "UNKNOWN")
 def held_reasons() -> frozenset[str]:
     """Reasons of a decision that held something back on purpose: something else was running or chosen, a
     switch held it, a guard limited it, every wait of the restore gate except its own failure, and (stage 3)
-    a backup waiting for its node, a slot, its last run's result, the night window or PVE's lock. A backup
+    a backup waiting for its node, a slot, its last run's result, the night window, PVE's lock or a maintenance
+    window of its cluster. A backup
     that cannot happen at all (guest gone, moved, no target, refused) is not a hold. (Stage 4) a pull waiting
     for its route's switch, a free slot, a namespace pull, a busy end, its back-off or a stopped cluster; a
     pull not needed (`offsite_pulled_this_cycle`) is neither held nor failed."""
@@ -103,7 +111,7 @@ def held_reasons() -> frozenset[str]:
     }  # fmt: skip
     backup_waits = {
         backup_exec.NODE_BUSY, backup_exec.SLOT_FULL, backup_exec.OWN_OPEN, backup_exec.OUTSIDE_NIGHT,
-        backup_exec.GUEST_LOCKED,
+        backup_exec.GUEST_LOCKED, backup_exec.CLUSTER_MAINTENANCE,
     }  # fmt: skip
 
     waits = {
@@ -225,6 +233,18 @@ def _cluster_events(row: Mapping[str, Any], event: str, tz: ZoneInfo) -> list[di
     return out
 
 
+def _maintenance_event(row: Mapping[str, Any], event: str, tz: ZoneInfo) -> dict[str, Any]:
+    """A maintenance window created, changed, deleted or ended early: the cluster and the window in language-
+    neutral words ("once · 2026-12-01 22:00 · 120 min", "weekly_1 · 22:00 · 120 min"; a change "old → new"),
+    never its reason (free text)."""
+    slug = str(row.get("target") or "")
+    details = str(row.get("details") or "")
+    _action, _sep, rest = details.partition(": ")
+    window = rest.split(" — ", 1)[0].strip().replace(" -> ", " → ")
+    return {"date": _date(row["created_at"], tz), "event": event, "target": slug, "change": window,
+            "slugs": [slug] if slug else None}  # fmt: skip
+
+
 def _route_target(target: str, names: Mapping[str, str]) -> tuple[str, list[DsKey]]:
     """ "a/s[/ns] -> b/t[/ns]" with display names, and the two datastores; a target of another shape as it is."""
     shown, stores = [], []
@@ -290,6 +310,8 @@ def _events(
         return _cluster_events(row, event, tz)
     if event in ("route_activate", "route_hand_back", "route_mode"):
         return _route_events(row, event, names, slugs_by_store, tz)
+    if event in _MAINTENANCE_EVENTS:
+        return [_maintenance_event(row, event, tz)]
     found = _event(row, names, slugs_by_store, cluster_slugs, tz)
     return [found] if found is not None else []
 

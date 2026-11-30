@@ -15,7 +15,8 @@
    locked, a template); a vzdump running on the node (`node_busy` - also the guard after a crash between the POST
    and storing its UPID: level-triggered, no step pointer); the target datastore's backup writers on its PBS
    (`slot_full`; unreadable: `recheck_failed`); one start per node and the datastore's slots per tick; then the
-   mode and switches read again from the database (`switched_off` / `held_by_switch`). Then the own task is
+   mode, switches and the cluster's maintenance windows read again from the database (`switched_off` /
+   `held_by_switch` / `cluster_maintenance`). Then the own task is
    RECORDED before the POST (the partial unique index is the last guard), the vzdump is started through
    `pve_write.start_vzdump` with the guest's job options (`job_options`), and the UPID is stored with it.
    PVE answering "OK" (the guest is on another node) closes the row "not started" (no attempt); a refusal with a
@@ -36,8 +37,8 @@ from typing import Any
 from app import db
 from app.services import notifications, pve_tasks, task_log_excerpt
 from app.services.api_client import APIError
-from app.services.conductor import dryrun, job_options, observer, pve_write, readiness
-from app.services.conductor.model import Action, DsKey, Guest
+from app.services.conductor import dryrun, job_options, maintenance, observer, pve_write, readiness
+from app.services.conductor.model import Action, Cluster, DsKey, Guest
 from app.services.conductor.observer import LOST_PREFIX, Observation
 from app.services.conductor.planner import backup_slots
 from app.services.conductor.planner import night_due as planner_night_due
@@ -84,13 +85,14 @@ START_REFUSED = "start_refused"
 NOT_STARTED_REASON = "not_started"
 GLOBAL_STOP = "global_stop"
 CLUSTER_STOP = "cluster_stop"
+CLUSTER_MAINTENANCE = "cluster_maintenance"  # a maintenance window of the cluster holds (read fresh)
 OUTSIDE_NIGHT = "outside_night"  # stage 3 A4: no new backup outside the cluster's night window
 GUEST_REFUSED = "guest_refused"  # R3: PVE refused this guest's start (4xx): left for the rest of the night
 TARGET_DIFFERS = "target_differs_from_job"  # A6: the target is not where the guest's job wrote (a full backup)
 REASONS = (OUTSIDE_NIGHT, TARGET_DIFFERS, GUEST_REFUSED,
     OWN_OPEN, NO_CONNECTION, NO_TARGET, GUEST_GONE, GUEST_MOVED, GUEST_LOCKED, TEMPLATE, NODE_BUSY, SLOT_FULL,
     RECHECK_FAILED, GUARD_ONE_START, SWITCHED_OFF, HELD_BY_SWITCH, PERMISSION_HELD, OUTCOME_UNKNOWN, START_REFUSED,
-    NOT_STARTED_REASON, GLOBAL_STOP, CLUSTER_STOP,
+    NOT_STARTED_REASON, GLOBAL_STOP, CLUSTER_STOP, CLUSTER_MAINTENANCE,
 )  # fmt: skip
 # Reasons whose row is written once per hold (the planner plans the held start again every minute).
 _HOLD_REASONS = {
@@ -98,7 +100,7 @@ _HOLD_REASONS = {
     GUEST_REFUSED,
     TARGET_DIFFERS,
     OWN_OPEN, NO_CONNECTION, NO_TARGET, GUEST_GONE, GUEST_MOVED, GUEST_LOCKED, TEMPLATE, NODE_BUSY, SLOT_FULL,
-    RECHECK_FAILED, GUARD_ONE_START, SWITCHED_OFF, HELD_BY_SWITCH, PERMISSION_HELD,
+    RECHECK_FAILED, GUARD_ONE_START, SWITCHED_OFF, HELD_BY_SWITCH, PERMISSION_HELD, CLUSTER_MAINTENANCE,
 }  # fmt: skip
 # Rows of a start that did not happen (the view says "not started"): the holds and PVE's refusal / no start.
 NOT_STARTED_REASONS = frozenset(_HOLD_REASONS | {START_REFUSED, NOT_STARTED_REASON})
@@ -293,6 +295,8 @@ def notify_state(obs: Observation, now: datetime) -> None:
         since = db.get_conductor_cluster(c.id).get("active_since")
         if since is not None and since > c.day_start:  # R2: active only since this night began - not its miss
             continue
+        if missed_by_maintenance(c):  # a planned pause, not an alarm: the night list names it with its reason
+            continue
         for g in obs.state.guests:
             if g.cluster_id == c.id and g.plan.backup and g.target is not None and not g.needs_attention and \
                     not g.gone and planner_night_due(g, obs.state.snaps.get(g.target), c):  # fmt: skip
@@ -305,6 +309,21 @@ def notify_state(obs: Observation, now: datetime) -> None:
         if c.mode == MODE:
             for jid in emergency_backup.stale(c.id, now):
                 _notify("emergency_backup_stale", f"{names.get(c.id, c.id)}/{jid}")
+
+
+def missed_by_maintenance(c: Cluster) -> bool:
+    """Whether a maintenance window of the cluster overlapped this backup day's night window [day_start,
+    night_end): the guests still due then did not run because of a planned pause - no `backup_missed` alarm."""
+    end = c.night_end if c.night_end is not None else c.day_start + timedelta(days=1)
+    return bool(maintenance.during(c.maintenance, c.day_start, end))
+
+
+def _hourly_all_in_maintenance(c: Cluster, plan: Any, day: Any, tz: Any, start: Any, end: Any) -> bool:
+    """Whether every slot of the guest's day lies inside a maintenance window of its cluster (no alarm)."""
+    from app.services.conductor import cadence
+
+    slots = cadence.slots(day, tz, plan.hourly_every or 1, start, end)
+    return bool(slots) and all(maintenance.covers(c.maintenance, slot) for slot in slots)
 
 
 def _notify_emergency_runs(obs: Observation, now: datetime, names: Mapping[int, str]) -> None:
@@ -381,7 +400,8 @@ def _notify_unreachable_targets(obs: Observation, now: datetime, names: Mapping[
 def _notify_hourly_missed(obs: Observation, now: datetime, names: Mapping[int, str]) -> None:
     """D1: once today's daytime window has ended, an hourly guest of an active cluster that has NO backup ended
     within it is announced once per guest and day (`hourly_missed`). A single skipped slot is not: the next slot
-    counts (missed slots are never caught up)."""
+    counts (missed slots are never caught up). A guest all of whose slots that day lay inside a maintenance window
+    of its cluster is not announced (a planned pause)."""
     from zoneinfo import ZoneInfo
 
     from app.config import DEFAULT_TIMEZONE
@@ -409,6 +429,8 @@ def _notify_hourly_missed(obs: Observation, now: datetime, names: Mapping[int, s
         if since is not None and since > begin:  # active only since the window began: not its miss
             continue
         for g in hourly:
+            if _hourly_all_in_maintenance(c, g.plan, day, tz, start, end):  # slots in a planned pause: no alarm
+                continue
             ended = [s.ended for s in obs.state.snaps.get(g.target, ()) if s.ended is not None]
             if not any(begin <= e <= finish for e in ended):
                 _notify("hourly_missed", f"{names.get(c.id, c.id)}/{g.vmid}", f"{day:%Y-%m-%d}")
@@ -795,7 +817,14 @@ class _Run:
             return OUTSIDE_NIGHT
         c_pause, c_stopped = clusters.get(cid, (None, False))
         held = [u for u in (pause, c_pause, nodes.get((cid, node)), maintenance.get(host)) if u and u > self.now]
-        return HELD_BY_SWITCH if stopped or c_stopped or held else None
+        if stopped or c_stopped or held:
+            return HELD_BY_SWITCH
+        try:  # the cluster's maintenance window (a planned pause with a reason), read fresh as well
+            window = observer.maintenance_now(cid, self.now)
+        except Exception:
+            logger.exception("Conductor: maintenance windows unreadable; no backup started on cluster %s", cid)
+            return RECHECK_FAILED
+        return CLUSTER_MAINTENANCE if window is not None else None
 
     # one start
 

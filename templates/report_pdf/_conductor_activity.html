@@ -38,7 +38,7 @@
       <td>{{ day(e.date) }}</td>
       <td class="wrap">{{ word('conductor_event_', e.event) }}</td>
       <td class="wrap">{{ e.target }}</td>
-      <td class="wrap">{% for part in e.change.split(' → ') if part %}{{ word('conductor_word_', part) }}{% if not loop.last %} → {% endif %}{% endfor %}</td>
+      <td class="wrap">{% for part in e.change.split(' → ') if part %}{% for bit in part.split(' · ') %}{{ word('conductor_word_', bit) }}{% if not loop.last %} · {% endif %}{% endfor %}{% if not loop.last %} → {% endif %}{% endfor %}</td>
     </tr>{% endfor %}</tbody>
   </table>
   {% endif %}

@@ -554,6 +554,36 @@ MIGRATIONS: list[tuple[int, str, list[str]]] = [
             "ALTER TABLE conductor_tasks ADD COLUMN IF NOT EXISTS group_snapshots JSONB",
         ],
     ),
+    (
+        41,
+        "Conductor: maintenance windows per cluster",
+        # A planned pause of one cluster with a reason, one-time (start_at, UTC) or weekly (weekday Monday = 0,
+        # local start_time in the app's time zone); 15 minutes to 7 days. "End now" ends only the current
+        # occurrence (ended_occurrence_start / ended_at / ended_by). A window goes with its cluster. Additive;
+        # running it again changes nothing.
+        [
+            """CREATE TABLE IF NOT EXISTS conductor_maintenance (
+                id BIGSERIAL PRIMARY KEY,
+                cluster_id BIGINT NOT NULL REFERENCES clusters(id) ON DELETE CASCADE,
+                kind TEXT NOT NULL CHECK (kind IN ('once', 'weekly')),
+                start_at TIMESTAMPTZ,
+                weekday SMALLINT CHECK (weekday BETWEEN 0 AND 6),
+                start_time TIME,
+                duration_minutes INTEGER NOT NULL CHECK (duration_minutes BETWEEN 15 AND 10080),
+                reason TEXT NOT NULL CHECK (char_length(reason) BETWEEN 1 AND 200),
+                created_by TEXT NOT NULL DEFAULT '',
+                created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                updated_by TEXT,
+                updated_at TIMESTAMPTZ,
+                ended_occurrence_start TIMESTAMPTZ,
+                ended_at TIMESTAMPTZ,
+                ended_by TEXT,
+                CHECK ((kind = 'once' AND start_at IS NOT NULL AND weekday IS NULL AND start_time IS NULL)
+                    OR (kind = 'weekly' AND start_at IS NULL AND weekday IS NOT NULL AND start_time IS NOT NULL))
+            )""",
+            "CREATE INDEX IF NOT EXISTS idx_conductor_maintenance_cluster ON conductor_maintenance (cluster_id)",
+        ],
+    ),
 ]
 
 

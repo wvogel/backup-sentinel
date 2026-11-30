@@ -1,7 +1,9 @@
 {#- A cluster whose backups Sentinel conducts: the shield, and beside it whether Sentinel also maintains the
-    datastores of its diagram (start page card and cluster page header). -#}
-{% macro marks(conducted, maintenance) -%}
+    datastores of its diagram (start page card and cluster page header). `window`: the tooltip of a maintenance
+    window of the cluster that holds now (a wrench; nothing while none holds). -#}
+{% macro marks(conducted, maintenance, window=None) -%}
 {% if conducted %}<span class="conducted-shield" role="img" aria-label="{{ t('dashboard.conducted') }}" data-tooltip="{{ t('dashboard.conducted') }}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path class="conducted-shield-body" d="M12 3l7 3v5c0 4.6-2.9 8.3-7 10-4.1-1.700-7-5.400-7-10V6l7-3z"/><path class="conducted-shield-check" d="M8.800 12.200l2.300 2.300 4.200-4.600"/></svg></span>{% endif %}
           {%- if maintenance %}{% set m = maintenance %}
           {%- set m_text = t('dashboard.maintained_all', total=m.total) if not m.missing else t('dashboard.maintained_missing', active=m.active, total=m.total, list=m.missing|join(', ')) %}<span class="conducted-store{{ ' is-missing' if m.missing }}" role="img" aria-label="{{ m_text }}" data-tooltip="{{ m_text }}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse class="conducted-store-body" cx="12" cy="6" rx="7" ry="3"/><path class="conducted-store-body" d="M5 6v12c0 1.700 3.100 3 7 3s7-1.300 7-3V6"/>{% if not m.missing %}<path class="conducted-store-check" d="M8.800 13.400l2.300 2.300 4.200-4.600"/>{% else %}<path class="conducted-store-check" d="M12 11v4M12 17.600v.01"/>{% endif %}</svg></span>{% endif %}
+          {%- if window %}<span class="maint-wrench" role="img" aria-label="{{ window }}" data-tooltip="{{ window }}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3.6 17.4a1.4 1.4 0 0 0 2 2l5.7-5.7a4 4 0 0 0 5.4-5.4l-2.5 2.5-2-2z"/></svg></span>{% endif %}
 {%- endmacro %}

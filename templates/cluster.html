@@ -23,7 +23,7 @@
           <svg class="header-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0114.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0020.49 15"/></svg>
         </button>
       </form>
-      {{ conducted_marks.marks(conducted, maintenance) }}{{ cluster.name }}
+      {{ conducted_marks.marks(conducted, maintenance, maint_status.mark if maint_status else None) }}{{ cluster.name }}
     </h2>
     {%- set placed = [] %}
     {%- for column in topology.columns %}{% for group in column %}{% if group.conn_id %}{% set _ = placed.append(group.conn_id) %}{% endif %}{% endfor %}{% endfor %}
@@ -71,7 +71,7 @@
 {%- set admin_conductor = conductor and conductor.admin %}
 {%- set mode_line = conductor and not conductor.admin and conductor.settings.mode != 'off' %}
 {%- set show_active = cluster_active and cluster_active.mode != 'off' %}
-{%- set has_run = switch or show_active or mode_line or run %}
+{%- set has_run = switch or show_active or mode_line or run or maint_status %}
 {%- set has_settings = admin_conductor %}
 {%- set has_readiness = admin_conductor or pve_box or pve_notice or pve_count or gone_box %}
 {%- set has_jobs = jobs_view %}
@@ -387,6 +387,8 @@
 <div class="settings-tab-panel" id="panel-run" role="tabpanel" aria-labelledby="tab-run">
 {#- The operator's switch (every role sees the state, admins the buttons): not tied to the dry-run box below. -#}
 {% if switch %}{% from "_conductor_switch.html" import line as switch_line with context %}{{ switch_line(switch, '/clusters/' ~ cluster.slug ~ '#run') }}{% endif %}
+{#- A maintenance window of the cluster holds: its line (every role; admins can end it). -#}
+{% if maint_status %}{% include "_conductor_maintenance_line.html" %}{% endif %}
 {% if show_active %}{% include "_conductor_cluster_active.html" %}{% endif %}{#- stage 3 -#}
 {#- Viewers and operators: the mode in one line (admins set it in the tab "Einstellungen"). -#}
 {% if mode_line %}<p class="muted conductor-mode-line">{{ t('conductor.mode_line', mode=t('conductor.mode_' ~ conductor.settings.mode)) }}</p>{% endif %}
@@ -398,6 +400,7 @@
 {%- if has_settings %}
 <div class="settings-tab-panel" id="panel-run-settings" role="tabpanel" aria-labelledby="tab-run-settings">
 {% include "_conductor_settings.html" %}
+{% if maint_box %}{% include "_conductor_maintenance.html" %}{% endif %}
 </div>
 {%- endif %}
 

@@ -35,6 +35,7 @@ from app.services.conductor import (
     app_defaults,
     cadence,
     job_retention,
+    maintenance,
     offsite_ids,
     offsite_observe,
     page,
@@ -1611,13 +1612,36 @@ def cluster_switches(now: datetime) -> tuple[dict[int, tuple[datetime | None, bo
     return clusters, nodes
 
 
+def maintenance_spans(now: datetime, cluster_id: int | None = None) -> dict[int, tuple[maintenance.Span, ...]]:
+    """cluster id -> its maintenance windows from `maintenance.HORIZON_BACK` before to `HORIZON_AHEAD` after `now`
+    (`maintenance.merged`: overlapping ones as one), in the app's time zone. Read from the database every call."""
+    tz = ZoneInfo(DEFAULT_TIMEZONE)
+    since, until = now - maintenance.HORIZON_BACK, now + maintenance.HORIZON_AHEAD
+    by_cluster: dict[int, list[maintenance.Window]] = {}
+    for row in db.list_maintenance(cluster_id):
+        by_cluster.setdefault(int(row["cluster_id"]), []).append(maintenance.Window.of(row))
+    return {
+        cid: tuple(maintenance.merged(maintenance.all_occurrences(windows, since, until, tz)))
+        for cid, windows in by_cluster.items()
+    }
+
+
+def maintenance_now(cluster_id: int, now: datetime) -> maintenance.Span | None:
+    """The cluster's maintenance that holds at `now`, read fresh (the executors' check before a start)."""
+    return maintenance.active(maintenance_spans(now, cluster_id).get(cluster_id, ()), now)
+
+
 def _with_switches(
-    part: _ClusterPart, clusters: Mapping[int, tuple[datetime | None, bool]], nodes: Mapping[tuple[int, str], datetime]
+    part: _ClusterPart,
+    clusters: Mapping[int, tuple[datetime | None, bool]],
+    nodes: Mapping[tuple[int, str], datetime],
+    windows: Mapping[int, tuple[maintenance.Span, ...]] | None = None,
 ) -> _ClusterPart:
     pause, stopped = clusters.get(part.cluster.id, (None, False))
+    spans = (windows or {}).get(part.cluster.id, ())
     return replace(
         part,
-        cluster=replace(part.cluster, pause_until=pause, stopped=stopped),
+        cluster=replace(part.cluster, pause_until=pause, stopped=stopped, maintenance=spans),
         nodes=[replace(n, maintenance_until=nodes.get((n.cluster_id, n.name))) for n in part.nodes],
     )
 
@@ -2069,8 +2093,10 @@ def _observe(now: datetime) -> Observation:
         _once.ok(("cluster", cid), f"observing cluster {clusters[cid]['name']}")
     # stage 3: the clusters' and nodes' switches; the nodes an emergency backup run just ended on
     switched, maintained = cluster_switches(now)
+    windows = maintenance_spans(now)  # the clusters' maintenance windows (a planned pause with a reason)
     parts = [
-        _settle_after_emergency(_with_switches(p, switched, maintained), clusters[p.cluster.id], now) for p in parts
+        _settle_after_emergency(_with_switches(p, switched, maintained, windows), clusters[p.cluster.id], now)
+        for p in parts
     ]
     guests = [g for p in parts for g in p.guests]
 

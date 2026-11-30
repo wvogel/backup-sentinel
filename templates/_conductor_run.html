@@ -4,7 +4,8 @@
     bars is "Jobs heute" (filled) or "Sentinel" (hatched). Sentinel is the norm: its own bars carry no mark;
     a bar that is not Sentinel's where Sentinel conducts its kind is drawn as the exception (dashed outline,
     "is-foreign"). The same fragment is served on its own for the refresh (static/js/run-box.js), which also
-    zooms and pans the chart (the toolbar; the track column widens, x stays in percent). -#}
+    zooms and pans the chart (the toolbar; the track column widens, x stays in percent). The cluster's maintenance
+    windows are bands (`run.maint_bands`, percent like the bars) in the axis and behind the node lanes' bars. -#}
 {#- A failed own task's log excerpt (untrusted text: escaped by Jinja, read live via "Ganzes Log" into textContent
     by static/js/run-box.js). `key` keeps the block open across the refresh. -#}
 {%- macro log_details(log, summary, key) -%}
@@ -39,6 +40,8 @@
       {% for kind in ['backup', 'sync', 'verify', 'gc', 'prune', 'restore', 'other', 'ink'] %}
       <pattern id="rt-hatch-{{ kind }}" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line class="rt-hatch-line is-{{ kind }}" x1="0" y1="0" x2="0" y2="6"/></pattern>
       {% endfor %}
+      {#- The cluster's maintenance windows: a light tint with a fine hatch behind the bars. -#}
+      <pattern id="rt-hatch-maint" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(-45)"><rect class="rt-maint-tint" x="0" y="0" width="6" height="6"/><line class="rt-maint-line" x1="0" y1="0" x2="0" y2="6"/></pattern>
     </defs>
   </svg>
 
@@ -61,6 +64,7 @@
       <div class="rt-corner" aria-hidden="true"></div>
       <div class="rt-axis" aria-hidden="true">
         <svg class="rt-svg" width="100%" height="46">
+          {%- for band in run.maint_bands %}<rect class="rt-maint is-axis" x="{{ band.x }}%" y="0" width="{{ band.w }}%" height="46" data-tooltip="{{ band.tip }}"/>{% endfor %}
           {%- for tick in run.ticks %}
           <text class="rt-tick-label" x="{{ tick.x }}%" y="11" text-anchor="middle">{{ tick.label }}</text>
           {%- if tick.date %}<text class="rt-tick-date" x="{{ tick.x }}%" y="25" text-anchor="middle">{{ tick.date }}</text>{% endif %}
@@ -82,6 +86,7 @@
         <div class="rt-track{% if loop.first %} is-first{% endif %}">
           {#- One tab stop for the whole chart (static/js/run-box.js: arrow keys move between bars); the text of a bar is its data-tooltip, the script derives its accessible name from it. -#}
           <svg class="rt-svg" width="100%" height="{{ row.height }}" role="group" aria-label="{{ row.label }}">
+            {%- if lane.kind == 'node' %}{% for band in run.maint_bands %}<rect class="rt-maint" x="{{ band.x }}%" y="0" width="{{ band.w }}%" height="100%" role="img" aria-label="{{ band.tip }}" data-tooltip="{{ band.tip }}"/>{% endfor %}{% endif %}
             <use href="#rt-grid"/>
             {%- for bar in row.bars %}
             {%- if bar.tick %}
@@ -122,6 +127,9 @@
     <li><svg width="16" height="12" aria-hidden="true"><rect aria-hidden="true" class="rt-swatch is-virtual is-ink" x="1" y="2" width="8" height="8" rx="2"/><line class="rt-cut" x1="9.5" x2="9.5" y1="0" y2="12"/></svg>{{ t('conductor.rt_legend_cut') }}</li>
     {% endif %}
     <li><svg width="16" height="10" aria-hidden="true"><rect aria-hidden="true" class="rt-swatch is-real is-ink is-failed" x="1" y="1" width="14" height="8" rx="2"/></svg>{{ t('conductor.rt_legend_failed') }}</li>
+    {% if run.legend_maint %}
+    <li><svg width="16" height="10" aria-hidden="true"><rect aria-hidden="true" class="rt-maint is-swatch" x="1" y="1" width="14" height="8" rx="2"/></svg>{{ t('conductor_backup.maint_legend') }}</li>
+    {% endif %}
   </ul>
 
   {% if run.night %}<p class="rt-night">{{ run.night }}</p>

@@ -1,4 +1,5 @@
-"""Stage 3: a cluster switched to active (Sentinel runs its backups), handed back, paused, stopped, continued.
+"""Stage 3: a cluster switched to active (Sentinel runs its backups), handed back, paused, stopped, continued;
+its maintenance windows (created, changed, deleted, ended now).
 
 Admin only (state-changing requests default to admin, app.web.auth; the preview is an admin read). Every change is
 in the audit log with old -> new. The work is app.services.conductor.cluster_takeover.
@@ -9,6 +10,7 @@ from __future__ import annotations
 import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
@@ -17,8 +19,9 @@ from starlette import status
 from starlette.datastructures import FormData
 
 from app import db
+from app.config import DEFAULT_TIMEZONE
 from app.i18n import t
-from app.services.conductor import cluster_takeover, switch_view, validate
+from app.services.conductor import cluster_takeover, maintenance, maintenance_view, switch_view, validate
 from app.services.conductor.validate import Invalid
 from app.web.common import common_context, settings_actor, templates
 
@@ -213,6 +216,101 @@ async def takeover_item(request: Request, cluster_slug: str) -> RedirectResponse
         why = cluster_takeover.resolve_item(cluster["id"], row_id, action, settings_actor(request), datetime.now(UTC))
         if why:
             raise Invalid(f"takeover_id: {why}")
+        return _back(cluster_slug)
+
+    return await _run(handle)
+
+
+# --- maintenance windows (a planned pause of the cluster with a reason) ---
+# Who may: exactly who may pause the cluster - admins (state-changing requests default to admin, app.web.auth;
+# the origin check of app.web.csrf covers these forms like every other POST).
+
+
+def _back_settings(slug: str, **params: str) -> RedirectResponse:
+    query = "&".join(f"{k}={v}" for k, v in params.items())
+    return RedirectResponse(
+        url=f"/clusters/{slug}{'?' + query if query else ''}#run-settings", status_code=status.HTTP_303_SEE_OTHER
+    )
+
+
+def _window(cluster: dict[str, Any], window_id: int) -> dict[str, Any]:
+    row = db.get_maintenance(window_id)
+    if row is None or row["cluster_id"] != cluster["id"]:
+        raise HTTPException(status_code=404, detail="Maintenance window not found")
+    return row
+
+
+def _spec(fields: Any, reason: str) -> str:
+    return f"{maintenance.describe(fields, ZoneInfo(DEFAULT_TIMEZONE))} — {reason}"
+
+
+@router.post("/clusters/{cluster_slug}/conductor/maintenance")
+async def maintenance_create(request: Request, cluster_slug: str) -> RedirectResponse:
+    """A new maintenance window (one-time or weekly); validated on the server, back to the settings tab."""
+    form = await request.form()
+
+    def handle() -> RedirectResponse:
+        cluster = _cluster(cluster_slug)
+        now = datetime.now(UTC)
+        try:
+            fields = maintenance.parse_form(form, ZoneInfo(DEFAULT_TIMEZONE), now)
+        except maintenance.Invalid as error:
+            return _back_settings(cluster_slug, maint_error=error.key.removeprefix("maintenance."))
+        db.insert_maintenance(cluster["id"], fields, settings_actor(request), now)
+        _audit(request, "conductor.maintenance_created", cluster["slug"], f"created: {_spec(fields, fields['reason'])}")
+        return _back_settings(cluster_slug, maint="saved")
+
+    return await _run(handle)
+
+
+@router.post("/clusters/{cluster_slug}/conductor/maintenance/{window_id}")
+async def maintenance_edit(request: Request, cluster_slug: str, window_id: int) -> RedirectResponse:
+    form = await request.form()
+
+    def handle() -> RedirectResponse:
+        cluster = _cluster(cluster_slug)
+        row = _window(cluster, window_id)
+        now = datetime.now(UTC)
+        try:
+            fields = maintenance.parse_form(form, ZoneInfo(DEFAULT_TIMEZONE), now)
+        except maintenance.Invalid as error:
+            return _back_settings(cluster_slug, maint_error=error.key.removeprefix("maintenance."))
+        db.update_maintenance(window_id, fields, settings_actor(request), now)
+        old = maintenance.describe(row, ZoneInfo(DEFAULT_TIMEZONE))
+        new = maintenance.describe(fields, ZoneInfo(DEFAULT_TIMEZONE))
+        _audit(
+            request, "conductor.maintenance_changed", cluster["slug"], f"changed: {old} -> {new} — {fields['reason']}"
+        )
+        return _back_settings(cluster_slug, maint="saved")
+
+    return await _run(handle)
+
+
+@router.post("/clusters/{cluster_slug}/conductor/maintenance/{window_id}/delete")
+async def maintenance_delete(request: Request, cluster_slug: str, window_id: int) -> RedirectResponse:
+    def handle() -> RedirectResponse:
+        cluster = _cluster(cluster_slug)
+        row = _window(cluster, window_id)
+        db.delete_maintenance(window_id)
+        _audit(request, "conductor.maintenance_deleted", cluster["slug"], f"deleted: {_spec(row, row['reason'])}")
+        return _back_settings(cluster_slug, maint="deleted")
+
+    return await _run(handle)
+
+
+@router.post("/clusters/{cluster_slug}/conductor/maintenance-end")
+async def maintenance_end(request: Request, cluster_slug: str) -> RedirectResponse:
+    """End the maintenance that holds now: only the current occurrence of each window (a weekly series goes on
+    next week). A manual pause or stop of the cluster is not touched."""
+
+    def handle() -> RedirectResponse:
+        cluster = _cluster(cluster_slug)
+        now = datetime.now(UTC)
+        for window, occ in maintenance_view.end_now(cluster["id"], now, settings_actor(request)):
+            fields = {"kind": window.kind, "start_at": occ.start if window.kind == "once" else None,
+                      "weekday": window.weekday, "start_time": window.start_time,
+                      "duration_minutes": window.duration_minutes}  # fmt: skip
+            _audit(request, "conductor.maintenance_ended", cluster["slug"], f"ended: {_spec(fields, window.reason)}")
         return _back(cluster_slug)
 
     return await _run(handle)

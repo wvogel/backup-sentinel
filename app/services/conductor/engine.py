@@ -28,7 +28,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta
 
 from app import db
-from app.services.conductor import dryrun, observer
+from app.services.conductor import dryrun, maintenance, observer
 from app.services.conductor.model import Action, State
 from app.services.conductor.planner import plan
 
@@ -166,6 +166,7 @@ def tick(now: datetime, act: Act | None = None) -> None:
             try:  # mark ended virtual tasks, delete rows older than KEEP_DAYS: dry run and active alike
                 db.finish_conductor_decisions(now, now - timedelta(days=dryrun.KEEP_DAYS))
                 db.trim_own_tasks(now - timedelta(days=OWN_TASK_KEEP_DAYS))  # protect/unprotect are kept
+                db.trim_maintenance(now - timedelta(days=maintenance.KEEP_PAST_DAYS))  # over one-time windows
             except Exception as exc:
                 if failure is None:
                     failure = exc

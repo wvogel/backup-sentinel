@@ -1,0 +1,75 @@
+{#- The box "Wartungsfenster" of the cluster's settings tab (admins; `maint_box` is
+    app/services/conductor/maintenance_view.box). A window is a planned pause of the cluster with a reason,
+    one-time or weekly; the server validates every field (`maintenance.parse_form`) and comes back here. The
+    fields that only apply to one kind or to a custom duration are hidden by CSS (:has), never by a script. -#}
+{%- set mb = maint_box %}
+{%- macro window_form(action, f, key, submit) -%}
+<form action="{{ action }}" method="post" class="mw-form">
+  <fieldset class="mw-kind">
+    <legend class="sr-only">{{ t('maintenance.label_kind') }}</legend>
+    <label class="mw-radio"><input type="radio" name="kind" value="once"{% if f.kind != 'weekly' %} checked{% endif %}> {{ t('maintenance.kind_once') }}</label>
+    <label class="mw-radio"><input type="radio" name="kind" value="weekly"{% if f.kind == 'weekly' %} checked{% endif %}> {{ t('maintenance.kind_weekly_plain') }}</label>
+  </fieldset>
+  <div class="mw-fields">
+    <label class="mw-once"><span>{{ t('maintenance.label_date') }}</span><input type="date" name="date" value="{{ f.date or mb.today }}" min="{{ mb.today if not f.date else '' }}"></label>
+    <label class="mw-weekly"><span>{{ t('maintenance.label_weekday') }}</span>
+      <select name="weekday">{% for d in mb.weekdays %}<option value="{{ d.value }}"{% if f.weekday == d.value %} selected{% endif %}>{{ d.label }}</option>{% endfor %}</select>
+    </label>
+    <label><span>{{ t('maintenance.label_time') }}</span><input type="text" name="time" value="{{ f.time }}" placeholder="22:00" required pattern="([01]?[0-9]|2[0-3]):[0-5][0-9]" maxlength="5" inputmode="numeric" autocomplete="off"></label>
+    <label><span>{{ t('maintenance.label_duration') }}</span>
+      <select name="preset">
+        {%- for p in mb.presets %}<option value="{{ p.minutes }}"{% if f.preset == p.minutes|string %} selected{% endif %}>{{ p.label }}</option>{% endfor %}
+        <option value="custom"{% if f.preset == 'custom' %} selected{% endif %}>{{ t('maintenance.preset_custom') }}</option>
+      </select>
+    </label>
+    <label class="mw-custom"><span>{{ t('maintenance.label_hours') }}</span><input type="number" name="hours" value="{{ f.hours }}" min="0" max="168" step="1" inputmode="numeric"></label>
+    <label class="mw-custom"><span>{{ t('maintenance.label_minutes') }}</span><input type="number" name="minutes" value="{{ f.minutes }}" min="0" max="59" step="1" inputmode="numeric"></label>
+    <label class="mw-reason"><span>{{ t('maintenance.label_reason') }}</span><input type="text" name="reason" value="{{ f.reason }}" required maxlength="{{ mb.reason_max }}" placeholder="{{ t('maintenance.reason_placeholder') }}" autocomplete="off"></label>
+  </div>
+  <p class="muted conductor-hint">{{ t('maintenance.hint', tz=mb.timezone) }}</p>
+  <div class="conductor-actions"><button type="submit" class="button-primary">{{ submit }}</button></div>
+</form>
+{%- endmacro -%}
+{% if maint_notice %}
+<div class="js-save-status" hidden data-ok="{{ '1' if maint_notice.ok else '0' }}" data-title="{{ t('maintenance.title') }}" data-msg="{{ maint_notice.text }}"></div>
+{% endif %}
+<fieldset class="dash-section mw-box" id="maintenance">
+  <legend>{{ t('maintenance.title') }}</legend>
+  <p class="muted conductor-intro">{{ t('maintenance.intro') }}</p>
+  {%- if maint_notice and not maint_notice.ok %}<p class="conductor-takeover-warn" role="alert">{{ maint_notice.text }}</p>{% endif %}
+  {%- macro window_rows(rows) %}
+  <ul class="mw-list">
+    {%- for w in rows %}
+    <li class="mw-row{% if w.running %} is-running{% endif %}">
+      <div class="mw-main">
+        <strong class="mw-when">{{ w.next }}</strong>
+        {%- if w.running %} <span class="mw-chip">{{ w.running_text }}</span>{% endif %}
+        <span class="mw-meta">{{ w.kind }} · {{ w.duration }}</span>
+        <span class="mw-reason-text">{{ w.reason }}</span>
+        <span class="muted mw-by">{% if w.by %}{{ t('maintenance.by', user=w.by) }}{% endif %}{% if w.ended %}{% if w.by %} · {% endif %}{{ w.ended }}{% endif %}</span>
+      </div>
+      <div class="mw-actions">
+        <details class="mw-edit">
+          <summary class="button-secondary">{{ t('maintenance.edit') }}</summary>
+          {{ window_form('/clusters/' ~ cluster.slug ~ '/conductor/maintenance/' ~ w.id, w.form, 'e' ~ w.id, t('maintenance.save')) }}
+        </details>
+        <form action="/clusters/{{ cluster.slug }}/conductor/maintenance/{{ w.id }}/delete" method="post">
+          <button type="submit" class="button-secondary js-confirm-submit" data-confirm-text="{{ t('maintenance.delete_confirm', reason=w.reason) }}">{{ t('maintenance.delete') }}</button>
+        </form>
+      </div>
+    </li>
+    {%- endfor %}
+  </ul>
+  {%- endmacro %}
+  {%- if mb.rows %}{{ window_rows(mb.rows) }}{% else %}<p class="muted">{{ t('maintenance.none') }}</p>{% endif %}
+  {%- if mb.past %}
+  <details class="mw-past">
+    <summary>{{ t('maintenance.past', count=mb.past|length) }}</summary>
+    {{ window_rows(mb.past) }}
+  </details>
+  {%- endif %}
+  <details class="mw-add"{% if maint_notice and not maint_notice.ok %} open{% endif %}>
+    <summary class="button-primary">{{ t('maintenance.add') }}</summary>
+    {{ window_form('/clusters/' ~ cluster.slug ~ '/conductor/maintenance', {'kind': 'once', 'date': '', 'time': '', 'weekday': 1, 'preset': '120', 'hours': 2, 'minutes': 0, 'reason': ''}, 'new', t('maintenance.add_submit')) }}
+  </details>
+</fieldset>

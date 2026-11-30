@@ -1,0 +1,22 @@
+{#- The Run tab's line while a maintenance window of the cluster holds (`maint_status`,
+    app/services/conductor/maintenance_view.status): every role sees it, admins the button that ends the current
+    occurrence (no confirmation; audited). A stop of the cluster wins in wording; ending the maintenance does not
+    lift a manual pause or stop. -#}
+{%- set ms = maint_status %}
+<div class="sw-line sw-maint" id="maintenance-line">
+  <div class="sw-maint-text">
+    <p class="sw-state"><span class="sw-maint-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3.6 17.4a1.4 1.4 0 0 0 2 2l5.7-5.7a4 4 0 0 0 5.4-5.4l-2.5 2.5-2-2z"/></svg></span>
+      {%- if ms.stopped %}<strong>{{ t('conductor_backup.switch_stopped') }}</strong> <span class="muted">{{ ms.text }}</span>
+      {%- else %}<strong>{{ ms.text }}</strong>{% endif %}</p>
+    {%- if ms.running %}
+    <ul class="sw-maint-running">{% for line in ms.running %}<li>{{ line }}</li>{% endfor %}</ul>
+    {%- endif %}
+  </div>
+  {%- if role == 'admin' %}
+  <div class="sw-buttons">
+    <form action="/clusters/{{ cluster.slug }}/conductor/maintenance-end" method="post">
+      <button type="submit" class="button-secondary">{{ t('conductor_backup.maint_end_button') }}</button>
+    </form>
+  </div>
+  {%- endif %}
+</div>

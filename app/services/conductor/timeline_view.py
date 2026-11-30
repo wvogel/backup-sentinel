@@ -25,6 +25,7 @@ from app.services.conductor import (
     backup_exec,
     dryrun,
     executor,
+    maintenance,
     observer,
     restore_timeline,
     sync_exec,  # stage 4: offsite
@@ -91,6 +92,9 @@ class Info:
     sync_active: Collection[tuple[str, str]] = ()
     # Groups not verified again: their last own verify failed and nothing changed since (observer.verify_unchanged()).
     unchanged: Collection[tuple[str, str, str, str]] = ()
+    # The cluster's maintenance windows around the shown period (`maintenance.Span`, overlapping ones as one):
+    # a shaded band across its node lanes, and the text of a backup held by one.
+    maintenance: tuple[Any, ...] = ()
 
 
 def _pct(moment: datetime, since: datetime, until: datetime) -> float:
@@ -363,7 +367,24 @@ def _pve_refusal(detail: str) -> str:
     return text.removeprefix(prefix).strip() if text.startswith(prefix) else ""
 
 
-def _active_decision(d: Mapping[str, Any], tz: tzinfo, words: _Names) -> dict[str, Any]:
+def maintenance_text(span: Any, now: datetime, tz: tzinfo) -> str:
+    """ "Wartung bis {until}: {reason}" while it holds; "Wartung {from}–{until}: {reason}" once it is over."""
+    if span.start <= now < span.end:
+        return t("conductor_backup.maint_until", until=_clock(span.end, tz, span.end.astimezone(tz).date()
+                                                               != now.astimezone(tz).date()), reason=span.reason)  # fmt: skip
+    same_day = span.start.astimezone(tz).date() == span.end.astimezone(tz).date()
+    return t("conductor_backup.maint_was", start=_clock(span.start, tz, True), end=_clock(span.end, tz, not same_day),
+             reason=span.reason)  # fmt: skip
+
+
+def _maintenance_at(spans: Iterable[Any], moment: datetime) -> Any | None:
+    """The span that held at `moment` (a held decision's time), else None."""
+    return next((s for s in spans if s.start <= moment < s.end), None)
+
+
+def _active_decision(
+    d: Mapping[str, Any], tz: tzinfo, words: _Names, spans: Iterable[Any] = (), now: datetime | None = None
+) -> dict[str, Any]:
     """One row of the executor's (mode 'active'): what it did and how it ended, or why it did not start."""
     kind = d["kind"]
     reason = d["reason"]
@@ -373,6 +394,8 @@ def _active_decision(d: Mapping[str, Any], tz: tzinfo, words: _Names) -> dict[st
     guest = _guest(d["group"], d["guest"])
     where = _where(d, words) if kind != "abort" else ["/".join(words.store(d["host"], d["store"], d["ns"]))]
     reason_line = reason_text(kind, reason, active=True)
+    if reason == backup_exec.CLUSTER_MAINTENANCE and (span := _maintenance_at(spans, d["decided_at"])) is not None:
+        reason_line = maintenance_text(span, now or d["decided_at"], tz)
     outcome = "held" if held else _outcome(task)
     detail = (task or {}).get("detail") or ""
     log = None if held or kind == "abort" else log_block((task or {}).get("id"), (task or {}).get("excerpt"))
@@ -851,7 +874,14 @@ def _open_reason(
 ) -> str:
     """Why a due guest is still open tonight, from the database only: the executor's last hold of it (when it is
     newer than its last own backup), else how its last own backup ended without being an attempt, else its node
-    (offline, maintenance), the switches, the night window, and otherwise: not reached yet (weekly ones say so)."""
+    (offline, maintenance), the switches, the night window, and otherwise: not reached yet (weekly ones say so).
+    A maintenance window of the cluster that holds now comes first; one that overlapped the night is named
+    instead of "the night window is over" (a planned pause: listed with its reason, never an alarm)."""
+    now = ctx["now"]
+    spans = ctx.get("maintenance", ())
+    holding = _maintenance_at(spans, now)
+    if holding is not None:  # a planned pause of the cluster holds now: that is why (not an alarm)
+        return maintenance_text(holding, now, ctx["tz"])
     last = mine[-1] if mine else None
     last_at = (last["ended_at"] or last["started_at"]) if last else None
     if (
@@ -876,7 +906,6 @@ def _open_reason(
     status = ctx["nodes"].get(node)
     if status is not None and status != "online":
         return t("conductor.rt_open_node_offline", node=node)
-    now = ctx["now"]
     pause, stopped = ctx["cluster_switch"]
     node_until = ctx["node_switches"].get((ctx["cluster_id"], node))
     if (
@@ -888,6 +917,9 @@ def _open_reason(
         return _sentence(reason_text("backup", backup_exec.HELD_BY_SWITCH, active=True))
     night_end = ctx["night_end"]
     if night_end is not None and now >= night_end:
+        tonight = maintenance.during(spans, ctx["day_start"], night_end)
+        if tonight:  # the night's maintenance kept it from running (a planned pause, not an alarm)
+            return maintenance_text(tonight[-1], now, ctx["tz"])
         return t("conductor.rt_open_night_over")
     return t("conductor.rt_open_weekly" if plan.cadence == "weekly" else "conductor.rt_open_waiting")
 
@@ -974,6 +1006,9 @@ def load_night_detail(cluster_id: int, settings: Mapping[str, Any], now: datetim
         cluster_switches, node_switches = observer.cluster_switches(now)
         ctx = {
             "now": now,
+            "tz": tz,
+            "day_start": cluster.day_start,
+            "maintenance": observer.maintenance_spans(now, cluster_id).get(cluster_id, ()),
             "cluster_id": cluster_id,
             "nodes": {n["name"]: n["status"] for n in db.list_nodes(cluster_id)},
             "global_held": stopped or (pause is not None and pause > now),
@@ -1158,7 +1193,9 @@ def build(
     node_lanes = info.cluster_mode == "dry_run"
 
     decisions = {d["id"]: _decision(d, tz, words) for d in data["decisions"]}
-    active_rows = {d["id"]: _active_decision(d, tz, words) for d in data.get("active_decisions", ())}
+    active_rows = {
+        d["id"]: _active_decision(d, tz, words, info.maintenance, now) for d in data.get("active_decisions", ())
+    }
     # A datastore that is active plans nothing in dry run: what it recorded before the switch is not "now".
     virtual_now = [
         d
@@ -1287,6 +1324,7 @@ def build(
         used_kinds.add("restore")
     restore_rows = list(restore.get("rows") or ())
     # --- end restore tests ---
+    bands = maintenance_bands(info.maintenance, since, until, tz) if node_lanes else []
     notes = _notes(data, info, words, node_lanes, bool(dry_lanes), bool(active_lanes))
     if not decisions and not active_rows and (dry_on or active_lanes):
         notes.insert(0, {"cls": "info", "text": t("conductor.rt_empty_new")})
@@ -1332,6 +1370,9 @@ def build(
         "legend_foreign": used_foreign,
         "legend_muted": used_muted,
         "legend_agg": used_agg,
+        # the cluster's maintenance windows: a band behind the bars of its node lanes (legend only when drawn)
+        "maint_bands": bands,
+        "legend_maint": bool(bands),
         "show_state": show_active,
         "decisions": table,
         "decisions_more": t("conductor.rt_more_not_shown", count=table_more) if table_more else "",
@@ -1346,6 +1387,22 @@ def build(
             "conductor.rt_span", back=int(BACK.total_seconds() // 3600), ahead=int(AHEAD.total_seconds() // 3600)
         ),
     }
+
+
+def maintenance_bands(spans: Iterable[Any], since: datetime, until: datetime, tz: tzinfo) -> list[dict[str, Any]]:
+    """The cluster's maintenance windows in the shown period as bands (x and width in percent, like the bars, so
+    the zoom keeps them in place), with the tooltip "Wartung: {reason} · {from}–{until}"."""
+    out = []
+    for span in spans:
+        start, end = max(span.start, since), min(span.end, until)
+        if end <= start:
+            continue
+        x = _pct(start, since, until)
+        same_day = span.start.astimezone(tz).date() == span.end.astimezone(tz).date()
+        tip = t("conductor_backup.maint_band", reason=span.reason, start=_clock(span.start, tz, True),
+                end=_clock(span.end, tz, not same_day))  # fmt: skip
+        out.append({"x": _num(x), "w": _num(_pct(end, since, until) - x), "tip": tip})
+    return out
 
 
 # --- restore tests (stage 5) ---
@@ -1462,10 +1519,21 @@ def load(cluster: Mapping[str, Any], now: datetime | None = None) -> dict[str, A
         day=night.get("day") if night else None,
         sync_active={k for k, modes in route_modes.items() if all(m == "active" for m in modes)},
         unchanged=observer.verify_unchanged(),
+        maintenance=_maintenance_or_none(cid, now),
     )
     display = pbs_topology.display_names(connections)
     data["restore"] = restore_timeline.load(cid, now - BACK, now + AHEAD, now, display)  # stage 5
     return build(data, info, display)
+
+
+def _maintenance_or_none(cluster_id: int, now: datetime) -> tuple[Any, ...]:
+    try:
+        return observer.maintenance_spans(now, cluster_id).get(cluster_id, ())
+    except Exception:  # the band never takes the box down
+        import logging
+
+        logging.getLogger(__name__).exception("The maintenance windows of cluster %s could not be read", cluster_id)
+        return ()
 
 
 def _night_or_none(cluster_id: int, settings: Mapping[str, Any], now: datetime) -> dict[str, Any] | None:

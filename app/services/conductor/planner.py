@@ -70,6 +70,12 @@ Aborts are emitted only for tasks Sentinel started (`ours`): a sync whose route
 window closed (or whose guest's route no longer exists), and a verify on a slow datastore where a backup starts in the
 same plan. Never for a backup, GC, prune or restore, and never because of a
 pause or stop (that is the executor's business).
+
+Maintenance windows (`Cluster.maintenance`): while one of a cluster's windows holds at `state.now`, the cluster
+is held exactly like a paused one - no backup of its guests (hourly ones included) and no pull of their
+offsite groups starts, nothing is aborted, its datastores' duties go on. The gate reads `state.now`, so a plan
+for a later moment (the simulator's nights) plans nothing inside an upcoming window; once it is over, due
+guests start again while the night window is open, otherwise in the next night (the planner's usual rules).
 """
 
 from __future__ import annotations
@@ -78,6 +84,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 
+from app.services.conductor import maintenance
+from app.services.conductor.maintenance import Span
 from app.services.conductor.model import (
     Action,
     Cluster,
@@ -327,15 +335,19 @@ def _pbs_held(ctx: _Ctx, pbs_host: str) -> bool:
     return _active(ctx.state.pbs_maintenance.get(pbs_host), ctx.state.now)
 
 
+def in_maintenance(c: Cluster, now: datetime) -> Span | None:
+    """The cluster's maintenance window that holds at `now` (overlapping ones as one), else None."""
+    return maintenance.active(c.maintenance, now)
+
+
+def _cluster_held(c: Cluster, now: datetime) -> bool:
+    """The cluster's own switches and its maintenance window: stopped, paused, or in maintenance at `now`."""
+    return c.stopped or _active(c.pause_until, now) or in_maintenance(c, now) is not None
+
+
 def _cluster_may_start(c: Cluster | None, state: State) -> bool:
-    """A cluster's switches gate its backups and the pulls of its guests."""
-    return (
-        c is not None
-        and c.mode in _ACTIVE_MODES
-        and not c.stopped
-        and not _active(c.pause_until, state.now)
-        and not _globally_held(state)
-    )
+    """A cluster's switches (and its maintenance windows) gate its backups and the pulls of its guests."""
+    return c is not None and c.mode in _ACTIVE_MODES and not _cluster_held(c, state.now) and not _globally_held(state)
 
 
 def _duties_allowed(ctx: _Ctx, d: Datastore) -> bool:
@@ -512,17 +524,12 @@ def _sync_due(ctx: _Ctx, g: Guest, r: Route) -> bool:
 
 def _pull_may_start(ctx: _Ctx, g: Guest, r: Route) -> bool:
     """A route's pull: the ROUTE's switch makes it real (D2). On an `active` route the guest's cluster holds it
-    only by pause and stop (its mode is not consulted: a dry-run cluster's guests are pulled for real); on a
-    route in dry run the cluster's switches gate it as in stage 1. A route `off` pulls nothing. The global
-    switches hold everything."""
+    only by pause, stop and maintenance (its mode is not consulted: a dry-run cluster's guests are pulled for
+    real); on a route in dry run the cluster's switches gate it as in stage 1. A route `off` pulls nothing. The
+    global switches hold everything."""
     if r.mode == "active":
         c = ctx.clusters.get(g.cluster_id)
-        return (
-            c is not None
-            and not c.stopped
-            and not _active(c.pause_until, ctx.state.now)
-            and not _globally_held(ctx.state)
-        )
+        return c is not None and not _cluster_held(c, ctx.state.now) and not _globally_held(ctx.state)
     return r.mode == "dry_run" and _cluster_may_start(ctx.clusters.get(g.cluster_id), ctx.state)
 
 

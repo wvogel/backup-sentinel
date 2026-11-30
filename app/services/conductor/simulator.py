@@ -38,7 +38,7 @@ from datetime import UTC, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from app.services.conductor import cadence as hourly_cadence
-from app.services.conductor import planner
+from app.services.conductor import maintenance, planner
 from app.services.conductor.model import (
     Action,
     Cluster,
@@ -77,6 +77,8 @@ class SimCluster:
     hourly_end: str = "19:00"
     pause_until: datetime | None = None
     stopped: bool = False
+    # maintenance windows (start, end, reason) in UTC: the cluster's `Cluster.maintenance` (merged)
+    maintenance: list[tuple[datetime, datetime, str]] = field(default_factory=list)
 
 
 @dataclass
@@ -415,6 +417,11 @@ class World:
                 day_start=self.day_start(c.id),
                 week_start=self.week_start(c.id),
                 pause_until=c.pause_until,
+                maintenance=tuple(
+                    maintenance.merged(
+                        maintenance.Occurrence(0, start, end, reason, end) for start, end, reason in c.maintenance
+                    )
+                ),
                 stopped=c.stopped,
                 night_end=self._night_end(c),
             )

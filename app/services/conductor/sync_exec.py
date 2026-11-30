@@ -71,13 +71,16 @@ _SLOT_COMMENT = "pull slot - run by Sentinel, do not edit"
 
 def cluster_held(cluster_id: int | None, now: datetime) -> bool:
     """Whether the guest's cluster holds its pulls right now, read again before every write from stage 3's
-    per-cluster switches: stopped, or paused until later than `now`. A guest of no cluster is not held here
-    (the planner never plans its pull). Raises when the switches are unreadable (the caller holds the pull)."""
+    per-cluster switches: stopped, or paused until later than `now`, or in a maintenance window of the cluster. A
+    guest of no cluster is not held here (the planner never plans its pull). Raises when the switches are
+    unreadable (the caller holds the pull)."""
     if cluster_id is None:
         return False
     clusters, _nodes = observer.cluster_switches(now)
     pause, stopped = clusters.get(cluster_id, (None, False))
-    return stopped or (pause is not None and pause > now)
+    if stopped or (pause is not None and pause > now):
+        return True
+    return observer.maintenance_now(cluster_id, now) is not None
 
 
 # --- small helpers ---

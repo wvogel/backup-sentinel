@@ -452,6 +452,16 @@ def cluster_detail(request: Request, cluster_slug: str) -> HTMLResponse:
         logger.exception("The PVE retention of cluster %s could not be read", cluster_slug)
         pve_box = None
     role = getattr(request.state, "role", "admin")
+    try:  # the cluster's maintenance windows (database only): the box (admins), the Run tab's line, the wrench
+        from app.services.conductor import maintenance_view
+
+        now = datetime.now(UTC)
+        stopped = bool(cluster_active and (cluster_active.get("switch") or {}).get("state") == "stopped")
+        maint_status = maintenance_view.status(cluster["id"], now, running_backups, stopped=stopped)
+        maint_box = maintenance_view.box(cluster["id"], now) if admin else None
+    except Exception:
+        logger.exception("The maintenance windows of cluster %s could not be read", cluster_slug)
+        maint_status, maint_box = None, None
     run_on = _dry_run_on(cluster, topology)
     gone_box: list[dict] = []
     if run_on:  # v3.43.11: the guests no longer in PVE (database only)
@@ -468,6 +478,9 @@ def cluster_detail(request: Request, cluster_slug: str) -> HTMLResponse:
         "cluster_active": cluster_active,  # stage 3
         "conducted": conducted,
         "maintenance": maintenance,
+        "maint_status": maint_status,
+        "maint_box": maint_box,
+        "maint_notice": _maint_notice(request),
         "run": run_on,
         "gone_box": gone_box,
         "nodes": nodes,
@@ -492,6 +505,26 @@ def cluster_detail(request: Request, cluster_slug: str) -> HTMLResponse:
         "unencrypted_vms": db.unencrypted_vms(cluster["id"]) if encryption["pct_encrypted"] < 100 else [],
     }
     return templates.TemplateResponse(request, "cluster.html", common_context(request) | context)
+
+
+_MAINT_ERRORS = frozenset({
+    "err_kind", "err_reason_missing", "err_reason_long", "err_duration", "err_duration_range", "err_time", "err_date",
+    "err_weekday", "err_in_past",
+})  # fmt: skip
+
+
+def _maint_notice(request: Request) -> dict[str, Any] | None:
+    """The outcome of a maintenance form (`?maint=saved|deleted`, `?maint_error=<key>`): a known key only."""
+    from app.services.conductor import maintenance
+
+    error = request.query_params.get("maint_error")
+    if error in _MAINT_ERRORS:
+        return {"ok": False, "text": t(f"maintenance.{error}", max=maintenance.REASON_MAX, min=maintenance.MIN_MINUTES,
+                                       max_days=maintenance.MAX_MINUTES // 1440)}  # fmt: skip
+    done = request.query_params.get("maint")
+    if done in ("saved", "deleted"):
+        return {"ok": True, "text": t(f"maintenance.notice_{done}")}
+    return None
 
 
 def save_manual_restore_tests(

@@ -10,6 +10,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 
+from app.services.conductor.maintenance import Span
 from app.services.conductor.settings import GuestPlan
 
 DsKey = tuple[str, str]  # (pbs_host, store)
@@ -133,6 +134,10 @@ class Cluster:
     # Stage 3: the end of the current backup day's night window (start_time .. night_end, UTC). From then until
     # the next start_time no new backup starts. None: no window (always open).
     night_end: datetime | None = None
+    # The cluster's maintenance windows around now (`maintenance.merged`: overlapping ones as one span), from a
+    # day or two back to two days ahead: no backup and no pull of its guests starts while one holds at
+    # `State.now` - so a plan for a later `now` (the simulator, a dry run) respects the upcoming ones too.
+    maintenance: tuple[Span, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
