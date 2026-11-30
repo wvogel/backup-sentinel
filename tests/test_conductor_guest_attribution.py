@@ -1,0 +1,141 @@
+"""The Run timeline attributes a PBS task to a guest of THIS cluster only by hard evidence (the namespace the
+cluster's PVE storages write into, or its own PVE backup run at that time), never by the bare vmid: two
+clusters sharing a datastore each have their own vm/100."""
+
+import json
+import os
+import unittest
+from datetime import UTC, datetime, timedelta
+
+from app.services.conductor import dryrun
+
+NOW = datetime(2026, 11, 28, 12, 0, tzinfo=UTC)
+HOST = "pbs-a.example.de"
+A, B, SHARED = (HOST, "store-a", "a"), (HOST, "store-a", "b"), (HOST, "store-a", "")
+
+
+class OwnsGroupTests(unittest.TestCase):
+    def test_a_namespace_only_this_cluster_writes_into_is_evidence(self) -> None:
+        self.assertTrue(dryrun.owns_group(A, "vm/100", "backup", NOW, ({A}, {B}), []))
+        self.assertTrue(dryrun.owns_group(A, "vm/100", "verify", NOW, ({A}, {B}), []))
+
+    def test_another_clusters_namespace_is_not_this_clusters_guest(self) -> None:
+        self.assertFalse(dryrun.owns_group(B, "vm/100", "backup", NOW, ({A}, {B}), [("vm/100", NOW)]))
+
+    def test_a_shared_namespace_needs_this_clusters_pve_run_of_the_group(self) -> None:
+        places = ({SHARED}, {SHARED})
+        self.assertTrue(
+            dryrun.owns_group(SHARED, "vm/100", "backup", NOW, places, [("vm/100", NOW - timedelta(seconds=40))])
+        )
+        self.assertFalse(
+            dryrun.owns_group(SHARED, "vm/100", "backup", NOW, places, [("vm/100", NOW - timedelta(minutes=9))])
+        )
+        self.assertFalse(dryrun.owns_group(SHARED, "vm/100", "backup", NOW, places, [("vm/101", NOW)]))
+        # no PVE run for a verify: no guest name rather than a wrong one
+        self.assertFalse(dryrun.owns_group(SHARED, "vm/100", "verify", NOW, places, [("vm/100", NOW)]))
+
+    def test_no_group_or_no_place_known(self) -> None:
+        self.assertFalse(dryrun.owns_group(A, "", "gc", NOW, ({A}, set()), []))
+        self.assertFalse(dryrun.owns_group(A, "vm/100", "backup", NOW, (set(), set()), [("vm/100", NOW)]))
+
+
+if os.environ.get("BSENTINEL_DB_TESTS") != "1":
+    raise unittest.SkipTest("set BSENTINEL_DB_TESTS=1 to run database tests (they truncate all tables)")
+
+from app import db
+
+
+def setUpModule() -> None:
+    db.init_db()
+
+
+class SharedDatastoreTimelineTests(unittest.TestCase):
+    """Two clusters, one PBS datastore, each with its own vm/100 (different names)."""
+
+    def setUp(self) -> None:
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute("TRUNCATE clusters, conductor_decisions, pbs_task_history RESTART IDENTITY CASCADE")
+            conn.commit()
+        self.cids = []
+        for slug, name in (("pve-one", "app-one"), ("pve-two", "db-two")):
+            db.create_cluster(slug, slug, f"https://{slug}.example.de:8006", "secret")
+            cid = db.get_cluster_by_slug(slug)["id"]
+            self.cids.append(cid)
+            db.sync_cluster_inventory(
+                cid,
+                [{"name": "pve1", "status": "online"}],
+                [{"node_name": "pve1", "vmid": 100, "name": name, "backup_kind": "daily", "last_backup_at": None}],
+            )
+        db.upsert_pbs_connection(
+            self.cids[0],
+            {"name": "pbs-a", "api_url": f"https://{HOST}:8007", "api_token_id": "t", "api_token_secret": "s"},
+        )
+        self.pbs_id = db.list_pbs_connections(self.cids[0])[0]["id"]
+        topology = {"columns": [[{"conn_id": self.pbs_id, "stores": [{"id": "ds1", "store": "store-a"}]}]], "edges": []}
+        for cid in self.cids:
+            db.save_cluster_topology(cid, json.dumps(topology))
+
+    def tearDown(self) -> None:
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute("TRUNCATE clusters, conductor_decisions, pbs_task_history RESTART IDENTITY CASCADE")
+            conn.commit()
+
+    def targets(self, ns_one: str, ns_two: str) -> None:
+        for cid, ns in zip(self.cids, (ns_one, ns_two), strict=True):
+            db.replace_pve_pbs_targets(
+                cid,
+                [{"storage_id": "pbs", "server": HOST, "fingerprint": "", "datastore": "store-a", "namespace": ns,
+                  "pbs_id": self.pbs_id}],
+            )  # fmt: skip
+
+    def writer(self, upid: str, ns: str, started: datetime) -> None:
+        db.upsert_pbs_tasks(
+            self.pbs_id,
+            [{"upid": upid, "kind": "backup", "store": "store-a", "ns": ns, "group": "vm/100",
+              "started": started, "ended": started + timedelta(minutes=10), "ok": True}],
+        )  # fmt: skip
+
+    def pve_run(self, cid: int, started: datetime) -> None:
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO backup_events (vm_id, started_at, finished_at, status, source)"
+                " SELECT id, %s, %s, 'ok', 'pbs' FROM vms WHERE vmid = 100 AND cluster_id = %s",
+                (started, started + timedelta(minutes=10), cid),
+            )
+            conn.commit()
+
+    def ds_backups(self, cid: int) -> list[tuple]:
+        data = dryrun.timeline(cid, NOW - timedelta(hours=24), NOW + timedelta(hours=12), now=NOW)
+        return sorted(
+            (r["start"], r["guest"], r["cluster_guest"])
+            for r in data["real"]
+            if r["lane"].startswith("ds:") and r["kind"] == "backup"
+        )
+
+    def test_own_namespaces_each_cluster_names_only_its_own_run(self) -> None:
+        self.targets("a", "b")
+        one, two = NOW - timedelta(hours=3), NOW - timedelta(hours=2)
+        self.writer("UPID:one", "a", one)
+        self.writer("UPID:two", "b", two)
+        self.assertEqual(self.ds_backups(self.cids[0]), [(one, "app-one", True), (two, None, False)])
+        self.assertEqual(self.ds_backups(self.cids[1]), [(one, None, False), (two, "db-two", True)])
+
+    def test_shared_namespace_attributed_by_the_clusters_own_pve_run(self) -> None:
+        self.targets("", "")
+        one, two = NOW - timedelta(hours=3), NOW - timedelta(hours=2)
+        self.writer("UPID:one", "", one)
+        self.writer("UPID:two", "", two)
+        self.pve_run(self.cids[0], one - timedelta(seconds=20))
+        self.pve_run(self.cids[1], two - timedelta(seconds=20))
+        self.assertEqual(self.ds_backups(self.cids[0]), [(one, "app-one", True), (two, None, False)])
+        self.assertEqual(self.ds_backups(self.cids[1]), [(one, None, False), (two, "db-two", True)])
+
+    def test_shared_namespace_without_a_pve_run_shows_no_name(self) -> None:
+        self.targets("", "")
+        self.writer("UPID:one", "", NOW - timedelta(hours=3))
+        self.assertEqual(self.ds_backups(self.cids[0]), [(NOW - timedelta(hours=3), None, False)])
+        self.assertEqual(self.ds_backups(self.cids[1]), [(NOW - timedelta(hours=3), None, False)])
+
+
+if __name__ == "__main__":
+    unittest.main()

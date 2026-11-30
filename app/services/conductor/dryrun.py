@@ -309,6 +309,45 @@ def _lanes(cluster_id: int, topology: Mapping[str, Any], hosts: Mapping[int, str
     return lanes, set(stores)
 
 
+# A PBS backup writer starts this close to the PVE vzdump run of its guest (the observer's merge slack).
+SAME_RUN = timedelta(minutes=2)
+
+
+def guest_places(cluster_id: int, hosts: Mapping[int, str]) -> tuple[set[tuple[str, str, str]], set]:
+    """(this cluster's places, the places of every other cluster): the namespaces (pbs_host, store, ns) the
+    cluster's PVE storages write into and where its routes copy those (`observer._cluster_places`). A group
+    on the PBS is a guest of a cluster only by this evidence, never by its bare vmid: two clusters sharing a
+    datastore have their own vm/100 each."""
+    routes = db.list_conductor_routes()
+    here = observer._cluster_places(cluster_id, hosts, routes)
+    other: set[tuple[str, str, str]] = set()
+    for row in db.list_clusters():
+        if row["id"] != cluster_id:
+            other |= observer._cluster_places(row["id"], hosts, routes)
+    return here, other
+
+
+def owns_group(
+    place: tuple[str, str, str],
+    group: str,
+    kind: str,
+    started: datetime,
+    places: tuple[set, set],
+    runs: Iterable[tuple[str, datetime]],
+) -> bool:
+    """Whether a PBS task on `group` in `place` is this cluster's guest's (pure). Hard evidence only: the
+    namespace is one only this cluster writes into (or copies into); in a namespace another cluster writes
+    into as well, a backup is this cluster's when its own PVE backup run of the group (`runs`: (group,
+    start)) began within SAME_RUN of the PBS writer. Anything else: not attributed (no guest name rather
+    than a wrong one)."""
+    here, other = places
+    if not group or place not in here:
+        return False
+    if place not in other:
+        return True
+    return kind == "backup" and any(g == group and abs(at - started) <= SAME_RUN for g, at in runs)
+
+
 def timeline(
     cluster_id: int,
     since: datetime,
@@ -340,7 +379,10 @@ def timeline(
         return lane if lane in lane_ids else None
 
     real: list[dict[str, Any]] = []
-    for run in db.list_cluster_backup_runs(cluster_id, since, until):
+    places = guest_places(cluster_id, host_of)
+    backup_runs = db.list_cluster_backup_runs(cluster_id, since, until)
+    pve_runs = [(f"{'ct' if r['guest_type'] == 'lxc' else 'vm'}/{r['vmid']}", r["started_at"]) for r in backup_runs]
+    for run in backup_runs:
         end = run["finished_at"] or (
             run["started_at"] + timedelta(seconds=run["duration_seconds"]) if run["duration_seconds"] else None
         )
@@ -397,22 +439,30 @@ def timeline(
     for i, task in enumerate(history):
         if i in taken or task["started"] >= until or (task["ended"] is not None and task["ended"] < since):
             continue
+        # a guest of this cluster (a backup of it on an active cluster that is not Sentinel's is the exception):
+        # by its namespace or this cluster's PVE run, never by the bare vmid (another cluster's vm/100 on a shared
+        # datastore is not this cluster's vm/100)
+        mine = task["group"] in names and owns_group(
+            (task["host"], task["store"], task["ns"]), task["group"], task["kind"], task["started"], places, pve_runs
+        )
         real.append(
             {
                 "lane": task["lane"],
                 "kind": task["kind"],
                 "group": task["group"],
-                "guest": names.get(task["group"]) if task["group"] else None,
+                "guest": names.get(task["group"]) if mine else None,
                 "start": task["started"],
                 "end": task["ended"],
                 "ok": task["ok"],
-                # a guest of this cluster (a backup of it on an active cluster that is not Sentinel's is the exception)
-                "cluster_guest": bool(task["group"]) and task["group"] in names,
+                "cluster_guest": mine,
             }
         )
     for own in sorted(own_rows, key=lambda t: t["id"]):
         lane = ds_lane(own["pbs_host"], own["store"])
-        if own["kind"] == "backup" and f"node:{own.get('node')}" in lane_ids:
+        # an own backup of ANOTHER cluster on a shared datastore: on the datastore's lane, without a guest name
+        # (its vm/100 is not this cluster's) and never on this cluster's node of the same name
+        other_cluster = own.get("cluster_id") is not None and own.get("cluster_id") != cluster_id
+        if own["kind"] == "backup" and not other_cluster and f"node:{own.get('node')}" in lane_ids:
             # --- stage 3: Sentinel's own backup on its node's lane; the run the PVE sync stored of it goes ---
             lane = f"node:{own['node']}"
             real = [r for r in real if not (r["lane"] == lane and r["kind"] == "backup" and not r.get("ours")
@@ -428,7 +478,7 @@ def timeline(
                 "lane": lane,
                 "kind": own["kind"],
                 "group": own["grp"],
-                "guest": names.get(own["grp"]) if own["grp"] else None,
+                "guest": names.get(own["grp"]) if own["grp"] and not other_cluster else None,
                 "start": own["started_at"],
                 "end": ended,
                 "ok": ok,

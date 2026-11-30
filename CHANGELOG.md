@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## Unreleased
 
 ### Fixed
+- **Run timeline: a backup on a datastore two clusters share was shown in both, with the other cluster's guest name.** A task from the PBS task history was named after the guest of this cluster with the same vmid. Now a PBS task counts as this cluster's guest only by hard evidence: its namespace is one only this cluster's PVE storages (or its routes' copies) write into, or - in a namespace another cluster writes into as well - this cluster's own PVE backup run of the group began within 2 minutes of the PBS writer. Without evidence the run is shown without a guest name. An own backup Sentinel started for another cluster on the shared datastore stays on the datastore's lane, without a name and off this cluster's node lanes.
 - **Emergency prune jobs after a failed removal: the documentation said they keep being pushed.** When a datastore is no longer conducted and only the removal of its emergency prune jobs is left, a failed removal holds the datastore for 15 minutes and the push waits for the same hold, so the jobs are not pushed while the removal keeps failing and fire at most 7 days after their last push. That behaviour stays (a datastore Sentinel no longer conducts falls back to the dead-man's switch); the module docstring and the admin documentation now say so instead of claiming the jobs keep being pushed.
 
 ## [v4.3.0] - 2026-11-30
