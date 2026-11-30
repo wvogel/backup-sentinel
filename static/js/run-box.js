@@ -20,6 +20,11 @@
 // percent positions keep working. The zoom and the time in the middle of the
 // visible part are kept in this script across the refresh and tab switches; the
 // zoom level also in localStorage (when it can be used).
+//
+// Folded rows, a failed task's log excerpt and the older jobs are <details>
+// (data-keep-open): an opened one stays open across the refresh, and a whole
+// log read with "Ganzes Log" (GET, admins) is put back into it. The log is the
+// task's own text: it goes in with textContent only, never as markup.
 (function () {
   const host = document.querySelector("[data-run-fragment]");
   if (!host) return;
@@ -155,7 +160,59 @@
     remember();
   }
 
+  // — details kept open, whole logs kept read (by the block's key) —
+  const fullLogs = new Map(); // key -> {text, note}
+  function openKeys() {
+    return [...host.querySelectorAll("details[data-keep-open][open]")].map((d) => d.dataset.keepOpen);
+  }
+  function showLog(details, entry) {
+    const pre = details.querySelector(".rt-log-full");
+    const msg = details.querySelector(".rt-log-msg");
+    if (pre) {
+      pre.textContent = entry.text;
+      pre.hidden = !entry.text;
+    }
+    if (msg) msg.textContent = entry.note;
+  }
+  function reopen(keys) {
+    host.querySelectorAll("details[data-keep-open]").forEach((d) => {
+      if (keys.includes(d.dataset.keepOpen)) d.open = true;
+      const entry = fullLogs.get(d.dataset.keepOpen);
+      if (entry) showLog(d, entry);
+    });
+  }
+  async function loadLog(button) {
+    const details = button.closest("details[data-keep-open]");
+    if (!details || button.disabled) return;
+    const key = details.dataset.keepOpen;
+    button.disabled = true;
+    showLog(details, { text: "", note: button.dataset.loading || "" });
+    let entry;
+    try {
+      const response = await fetch(button.dataset.rtLog, { cache: "no-store", credentials: "same-origin" });
+      if (response.ok) {
+        const text = await response.text();
+        entry = { text, note: response.headers.get("X-Log-Truncated") ? button.dataset.truncated || "" : "" };
+      } else {
+        entry = { text: "", note: button.dataset.gone || "" };
+      }
+    } catch (_e) {
+      entry = { text: "", note: button.dataset.gone || "" };
+    }
+    fullLogs.set(key, entry);
+    // the refresh may have replaced the block meanwhile: write into the one shown now
+    const now = [...host.querySelectorAll("details[data-keep-open]")].find((d) => d.dataset.keepOpen === key);
+    if (now) showLog(now, entry);
+    const again = now && now.querySelector("[data-rt-log]");
+    if (again) again.disabled = false;
+  }
+
   host.addEventListener("click", (event) => {
+    const logButton = event.target.closest && event.target.closest("[data-rt-log]");
+    if (logButton && host.contains(logButton)) {
+      loadLog(logButton);
+      return;
+    }
     const button = event.target.closest && event.target.closest("[data-rt-span], [data-rt-zoom]");
     if (!button || !host.contains(button)) return;
     const m = measures();
@@ -326,7 +383,9 @@
       } else if (response.ok) {
         const m = measures();
         if (m && visible()) view.centre = centrePct(m); // the time in the middle, not the scroll offset
+        const keys = openKeys();
         host.innerHTML = await response.text();
+        reopen(keys);
         decorate();
         restore();
         loaded = true;

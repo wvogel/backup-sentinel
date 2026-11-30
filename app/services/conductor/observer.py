@@ -120,6 +120,8 @@ class Observation:
     # Groups an own verify ended OK for that the refreshed listing still does not show verified here.
     verify_mismatch: frozenset[GroupKey] = frozenset()
     # (group, snapshot time) an OWN verify found failed, from PBS's answer after it ended: a corrupt snapshot.
+    # Informational: the alarm is raised by the executor's settle (it reads the group right after the task ended;
+    # this fresh answer is skipped whenever the stored listing already names the verify).
     verify_corrupt: frozenset[tuple[GroupKey, datetime]] = frozenset()
 
 
@@ -254,6 +256,9 @@ class _Health:
 _health = _Health()
 # The datastores whose verification state was not listed yet, as of the last observation.
 _not_ready: frozenset[DsKey] = frozenset()
+# The groups whose last own verify failed and which have not changed since (`failed_verify_unchanged`), as of the
+# last observation: for the Run tab's notes (the rule itself is derived from the database every tick).
+_unchanged: frozenset[GroupKey] = frozenset()
 # Datastores the last observation left unknown although their PBS answered
 # (maintenance mode, configuration unreadable) -> why; per finished own verify
 # (task id) its group's snapshots as PBS listed them after it ended, and when such
@@ -283,6 +288,55 @@ def observed_clusters() -> frozenset[int]:
 def verify_not_ready() -> frozenset[DsKey]:
     """Datastores with groups whose verification was not listed yet (last observation)."""
     return _not_ready
+
+
+def verify_unchanged() -> frozenset[GroupKey]:
+    """Groups not verified again: their last own verify failed and nothing changed since (last observation)."""
+    return _unchanged
+
+
+# A verification of the group this long after the failed own verify ended is someone else's (or a later one).
+_CHANGE_SLACK = timedelta(minutes=1)
+
+
+def _group_changed(row: Mapping[str, Any], snaps: Iterable[Snap]) -> bool:
+    """Whether a group changed since a failed own verify (`row`, with the group's backup times as PBS listed them
+    right after it, `group_snapshots`): a finished snapshot made after the verify started that was not listed
+    then (new), a snapshot older than the verify's start listed then and gone now (removed), or a verification
+    of a snapshot - ok or failed - after the verify ended (someone verified it, or PBS's state changed)."""
+    before = {int(t) for t in row["group_snapshots"]}
+    start, end = row["started_at"], row["ended_at"]
+    done = [s for s in snaps if s.ended is not None]
+    listed = {int(s.time.timestamp()) for s in done}
+    if any(int(s.time.timestamp()) not in before and s.time >= start for s in done):
+        return True
+    if any(t not in listed for t in before if t < start.timestamp()):
+        return True
+    later = end + _CHANGE_SLACK
+    return any((s.verified is not None and s.verified > later)
+               or (s.verify_failed_at is not None and s.verify_failed_at > later) for s in done)  # fmt: skip
+
+
+def failed_verify_unchanged(
+    own_rows: Iterable[Mapping[str, Any]], snaps: Mapping[GroupKey, tuple[Snap, ...]]
+) -> frozenset[GroupKey]:
+    """The groups whose LAST own verify with a result (it ran on PBS: a UPID; ok True or False, not aborted)
+    failed and that have not changed since (`_group_changed`): no verify of them is started again (a verify that
+    fails deterministically, e.g. a snapshot directory without a manifest, would fail again). From the own-task
+    rows and the stored listing only, so it survives a restart. A failed verify whose group listing could not be
+    read after it (`group_snapshots` None) holds nothing: the back-off alone applies."""
+    latest: dict[GroupKey, Mapping[str, Any]] = {}
+    for row in own_rows:
+        if row["kind"] != "verify" or not row["grp"] or not row["upid"] or row["ended_at"] is None or row["ok"] is None:
+            continue
+        key = (row["pbs_host"], row["store"], row["ns"] or "", row["grp"])
+        if key not in latest or row["started_at"] > latest[key]["started_at"]:
+            latest[key] = row
+    return frozenset(
+        key
+        for key, row in latest.items()
+        if row["ok"] is False and row.get("group_snapshots") is not None and not _group_changed(row, snaps.get(key, ()))
+    )
 
 
 class _Once:
@@ -374,10 +428,11 @@ def invalidate() -> None:
 
 def reset() -> None:
     """Forget back-offs, cached rights, logged states and stored data (tests)."""
-    global _not_ready, _observed
+    global _not_ready, _observed, _unchanged
     _health.reset()
     _once.reset()
     _not_ready = frozenset()
+    _unchanged = frozenset()
     _observed = frozenset()
     _ambiguous_logged.clear()
     _recent.clear()  # stage 3
@@ -2269,9 +2324,13 @@ def _observe(now: datetime) -> Observation:
         now,
     )
     # --- end stage 4 ---
+    # A verify that failed is not started again while its group has not changed (from the database: survives a
+    # restart).
+    state = replace(state, verify_unchanged=failed_verify_unchanged(own_rows, state.snaps))
     _log_ambiguous(state)
-    global _not_ready, _observed
+    global _not_ready, _observed, _unchanged
     _not_ready = frozenset(not_ready)
+    _unchanged = state.verify_unchanged
     _observed = frozenset(p.cluster.id for p in parts)
     with _state_lock:
         _ds_down.clear()

@@ -820,3 +820,70 @@ def test_the_observer_reads_the_abort_for_a_backup_from_the_own_tasks():
         DS_A: NOW - timedelta(hours=1),
         DS_B: NOW - timedelta(minutes=5),
     }
+
+
+# --- a failed own verify is not repeated while its group has not changed (pure) ---
+
+
+def test_a_group_whose_last_verify_failed_unchanged_is_not_verified_the_next_one_is():
+    snaps = {key(100): (unverified(NOW - timedelta(days=3)),), key(200): (unverified(NOW - timedelta(days=2)),)}
+    st = maint(snaps, last_prune=pruned_now(snaps), verify_unchanged=frozenset({key(100)}))
+    assert [(a.kind, a.group) for a in plan(st)] == [("start_verify", "vm/200")]
+    only = {key(100): snaps[key(100)]}
+    assert not kinds(
+        plan(maint(only, last_prune=pruned_now(only), verify_unchanged=frozenset({key(100)}))), "start_verify"
+    )
+
+
+def _failed_verify(started_at, ended_at, times, *, ok=False, upid="UPID:x", group="vm/100"):
+    """An own-task row of a verify as the database returns it."""
+    return {"kind": "verify", "pbs_host": DS_A[0], "store": DS_A[1], "ns": "", "grp": group, "upid": upid,
+            "started_at": started_at, "ended_at": ended_at, "ok": ok,
+            "group_snapshots": [int(t.timestamp()) for t in times]}  # fmt: skip
+
+
+def test_failed_verify_unchanged_until_a_snapshot_comes_or_goes_or_is_verified_after_it():
+    from app.services.conductor.observer import failed_verify_unchanged
+
+    old, older = NOW - timedelta(days=3), NOW - timedelta(days=4)
+    start, end = NOW - timedelta(hours=3), NOW - timedelta(hours=2)
+    row = _failed_verify(start, end, [older, old])
+    listed = {key(100): (unverified(older), unverified(old))}
+    assert failed_verify_unchanged([row], listed) == {key(100)}
+    # a new snapshot since the verify started
+    assert (
+        failed_verify_unchanged([row], {key(100): (*listed[key(100)], unverified(NOW - timedelta(hours=1)))}) == set()
+    )
+    # a snapshot listed then is gone
+    assert failed_verify_unchanged([row], {key(100): (unverified(old),)}) == set()
+    # someone verified one after it ended (ok or failed)
+    assert (
+        failed_verify_unchanged([row], {key(100): (vsnap(older, verified=end + timedelta(hours=1)), unverified(old))})
+        == set()
+    )
+    failed_later = replace(unverified(old), verify_failed_at=end + timedelta(minutes=30))
+    assert failed_verify_unchanged([row], {key(100): (unverified(older), failed_later)}) == set()
+    # its own marks (a snapshot it verified OK, the one it flagged) are no change
+    own_marks = (vsnap(older, verified=end), replace(unverified(old), verify_failed_at=end))
+    assert failed_verify_unchanged([row], {key(100): own_marks}) == {key(100)}
+    # a stale listing that still shows a snapshot pruned before the verify: no new snapshot
+    stale = (unverified(NOW - timedelta(days=9)), *listed[key(100)])
+    assert failed_verify_unchanged([row], {key(100): stale}) == {key(100)}
+
+
+def test_failed_verify_unchanged_takes_the_last_own_verify_with_a_result():
+    from app.services.conductor.observer import failed_verify_unchanged
+
+    old = NOW - timedelta(days=3)
+    listed = {key(100): (unverified(old),)}
+    first = _failed_verify(NOW - timedelta(hours=5), NOW - timedelta(hours=4), [old], upid="UPID:a")
+    later_ok = _failed_verify(NOW - timedelta(hours=3), NOW - timedelta(hours=2), [old], ok=True, upid="UPID:b")
+    aborted = _failed_verify(NOW - timedelta(hours=1), NOW - timedelta(minutes=30), [old], ok=None, upid="UPID:c")
+    assert failed_verify_unchanged([first, later_ok], listed) == set()  # it succeeded since
+    assert failed_verify_unchanged([first, aborted], listed) == {key(100)}  # an abort has no result
+    unknown = {**first, "group_snapshots": None}  # the listing could not be read after it: the back-off alone
+    assert failed_verify_unchanged([unknown], listed) == set()
+    never_ran = {**first, "upid": ""}  # a refused start never ran on PBS
+    assert failed_verify_unchanged([never_ran], listed) == set()
+    running = {**first, "ended_at": None}
+    assert failed_verify_unchanged([running], listed) == set()

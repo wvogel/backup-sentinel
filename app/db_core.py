@@ -681,6 +681,9 @@ def init_db() -> None:
             )
             # The PBS connection that started an own task (migration 26).
             cur.execute("ALTER TABLE conductor_tasks ADD COLUMN IF NOT EXISTS pbs_connection_id BIGINT")
+            # The log excerpt of a failed own task, the group's snapshots after a failed verify (migration 40).
+            cur.execute("ALTER TABLE conductor_tasks ADD COLUMN IF NOT EXISTS log_excerpt TEXT")
+            cur.execute("ALTER TABLE conductor_tasks ADD COLUMN IF NOT EXISTS group_snapshots JSONB")
             # --- stage 3: own backups, cluster takeover (migration 32; the CHECKs: in the CREATEs above) ---
             cur.execute("ALTER TABLE conductor_tasks ADD COLUMN IF NOT EXISTS cluster_id BIGINT")
             cur.execute("ALTER TABLE conductor_tasks ADD COLUMN IF NOT EXISTS node TEXT NOT NULL DEFAULT ''")

@@ -1198,6 +1198,26 @@ class ObserverTestCase(unittest.TestCase):
         obs = observer.observe_full(NOW)
         self.assertEqual(obs.verify_corrupt, frozenset({(key, bad)}))  # only what the OWN verify found
 
+    def test_a_failed_own_verify_holds_its_unchanged_group_from_the_database_until_a_snapshot_comes(self) -> None:
+        key = self.verify_setup()
+        old = NOW - timedelta(days=2)
+        self.snapshot(self.pbs_a, "store-a", "vm/100", old)
+        mine = self.own_verify(NOW - timedelta(hours=30), 20, ok=False)  # long past its back-off
+        task = next(r["id"] for r in db.list_own_tasks(NOW - timedelta(days=2)) if r["upid"] == mine)
+        db.note_own_task_log(task, "failed", [_ts(old)])  # what the settle kept: the group as PBS listed it
+        self.fresh[key] = [self.answer(old)]
+        obs = observer.observe_full(NOW)
+        self.assertEqual(obs.state.verify_unchanged, frozenset({key}))
+        self.assertEqual(observer.verify_unchanged(), frozenset({key}))
+        self.assertLessEqual(
+            obs.state.not_before.get(("verify", key), NOW), NOW
+        )  # the back-off is over: the rule holds it
+        self.assertFalse([a for a in plan(obs.state) if a.kind == "start_verify"])
+        observer.reset()  # a restart: the rule comes from the database again
+        self.snapshot(self.pbs_a, "store-a", "vm/100", NOW - timedelta(hours=2))  # a new backup
+        obs = observer.observe_full(NOW)
+        self.assertEqual(obs.state.verify_unchanged, frozenset())
+
     def test_an_own_verify_without_effect_marks_nothing_and_holds_the_group(self) -> None:
         key = self.verify_setup()
         ok_at, failed_at = NOW - timedelta(days=11), NOW - timedelta(days=10)

@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, Form, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from pydantic import ValidationError as PydanticValidationError
 from starlette import status
 
@@ -17,8 +17,8 @@ from app.services import job_view, report_archive, sync_progress, topology_store
 from app.services import offsite_sync as offsite_sync_service
 from app.services.backup_status import RESTORE_CLASSES, assess_slow_backup, format_duration
 from app.services.bootstrap import slugify_cluster
-from app.services.conductor import page as conductor_page
 from app.services.conductor import (
+    dryrun,
     proposal_store,
     pve_prune,
     pve_retention,
@@ -27,6 +27,8 @@ from app.services.conductor import (
     takeover_view,
     timeline_view,
 )
+from app.services.conductor import page as conductor_page
+from app.services.conductor import task_log as conductor_task_log
 from app.services.human_format import format_rate, format_size, format_size_coarse
 from app.services.proxmox_progress import running_backup_progress_cached, running_backup_progress_peek
 from app.services.reporting import build_compliance_summary
@@ -311,6 +313,39 @@ def dry_run_fragment(request: Request, cluster_slug: str) -> HTMLResponse:
     return templates.TemplateResponse(
         request, "_conductor_run.html", common_context(request) | {"run": run, "cluster": cluster}
     )
+
+
+def _cluster_owns_task(cluster: dict, task: dict) -> bool:
+    """Whether an own task belongs to this cluster's Run tab: its own backup, or a task on a datastore of its
+    diagram (what the box shows) - from the stored row, never from what the client sends."""
+    if task.get("kind") == "backup":
+        return task.get("cluster_id") == cluster["id"]
+    host_of = {c["id"]: job_view.pbs_host(c["api_url"]) for c in db.list_pbs_connections()}
+    stores = set(dryrun.topology_stores(topology_store.load(cluster["id"]), host_of))
+    return (task.get("pbs_host"), task.get("store")) in stores
+
+
+@router.get("/clusters/{cluster_slug}/conductor/task-log/{task_id}")
+def own_task_log(request: Request, cluster_slug: str, task_id: int) -> PlainTextResponse:
+    """The end of an own task's log, read live from its PBS (or PVE, an own backup) - admins only (it asks PBS
+    and PVE, as the readiness checklist). Plain text: the log is the task's own (untrusted) text, the Run tab
+    puts it in with textContent. The task must belong to this cluster (`_cluster_owns_task`); the PBS/PVE and the
+    UPID come from the stored row. 502 when the log is gone or its PBS/PVE does not answer; header
+    `X-Log-Truncated` when only the last lines are sent."""
+    if getattr(request.state, "role", "admin") != "admin":
+        raise HTTPException(status_code=403, detail="Forbidden")
+    cluster = db.get_cluster_by_slug(cluster_slug)
+    task = db.get_own_task(task_id) if cluster else None
+    if not cluster or not task or not _cluster_owns_task(cluster, task):
+        raise HTTPException(status_code=404, detail="Not found")
+    log = conductor_task_log.full_log(task)
+    headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
+    if "error" in log:
+        key = "conductor.rt_log_gone_pve" if task["kind"] == "backup" else "conductor.rt_log_gone"
+        return PlainTextResponse(t(key), status_code=502, headers=headers)
+    if log["truncated"]:
+        headers["X-Log-Truncated"] = str(log["first"])
+    return PlainTextResponse("\n".join(log["lines"]), headers=headers)
 
 
 @router.get("/clusters/{cluster_slug}/conductor/readiness-fragment", response_class=HTMLResponse)

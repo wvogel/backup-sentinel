@@ -298,6 +298,8 @@ class FakePbs:
         self._denied: list[tuple[str, str | None]] = []
         self._seq = 0
         self._answer_digest: str | None = None  # the top-level `digest` of the last config answer
+        self._answer_total: int | None = None  # the top-level `total` of the last task log answer
+        self._answer_active: bool | None = None  # its `active` (test-status)
         self._routes: list[tuple[re.Pattern[str], str, Callable[..., Any]]] = []
         # Remotes of this PBS (`GET /config/remote`): name -> (the source fake, its host).
         self.remotes: dict[str, tuple[FakePbs, str]] = {}
@@ -476,11 +478,21 @@ class FakePbs:
         snap["verification"] = {"state": state, "upid": task["upid"]}
         snap["_verified_at"] = task["starttime"]
 
-    def finish(self, upid: str, ok: bool = True, status: str | None = None, failed: set[int] | None = None) -> None:
-        """End a running task: it moves to the history, its effect is applied."""
+    def finish(
+        self,
+        upid: str,
+        ok: bool = True,
+        status: str | None = None,
+        failed: set[int] | None = None,
+        log: list[str] | None = None,
+    ) -> None:
+        """End a running task: it moves to the history, its effect is applied. `log`: its log lines between the
+        first ("starting ...") and the last ("TASK OK" / "TASK ERROR: <status>")."""
         task = self._task(upid)
         assert task is not None, f"unknown task {upid}"
         assert "endtime" not in task, f"task {upid} has finished already"
+        if log is not None:
+            task["_log"] = list(log)
         task["endtime"] = int(self.now.timestamp())
         task["status"] = status or ("OK" if ok else "Error: task failed")
         effect = task.pop("_effect", None)
@@ -493,6 +505,8 @@ class FakePbs:
     def request(self, method: str, path: str, data: dict[str, Any] | None = None) -> Any:
         norm, _, raw_query = self._strip(path).partition("?")
         self._answer_digest = None
+        self._answer_total = None
+        self._answer_active = None
         query = dict(parse.parse_qsl(raw_query, keep_blank_values=True))  # PBS reads the query of every method
         if method == "GET":
             params = {k: str(v) for k, v in {**query, **(data or {})}.items()}
@@ -543,6 +557,10 @@ class FakePbs:
                 body["digest"] = fake._answer_digest  # PBS puts it at the top level, next to `data`
             if isinstance(data, list) and "/tasks" in path:
                 body["total"] = len(data)
+            if fake._answer_total is not None:  # a task log: the whole log's line count
+                body["total"] = fake._answer_total
+            if fake._answer_active is not None:
+                body["active"] = fake._answer_active
             return body
 
         def make(name: str, original: Callable[..., Any]) -> Callable[..., Any]:
@@ -741,10 +759,16 @@ class FakePbs:
         task = self._task(upid)
         if task is None:
             raise self._fail(400, f"no such task '{upid}'")
-        lines = [{"n": 1, "t": f"starting {task['worker_type']}"}]
+        # PBS (api2/node/tasks.rs read_task_log): `start` skips lines, `limit` caps them (default 50), the
+        # answer's `total` is the log's line count and, with test-status, `active` whether the task still runs.
+        texts = [f"starting {task['worker_type']}", *task.get("_log", [])]
         if "endtime" in task:
-            lines.append({"n": 2, "t": "TASK OK" if task["status"] == "OK" else f"TASK ERROR: {task['status']}"})
-        return lines
+            texts.append("TASK OK" if task["status"] == "OK" else f"TASK ERROR: {task['status']}")
+        start = _int("start", params.get("start", "0"), 0)
+        limit = _int("limit", params.get("limit", "50"), 0)
+        self._answer_total = len(texts)
+        self._answer_active = "endtime" not in task if _bool("test-status", params.get("test-status", "0")) else None
+        return [{"n": i + 1, "t": text} for i, text in enumerate(texts) if start <= i < start + limit]
 
     def _task_abort(self, params: dict[str, str], node: str, upid: str) -> Any:
         upid = parse.unquote(upid)  # the client sends the UPID as one percent-encoded path segment

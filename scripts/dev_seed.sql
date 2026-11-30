@@ -213,6 +213,32 @@ INSERT INTO conductor_decisions (id, decided_at, cluster_id, pbs_host, store, ns
                                  virtual_start, virtual_end, upid)
 VALUES (13, now() - interval '2 hours 40 minutes', NULL, 'pbs-cologne-main.int.example.de', 'nas-off', 'frankfurt', 'vm/113', '', 'abort', 'backup_due',
         now() - interval '2 hours 40 minutes', now() - interval '2 hours 40 minutes', 'virtual:8');
+-- A failed own verify with the excerpt of its task log (the Run tab opens it from the status cell), and its
+-- decision row of the executor.
+TRUNCATE conductor_tasks RESTART IDENTITY;
+INSERT INTO conductor_tasks (id, pbs_host, store, ns, grp, kind, upid, started_at, ended_at, ok, detail,
+                             pbs_connection_id, log_excerpt, group_snapshots)
+VALUES (1, 'pbs-frankfurt', 'nas-x1-volume1', '', 'vm/1105', 'verify',
+        'UPID:pbs-frankfurt:00001234:00005678:00000001:6749B000:verify_group:nas-x1-volume1:vm/1105:seed@pbs!t:',
+        now() - interval '3 hours 20 minutes', now() - interval '3 hours 5 minutes', false,
+        'verification failed - please check the log for details', 1,
+        E'… 41 …\n'
+        '2026-11-29T21:30:42+01:00:   verified 15600.43/55244.00 MiB in 65.98 seconds, speed 236.46/837.34 MiB/s (1 errors)\n'
+        '2026-11-29T21:30:42+01:00: verify nas-x1-volume1:vm/1105/2026-11-10T18:00:06Z/drive-scsi4.img.fidx failed: chunks could not be verified\n'
+        '2026-11-29T21:31:55+01:00: chunk 29dd7cdda6a68079b6e286b4bf6c1135f463a7374a72ecf7255eb8807042f44b was marked as corrupt\n'
+        '… 12 …\n'
+        '2026-11-29T21:34:05+01:00: verify nas-x1-volume1:vm/1105/2026-11-12T09:51:26Z - manifest load error: unable to load blob ''"/mnt/nas-x1-volume1/vm/1105/2026-11-12T09:51:26Z/index.json.blob"'' - No such file or directory (os error 2)\n'
+        '2026-11-29T21:34:07+01:00: Failed to verify the following snapshots/groups:\n'
+        '2026-11-29T21:34:07+01:00: \tvm/1105/2026-11-10T18:00:06Z\n'
+        '2026-11-29T21:34:07+01:00: \tvm/1105/2026-11-12T09:51:26Z\n'
+        '2026-11-29T21:34:07+01:00: TASK ERROR: verification failed - please check the log for details',
+        '[1762798806, 1762941086]');
+SELECT setval(pg_get_serial_sequence('conductor_tasks', 'id'), 100);
+INSERT INTO conductor_decisions (id, decided_at, cluster_id, pbs_host, store, ns, grp, node, kind, reason,
+                                 virtual_start, virtual_end, mode, task_id, upid)
+VALUES (14, now() - interval '3 hours 20 minutes', NULL, 'pbs-frankfurt', 'nas-x1-volume1', '', 'vm/1105', '', 'start_verify', 'verify_due',
+        now() - interval '3 hours 20 minutes', now() - interval '3 hours 5 minutes', 'active', 1,
+        'UPID:pbs-frankfurt:00001234:00005678:00000001:6749B000:verify_group:nas-x1-volume1:vm/1105:seed@pbs!t:');
 UPDATE conductor_decisions SET ended = (virtual_end <= now());
 SELECT setval(pg_get_serial_sequence('conductor_decisions', 'id'), 100);
 

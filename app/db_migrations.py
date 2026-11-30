@@ -541,6 +541,19 @@ MIGRATIONS: list[tuple[int, str, list[str]]] = [
             "ALTER TABLE pbs_sync_jobs ADD COLUMN IF NOT EXISTS own BOOLEAN NOT NULL DEFAULT FALSE",
         ],
     ),
+    (
+        40,
+        "Conductor: the log excerpt of a failed own task, the group's snapshots after a failed verify",
+        # An own task that ended failed keeps the lines of its PBS/PVE task log that say why (the Run tab, the
+        # notification); a failed own verify keeps the backup times of its group as PBS listed them right after
+        # it (a verify of that group is not started again until the group changed). On the own task's row: they
+        # live exactly as long as it does (trim_own_tasks). Nullable, no backfill. Additive; running it again
+        # changes nothing.
+        [
+            "ALTER TABLE conductor_tasks ADD COLUMN IF NOT EXISTS log_excerpt TEXT",
+            "ALTER TABLE conductor_tasks ADD COLUMN IF NOT EXISTS group_snapshots JSONB",
+        ],
+    ),
 ]
 
 

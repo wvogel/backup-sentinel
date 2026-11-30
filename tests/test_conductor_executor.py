@@ -55,12 +55,14 @@ class ExecutorTestCase(unittest.TestCase):
         self.addCleanup(patcher.undo)
         self.fake.patch(patcher)
         self.notified: list[tuple[str, str, str]] = []
+        self.notified_kw: list[dict] = []
         notify = mock.patch.object(notifications, "notify_conductor", side_effect=self._notify)
         notify.start()
         self.addCleanup(notify.stop)
 
-    def _notify(self, kind: str, subject: str, detail: str = "") -> None:
+    def _notify(self, kind: str, subject: str, detail: str = "", **kw) -> None:
         self.notified.append((kind, subject, detail))
+        self.notified_kw.append(kw)
 
     def add_connection(self, name: str, cluster_id: int | None = None) -> int:
         cid = cluster_id or self.cid
@@ -612,7 +614,8 @@ class SettleTests(ExecutorTestCase):
         gc_upid = next(t["upid"] for t in self.fake.tasks if t["worker_type"] == "garbage_collection")
         ver_upid = next(t["upid"] for t in self.fake.tasks if t["worker_type"] == "verify_group")
         self.fake.finish(gc_upid, ok=False, status="TASK ERROR: out of space")
-        self.fake.finish(ver_upid, ok=False, status="verification failed - please check the log")
+        # (no snapshot flagged failed by it: the general alarm)
+        self.fake.finish(ver_upid, ok=False, status="verification failed - please check the log", failed=set())
         self.act([])
         gc, ver = self.own()
         self.assertEqual((gc["ok"], gc["detail"], gc["ended_at"]), (False, "TASK ERROR: out of space", self.fake.now))
@@ -658,15 +661,20 @@ class SettleTests(ExecutorTestCase):
         self.assertEqual((gc["ok"], gc["detail"]), (None, "Start GC failed - (already running/locked)"))
         self.assertEqual(self.notified, [])
 
-    def test_a_corrupt_snapshot_is_reported_once_per_snapshot(self) -> None:
+    def test_a_corrupt_snapshot_is_reported_by_the_settle_once_per_task_not_from_the_observation(self) -> None:
+        when = self.snapshot()
+        self.act([verify()])
+        upid = self.fake.tasks[0]["upid"]
+        self.fake.finish(upid, ok=False, status="verification failed - please check the log for details",
+                         failed={int(when.timestamp())})  # fmt: skip
         key = (*DS, "", "vm/100")
-        when = NOW - timedelta(days=1)
+        self.act([])
+        # the observation's corrupt set raises nothing any more (it came too late or never: the stored listing
+        # showing the verify's UPID first stopped the fresh read)
         self.act([], self.obs(corrupt=frozenset({(key, when)})))
-        self.act([], self.obs(corrupt=frozenset({(key, when)})))
-        self.assertEqual(
-            [(k, s) for k, s, _d in self.notified], [("verify_corrupt", f"{HOST}/{STORE}/vm/100")] * 2
-        )  # the executor calls each tick; notify_conductor deduplicates (see NotifyConductorTests)
+        self.assertEqual([(k, s) for k, s, _d in self.notified], [("verify_corrupt", f"{HOST}/{STORE}/vm/100")])
         self.assertIn(when.strftime("%Y-%m-%d %H:%M"), self.notified[0][2])
+        self.assertEqual(self.notified_kw[0]["task"], str(self.own()[0]["id"]))
 
     def test_a_running_task_stays_open_and_an_unreadable_status_is_retried_then_lost(self) -> None:
         self.act([GC])
@@ -915,8 +923,8 @@ class HeldRowTests(ExecutorTestCase):
         when = self.snapshot()
         self.act([verify()])
         upid = self.fake.tasks[0]["upid"]
-        self.fake.finish(upid, ok=False, status="verification failed - please check the log")
-        key = (*DS, "", "vm/100")
-        self.act([], self.obs(corrupt=frozenset({(key, when)})))
+        self.fake.finish(upid, ok=False, status="verification failed - please check the log",
+                         failed={int(when.timestamp())})  # fmt: skip
+        self.act([])
         self.assertEqual([k for k, _s, _d in self.notified], ["verify_corrupt"])
         self.assertEqual(self.own()[0]["ok"], False)  # the task still settles as failed (back-off)

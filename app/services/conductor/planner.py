@@ -25,6 +25,11 @@ Back-off: a sync, verify, prune or GC candidate whose `State.not_before` entry
 lies in the future is skipped, so a failing task does not block the line or
 slot.
 
+A group whose last own verify failed is not verified again until it changed (a
+new or removed snapshot, a verification after it: `State.verify_unchanged`, the
+observer derives it from the database) - a verify that fails deterministically
+(a snapshot directory without a manifest) is not repeated every back-off.
+
 A snapshot whose verification failed (`Snap.verify_failed_at`) is not open for
 VERIFY_FAILED_RETRY_DAYS: it causes no verify by itself and does not hold the
 group's other snapshots back. Afterwards it is verified again with PBS's filter
@@ -682,6 +687,8 @@ def _verify_order(ctx: _Ctx, d: Datastore) -> list[GroupKey]:
     rest: list[tuple[datetime, GroupKey]] = []
     for key, all_snaps in ctx.state.snaps.items():
         if (key[0], key[1]) != d.key or _held_back(ctx, "verify", key) or _being_written(ctx, key):
+            continue
+        if key in ctx.state.verify_unchanged:  # its last own verify failed and nothing changed since
             continue
         snaps = finished(all_snaps)
         if not snaps:

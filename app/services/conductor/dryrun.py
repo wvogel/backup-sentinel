@@ -434,6 +434,7 @@ def timeline(
                 "ok": ok,
                 "ours": True,
                 "detail": own["detail"],
+                "excerpt": own.get("log_excerpt"),
                 "task_id": own["id"],
                 "cluster_id": own.get("cluster_id"),  # an own backup's cluster (its count is the cluster's)
             }
@@ -516,7 +517,15 @@ def timeline(
                 "src_host": row["src_host"],
                 "src_store": row["src_store"],
                 "snapshot_time": row.get("snapshot_time"),
-                "task": {"end": task["ended_at"], "ok": task["ok"], "detail": task["detail"]} if task else None,
+                "task": {
+                    "id": task["id"],
+                    "end": task["ended_at"],
+                    "ok": task["ok"],
+                    "detail": task["detail"],
+                    "excerpt": task.get("log_excerpt"),
+                }
+                if task
+                else None,
             }
         )
     return {

@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from typing import Any
 from urllib import parse
 
-from app.services.api_client import APIError, api_get
+from app.services.api_client import APIError, api_get, api_get_payload
 from app.services.proxmox import build_token_header
 
 TIMEOUT = 8.0
@@ -74,6 +74,28 @@ def task_log(cluster: Mapping[str, Any], node: str, upid: str, timeout: float = 
     if not isinstance(rows, list):
         raise APIError(f"PVE answered the log of {upid} with something that is no list")
     return [str(r.get("t") or "") for r in rows if isinstance(r, dict)]
+
+
+def task_log_tail(
+    cluster: Mapping[str, Any], node: str, upid: str, lines: int, timeout: float = TIMEOUT
+) -> tuple[list[str], int]:
+    """(the last `lines` log lines of a task, the index of the first of them). PVE answers the line count as
+    `total` next to `data`; without it the first `lines` lines are read (index 0)."""
+    path = f"{_API}/nodes/{_node(node)}/tasks/{parse.quote(upid, safe='')}/log"
+
+    def page(start: int, limit: int) -> dict[str, Any]:
+        query = {"start": str(start), "limit": str(limit)}
+        return api_get_payload(
+            _base(cluster), path, _auth(cluster), query=query, timeout=timeout, label="PVE", retries=0
+        )
+
+    head = page(0, 1)
+    total = head.get("total")
+    start = max(0, total - lines) if isinstance(total, int) else 0
+    rows = page(start, lines).get("data")
+    if not isinstance(rows, list):
+        raise APIError(f"PVE answered the log of {upid} with something that is no list")
+    return [str(r.get("t") or "") for r in rows if isinstance(r, dict)], start
 
 
 def failure_reason(lines: list[str]) -> str:

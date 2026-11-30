@@ -215,7 +215,8 @@ class RunBoxTest(ClusterPageCase):
         script = (ROOT / "static/js/run-box.js").read_text()
         self.assertIn("panel.hidden", script)  # not while the tab is hidden
         self.assertIn("EVERY_MS = 60000", script)  # at most once a minute
-        self.assertLess(script.index("last = Date.now()"), script.index("await fetch"))  # also after a failure
+        refresh = script[script.index("async function refresh") :]
+        self.assertLess(refresh.index("last = Date.now()"), refresh.index("await fetch"))  # also after a failure
         self.assertIn("response.status === 204", script)  # only 204 empties the box
 
     def test_one_tab_stop_and_the_text_of_a_bar_once(self) -> None:
@@ -287,7 +288,7 @@ class RunBoxTest(ClusterPageCase):
                 "ended": self.now - timedelta(hours=4), "ok": True}],
         )  # fmt: skip
         html = self.box()
-        details = re.search(r'<details class="rt-jobs">.*?</details>', html, re.S).group(0)
+        details = re.search(r'<details class="rt-jobs"[^>]*>.*?</details>', html, re.S).group(0)
         self.assertIn("Scheduled jobs of the last 24 hours (4)", details)
         self.assertEqual(len(re.findall(r"<tr", details)), 1 + 4)
         self.assertIn("failed", details)
@@ -511,7 +512,7 @@ class RunBoxTest(ClusterPageCase):
         legend = run[run.index('class="rt-legend"') :]
         self.assertIn("dashed: not started by Sentinel", legend)
         self.assertIn("rt-swatch is-real is-ink is-foreign", legend)
-        jobs = re.search(r'<details class="rt-jobs">.*?</details>', run, re.S).group(0)
+        jobs = re.search(r'<details class="rt-jobs"[^>]*>.*?</details>', run, re.S).group(0)
         self.assertIn('<span class="rt-foreign" aria-hidden="true">foreign</span>', jobs)
         self.assertIn('<span class="sr-only">Not started by Sentinel</span>', jobs)
         from app.i18n import set_language

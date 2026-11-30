@@ -19,7 +19,7 @@ from zoneinfo import ZoneInfo
 from app import db
 from app.config import DEFAULT_TIMEZONE
 from app.i18n import t
-from app.services import job_view, pbs_topology, topology_store
+from app.services import job_view, pbs_topology, task_log_excerpt, topology_store
 from app.services.backup_status import format_duration
 from app.services.conductor import (
     backup_exec,
@@ -89,6 +89,8 @@ class Info:
     # The datastores whose offsite routes into them are all active (Sentinel pulls them): a sync there that is
     # not Sentinel's is the exception and drawn as such.
     sync_active: Collection[tuple[str, str]] = ()
+    # Groups not verified again: their last own verify failed and nothing changed since (observer.verify_unchanged()).
+    unchanged: Collection[tuple[str, str, str, str]] = ()
 
 
 def _pct(moment: datetime, since: datetime, until: datetime) -> float:
@@ -337,6 +339,22 @@ def _outcome_text(outcome: str, detail: str, why: bool = False) -> str:
     return t(f"conductor.rt_exec_{outcome}")
 
 
+def log_block(task_id: int | None, excerpt: str | None) -> dict[str, Any] | None:
+    """The stored log excerpt of an own task for the table: its lines (a left-out stretch as one translated marker
+    line, `skip`) and the first line that says why (`reason`, "" when none does). None without an excerpt. The
+    texts are the log's own (untrusted): the template escapes them."""
+    if not excerpt or task_id is None:
+        return None
+    lines = []
+    for line in str(excerpt).splitlines():
+        count = task_log_excerpt.skipped(line)
+        if count is None:
+            lines.append({"text": line, "skip": False})
+        else:
+            lines.append({"text": t("conductor.rt_log_skipped", count=count), "skip": True})
+    return {"task": int(task_id), "lines": lines, "reason": task_log_excerpt.first_reason(excerpt)}
+
+
 def _pve_refusal(detail: str) -> str:
     """PVE's refusal of a backup start as backup_exec stored it in the own task ("not_started: refused by PVE,
     HTTP 400: ..."), without the prefixes; "" when the task holds none."""
@@ -357,6 +375,7 @@ def _active_decision(d: Mapping[str, Any], tz: tzinfo, words: _Names) -> dict[st
     reason_line = reason_text(kind, reason, active=True)
     outcome = "held" if held else _outcome(task)
     detail = (task or {}).get("detail") or ""
+    log = None if held or kind == "abort" else log_block((task or {}).get("id"), (task or {}).get("excerpt"))
     if held and kind == "backup" and reason in _REFUSAL_REASONS and (refusal := _pve_refusal(detail)):
         reason_line = t(f"conductor_backup.reason.{reason}_detail", detail=refusal)
     if held:
@@ -366,7 +385,8 @@ def _active_decision(d: Mapping[str, Any], tz: tzinfo, words: _Names) -> dict[st
     elif outcome == "none":
         state = t("conductor.rt_state_done_plain")  # the row has no task (recording failed, or older than the window)
     elif outcome == "failed":
-        state = _outcome_text(outcome, detail)
+        # the line of the task's log that says why, else PBS's (or PVE's) summary
+        state = _outcome_text(outcome, (log or {}).get("reason") or detail)
     else:
         state = t("conductor.rt_state_done", result=_outcome_text(outcome, detail))
     lines = [f"{what}: {guest}" if guest else what]
@@ -409,6 +429,7 @@ def _active_decision(d: Mapping[str, Any], tz: tzinfo, words: _Names) -> dict[st
         "outcome": outcome,
         "host": d["host"],
         "store": d["store"],
+        "log": log,
     }
 
 
@@ -565,6 +586,17 @@ def _notes(
         notes.append(
             {"cls": "info", "text": t("conductor.rt_note_not_ready", name=" / ".join([words.pbs(host), store]))}
         )
+    for host, store, ns, group in sorted(k for k in info.unchanged if (k[0], k[1]) in shown):
+        notes.append(
+            {
+                "cls": "warn",
+                "text": t(
+                    "conductor.rt_note_verify_unchanged",
+                    group=group,
+                    name=" / ".join(words.store(host, store, ns)),
+                ),
+            }
+        )
     return notes
 
 
@@ -670,16 +702,21 @@ def _real_jobs(
         result = "running" if r["end"] is None else ("failed" if r["ok"] is False else "ok")
         if r.get("ours") and result == "ok" and r["ok"] is None:
             result = _outcome(r)  # aborted (by Sentinel: with its reason) or unknown
+        log = log_block(r.get("task_id"), r.get("excerpt")) if r.get("ours") and result != "running" else None
+        why = (log or {}).get("reason") or ""
         rows.append(
             {
                 "ours": bool(r.get("ours")),
                 "foreign": foreign(r),
+                "log": log,
                 "when": _clock(r["start"], tz, True),
                 "what": t(f"conductor.rt_kind_{kind}"),
                 "guest": r["guest"] or r["group"],
                 "group": r["group"] if r["guest"] else "",
                 "where": lane_names[r["lane"]],
-                "result": t(f"conductor.rt_result_{result}")
+                "result": t("conductor.rt_result_failed_why", reason=why)
+                if result == "failed" and why
+                else t(f"conductor.rt_result_{result}")
                 if result in ("ok", "failed", "running")
                 else _outcome_text(result, str(r.get("detail") or ""), why=True),
                 "failed": result == "failed",
@@ -736,6 +773,7 @@ def _table(rows: list[dict[str, Any]], tz: tzinfo) -> tuple[list[dict[str, Any]]
                 "state": _fold_text(first["kind"], len(items)),
                 "tip": "",
                 "decided_at": last["decided_at"],
+                "log": None,
                 "folded": items,
             }
         )
@@ -1423,6 +1461,7 @@ def load(cluster: Mapping[str, Any], now: datetime | None = None) -> dict[str, A
         night_lists=night_lists(night),
         day=night.get("day") if night else None,
         sync_active={k for k, modes in route_modes.items() if all(m == "active" for m in modes)},
+        unchanged=observer.verify_unchanged(),
     )
     display = pbs_topology.display_names(connections)
     data["restore"] = restore_timeline.load(cid, now - BACK, now + AHEAD, now, display)  # stage 5

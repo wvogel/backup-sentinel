@@ -208,6 +208,9 @@ class State:
     # L6: datastore -> when an own verify there was last aborted for a backup (`aborted: backup_due`; its end, else
     # its start): on a slow datastore no new verify starts for the rest of that night while a guest is still due.
     verify_aborted_for_backup: Mapping[DsKey, datetime] = field(default_factory=dict)
+    # Groups whose last own verify failed and that have not changed since (no new or removed snapshot, no
+    # verification after it): no verify of them is started (`observer.failed_verify_unchanged`).
+    verify_unchanged: frozenset[GroupKey] = frozenset()
     # Stage 5: the queued restore tests the observer knows (queue order); the
     # planner judges each one (`planner.restore_verdicts`) and emits no action.
     restore_queue: tuple[RestoreWant, ...] = ()

@@ -5,6 +5,20 @@
     a bar that is not Sentinel's where Sentinel conducts its kind is drawn as the exception (dashed outline,
     "is-foreign"). The same fragment is served on its own for the refresh (static/js/run-box.js), which also
     zooms and pans the chart (the toolbar; the track column widens, x stays in percent). -#}
+{#- A failed own task's log excerpt (untrusted text: escaped by Jinja, read live via "Ganzes Log" into textContent
+    by static/js/run-box.js). `key` keeps the block open across the refresh. -#}
+{%- macro log_details(log, summary, key) -%}
+<details class="rt-log" data-keep-open="{{ key }}"><summary>{{ summary }}</summary>
+  <div class="rt-log-box">
+    <pre class="rt-log-text" tabindex="0" aria-label="{{ t('conductor.rt_log_label') }}">{% for line in log.lines %}{% if line.skip %}<span class="rt-log-skip">{{ line.text }}</span>{% else %}{{ line.text }}{% endif %}{% if not loop.last %}
+{% endif %}{% endfor %}</pre>
+    {%- if role == 'admin' %}
+    <p class="rt-log-actions"><button type="button" class="button-secondary rt-log-button" data-rt-log="/clusters/{{ cluster.slug }}/conductor/task-log/{{ log.task }}" data-loading="{{ t('conductor.rt_log_loading') }}" data-gone="{{ t('conductor.rt_log_gone') }}" data-truncated="{{ t('conductor.rt_log_truncated', count=2000) }}" aria-controls="{{ key }}-full">{{ t('conductor.rt_log_full') }}</button> <span class="muted rt-log-msg" role="status"></span></p>
+    <pre class="rt-log-text rt-log-full" id="{{ key }}-full" tabindex="0" aria-label="{{ t('conductor.rt_log_full_label') }}" hidden></pre>
+    {%- endif %}
+  </div>
+</details>
+{%- endmacro -%}
 <fieldset class="dash-section rt-box" id="dryrun">
   <legend>{{ run.title }}</legend>
   <p class="rt-headline">{% for part in run.headline_parts %}<span class="rt-part"><strong>{{ part.text }}</strong>{% if part.since %} <span class="muted">{{ part.since }}</span>{% endif %}</span>{% endfor %}</p>
@@ -127,7 +141,8 @@
           <td class="rt-when">{{ row.when }}</td>
           <td><span class="rt-kind is-{{ row.kind }}">{{ row.what }}</span>{% if row.guest %} <span class="nb">{{ row.guest }}</span>{% endif %}{% if row.group %} <span class="muted nb">{{ row.group }}</span>{% endif %}</td>
           {% if run.show_state %}<td class="rt-state is-{{ row.mode }}{% if row.outcome %} is-{{ row.outcome }}{% endif %}">
-            {%- if row.folded %}<details><summary>{{ row.state }}</summary>
+            {%- if row.log %}{{ log_details(row.log, row.state, 'rt-log-d' ~ row.id) }}
+            {%- elif row.folded %}<details data-keep-open="rt-fold-{{ row.id }}"><summary>{{ row.state }}</summary>
               <ul class="rt-fold">{% for sub in row.folded %}<li><span class="rt-when">{{ sub.when }}</span>{% if sub.guest %} <span class="nb">{{ sub.guest }}</span>{% endif %}{% if sub.group %} <span class="muted nb">{{ sub.group }}</span>{% endif %}{% if sub.note %} <span class="muted">{{ sub.note }}</span>{% endif %}</li>{% endfor %}</ul>
             </details>{% else %}{{ row.state }}{% endif -%}
           </td>{% endif %}
@@ -142,7 +157,7 @@
   {% endif %}
 
   {% if run.jobs %}
-  <details class="rt-jobs">
+  <details class="rt-jobs" data-keep-open="rt-jobs">
     <summary>{{ run.jobs_title }} ({{ run.jobs|length }}{% if run.jobs_more %}+{% endif %})</summary>
     <div class="table-scroll">
       <table class="rt-table">
@@ -155,7 +170,7 @@
             <td class="rt-when">{{ job.when }}</td>
             <td><span class="rt-kind">{{ job.what }}</span>{% if job.foreign %} <span class="rt-foreign" aria-hidden="true">{{ t('conductor.rt_foreign_mark') }}</span><span class="sr-only">{{ t('conductor.rt_foreign_tip') }}</span>{% endif %}{% if job.guest %} <span class="nb">{{ job.guest }}</span>{% endif %}{% if job.group %} <span class="muted nb">{{ job.group }}</span>{% endif %}</td>
             <td>{% for place in job.where %}<span class="nb">{{ place }}</span>{% if not loop.last %} / {% endif %}{% endfor %}</td>
-            <td>{{ job.result }}</td>
+            <td class="rt-state">{% if job.log %}{{ log_details(job.log, job.result, 'rt-log-j' ~ job.log.task) }}{% else %}{{ job.result }}{% endif %}</td>
           </tr>
           {% endfor %}
         </tbody>

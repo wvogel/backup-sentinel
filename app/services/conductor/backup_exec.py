@@ -34,7 +34,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from app import db
-from app.services import notifications, pve_tasks
+from app.services import notifications, pve_tasks, task_log_excerpt
 from app.services.api_client import APIError
 from app.services.conductor import dryrun, job_options, observer, pve_write, readiness
 from app.services.conductor.model import Action, DsKey, Guest
@@ -437,13 +437,18 @@ def _settle_one(row: Mapping[str, Any], cluster: Mapping[str, Any], now: datetim
     ok, detail = result_of(str(exitstatus) if exitstatus is not None else None, row["detail"])
     ended = _time(status["endtime"], now) if status.get("endtime") else now
     attempt = ok is False and not detail.startswith((LOCK_DETAIL, NOT_STARTED))
+    warned = ok is True and str(exitstatus or "").startswith("WARNINGS")
     reason = ""
-    if attempt:  # the guest's reason is in the log only (the exit status says "job errors" or "unexpected status")
+    lines: list[str] | None = None
+    if (
+        attempt or warned
+    ):  # the guest's reason is in the log only (the exit status says "job errors" or "unexpected status")
         try:
             lines = pve_tasks.task_log(cluster, node, upid)
         except Exception as exc:
-            logger.debug("log of %s unreadable: %s", upid, exc)
-            lines = []
+            logger.info("Conductor: log of own backup %s unreadable (%s); no excerpt kept", upid, exc)
+    if attempt:
+        lines = lines or []
         if any(text in line for line in lines[-20:] for text in _LOCK_LOG):  # A3: it waited for the node lock
             attempt = False
             detail = f"{LOCK_DETAIL}: {exitstatus} (the log says it waited for the node's lock)"[:_DETAIL_MAX]
@@ -452,13 +457,26 @@ def _settle_one(row: Mapping[str, Any], cluster: Mapping[str, Any], now: datetim
             if reason:
                 detail = f"{detail}: {reason}"[:_DETAIL_MAX]
     db.finish_own_task(row["id"], ended_at=ended, ok=ok, detail=detail)
+    # the lines of the log that say why (not for a backup that waited for the node's lock: no failure)
+    excerpt = task_log_excerpt.excerpt(lines) if lines and (attempt or warned) else ""
+    if warned and not task_log_excerpt.error_lines(excerpt):
+        excerpt = ""  # warnings without a line that names them: nothing to keep
+    if excerpt:
+        try:
+            db.note_own_task_log(row["id"], excerpt)
+        except Exception:
+            logger.exception("Conductor: the log excerpt of own backup %s was not kept", row["id"])
     if attempt and not detail.startswith("manual"):
         note = reason or str(exitstatus)
         if KEEP_LIMIT_TEXT in reason:
             from app.i18n import ts
 
             note = f"{reason}\n{ts('conductor_backup.notify_keep_limit_hint')}"
-        _notify("backup_failed", _subject(cluster, row), f"{row['id']}: {note}")
+        # (the line the reason came from is in the detail already)
+        log = "\n".join(
+            x for x in task_log_excerpt.notification_lines(excerpt).splitlines() if not reason or reason not in x
+        )
+        _notify("backup_failed", _subject(cluster, row), f"{row['id']}: {note}", log=log)
     level = logging.INFO if ok is not False or detail.startswith(LOCK_DETAIL) else logging.WARNING
     logger.log(level, "Conductor: own backup of guest %s on %s ended: %s", row["vmid"], node, exitstatus)
 

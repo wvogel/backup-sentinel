@@ -5218,6 +5218,33 @@ button.topo-gear svg { width: 13px; height: 13px; }
 .rt-decisions .rt-c-where { width: 20%; }
 .rt-decisions .rt-c-reason { width: 34%; min-width: 34%; }
 .rt-state.is-active.is-failed { color: var(--critical); }
+/* A failed own task's log excerpt: opens from its status cell; the log's own text, monospace, wrapping, scrolling
+   inside its box (never the page). The summary keeps the status colour; the block reads in the ink colour. */
+.rt-log > summary { cursor: pointer; overflow-wrap: anywhere; }
+.rt-log-box {
+  width: clamp(16rem, 34vw, 28rem);
+  margin: 6px 0 2px;
+  color: var(--ink);
+}
+.rt-log-text {
+  max-height: 16rem;
+  margin: 0;
+  padding: 6px 8px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--panel-alt, var(--panel));
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.rt-log-text:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.rt-log-full { max-height: 28rem; margin-top: 6px; }
+.rt-log-skip { color: var(--muted); font-style: italic; }
+.rt-log-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 6px 0 0; }
+.rt-log-msg { font-size: 0.74rem; }
 
 .rt-legend {
   display: flex;

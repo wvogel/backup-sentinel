@@ -9,7 +9,11 @@ verify there). In this order:
    (tried again next tick); unreadable for LOST_AFTER, or its connection gone, it is closed as lost
    (no result) and from then on looks foreign to the observer: it is never aborted. A start of unknown
    outcome (no answer) takes the UPID of the matching task observed right after - only one started by the
-   same auth-id - or is closed after UNKNOWN_TICKS ticks.
+   same auth-id - or is closed after UNKNOWN_TICKS ticks. A task that ended failed (or with warnings) keeps the
+   excerpt of its log (`task_log.pbs_excerpt`: one short read, never failing the settle); a failed verify also
+   keeps its group's backup times as PBS lists them right after it (no verify of the group again until it changed,
+   `observer.failed_verify_unchanged`) and raises exactly one alarm per task: `verify_corrupt` when PBS flags a
+   snapshot of the group failed by this very task, else `verify_failed` - both with the first error lines.
 2. aborts: on a global stop every own OPEN verify, whatever its datastore's mode now, once; then the
    planner's aborts (only a task the observation shows running, ours, not a GC). Always through the
    connection that started it, and the writer refuses a UPID of another auth-id. A GC is never aborted.
@@ -54,19 +58,25 @@ import json
 import logging
 import re
 from collections.abc import Iterable, Mapping
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from app import db
-from app.services import job_view, notifications
+from app.services import job_view, notifications, task_log_excerpt
 from app.services.api_client import APIError
 
 # stage 4: offsite - sync_exec (pulls) imports this module back
-from app.services.conductor import backup_exec, dryrun, observer, pbs_write, readiness, sync_exec
+from app.services.conductor import backup_exec, dryrun, observer, pbs_write, readiness, sync_exec, task_log
 from app.services.conductor.model import Action, DsKey
 from app.services.conductor.observer import LOST_PREFIX, Observation
 from app.services.conductor.planner import MAX_PROTECTS_PER_DATASTORE, MAX_PRUNES_PER_DATASTORE, protected_without_copy
-from app.services.pbs import fetch_running_tasks, fetch_snapshot_protected, fetch_task_status, may_list_all_tasks
+from app.services.pbs import (
+    fetch_group_snapshots,
+    fetch_running_tasks,
+    fetch_snapshot_protected,
+    fetch_task_status,
+    may_list_all_tasks,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -224,7 +234,6 @@ def settle(obs: Observation, now: datetime, conns: list[Mapping[str, Any]] | Non
     conns = db.list_pbs_connections() if conns is None else conns
     by_id = {c["id"]: c for c in conns if _has_token(c)}
     running = {(t.ds[0], t.upid) for t in obs.state.tasks if t.upid}
-    corrupt = {key for key, _when in obs.verify_corrupt}  # these get the more precise alarm
     open_ids: set[int] = set()
     for row in db.open_own_tasks():
         if row["kind"] == "backup":  # stage 3: an own backup on PVE is settled by backup_exec
@@ -234,7 +243,7 @@ def settle(obs: Observation, now: datetime, conns: list[Mapping[str, Any]] | Non
             if not row["upid"] and row["detail"] == UNKNOWN:
                 _adopt_or_wait(row, obs, by_id, now)
             else:
-                _settle_one(row, running, by_id, now, corrupt)
+                _settle_one(row, running, by_id, now)
         except Exception:
             logger.exception("Conductor: settling own task %s (%s) failed", row["id"], row["upid"])
     for memo in (_unreadable_since, _unknown_ticks):
@@ -307,7 +316,6 @@ def _settle_one(
     running: set[tuple[str, str]],
     by_id: Mapping[int, Mapping[str, Any]],
     now: datetime,
-    corrupt: set | frozenset = frozenset(),
 ) -> None:
     upid = row["upid"]
     if not upid:
@@ -358,18 +366,59 @@ def _settle_one(
     else:
         ok, detail = False, exit_text
     db.finish_own_task(row["id"], ended_at=status["ended"] or now, ok=ok, detail=detail[:_DETAIL_MAX])
-    if ok is False and row["kind"] == "gc":
-        _notify("gc_failed", _label(row["pbs_host"], row["store"]), exit_text or "")
-    elif (
-        ok is False
-        and row["kind"] == "verify"
-        and (row["pbs_host"], row["store"], row["ns"], row["grp"]) not in corrupt
-    ):
-        # the task's end; a corrupt snapshot of the group found in the same tick has its own, precise alarm
-        _notify("verify_failed", _label(row["pbs_host"], row["store"], row["ns"], row["grp"]), exit_text or "")
+    if ok is False or (ok is True and str(exit_text).startswith("WARNINGS")):
+        _after_end(row, conn, ok, exit_text or "")
+
+
+def _group_after_verify(conn: Mapping[str, Any], row: Mapping[str, Any]) -> tuple[list[int] | None, list[int]]:
+    """(backup times of the group as PBS lists them now, those this verify flagged failed) - one read, short
+    timeout; (None, []) when it cannot be read."""
+    try:
+        rows = fetch_group_snapshots(dict(conn), row["store"], row["ns"] or "", row["grp"],
+                                     timeout=task_log.SHORT_TIMEOUT)  # fmt: skip
+    except Exception as exc:
+        logger.info("Conductor: snapshots of %s unreadable after the failed verify %s (%s)",
+                    _label(row["pbs_host"], row["store"], row["ns"], row["grp"]), row["upid"], exc)  # fmt: skip
+        return None, []
+    times = sorted(r["backup_time"] for r in rows)
+    flagged = sorted(
+        r["backup_time"] for r in rows if r["verify_state"] == "failed" and r["verify_upid"] == row["upid"]
+    )
+    return times, flagged
+
+
+def _after_end(row: Mapping[str, Any], conn: Mapping[str, Any], ok: bool | None, exit_text: str) -> None:
+    """An own task that ended failed (or with warnings): the excerpt of its log is kept with it; a failed verify
+    also keeps its group's snapshots (no verify of the group again until it changed: observer) and raises ONE
+    alarm per task - "corrupt" when PBS flags a snapshot of the group failed by exactly this task, else the
+    general one. Reading never fails the settle (task_log); the alarms carry the first error lines."""
+    excerpt = task_log.pbs_excerpt(conn, row["upid"])
+    if ok is not False and not task_log_excerpt.error_lines(excerpt):
+        excerpt = None  # warnings without a line that names them: nothing to keep
+    snapshots: list[int] | None = None
+    flagged: list[int] = []
+    if ok is False and row["kind"] == "verify" and row["grp"]:
+        snapshots, flagged = _group_after_verify(conn, row)
+    if excerpt is not None or snapshots is not None:
+        try:
+            db.note_own_task_log(row["id"], excerpt, snapshots)
+        except Exception:
+            logger.exception("Conductor: the log excerpt of own task %s was not kept", row["id"])
+    if ok is not False:
+        return
+    lines = task_log_excerpt.notification_lines(excerpt)
+    group = _label(row["pbs_host"], row["store"], row["ns"], row["grp"])
+    if row["kind"] == "gc":
+        _notify("gc_failed", _label(row["pbs_host"], row["store"]), exit_text, log=lines)
+    elif row["kind"] == "verify" and flagged:
+        # the precise alarm: PBS marks these snapshots failed by this very task (once per task)
+        when = ", ".join(f"{datetime.fromtimestamp(t, UTC):%Y-%m-%d %H:%M} UTC" for t in flagged[:5])
+        _notify("verify_corrupt", group, when, log=lines, task=str(row["id"]))
+    elif row["kind"] == "verify":
+        _notify("verify_failed", group, exit_text, log=lines, task=str(row["id"]))
     # --- stage 4: offsite ---
-    elif ok is False and row["kind"] == "sync":
-        _notify("offsite_pull_failed", _label(row["pbs_host"], row["store"], row["ns"], row["grp"]), exit_text or "")
+    elif row["kind"] == "sync":
+        _notify("offsite_pull_failed", group, exit_text, log=lines)
     # --- end stage 4 ---
 
 
@@ -379,8 +428,6 @@ def _settle_one(
 def _notify_state(obs: Observation, now: datetime) -> None:
     for key in sorted(obs.verify_mismatch):
         _notify("provenance_mismatch", _label(*key))
-    for key, when in sorted(obs.verify_corrupt):
-        _notify("verify_corrupt", _label(*key), f"{when:%Y-%m-%d %H:%M} UTC")
     for d in obs.state.datastores:
         if d.mode != MODE or not d.known or d.last_gc_end is None:
             continue

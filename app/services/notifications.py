@@ -524,15 +524,22 @@ _CONDUCTOR_ONCE_S = 30 * 86400
 _CONDUCTOR_FOREVER = {"protected_no_copy", "restore_held"}
 
 
-def notify_conductor(kind: str, subject: str, detail: str = "", **params: Any) -> None:
+def notify_conductor(
+    kind: str, subject: str, detail: str = "", *, log: str = "", task: str = "", **params: Any
+) -> None:
     """One conductor alert: a failed GC, a corrupt snapshot an own verify found (`detail` = the snapshot),
     a verify task that ended with an error, a provenance mismatch, an overdue GC. `subject` names the
     datastore ("pbs/store") or the group ("pbs/store/ns/vm/100"). At most once per 24 h per kind and subject;
     a corrupt snapshot once per snapshot, protected source snapshots without an offsite copy once per group and
-    newest snapshot, for good. `detail` is PBS's text or a time (not translated); `params` fill the texts."""
+    newest snapshot, for good. `detail` is PBS's text or a time (not translated); `params` fill the texts.
+    `task` (an own task's id): once per that task instead (30 days) - a failed own task is announced once each.
+    `log`: the error lines of the task's log (task_log_excerpt.notification_lines), appended under the detail;
+    never part of the key."""
     if kind not in CONDUCTOR_KINDS:
         raise ValueError(f"unknown conductor notification {kind!r}")
-    if kind in _CONDUCTOR_FOREVER:
+    if task:
+        claimed = _should_send(f"conductor:{kind}:task:{task}", _CONDUCTOR_ONCE_S)
+    elif kind in _CONDUCTOR_FOREVER:
         claimed = _should_send(f"conductor:{kind}:{subject}:{detail}", None)
     elif kind in _CONDUCTOR_PER_DETAIL:
         claimed = _should_send(f"conductor:{kind}:{subject}:{detail}", _CONDUCTOR_ONCE_S)
@@ -544,6 +551,8 @@ def notify_conductor(kind: str, subject: str, detail: str = "", **params: Any) -
     message = ts(f"{prefix}_message", subject=subject, **params)
     if detail:
         message += "\n" + detail[:500]
+    if log:
+        message += "\n" + ts("notify.conductor_log_lines") + "\n" + log[:1000]
     send_gotify(
         title=ts(f"{prefix}_title", subject=subject, **params),
         message=message,

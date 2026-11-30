@@ -686,6 +686,30 @@ def finish_own_task(task_id: int, *, ended_at: datetime, ok: bool | None, detail
         conn.commit()
 
 
+def note_own_task_log(task_id: int, excerpt: str | None, group_snapshots: list[int] | None = None) -> None:
+    """Keep what an own task's log says about its failure (`excerpt`, None: nothing) and, for a failed verify, the
+    backup times (epoch seconds) of its group as PBS listed them after it (None: not read). Only given values."""
+    sets, values = [], []
+    if excerpt is not None:
+        sets.append("log_excerpt = %s")
+        values.append(excerpt)
+    if group_snapshots is not None:
+        sets.append("group_snapshots = %s")
+        values.append(Jsonb(sorted(int(v) for v in group_snapshots)))
+    if not sets:
+        return
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(f"UPDATE conductor_tasks SET {', '.join(sets)} WHERE id = %s", (*values, task_id))
+        conn.commit()
+
+
+def get_own_task(task_id: int) -> dict[str, Any] | None:
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute("SELECT * FROM conductor_tasks WHERE id = %s", (task_id,))
+        row = cur.fetchone()
+        return dict(row) if row else None
+
+
 def list_own_tasks(since: datetime) -> list[dict[str, Any]]:
     """Own tasks started at or after `since`, plus every one still open."""
     with connect() as conn, conn.cursor() as cur:
@@ -697,7 +721,7 @@ def list_own_tasks(since: datetime) -> list[dict[str, Any]]:
 
 
 _OWN_TASK_COLUMNS = (
-    "id, pbs_host, store, ns, grp, kind, upid, started_at, ended_at, ok, detail, snapshot_time, cluster_id"
+    "id, pbs_host, store, ns, grp, kind, upid, started_at, ended_at, ok, detail, snapshot_time, cluster_id, log_excerpt"
 )
 
 

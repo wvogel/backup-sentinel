@@ -139,6 +139,7 @@ class FakePve:
             "/storage": {"Datastore.Allocate": 1, "Datastore.Audit": 1},
         }
         self.calls: list[tuple[str, str, dict[str, Any]]] = []
+        self.answer_total: int | None = None  # the `total` of the last task log answer (next to `data`)
         self._denied: list[tuple[str, str | None]] = []
         self.fail_next: dict[str, APIError] = {}  # method -> raised once (e.g. a timeout without status)
         # Stage 3: the cluster's nodes, guests and tasks, the caller's user and a clock of its own.
@@ -302,9 +303,10 @@ class FakePve:
                     if not mine(base_url):
                         return original(base_url, path, auth_header, query=query, **kw)
                     fake.last_auth = auth_header
+                    fake.answer_total = None
                     data = fake.request("GET", path, dict(query or {}))
                     if name == "api_get_payload":
-                        return {"data": data}
+                        return {"data": data} | ({"total": fake.answer_total} if fake.answer_total is not None else {})
                     if name == "api_get_dict" and not isinstance(data, dict):
                         raise APIError(f"Unexpected PVE response for {path}")
                     return data
@@ -600,7 +602,11 @@ class FakePve:
         lines = ["INFO: starting new backup job", *task.get("_log", [])]
         if "endtime" in task:
             lines.append("TASK OK" if task["status"] == "OK" else f"TASK ERROR: {task['status']}")
-        return [{"n": i + 1, "t": line} for i, line in enumerate(lines)]
+        # PVE (Tools::dump_logfile): `start` skips lines, `limit` caps them (default 50), `total` the line count
+        start = int(params.get("start", "0"))
+        limit = int(params.get("limit", "50"))
+        self.answer_total = len(lines)
+        return [{"n": i + 1, "t": line} for i, line in enumerate(lines) if start <= i < start + limit]
 
     def _task_abort(self, params: dict[str, str], node: str, upid: str) -> Any:
         self._check(params, set())
