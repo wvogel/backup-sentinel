@@ -252,3 +252,8 @@ INSERT INTO nodes (cluster_id, name, status) VALUES
 INSERT INTO vms (cluster_id, node_name, vmid, name, backup_kind, last_backup_at) VALUES
  (2, 'pve01-bremen', 201, 'fileserver-bremen', 'daily', now() - interval '5 hours'),
  (2, 'pve02-bremen', 202, 'print-bremen', 'daily', now() - interval '6 hours');
+
+-- A maintenance window of pve-berlin starting in 3 hours (2 h): the band in the Run tab's timeline.
+INSERT INTO conductor_maintenance (cluster_id, kind, start_at, duration_minutes, reason, created_by)
+VALUES (1, 'once', date_trunc('minute', now()) + interval '3 hours', 120, 'Firmware update of the storage switches',
+        'dev-seed');

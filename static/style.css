@@ -5539,7 +5539,7 @@ button.topo-light:hover { transform: none; box-shadow: none; background: var(--p
 .mw-actions { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; max-width: 100%; }
 .mw-actions form { margin: 0; }
 .mw-edit, .mw-add { max-width: 100%; }
-.mw-edit[open] { flex-basis: 100%; order: 2; }
+.mw-edit[open] { flex-basis: 100%; }
 .mw-row:has(.mw-edit[open]) .mw-actions { flex-basis: 100%; }
 .mw-edit > summary,
 .mw-add > summary {
@@ -5561,7 +5561,7 @@ button.topo-light:hover { transform: none; box-shadow: none; background: var(--p
 .mw-add > summary::-webkit-details-marker { display: none; }
 .mw-form { margin-top: 10px; }
 .mw-kind { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 0 0 10px; padding: 0; border: 0; min-width: 0; }
-.mw-radio { display: inline-flex; align-items: center; gap: 6px; font-size: 0.85rem; font-weight: 600; }
+.mw-radio { display: inline-flex; flex: none; align-items: center; gap: 6px; font-size: 0.85rem; font-weight: 600; white-space: nowrap; }
 .mw-fields {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
@@ -5579,7 +5579,8 @@ button.topo-light:hover { transform: none; box-shadow: none; background: var(--p
 .mw-past > summary { cursor: pointer; font-size: 0.85rem; font-weight: 600; margin-bottom: 8px; }
 .sw-maint { border-color: var(--warn); }
 .sw-maint-text { min-width: 0; display: grid; gap: 4px; }
-.sw-maint-icon { display: inline-flex; align-self: center; color: var(--warn); }
+.sw-maint .sw-state { display: block; }
+.sw-maint-icon { display: inline-flex; vertical-align: -0.12em; margin-right: 6px; color: var(--warn); }
 .sw-maint-icon svg, .maint-wrench svg { width: 1.05em; height: 1.05em; }
 .sw-maint-running { margin: 0; padding-left: 18px; font-size: 0.85rem; }
 .maint-wrench { display: inline-flex; vertical-align: -0.12em; margin-right: 0.35rem; color: var(--warn); }
