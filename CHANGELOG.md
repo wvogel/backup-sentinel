@@ -5,7 +5,7 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## [v4.2.0] - 2026-11-30
 
 ### Changed
 - **Run timeline: a colour of its own per task kind.** Backup, sync, verify and garbage collection bars use dedicated colours (`--kind-backup`, `--kind-sync`, `--kind-verify`, `--kind-gc`, light and dark; at least 3:1 against the panel) instead of the state colours, so backup and verify no longer look alike in the dark theme. Red stays *failed* only; prune keeps its outline, restore and other tasks their grey.
