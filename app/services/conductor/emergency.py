@@ -48,7 +48,10 @@ The takeover calls `ensure` right after the switch to active; the hand-back call
 open. Both wait at most `LOCK_WAIT` in total for this process's lock and the engine's advisory lock (so a push
 cannot recreate a job just removed) and return False when they could not act. A datastore that is no longer
 active and has no other takeover row open, but still emergency rows, gets its jobs removed by the push itself,
-each tick until it works (per-datastore back-off, one WARNING a day); while that fails they are still pushed. A
+each tick until it works (per-datastore back-off, one WARNING a day). While that fails they are NOT pushed any
+more: each failed removal holds the datastore for `RETRY_AFTER`, and the push of a held datastore waits as well,
+so the jobs keep their last schedule and fire at most 7 days after their last successful push (deliberate: a
+datastore Sentinel no longer conducts falls back to the dead-man's switch rather than being pushed forever). A
 remembered job that is gone on the PBS where nothing may be created closes its row. Which jobs Sentinel created
 is remembered in `conductor_takeover` (kind `emergency_prune`).
 
@@ -657,7 +660,8 @@ def push(now: datetime) -> None:
     """Keep the emergency jobs 7 days ahead (see the module docstring). Never raises for a PBS or a datastore;
     one push at a time, under the engine's advisory lock (a tick busy elsewhere: skipped this time). A
     datastore that is no longer active and has nothing else open gets its emergency jobs REMOVED (each tick
-    until that works, with the per-datastore back-off); while the removal fails they are still pushed."""
+    until that works, with the per-datastore back-off); while the removal fails they are not pushed (the failed
+    removal holds the datastore, `_retry_removal`), so they fire at most 7 days after their last push."""
     global _stop_logged
     with _lock:
         targets = _pushed()
@@ -698,7 +702,9 @@ def push(now: datetime) -> None:
 
 def _retry_removal(host: str, store: str, now: datetime) -> bool:
     """The removal a hand-back could not finish, tried again by the push (it holds the lock). True: removed,
-    nothing left; False: held or failed (then the jobs are pushed as before)."""
+    nothing left; False: held or failed. A failure sets the hold, and `_datastore` (held=True) then skips the
+    push of the same datastore: the jobs are NOT pushed while the removal keeps failing (they fire at most 7 days
+    after their last push - kept that way on purpose)."""
     if _hold.get((host, store), now) > now:
         return False
     if _remove(host, store, now):
