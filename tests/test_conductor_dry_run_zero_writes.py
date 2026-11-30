@@ -78,12 +78,16 @@ class ZeroWrites(unittest.TestCase):
         self.assertIsNotNone(engine.last())  # the tick really observed and planned
 
     def test_an_active_datastore_with_a_dry_run_cluster_sends_nothing_to_pve(self) -> None:
-        from datetime import UTC, datetime
+        from datetime import UTC, datetime, timedelta
+        from zoneinfo import ZoneInfo
 
+        from app.config import DEFAULT_TIMEZONE
+
+        # The tick reads the wall clock: a night window around it (a fixed 00:00-23:59 one is closed at 23:59).
+        here = datetime.now(ZoneInfo(DEFAULT_TIMEZONE))
+        start, end = f"{here - timedelta(hours=1):%H:%M}", f"{here + timedelta(hours=3):%H:%M}"
         db.set_conductor_datastore(PBS, "nas-x1-volume1", mode="active")
-        db.set_conductor_cluster(
-            self.cid, mode="dry_run", default_storage="pbs-a", start_time="00:00", night_end="23:59"
-        )
+        db.set_conductor_cluster(self.cid, mode="dry_run", default_storage="pbs-a", start_time=start, night_end=end)
         for _ in range(2):
             sync.conductor_tick()
         self.assertEqual(self.pve.writes(), [])

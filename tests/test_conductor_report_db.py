@@ -4,7 +4,8 @@ DB-gated (truncates tables). Neutral names only."""
 import os
 import unittest
 import uuid
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
+from zoneinfo import ZoneInfo
 
 if os.environ.get("BSENTINEL_DB_TESTS") != "1":
     raise unittest.SkipTest("set BSENTINEL_DB_TESTS=1 to run database tests (they truncate all tables)")
@@ -15,6 +16,11 @@ from app.services import conductor_report
 TZ = "Europe/Berlin"
 HOST = "pbs-a.example.com"
 NOW = datetime.now(UTC).replace(microsecond=0)
+# Noon of the previous local day: decisions a few minutes after it stay on that day whatever the wall clock
+# (NOW - 1 day crosses midnight when the suite runs at 23:59 local).
+YESTERDAY = datetime.combine(
+    NOW.astimezone(ZoneInfo(TZ)).date() - timedelta(days=1), time(12), ZoneInfo(TZ)
+).astimezone(UTC)
 
 
 def setUpModule() -> None:
@@ -90,7 +96,7 @@ class ReportDb(unittest.TestCase):
                 (old_day, HOST),
             )
             conn.commit()
-        yesterday = NOW - timedelta(days=1)
+        yesterday = YESTERDAY
         db.insert_conductor_decisions(
             [
                 decision(yesterday),
@@ -114,7 +120,7 @@ class ReportDb(unittest.TestCase):
     def test_concurrent_rollups_do_not_collide(self) -> None:
         from concurrent.futures import ThreadPoolExecutor
 
-        yesterday = NOW - timedelta(days=1)
+        yesterday = YESTERDAY
         db.insert_conductor_decisions([decision(yesterday + timedelta(seconds=i)) for i in range(20)])
         with ThreadPoolExecutor(max_workers=6) as pool:
             for future in [pool.submit(conductor_report.rollup, NOW) for _ in range(12)]:

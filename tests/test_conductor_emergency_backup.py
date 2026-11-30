@@ -97,6 +97,26 @@ class FireTime(unittest.TestCase):
         self.assertEqual(fire(local(2026, 3, 28, 23, 30)), local(2026, 3, 29, 3, 0))  # the clocks jump at 02:00
         self.assertEqual(fire(local(2026, 3, 29, 12, 0)).time(), time(20, 30))
 
+    def test_on_a_months_last_day_the_range_is_that_day_and_the_night_moves_into_the_next_month(self) -> None:
+        cases = {
+            local(2026, 11, 30, 4, 20): "2026-11-30..30 20:30",  # the range shrinks to the one day left
+            local(2026, 11, 30, 19, 30): "2026-11-30..30 22:00",
+            local(2026, 11, 30, 21, 59): "2026-12-01..31 00:00",  # the fire time lies in the next month
+            local(2026, 11, 30, 23, 59): "2026-12-01..31 02:00",
+            local(2026, 12, 1, 0, 1): "2026-12-01..31 03:00",
+            local(2026, 12, 31, 23, 30): "2027-01-01..31 02:00",  # and the next year
+        }
+        for now, text in cases.items():
+            at = fire(now)
+            self.assertEqual(eb.schedule_text("daily", at, BERLIN), text, now)
+            self.assertEqual(eb.occurrences(text, BERLIN)[0], at.astimezone(UTC), now)  # its first event
+            self.assertGreaterEqual(at, now + eb.OFFSET, now)
+        self.assertEqual(len(eb.occurrences("2026-11-30..30 20:30", BERLIN)), 1)
+        self.assertEqual(eb.schedule_text("weekly", fire(local(2026, 11, 30, 4, 20), "weekly"), BERLIN),
+                         "fri 2026-12-04..31 20:30")  # fmt: skip
+        self.assertEqual(eb.schedule_text("weekly", fire(local(2026, 12, 25, 12, 0), "weekly"), BERLIN),
+                         "fri 2026-12-25..31 20:30")  # fmt: skip
+
     def test_schedule_text_is_a_day_range_to_month_end(self) -> None:
         self.assertEqual(eb.schedule_text("daily", local(2026, 12, 7, 20, 30), BERLIN), "2026-12-07..31 20:30")
         self.assertEqual(eb.schedule_text("weekly", local(2026, 12, 4, 20, 30), BERLIN), "fri 2026-12-04..31 20:30")
@@ -181,6 +201,28 @@ class PushTests(PushCase):
         self.assertEqual(jobs[weekly]["schedule"], "fri 2026-12-11..31 20:30")
         self.assertEqual(jobs[other]["vmid"], "102")
         self.assertEqual(self.rows(), sorted(jobs))
+
+    def test_across_a_month_end_no_job_is_ever_left_to_fire_while_sentinel_is_alive(self) -> None:
+        start = local(2026, 11, 30, 4, 20).astimezone(UTC)
+        daily = eb.job_id("pbs-a", "daily")
+        texts = []
+        for minutes in range(0, 23 * 60, 10):  # 30 Nov 04:20 .. 1 Dec 03:10, a tick every 10 minutes
+            now = start + timedelta(minutes=minutes)
+            for jid, job in self.own_jobs().items():  # before the push: nothing fired since the last tick
+                self.assertGreater(eb.occurrences(job["schedule"], BERLIN)[0], now, (now, jid, job["schedule"]))
+            self.fake.now = now
+            eb.push(now)
+            jobs = self.own_jobs()
+            self.assertEqual(len(jobs), 3, now)
+            for jid, job in jobs.items():  # after it: the first event at least an hour ahead
+                first = eb.occurrences(job["schedule"], BERLIN)[0]
+                self.assertGreaterEqual(first - now, timedelta(hours=1), (now, jid, job["schedule"]))
+            if not texts or texts[-1] != jobs[daily]["schedule"]:
+                texts.append(jobs[daily]["schedule"])
+        self.assertEqual(eb.unconfirmed(self.cid), {})
+        # in the day the one-day range of 30 Nov; from 19:30 pushed ahead by the hour, into December at 21:xx
+        self.assertEqual(texts, ["2026-11-30..30 20:30", "2026-11-30..30 22:00", "2026-11-30..30 23:00"]
+                         + [f"2026-12-01..31 0{h}:00" for h in range(6)])  # fmt: skip
 
     def test_create_is_remembered_before_the_write(self) -> None:
         seen = []

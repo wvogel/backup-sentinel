@@ -211,6 +211,9 @@ class PushTestCase(unittest.TestCase):
         patcher = pytest.MonkeyPatch()
         self.addCleanup(patcher.undo)
         self.fake.patch(patcher)
+        # `remove` (the hand-back) reads the clock itself: the tests' NOW, not the wall clock - its warnings
+        # are deduplicated per day, so a remove on the real date followed by a push on NOW's date logs again.
+        patcher.setattr(emergency, "_now", lambda: NOW)
         db.set_conductor_datastore(HOST, STORE, mode="active", active_since=NOW - timedelta(days=1))
         self.groups({"": ["vm/100"], "a": ["vm/101"], "a/b": ["vm/102"]})
         # The takeover writes a retention row for every namespace (an active datastore prunes no namespace
