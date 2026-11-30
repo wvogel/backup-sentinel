@@ -236,7 +236,7 @@ VALUES (1, 'pbs-frankfurt', 'nas-x1-volume1', '', 'vm/1105', 'verify',
 SELECT setval(pg_get_serial_sequence('conductor_tasks', 'id'), 100);
 INSERT INTO conductor_decisions (id, decided_at, cluster_id, pbs_host, store, ns, grp, node, kind, reason,
                                  virtual_start, virtual_end, mode, task_id, upid)
-VALUES (14, now() - interval '3 hours 20 minutes', NULL, 'pbs-frankfurt', 'nas-x1-volume1', '', 'vm/1105', '', 'start_verify', 'verify_due',
+VALUES (14, now() - interval '3 hours 20 minutes', NULL, 'pbs-frankfurt', 'nas-x1-volume1', '', 'vm/1105', '', 'start_verify', '',
         now() - interval '3 hours 20 minutes', now() - interval '3 hours 5 minutes', 'active', 1,
         'UPID:pbs-frankfurt:00001234:00005678:00000001:6749B000:verify_group:nas-x1-volume1:vm/1105:seed@pbs!t:');
 UPDATE conductor_decisions SET ended = (virtual_end <= now());

@@ -5,7 +5,7 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## [v4.3.0] - 2026-11-30
 
 ### Added
 - **Why an own task failed, in the Run tab.** When a verify, garbage collection, pull or backup Sentinel started ends with an error (or with warnings that name a line), Sentinel reads its task log once (the last 2000 lines, short timeout, no retry; never failing the settle) and keeps an excerpt with the task: the lines that match an error pattern (each text once, `(0 errors)` and progress lines left out) and the last 15 lines, at most 60 lines and 8 KB, one marker where lines were left out. In *Latest decisions* and the folding list of the last 24 hours' jobs the status of a failed row names the first line that says why (*attempted: failed – verify …/drive-scsi4.img.fidx failed: chunks could not be verified* instead of PBS's *verification failed - please check the log for details*) and opens the excerpt (monospace, wrapping, scrolling in its box). An opened block, a folded row and the jobs list stay open across the minute refresh. Admins can read the last 2000 lines live with *Whole log* (new GET `/clusters/{slug}/conductor/task-log/{id}`, admins only like the other reads that ask PBS/PVE; the task must belong to the cluster, PBS/PVE and UPID come from the stored row; plain text, shown as text; a clear message when the log is gone or the PBS does not answer). Migration 40 adds `conductor_tasks.log_excerpt` and `group_snapshots` (nullable, no backfill; they go with the row).
