@@ -406,6 +406,8 @@ def timeline(
                 "start": task["started"],
                 "end": task["ended"],
                 "ok": task["ok"],
+                # a guest of this cluster (a backup of it on an active cluster that is not Sentinel's is the exception)
+                "cluster_guest": bool(task["group"]) and task["group"] in names,
             }
         )
     for own in sorted(own_rows, key=lambda t: t["id"]):

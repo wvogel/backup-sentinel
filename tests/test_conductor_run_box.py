@@ -87,10 +87,15 @@ class RunBoxTest(ClusterPageCase):
         for headers in (ADMIN, VIEWER):
             self.assertIn("data-run-fragment", self.page(headers))
             # the operator's switch (status line, its buttons and dialogs) sits in front of the headline: the
-            # chart and the tables carry no form and no button of their own
+            # chart and the tables carry no form and no button of their own, except the zoom toolbar's (type
+            # button: they change the view only, nothing is sent)
             box = re.sub(r'<div class="sw-line.*?(?=<p class="rt-headline")', "", self.box(headers), flags=re.S)
             self.assertNotIn("<form", box)
-            self.assertNotIn("<button", box)
+            buttons = re.findall(r"<button[^>]*>", box)
+            self.assertEqual(len(buttons), 5)
+            for button in buttons:
+                self.assertIn('type="button"', button)
+                self.assertRegex(button, r"data-rt-(span|zoom)=")
             self.assertNotIn("<a ", box)
 
     def test_no_box_while_nothing_is_in_dry_run(self) -> None:
@@ -325,7 +330,8 @@ class RunBoxTest(ClusterPageCase):
             box = self.box(headers)
             self.assertIn("<legend>Activity</legend>", box)
             self.assertIn("Sentinel is not running anything at the moment.", box)
-            self.assertIn("rt-chip is-active", box)
+            self.assertNotIn("rt-chip is-active", box)  # Sentinel conducting is the norm: no chip says so
+            self.assertNotIn(">active</span>", box)
             self.assertNotIn('data-lane="node:', box)
             lane = box[
                 box.index('data-lane="ds:pbs-a.example.de/store-a"') : box.index(
@@ -349,9 +355,11 @@ class RunBoxTest(ClusterPageCase):
         chart = run[run.index('class="rt-chart"') : run.index('class="rt-legend"')]
         self.assertEqual(len(re.findall(r'<rect class="rt-bar[^"]*is-gc', chart)), 1)
         self.assertIn("is-own", chart)
-        self.assertIn(">S</text>", chart)
-        self.assertIn("Started by Sentinel", chart)
-        self.assertIn("S: started by Sentinel", run)
+        # Sentinel is the norm: no S beside the bar, no "started by Sentinel" in its text or the legend
+        self.assertNotIn(">S</text>", chart)
+        self.assertNotIn("Started by Sentinel", chart)
+        self.assertNotIn("started by Sentinel", run)
+        self.assertNotIn("is-foreign", chart)
 
     def test_the_decision_list_shows_results_and_held_actions(self) -> None:
         self.activate()
@@ -488,6 +496,83 @@ class RunBoxTest(ClusterPageCase):
         self.assertFalse(db.own_tasks_exist([], self.now - timedelta(days=14)))
         with mock.patch("app.db.list_own_tasks", side_effect=AssertionError("unbounded read")):
             self.box()
+
+    # --- Sentinel is the norm: the exception is marked; zoom and pan ---
+
+    def test_a_verify_not_sentinels_on_an_active_datastore_is_drawn_dashed_and_listed_foreign(self) -> None:
+        self.activate()
+        at = self.now - timedelta(hours=2)
+        self.history("verify", at)
+        run = self.box()
+        chart = run[run.index('class="rt-chart"') : run.index('class="rt-legend"')]
+        (bar,) = re.findall(r'<rect class="rt-bar[^"]*is-verify[^>]*>', chart)
+        self.assertIn("is-foreign", bar)
+        self.assertIn('data-tooltip="Not started by Sentinel\nVerify', bar)
+        legend = run[run.index('class="rt-legend"') :]
+        self.assertIn("dashed: not started by Sentinel", legend)
+        self.assertIn("rt-swatch is-real is-ink is-foreign", legend)
+        jobs = re.search(r'<details class="rt-jobs">.*?</details>', run, re.S).group(0)
+        self.assertIn('<span class="rt-foreign" aria-hidden="true">foreign</span>', jobs)
+        self.assertIn('<span class="sr-only">Not started by Sentinel</span>', jobs)
+        from app.i18n import set_language
+
+        set_language("de")
+        run = self.box()
+        self.assertIn("gestrichelt: nicht von Sentinel gestartet", run)
+        self.assertIn(">fremd</span>", run)
+
+    def test_the_toolbar_zooms_the_track_and_survives_the_refresh(self) -> None:
+        run = self.box()
+        toolbar = run[run.index('class="rt-toolbar"') : run.index('class="rt-scroll"')]
+        for needle in ('data-rt-span="6"', 'data-rt-span="24"', 'data-rt-span="all"', 'data-rt-zoom="in"',
+                       'data-rt-zoom="out"', 'aria-label="Zoom in"', 'aria-label="Zoom out"', "Drag to pan"):  # fmt: skip
+            self.assertIn(needle, toolbar)
+        self.assertLess(run.index('class="rt-toolbar"'), run.index('class="rt-chart"'))  # inside the fragment
+        self.assertRegex(run, r'class="rt-chart"[^>]*data-now="[\d.]+"')
+        self.assertIn('<div class="rt-corner" aria-hidden="true"></div>', run)
+        script = (ROOT / "static/js/run-box.js").read_text()
+        for needle in (
+            'host.style.setProperty("--rt-track"',  # on the host: the refresh replaces only its content
+            "event.ctrlKey || event.metaKey",  # Ctrl/⌘ + wheel zooms, a plain wheel is the page's
+            "{ passive: false }",
+            'event.pointerType !== "mouse"',  # touch scrolls natively
+            "setPointerCapture",
+            "localStorage.setItem",
+            "view.centre = centrePct(m)",  # the time in the middle is kept across the refresh
+            "restore();",
+            "focus({ preventScroll: true })",
+            "reveal(",
+        ):
+            self.assertIn(needle, script)
+        self.assertEqual((script.count("localStorage.getItem"), script.count("localStorage.setItem")), (1, 1))
+        self.assertEqual(script.count("try {"), script.count("} catch"))
+        from app.i18n import set_language
+
+        set_language("de")
+        run = self.box()
+        for text in ("Ausschnitt", ">6 h<", ">24 h<", ">alles<", 'aria-label="Vergrößern"', 'aria-label="Verkleinern"',
+                     "Ziehen verschiebt · Strg + Mausrad zoomt"):  # fmt: skip
+            self.assertIn(text, run)
+
+    def test_the_kind_colours_are_their_own_in_both_themes(self) -> None:
+        css = (ROOT / "static/style.css").read_text()
+        light = css[css.index(":root {") : css.index("}", css.index(":root {"))]
+        dark = css[css.index('html[data-theme="dark"] {') : css.index("}", css.index('html[data-theme="dark"] {'))]
+        for block, values in ((light, ("#1d6fd6", "#d9661a", "#0f8f7e", "#a8820a")),
+                              (dark, ("#3b9eff", "#ff8a3d", "#2bc4b0", "#e3c341"))):  # fmt: skip
+            for kind, value in zip(("backup", "sync", "verify", "gc"), values, strict=True):
+                self.assertIn(f"--kind-{kind}: {value};", block)
+        rt = css[css.index("/* — Backup conductor: the dry run (Run tab) —") : css.index("readiness checklist")]
+        for kind in ("backup", "sync", "verify", "gc"):
+            rules = [line for line in rt.splitlines() if f"is-{kind}" in line and "var(--" in line]
+            self.assertTrue(rules, kind)
+            for rule in rules:
+                self.assertIn(f"var(--kind-{kind})", rule)
+                self.assertNotRegex(rule, r"var\(--(running|verify|accent-fill|warn|critical)\)")
+        self.assertRegex(rt, r"\.rt-corner,\n\.rt-name,\n\.rt-caption \{\n  position: sticky;")
+        self.assertIn("background: var(--panel);", rt)
+        self.assertNotIn("rt-own-mark", css)
+        self.assertNotIn(".rt-chip.is-active", css)
 
 
 if __name__ == "__main__":

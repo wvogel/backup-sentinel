@@ -496,24 +496,23 @@ class EmptyStateTests(ViewTestCase):
             "The cluster is off; only the datastores in dry run are planned.", [n["text"] for n in view["notes"]]
         )
 
-    def test_the_note_of_an_active_cluster_says_sentinel_runs_its_backups(self) -> None:
-        # Seen live (v3.43.8): an active cluster's box said "The cluster is off; ...".
-        expected = {
-            ("active",): "Sentinel runs this cluster's backups and the tasks on the active datastores.",
-            ("dry_run",): "Sentinel runs this cluster's backups; the datastores in dry run are only planned.",
-            ("active", "dry_run"): "Sentinel runs this cluster's backups and the tasks on the active datastores;"
-            " the datastores in dry run are only planned.",
-        }
+    def test_the_note_of_an_active_cluster_names_only_what_is_not_conducted(self) -> None:
+        # Seen live (v3.43.8): an active cluster's box said "The cluster is off; ...". Since v4 Sentinel conducting
+        # is the norm: no note says so, only what is not conducted.
+        dry = "Prune, GC and verify on the datastores in dry run are only planned."
+        expected = {("active",): None, ("dry_run",): dry, ("active", "dry_run"): dry}
         lane_b = {"id": f"ds:{HOST}/store-b", "kind": "datastore", "label": f"{HOST}/store-b", "host": HOST,
                   "store": "store-b"}  # fmt: skip
         for modes, text in expected.items():
             ds_modes = dict(zip([(HOST, "store-a"), (HOST, "store-b")], modes, strict=False))
             view = build(data(lanes=[*LANES, lane_b]), cluster_mode="active", ds_modes=ds_modes)
             notes = [n["text"] for n in view["notes"]]
-            self.assertIn(text, notes, modes)
-            self.assertFalse(any("off" in n for n in notes), (modes, notes))
+            if text:
+                self.assertIn(text, notes, modes)
+            self.assertFalse(any("off" in n or "Sentinel runs" in n for n in notes), (modes, notes))
+            self.assertEqual(len(notes), 1 + bool(text), notes)  # besides "no decisions yet"
         notes = [n["text"] for n in build(data(), cluster_mode="off", ds_modes={(HOST, "store-a"): "active"})["notes"]]
-        self.assertIn("The cluster is off; Sentinel only conducts the active datastores.", notes)
+        self.assertIn("The cluster is off: its backups run through PVE's backup jobs.", notes)
 
     def test_an_unreadable_pbs_is_named_with_its_reason(self) -> None:
         for why, text in (
@@ -641,18 +640,21 @@ class ActiveLaneTests(ViewTestCase):
         d = data(real=real_, decisions=decisions) | {"active_decisions": list(active)}
         return build(d, ds_modes=self.MODES, cluster_mode="off", **kw)
 
-    def test_an_own_finished_gc_is_one_solid_bar_with_the_s_mark(self) -> None:
+    def test_an_own_finished_gc_is_one_solid_bar_without_a_mark(self) -> None:
         start = NOW - timedelta(hours=3)
         view = self.view([own("gc", start, start + timedelta(hours=1))])
         bars = row_bars(view, DS, False)
         self.assertEqual(len(bars), 1)
         (bar,) = bars
         self.assertTrue(bar["own"])
-        self.assertEqual(bar["mark"], "S")
+        self.assertEqual(bar["mark"], "")  # Sentinel is the norm: no S
+        self.assertEqual(bar["pad"], 0)
         self.assertIn("is-real", bar["cls"])
         self.assertIn("is-gc", bar["cls"])
         self.assertNotIn("is-virtual", bar["cls"])
-        self.assertIn("Started by Sentinel", bar["tip"])
+        self.assertNotIn("is-foreign", bar["cls"])
+        self.assertNotIn("Started by Sentinel", bar["tip"])
+        self.assertNotIn("Not started by Sentinel", bar["tip"])
 
     def test_an_own_running_verify_is_open_ended(self) -> None:
         start = NOW - timedelta(hours=2)
@@ -671,7 +673,7 @@ class ActiveLaneTests(ViewTestCase):
         self.assertNotIn("is-muted", bar["cls"])
         self.assertIn("attempted: failed – refused: x", bar["tip"])
 
-    def test_an_aborted_or_unknown_own_task_is_muted_with_a_question_mark(self) -> None:
+    def test_an_aborted_or_unknown_own_task_is_muted_without_a_mark(self) -> None:
         start = NOW - timedelta(hours=5)
         view = self.view(
             [
@@ -682,7 +684,7 @@ class ActiveLaneTests(ViewTestCase):
         aborted, unknown = row_bars(view, DS, False)
         for bar in (aborted, unknown):
             self.assertIn("is-muted", bar["cls"])
-            self.assertEqual(bar["mark"], "S?")
+            self.assertEqual(bar["mark"], "")
         self.assertIsNotNone(aborted["cut"])  # the cut mark of an abort
         self.assertIn("aborted on stop", aborted["tip"])
         self.assertIn("outcome unknown", unknown["tip"])
@@ -731,7 +733,8 @@ class ActiveLaneTests(ViewTestCase):
         lane = next(lane_ for lane_ in view["lanes"] if lane_["id"] == DS)
         self.assertEqual([r["virtual"] for r in lane["rows"]], [False])  # one row: what really ran
         self.assertEqual(lane["mode"], "active")
-        self.assertTrue(lane["ds_active"])
+        self.assertNotIn("ds_active", lane)  # no chip "active": the norm
+        self.assertFalse(lane["ds_dry"])
         self.assertFalse(lane["ds_off"])
         self.assertEqual(view["counts"]["gc"], 0)  # nor does it count as "would run now"
 
@@ -782,14 +785,16 @@ class ActiveLaneTests(ViewTestCase):
             [p["text"] for p in view["headline_parts"]], ["Sentinel is not running anything at the moment."]
         )
         self.assertFalse(view["legend_virtual"])
-        self.assertTrue(view["legend_own"])
+        self.assertNotIn("legend_own", view)
+        self.assertFalse(view["legend_real"])  # every lane is conducted: no "filled: scheduled jobs"
 
     def test_dry_run_alone_keeps_its_title_and_headline(self) -> None:
         view = build(data(decisions=[decision(1, "gc", NOW - timedelta(hours=1), NOW + timedelta(hours=1))]))
         self.assertEqual(view["title"], "Dry run")
         self.assertEqual(view["headline"], "Sentinel would now be running 1 GC run.")
         self.assertEqual(len(view["headline_parts"]), 1)
-        self.assertFalse(view["legend_own"])
+        self.assertTrue(view["legend_real"])  # lanes in dry run: the scheduled jobs are filled
+        self.assertFalse(view["legend_foreign"])
 
     def test_the_box_is_served_for_own_tasks_after_the_switch_back(self) -> None:
         view = tv.build(
@@ -1116,6 +1121,130 @@ if __name__ == "__main__":
 
 def own_backup_row(i: int, vmid: int, started: datetime, ended=None, ok=None, detail="") -> dict:
     return {"id": i, "vmid": vmid, "started_at": started, "ended_at": ended, "ok": ok, "detail": detail}
+
+
+class NormTests(ViewTestCase):
+    """Since v4 Sentinel conducts: its own bars carry no mark, only what is NOT Sentinel's where Sentinel conducts
+    that kind is marked (dashed outline, "Not started by Sentinel", "foreign" in the jobs list)."""
+
+    B = f"ds:{HOST}/store-b"
+    TWO: ClassVar[list] = [
+        *LANES,
+        {"id": f"ds:{HOST}/store-b", "kind": "datastore", "label": f"{HOST}/store-b", "host": HOST, "store": "store-b"},
+    ]
+
+    def view(self, real_=(), **kw) -> dict:
+        kw = {"cluster_mode": "off", "ds_modes": {(HOST, "store-a"): "active"}} | kw
+        return build(data(real=real_, lanes=self.TWO) | {"active_decisions": []}, **kw)
+
+    def test_a_task_not_sentinels_on_an_active_datastore_is_the_dashed_exception(self) -> None:
+        start = NOW - timedelta(hours=3)
+        view = self.view([real("verify", start, start + timedelta(hours=1)), own("gc", start, start)])
+        verify, gc = sorted(row_bars(view, DS, False), key=lambda b: b["kind"], reverse=True)
+        self.assertIn("is-foreign", verify["cls"])
+        self.assertTrue(verify["foreign"])
+        self.assertTrue(verify["tip"].startswith("Not started by Sentinel\nVerify"), verify["tip"])
+        self.assertNotIn("is-foreign", gc["cls"])
+        self.assertNotIn("Sentinel", gc["tip"])
+        self.assertTrue(view["legend_foreign"])
+        jobs = {j["what"]: j for j in view["jobs"]}
+        self.assertTrue(jobs["Verify"]["foreign"])
+        self.assertFalse(jobs["GC"]["foreign"])
+
+    def test_the_same_task_on_a_datastore_in_dry_run_or_off_stays_filled(self) -> None:
+        start = NOW - timedelta(hours=3)
+        for mode in ("dry_run", "off"):
+            view = self.view(
+                [real("verify", start, start + timedelta(hours=1), lane=self.B)],
+                ds_modes={(HOST, "store-a"): "active", (HOST, "store-b"): mode},
+            )
+            (bar,) = row_bars(view, self.B, False)
+            self.assertNotIn("is-foreign", bar["cls"], mode)
+            self.assertNotIn("Sentinel", bar["tip"], mode)
+            self.assertFalse(view["legend_foreign"], mode)
+            self.assertTrue(view["legend_real"], mode)  # a lane that is not conducted: "filled: scheduled jobs"
+            self.assertFalse(view["jobs"][0]["foreign"], mode)
+
+    def test_no_foreign_legend_without_a_foreign_bar_and_no_filled_legend_when_everything_is_conducted(self) -> None:
+        start = NOW - timedelta(hours=3)
+        view = self.view([own("verify", start, start + timedelta(hours=1))], ds_modes={(HOST, "store-a"): "active",
+                         (HOST, "store-b"): "active"})  # fmt: skip
+        self.assertFalse(view["legend_foreign"])
+        self.assertFalse(view["legend_real"])
+
+    def test_a_backup_is_foreign_only_on_an_active_cluster_and_for_its_own_guests(self) -> None:
+        start = NOW - timedelta(hours=3)
+        mine = real("backup", start, start + timedelta(minutes=20)) | {"cluster_guest": True}
+        other = real("backup", start, start + timedelta(minutes=20), group="vm/900", guest=None)
+        view = self.view([mine, other], cluster_mode="active")
+        bars = {b["foreign"]: b for b in row_bars(view, DS, False)}
+        self.assertEqual(sorted(bars), [False, True])
+        self.assertIn("Not started by Sentinel", bars[True]["tip"])
+        self.assertTrue(view["legend_real"])  # the other cluster's backup stays filled
+        off = self.view([mine], cluster_mode="off")
+        self.assertFalse(any(b["foreign"] for b in row_bars(off, DS, False)))  # PVE's jobs run the backups
+
+    def test_a_sync_is_foreign_only_into_a_datastore_whose_routes_are_all_active(self) -> None:
+        start = NOW - timedelta(hours=3)
+        sync = real("sync", start, start + timedelta(minutes=20), group="", guest=None)
+        (bar,) = row_bars(self.view([sync], sync_active={(HOST, "store-a")}), DS, False)
+        self.assertIn("is-foreign", bar["cls"])
+        (bar,) = row_bars(self.view([sync]), DS, False)
+        self.assertNotIn("is-foreign", bar["cls"])
+
+    def test_a_failed_foreign_task_is_red_and_dashed(self) -> None:
+        start = NOW - timedelta(hours=3)
+        (bar,) = row_bars(self.view([real("gc", start, start + timedelta(hours=1), ok=False)]), DS, False)
+        self.assertIn("is-failed", bar["cls"])
+        self.assertIn("is-foreign", bar["cls"])
+        self.assertIn("failed", bar["tip"])
+
+    def test_aggregated_foreign_prunes_keep_the_count_and_the_exception(self) -> None:
+        night = NOW - timedelta(hours=8)
+        prunes = [real("prune", night + timedelta(seconds=i * 30), night + timedelta(seconds=i * 30),
+                       group=f"vm/{100 + i}", guest=None) for i in range(5)]  # fmt: skip
+        (tick,) = row_bars(self.view(prunes), DS, False)
+        self.assertEqual(tick["mark"], "×5")
+        self.assertIn("is-foreign", tick["cls"])
+        self.assertTrue(tick["tip"].startswith("Not started by Sentinel\n5 prunes"), tick["tip"])
+        self.assertTrue(self.view(prunes)["legend_agg"])
+
+    def test_an_own_task_on_a_lane_sentinel_no_longer_conducts_says_whose_it_is(self) -> None:
+        start = NOW - timedelta(hours=3)
+        view = tv.build(
+            data(real=[own("verify", start, start + timedelta(hours=1))]) | {"own_recent": True},
+            info(ds_modes={(HOST, "store-a"): "off"}, cluster_mode="off"),
+            NAMES,
+            BERLIN,
+        )
+        (bar,) = row_bars(view, DS, False)
+        self.assertIn("Started by Sentinel", bar["tip"])  # the exception there: Sentinel's own after a switch back
+        self.assertNotIn("is-foreign", bar["cls"])
+
+    def test_the_muted_legend_follows_a_muted_bar(self) -> None:
+        start = NOW - timedelta(hours=3)
+        muted = own("verify", start, start + timedelta(hours=1), ok=None, detail="aborted on stop")
+        self.assertTrue(self.view([muted])["legend_muted"])
+        self.assertFalse(self.view([own("verify", start, start + timedelta(hours=1))])["legend_muted"])
+
+    def test_the_chip_dry_run_marks_the_exception_only(self) -> None:
+        mixed = self.view(ds_modes={(HOST, "store-a"): "active", (HOST, "store-b"): "dry_run"})
+        chips = {lane["id"]: lane["ds_dry"] for lane in mixed["lanes"]}
+        self.assertEqual(chips, {DS: False, self.B: True})
+        # a box that is all dry run says so in its title; no lane repeats it
+        dry = build(data(lanes=self.TWO), ds_modes={(HOST, "store-a"): "dry_run", (HOST, "store-b"): "dry_run"})
+        self.assertFalse(any(lane["ds_dry"] for lane in dry["lanes"]))
+
+    def test_the_texts_of_the_norm(self) -> None:
+        set_language("de")
+        de = json.loads((ROOT / "app/i18n/de.json").read_text())
+        self.assertEqual(de["conductor.rt_legend_agg"], "×n: n gleiche Läufe innerhalb einer Stunde")
+        self.assertEqual(de["conductor.rt_legend_muted"], "blass: abgebrochen oder Ausgang unbekannt")
+        self.assertEqual(de["conductor.rt_legend_foreign"], "gestrichelt: nicht von Sentinel gestartet")
+        self.assertEqual(de["conductor.rt_foreign_tip"], "Nicht von Sentinel gestartet")
+        for key in ("conductor.rt_legend_own", "conductor.rt_ds_active", "conductor.rt_note_cluster_active_ds_active"):
+            self.assertNotIn(key, de)
+        self.assertNotIn("Trockenlauf", json.dumps(de, ensure_ascii=False))
 
 
 class NightSummaryTests(unittest.TestCase):

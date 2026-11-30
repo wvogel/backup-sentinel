@@ -39,6 +39,15 @@ class RouteLines(unittest.TestCase):
     def test_a_taken_over_job_a_slot_job_and_the_emergency_job_are_one_line(self):
         (line,) = lines()
         self.assertEqual((line["job_id"], line["sentinel"]), ("s-1", True))
+        self.assertNotIn("not_sentinel", line)
+
+    def test_a_route_sentinel_knows_but_does_not_pull_is_the_exception(self):
+        for mode in ("dry_run", "off"):
+            (line,) = lines([job("s-1")], routes=({**ROUTE, "mode": mode},))
+            self.assertEqual(line.get("not_sentinel"), mode)
+            self.assertNotIn("sentinel", line)
+        (plain,) = lines([job("s-1")], routes=())  # no route row: nothing to say
+        self.assertNotIn("not_sentinel", plain)
 
     def test_an_idle_slot_job_without_namespaces_is_folded_into_its_routes_line(self):
         # seen live (v4.0.0): the taken-over job copies into a namespace, the idle slot job carries none yet
@@ -132,6 +141,9 @@ class RouteLinePage(unittest.TestCase):
         page = case.client.get("/clusters/a", headers=ADMIN).text
         sync_lines = re.findall(r'<div class="topo-sync topo-state-(\w+)"', page)
         self.assertEqual(sync_lines, ["ok"], sync_lines)
-        self.assertIn("Sentinel pulls this route", page)
+        # Sentinel pulling is the norm: the line's tooltip names the route only
+        (tip,) = re.findall(r'<div class="topo-sync [^>]*data-tooltip="([^"]*)"', page)
+        self.assertTrue(tip.startswith("Route pbs-a/store-a → store-c"), tip)
+        self.assertNotIn("Sentinel", tip)
         self.assertNotIn(pull, page)
         self.assertNotIn(esync, page)

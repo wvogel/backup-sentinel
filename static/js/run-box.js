@@ -9,12 +9,27 @@
 // (else the first) bar, Left/Right move along the row, Up/Down to the nearest
 // bar of the next/previous row, Home/End to the ends of the row, Tab leaves.
 // A bar carries its text once, as data-tooltip; its accessible name is derived
-// from it here.
+// from it here. A focused bar is scrolled into the visible part of the track.
+//
+// Zoom and pan: the toolbar of the fragment picks the visible span (6 h, 24 h,
+// all = the whole window of 36 h) or zooms in and out; Ctrl/⌘ + wheel (and a
+// trackpad's pinch, which the browser sends as one) zooms around the pointer,
+// a plain wheel scrolls the page as before. Dragging with the mouse pans; touch
+// scrolls natively (no pinch zoom of its own). Zooming widens the track column
+// (--rt-track on the host, which the refresh does not replace), so the bars'
+// percent positions keep working. The zoom and the time in the middle of the
+// visible part are kept in this script across the refresh and tab switches; the
+// zoom level also in localStorage (when it can be used).
 (function () {
   const host = document.querySelector("[data-run-fragment]");
   if (!host) return;
   const panel = host.closest('[role="tabpanel"]');
   const EVERY_MS = 60000;
+  const WINDOW_H = 36; // 24 h back, 12 h ahead (timeline_view.BACK + AHEAD)
+  const MIN_SPAN_H = 2; // the deepest zoom shows two hours
+  const STEP = 1.5; // one click of + / −
+  const PAD = 22; // the track's padding on each side (style.css .rt-track)
+  const STORE_KEY = "bsentinel.rt-zoom";
   let last = 0; // when a request was last started, whatever came of it
   let loaded = false;
   let busy = false;
@@ -22,6 +37,209 @@
   const placeholder = () => host.querySelector(".rt-loading");
   const visible = () => !document.hidden && (!panel || !panel.hidden);
   const idle = () => !host.matches(":hover") && !host.contains(document.activeElement);
+
+  // — zoom state: kept here, the markup is replaced by every refresh —
+  const view = { zoom: 1, span: "all", centre: null, centred: false };
+  try {
+    const stored = parseFloat(localStorage.getItem(STORE_KEY));
+    if (stored > 1) {
+      view.zoom = stored;
+      view.span = "";
+    }
+  } catch (_e) {
+    /* no storage: zoom 1 */
+  }
+  function remember() {
+    try {
+      localStorage.setItem(STORE_KEY, String(view.zoom));
+    } catch (_e) {
+      /* no storage: kept for this page only */
+    }
+  }
+
+  const scroller = () => host.querySelector(".rt-scroll");
+  const chart = () => host.querySelector(".rt-chart");
+
+  // The measures of the chart in px: sticky columns, the visible track, the track at zoom 1.
+  function measures() {
+    const sc = scroller();
+    const ch = chart();
+    if (!sc || !ch || !sc.clientWidth) return null;
+    const name = ch.querySelector(".rt-name");
+    const caption = ch.querySelector(".rt-caption");
+    const track = ch.querySelector(".rt-track") || ch.querySelector(".rt-axis");
+    const nameW = name ? name.getBoundingClientRect().width : 0;
+    const captionW = caption ? caption.getBoundingClientRect().width : 0;
+    const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+    const fixed = nameW + captionW;
+    const box = ch.getBoundingClientRect();
+    const tr = track ? track.getBoundingClientRect() : box;
+    return {
+      sc,
+      ch,
+      fixed,
+      nameW,
+      visibleW: Math.max(1, sc.clientWidth - fixed), // what the sticky columns leave of the track
+      baseW: Math.max(sc.clientWidth, 44 * rem) - fixed, // the track at zoom 1 (.rt-chart min-width: 44rem)
+      trackX: tr.left - box.left, // the track column's left edge in the chart
+      trackW: tr.width,
+    };
+  }
+  function maxZoom(m) {
+    return Math.max(1, ((m.visibleW * WINDOW_H) / MIN_SPAN_H + 2 * PAD) / m.baseW);
+  }
+  function zoomForSpan(m, hours) {
+    return Math.max(1, ((m.visibleW * WINDOW_H) / hours + 2 * PAD) / m.baseW);
+  }
+  // Percent of the window <-> px in the chart.
+  const xOfPct = (m, pct) => m.trackX + PAD + (pct / 100) * (m.trackW - 2 * PAD);
+  const pctOfX = (m, x) => ((x - m.trackX - PAD) / Math.max(1, m.trackW - 2 * PAD)) * 100;
+
+  function centrePct(m) {
+    return pctOfX(m, m.sc.scrollLeft + m.fixed + m.visibleW / 2);
+  }
+  function scrollToPct(m, pct, at) {
+    // `at`: where in the scroller (px from its left edge) the time should sit; default the middle of the track.
+    const where = at === undefined ? m.fixed + m.visibleW / 2 : at;
+    m.sc.scrollLeft = Math.max(0, xOfPct(m, pct) - where);
+  }
+
+  // Applies view.zoom to the markup in place (after a refresh, a resize or a tab switch).
+  function layout() {
+    let m = measures();
+    if (!m) return null;
+    host.style.setProperty("--rt-name-w", m.nameW + "px");
+    view.zoom = Math.min(Math.max(1, view.zoom), maxZoom(m));
+    const zoomed = view.zoom > 1.001;
+    if (zoomed) host.style.setProperty("--rt-track", Math.round(m.baseW * view.zoom) + "px");
+    m.ch.classList.toggle("is-zoomed", zoomed);
+    m.sc.classList.toggle("is-pannable", m.sc.scrollWidth > m.sc.clientWidth + 1);
+    host.querySelectorAll("[data-rt-span]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.rtSpan === view.span)));
+    const out = host.querySelector('[data-rt-zoom="out"]');
+    const into = host.querySelector('[data-rt-zoom="in"]');
+    if (out) out.disabled = !zoomed;
+    if (into) into.disabled = view.zoom >= maxZoom(m) - 0.001;
+    return measures();
+  }
+  function nowPct() {
+    const ch = chart();
+    return ch ? parseFloat(ch.dataset.now) || 0 : 0;
+  }
+  // Re-applies the zoom and puts the remembered time back in the middle (or "now", the first time).
+  function restore() {
+    const m = layout();
+    if (!m) return;
+    if (view.centre === null) {
+      if (view.zoom > 1.001) {
+        scrollToPct(m, nowPct());
+        view.centred = true;
+      }
+    } else {
+      scrollToPct(m, view.centre);
+    }
+    view.centre = view.zoom > 1.001 || m.sc.scrollLeft > 0 ? centrePct(m) : view.centre;
+  }
+  // Zooms to `zoom`, keeping the time under `at` (px from the scroller's left edge) where it is; without `at`
+  // the middle stays, or "now" is centred (`toNow`).
+  function zoomTo(zoom, at, toNow) {
+    const before = measures();
+    if (!before) return;
+    const anchor = at === undefined ? before.fixed + before.visibleW / 2 : at;
+    const pct = toNow ? nowPct() : pctOfX(before, before.sc.scrollLeft + anchor);
+    view.zoom = zoom;
+    const m = layout();
+    if (!m) return;
+    if (toNow) scrollToPct(m, pct);
+    else scrollToPct(m, pct, anchor);
+    view.centre = centrePct(m);
+    remember();
+  }
+
+  host.addEventListener("click", (event) => {
+    const button = event.target.closest && event.target.closest("[data-rt-span], [data-rt-zoom]");
+    if (!button || !host.contains(button)) return;
+    const m = measures();
+    if (!m) return;
+    if (button.dataset.rtSpan) {
+      view.span = button.dataset.rtSpan;
+      if (view.span === "all") zoomTo(1, undefined, false);
+      else zoomTo(zoomForSpan(m, parseFloat(view.span)), undefined, true);
+      return;
+    }
+    const first = view.zoom <= 1.001; // the first zoom-in centres on "now"
+    view.span = "";
+    const zoom = button.dataset.rtZoom === "in" ? view.zoom * STEP : view.zoom / STEP;
+    if (zoom <= 1.001) view.span = "all";
+    zoomTo(zoom <= 1.001 ? 1 : zoom, undefined, first && zoom > 1.001 && !view.centred);
+    if (first) view.centred = true;
+  });
+
+  // Ctrl/⌘ + wheel zooms around the pointer; a plain wheel is left to the page.
+  host.addEventListener(
+    "wheel",
+    (event) => {
+      if (!(event.ctrlKey || event.metaKey)) return;
+      const sc = event.target.closest && event.target.closest(".rt-scroll");
+      if (!sc || !host.contains(sc)) return;
+      event.preventDefault();
+      const delta = event.deltaMode === 1 ? event.deltaY * 16 : event.deltaY;
+      const zoom = view.zoom * Math.exp(-delta * 0.002);
+      view.span = zoom <= 1.001 ? "all" : "";
+      zoomTo(zoom <= 1.001 ? 1 : zoom, event.clientX - sc.getBoundingClientRect().left, false);
+    },
+    { passive: false }
+  );
+
+  // Dragging with the mouse pans (touch and pen scroll natively).
+  let drag = null;
+  host.addEventListener("pointerdown", (event) => {
+    if (event.pointerType !== "mouse" || event.button !== 0) return;
+    const sc = event.target.closest && event.target.closest(".rt-scroll");
+    if (!sc || !host.contains(sc) || sc.scrollWidth <= sc.clientWidth + 1) return;
+    drag = { sc, x: event.clientX, left: sc.scrollLeft, moved: false, id: event.pointerId };
+  });
+  host.addEventListener("pointermove", (event) => {
+    if (!drag || event.pointerId !== drag.id) return;
+    const dx = event.clientX - drag.x;
+    if (!drag.moved && Math.abs(dx) < 4) return;
+    if (!drag.moved) {
+      drag.moved = true;
+      drag.sc.classList.add("is-dragging");
+      try {
+        drag.sc.setPointerCapture(drag.id);
+      } catch (_e) {
+        /* the pointer is gone */
+      }
+    }
+    drag.sc.scrollLeft = drag.left - dx;
+  });
+  function endDrag(event) {
+    if (!drag || (event && event.pointerId !== drag.id)) return;
+    if (drag.moved) {
+      drag.sc.classList.remove("is-dragging");
+      // the click that ends a drag selects nothing
+      const swallow = (e) => {
+        e.stopPropagation();
+        e.preventDefault();
+      };
+      window.addEventListener("click", swallow, { capture: true, once: true });
+      setTimeout(() => window.removeEventListener("click", swallow, { capture: true }), 0);
+    }
+    drag = null;
+  }
+  host.addEventListener("pointerup", endDrag);
+  host.addEventListener("pointercancel", endDrag);
+
+  // The time in the middle is remembered as the user scrolls (not while hidden: the scroller measures 0 then).
+  host.addEventListener(
+    "scroll",
+    (event) => {
+      if (!event.target.classList || !event.target.classList.contains("rt-scroll") || !visible()) return;
+      const m = measures();
+      if (m) view.centre = centrePct(m);
+    },
+    { capture: true, passive: true }
+  );
 
   // — keyboard: one tab stop for the chart —
   const xOf = (bar) => parseFloat(bar.getAttribute("x") || bar.getAttribute("x1")) || 0;
@@ -40,6 +258,17 @@
     });
     const all = rows();
     stop(all.length ? all[0][0] : null);
+  }
+  // A focused bar is brought into the part of the track the sticky columns leave visible.
+  function reveal(bar) {
+    const m = measures();
+    if (!m) return;
+    const sc = m.sc.getBoundingClientRect();
+    const r = bar.getBoundingClientRect();
+    const left = sc.left + m.fixed + 8;
+    const right = sc.right - 8;
+    if (r.left < left) m.sc.scrollLeft -= left - r.left;
+    else if (r.right > right) m.sc.scrollLeft += Math.min(r.right - right, r.left - left);
   }
   function move(bar, key) {
     const all = rows();
@@ -63,12 +292,16 @@
     if (to) {
       event.preventDefault();
       stop(to);
-      to.focus();
+      to.focus({ preventScroll: true });
+      reveal(to);
     }
   });
   host.addEventListener("focusin", (event) => {
     const bar = event.target.closest && event.target.closest(".rt-lane .rt-bar");
-    if (bar) stop(bar);
+    if (bar) {
+      stop(bar);
+      reveal(bar);
+    }
   });
 
   // A failed first load says so (the text comes with the placeholder); a failed
@@ -91,12 +324,11 @@
         host.replaceChildren(); // nothing is in dry run any more: no placeholder, no box
         loaded = true;
       } else if (response.ok) {
-        const scroller = host.querySelector(".rt-scroll");
-        const left = scroller ? scroller.scrollLeft : 0;
+        const m = measures();
+        if (m && visible()) view.centre = centrePct(m); // the time in the middle, not the scroll offset
         host.innerHTML = await response.text();
-        const again = host.querySelector(".rt-scroll");
-        if (again) again.scrollLeft = left;
         decorate();
+        restore();
         loaded = true;
       } else {
         failed(); // any other answer
@@ -108,9 +340,15 @@
     }
   }
 
+  // A resize (also the one tabs.js sends after switching tabs) re-measures and keeps the time in the middle.
+  function resized() {
+    if (loaded && visible()) restore();
+    refresh();
+  }
+
   refresh();
   setInterval(refresh, 10000);
   document.addEventListener("visibilitychange", refresh);
-  window.addEventListener("resize", refresh); // tabs.js sends one after switching tabs
-  window.addEventListener("hashchange", refresh);
+  window.addEventListener("resize", resized);
+  window.addEventListener("hashchange", resized);
 })();

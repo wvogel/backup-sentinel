@@ -5,6 +5,13 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Changed
+- **Run timeline: a colour of its own per task kind.** Backup, sync, verify and garbage collection bars use dedicated colours (`--kind-backup`, `--kind-sync`, `--kind-verify`, `--kind-gc`, light and dark; at least 3:1 against the panel) instead of the state colours, so backup and verify no longer look alike in the dark theme. Red stays *failed* only; prune keeps its outline, restore and other tasks their grey.
+- **Run timeline: zoom and pan.** A toolbar above the chart picks the visible span (*6 h*, *24 h*, *all* = the whole 36 hours) or zooms with *−* / *+*; Ctrl/⌘ + wheel (and a trackpad pinch) zooms around the pointer, a plain wheel still scrolls the page; dragging with the mouse pans, touch scrolls natively. *6 h*, *24 h* and the first zoom-in centre on *now*. Lane names and row captions stay in view while panning. Zoom and the visible time survive the minute refresh and tab switches (the zoom level also in the browser's storage); a bar focused with the keyboard is scrolled into view. Only the chart scrolls, never the page.
+- **Sentinel is the norm: only the exception is marked.** The timeline no longer marks Sentinel's own bars (no *S*, no *S?*; the legend entry is gone; aborted or unknown own runs stay faded) and the lane chip *active* is gone. A real task that Sentinel did **not** start where Sentinel conducts its kind (prune, GC and verify on an active datastore; backups of an active cluster's guests; syncs into a datastore whose routes are all active) is drawn with a dashed outline in its kind's colour and no fill, its tooltip opens with *Not started by Sentinel*, the jobs list marks it *foreign*, and the legend explains it only when such a bar is shown; *filled: scheduled jobs* is shown only where lanes are not conducted. A lane chip *dry run* marks a datastore in dry run in a box that also shows active ones. The notes above the chart name only what is not conducted (*Prune, GC and verify on the datastores in dry run are only planned.*, *The cluster is off: its backups run through PVE's backup jobs.*). App-wide likewise: the diagram's tooltip of a route Sentinel pulls names the route only, a route Sentinel knows but does not pull says *Not pulled by Sentinel (dry run)* / *(off)*; the boxes *Active operation* of a cluster, a datastore and a route say *Active since …* and what the controls do, without restating that Sentinel runs it.
+
 ## [v4.1.0] - 2026-11-30
 
 ### Changed

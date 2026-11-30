@@ -1,8 +1,10 @@
 {#- The dry-run box of the Run tab (read-only, all roles). `run` is the view model of
     app/services/conductor/timeline_view.py: positions in percent, texts and tooltips
     are done there. The chart is inline SVG (ADR 0004): x is time, linear; a row of
-    bars is "Jobs heute" (filled) or "Sentinel" (hatched). The same fragment is
-    served on its own for the refresh (static/js/run-box.js). -#}
+    bars is "Jobs heute" (filled) or "Sentinel" (hatched). Sentinel is the norm: its own bars carry no mark;
+    a bar that is not Sentinel's where Sentinel conducts its kind is drawn as the exception (dashed outline,
+    "is-foreign"). The same fragment is served on its own for the refresh (static/js/run-box.js), which also
+    zooms and pans the chart (the toolbar; the track column widens, x stays in percent). -#}
 <fieldset class="dash-section rt-box" id="dryrun">
   <legend>{{ run.title }}</legend>
   <p class="rt-headline">{% for part in run.headline_parts %}<span class="rt-part"><strong>{{ part.text }}</strong>{% if part.since %} <span class="muted">{{ part.since }}</span>{% endif %}</span>{% endfor %}</p>
@@ -26,8 +28,23 @@
     </defs>
   </svg>
 
+  <div class="rt-toolbar" role="toolbar" aria-label="{{ t('conductor.rt_zoom_label') }}">
+    <span class="rt-toolbar-label" aria-hidden="true">{{ t('conductor.rt_zoom_label') }}</span>
+    <span class="rt-toolbar-group">
+      <button type="button" class="button-secondary rt-zoom-button" data-rt-span="6" aria-pressed="false">{{ t('conductor.rt_zoom_6h') }}</button>
+      <button type="button" class="button-secondary rt-zoom-button" data-rt-span="24" aria-pressed="false">{{ t('conductor.rt_zoom_24h') }}</button>
+      <button type="button" class="button-secondary rt-zoom-button" data-rt-span="all" aria-pressed="true">{{ t('conductor.rt_zoom_all') }}</button>
+    </span>
+    <span class="rt-toolbar-group">
+      <button type="button" class="button-secondary rt-zoom-button" data-rt-zoom="out" aria-label="{{ t('conductor.rt_zoom_out') }}" data-tooltip="{{ t('conductor.rt_zoom_out') }}">−</button>
+      <button type="button" class="button-secondary rt-zoom-button" data-rt-zoom="in" aria-label="{{ t('conductor.rt_zoom_in') }}" data-tooltip="{{ t('conductor.rt_zoom_in') }}">+</button>
+    </span>
+    <span class="muted rt-toolbar-hint">{{ t('conductor.rt_zoom_hint') }}</span>
+  </div>
+
   <div class="rt-scroll">
-    <div class="rt-chart" role="group" aria-label="{{ t('conductor.rt_chart_label') }} · {{ run.span }}">
+    <div class="rt-chart" role="group" aria-label="{{ t('conductor.rt_chart_label') }} · {{ run.span }}" data-now="{{ run.now.x }}">
+      <div class="rt-corner" aria-hidden="true"></div>
       <div class="rt-axis" aria-hidden="true">
         <svg class="rt-svg" width="100%" height="46">
           {%- for tick in run.ticks %}
@@ -44,7 +61,7 @@
           <span class="rt-name-text">{% for part in lane.parts %}<span class="nb">{{ part }}</span>{% if not loop.last %} / {% endif %}{% endfor %}</span>
           {% if lane.slow %}<span class="rt-chip">{{ t('conductor.rt_slow') }}</span>{% endif %}
           {% if lane.ds_off %}<span class="rt-chip is-muted">{{ t('conductor.rt_ds_off') }}</span>{% endif %}
-          {% if lane.ds_active %}<span class="rt-chip is-active">{{ t('conductor.rt_ds_active') }}</span>{% endif %}
+          {% if lane.ds_dry %}<span class="rt-chip is-muted">{{ t('conductor.rt_ds_dry') }}</span>{% endif %}
         </div>
         {% for row in lane.rows %}
         <div class="rt-caption{% if loop.first %} is-first{% endif %}">{{ row.caption }}</div>
@@ -58,7 +75,7 @@
             {%- else %}
             <rect class="{{ bar.cls }}" x="{{ bar.x }}%" y="{{ bar.y }}" width="{{ bar.w }}%" data-tooltip="{{ bar.tip }}"/>
             {%- endif %}
-            {%- if bar.mark %}<text class="rt-own-mark" x="{{ bar.mark_x }}%" y="{{ bar.y + bar.h - 1 }}" dx="{{ -3 if bar.mark_end else 3 }}" text-anchor="{{ 'end' if bar.mark_end else 'start' }}" aria-hidden="true">{{ bar.mark }}</text>{% endif %}
+            {%- if bar.mark %}<text class="rt-mark" x="{{ bar.mark_x }}%" y="{{ bar.y + bar.h - 1 }}" dx="{{ -3 if bar.mark_end else 3 }}" text-anchor="{{ 'end' if bar.mark_end else 'start' }}" aria-hidden="true">{{ bar.mark }}</text>{% endif %}
             {%- if bar.cut %}<line class="rt-cut" x1="{{ bar.cut }}%" x2="{{ bar.cut }}%" y1="{{ bar.y - 2 }}" y2="{{ bar.y + bar.h + 2 }}"/>{% endif %}
             {%- endfor %}
           </svg>
@@ -74,9 +91,11 @@
     {% for item in run.legend %}
     <li><svg width="16" height="10" aria-hidden="true"><rect aria-hidden="true" class="rt-swatch is-real is-{{ item.kind }}" x="1" y="1" width="14" height="8" rx="2"/></svg>{{ item.label }}</li>
     {% endfor %}
+    {% if run.legend_real %}
     <li><svg width="16" height="10" aria-hidden="true"><rect aria-hidden="true" class="rt-swatch is-real is-ink" x="1" y="1" width="14" height="8" rx="2"/></svg>{{ t('conductor.rt_legend_real') }}</li>
-    {% if run.legend_own %}
-    <li><svg width="16" height="10" aria-hidden="true"><rect aria-hidden="true" class="rt-swatch is-real is-ink" x="1" y="1" width="14" height="8" rx="2"/></svg>{{ t('conductor.rt_legend_own') }}</li>
+    {% endif %}
+    {% if run.legend_foreign %}
+    <li><svg width="16" height="10" aria-hidden="true"><rect aria-hidden="true" class="rt-swatch is-real is-ink is-foreign" x="1" y="1" width="14" height="8" rx="2"/></svg>{{ t('conductor.rt_legend_foreign') }}</li>
     {% endif %}
     {% if run.legend_agg %}
     <li><svg width="16" height="12" aria-hidden="true"><line class="rt-bar is-real is-prune is-tick" x1="8" x2="8" y1="1" y2="11"/></svg>{{ t('conductor.rt_legend_agg') }}</li>
@@ -134,7 +153,7 @@
           {% for job in run.jobs %}
           <tr{% if job.failed %} class="is-failed"{% endif %}>
             <td class="rt-when">{{ job.when }}</td>
-            <td><span class="rt-kind">{{ job.what }}</span>{% if job.ours %} <span class="rt-own" aria-hidden="true">S</span><span class="sr-only">{{ t('conductor.rt_own_tip') }}</span>{% endif %}{% if job.guest %} <span class="nb">{{ job.guest }}</span>{% endif %}{% if job.group %} <span class="muted nb">{{ job.group }}</span>{% endif %}</td>
+            <td><span class="rt-kind">{{ job.what }}</span>{% if job.foreign %} <span class="rt-foreign" aria-hidden="true">{{ t('conductor.rt_foreign_mark') }}</span><span class="sr-only">{{ t('conductor.rt_foreign_tip') }}</span>{% endif %}{% if job.guest %} <span class="nb">{{ job.guest }}</span>{% endif %}{% if job.group %} <span class="muted nb">{{ job.group }}</span>{% endif %}</td>
             <td>{% for place in job.where %}<span class="nb">{{ place }}</span>{% if not loop.last %} / {% endif %}{% endfor %}</td>
             <td>{{ job.result }}</td>
           </tr>

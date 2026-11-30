@@ -44,6 +44,12 @@
   /* PBS busy with itself: verification and garbage collection. */
   --verify: #8b3fc7;
   --gc: #2f6fbd;
+  /* The Run timeline's task kinds (.rt-*): one distinct colour each, apart from the state colours (red stays
+     "failed"); each keeps 3:1 against the panel. */
+  --kind-backup: #1d6fd6;
+  --kind-sync: #d9661a;
+  --kind-verify: #0f8f7e;
+  --kind-gc: #a8820a;
   --running-soft: rgba(13, 148, 136, 0.1);
   --running-fill: rgba(13, 148, 136, 0.2);
   --btn-bg: #1e293b;
@@ -83,6 +89,10 @@ html[data-theme="dark"] {
   --running: #62b9b2;
   --verify: #cda4f2;
   --gc: #8ab8ee;
+  --kind-backup: #3b9eff;
+  --kind-sync: #ff8a3d;
+  --kind-verify: #2bc4b0;
+  --kind-gc: #e3c341;
   --running-soft: rgba(98, 185, 178, 0.1);
   --running-fill: rgba(98, 185, 178, 0.22);
   --btn-bg: #31425e;
@@ -5016,25 +5026,51 @@ button.topo-gear svg { width: 13px; height: 13px; }
 .rt-notes .is-warn { color: var(--warn); }
 .rt-defs { position: absolute; width: 0; height: 0; }
 .rt-hatch-line { stroke-width: 2.4; }
-.rt-hatch-line.is-backup { stroke: var(--running); }
-.rt-hatch-line.is-sync { stroke: var(--accent-fill); }
-.rt-hatch-line.is-verify { stroke: var(--verify); }
-.rt-hatch-line.is-gc { stroke: var(--warn); }
+.rt-hatch-line.is-backup { stroke: var(--kind-backup); }
+.rt-hatch-line.is-sync { stroke: var(--kind-sync); }
+.rt-hatch-line.is-verify { stroke: var(--kind-verify); }
+.rt-hatch-line.is-gc { stroke: var(--kind-gc); }
 .rt-hatch-line.is-prune,
 .rt-hatch-line.is-ink { stroke: var(--muted); }
 .rt-hatch-line.is-restore,
 .rt-hatch-line.is-other { stroke: var(--unknown); }
 
-.rt-scroll { overflow-x: auto; }
+/* Zoom and pan (static/js/run-box.js): the toolbar sets --rt-track (the track column's width in px) on the
+   box's host, which outlives the refresh; x stays in percent of the track. Name and caption columns stay
+   in view while the chart scrolls sideways (sticky, opaque; the caption's offset --rt-name-w is measured). */
+.rt-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 0 0 6px; font-size: 0.74rem; }
+.rt-toolbar-label { color: var(--muted); font-weight: 600; }
+.rt-toolbar-group { display: inline-flex; gap: 4px; }
+.rt-zoom-button { min-width: 2.2rem; padding: 2px 8px; font-size: 0.74rem; font-weight: 600; }
+.rt-zoom-button:hover { transform: none; }
+.rt-zoom-button[aria-pressed="true"] { color: var(--accent-ink); background: var(--accent-fill); border-color: var(--accent-fill); }
+.rt-toolbar-hint { font-size: 0.7rem; }
+.rt-scroll { overflow-x: auto; overscroll-behavior-x: contain; }
+.rt-scroll.is-pannable { cursor: grab; }
+.rt-scroll.is-dragging { cursor: grabbing; user-select: none; }
 .rt-chart {
   display: grid;
   grid-template-columns: fit-content(clamp(8rem, 24vw, 15rem)) auto minmax(0, 1fr);
   min-width: 44rem;
   font-size: 0.74rem;
 }
+.rt-chart.is-zoomed {
+  grid-template-columns: fit-content(clamp(8rem, 24vw, 15rem)) auto var(--rt-track, 100%);
+  width: max-content;
+  min-width: 100%;
+}
 .rt-lane { display: contents; }
+.rt-corner,
+.rt-name,
+.rt-caption {
+  position: sticky;
+  z-index: 2;
+  background: var(--panel);
+}
+.rt-corner { grid-column: 1 / span 2; left: 0; }
 .rt-axis { grid-column: 3; padding: 0 22px; }
 .rt-name {
+  left: 0;
   grid-column: 1;
   grid-row: span 2;
   min-width: 0;
@@ -5058,9 +5094,9 @@ button.topo-gear svg { width: 13px; height: 13px; }
   white-space: nowrap;
 }
 .rt-chip.is-muted { border-color: var(--line); color: var(--muted); font-weight: 500; }
-.rt-chip.is-active { border-color: var(--ok); color: var(--ok); }
 .rt-part { display: block; }
 .rt-caption {
+  left: var(--rt-name-w, 0);
   grid-column: 2;
   display: flex;
   align-items: center;
@@ -5096,13 +5132,13 @@ button.topo-gear svg { width: 13px; height: 13px; }
 .rt-bar:focus { outline: none; }
 .rt-bar:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .rt-bar.is-real.is-backup,
-.rt-swatch.is-real.is-backup { fill: var(--running); stroke: var(--running); }
+.rt-swatch.is-real.is-backup { fill: var(--kind-backup); stroke: var(--kind-backup); }
 .rt-bar.is-real.is-sync,
-.rt-swatch.is-real.is-sync { fill: var(--accent-fill); stroke: var(--accent-fill); }
+.rt-swatch.is-real.is-sync { fill: var(--kind-sync); stroke: var(--kind-sync); }
 .rt-bar.is-real.is-verify,
-.rt-swatch.is-real.is-verify { fill: var(--verify); stroke: var(--verify); }
+.rt-swatch.is-real.is-verify { fill: var(--kind-verify); stroke: var(--kind-verify); }
 .rt-bar.is-real.is-gc,
-.rt-swatch.is-real.is-gc { fill: var(--warn); stroke: var(--warn); }
+.rt-swatch.is-real.is-gc { fill: var(--kind-gc); stroke: var(--kind-gc); }
 .rt-bar.is-real.is-prune,
 .rt-swatch.is-real.is-prune { stroke: var(--muted); }
 .rt-bar.is-real.is-protect,
@@ -5120,13 +5156,13 @@ button.topo-gear svg { width: 13px; height: 13px; }
 .rt-bar.is-virtual,
 .rt-swatch.is-virtual { stroke-width: 1.5; }
 .rt-bar.is-virtual.is-backup,
-.rt-swatch.is-virtual.is-backup { fill: url(#rt-hatch-backup); stroke: var(--running); }
+.rt-swatch.is-virtual.is-backup { fill: url(#rt-hatch-backup); stroke: var(--kind-backup); }
 .rt-bar.is-virtual.is-sync,
-.rt-swatch.is-virtual.is-sync { fill: url(#rt-hatch-sync); stroke: var(--accent-fill); }
+.rt-swatch.is-virtual.is-sync { fill: url(#rt-hatch-sync); stroke: var(--kind-sync); }
 .rt-bar.is-virtual.is-verify,
-.rt-swatch.is-virtual.is-verify { fill: url(#rt-hatch-verify); stroke: var(--verify); }
+.rt-swatch.is-virtual.is-verify { fill: url(#rt-hatch-verify); stroke: var(--kind-verify); }
 .rt-bar.is-virtual.is-gc,
-.rt-swatch.is-virtual.is-gc { fill: url(#rt-hatch-gc); stroke: var(--warn); }
+.rt-swatch.is-virtual.is-gc { fill: url(#rt-hatch-gc); stroke: var(--kind-gc); }
 .rt-bar.is-virtual.is-prune,
 .rt-swatch.is-virtual.is-prune { stroke: var(--muted); stroke-dasharray: 2 2; }
 .rt-bar.is-virtual.is-protect,
@@ -5144,8 +5180,14 @@ button.topo-gear svg { width: 13px; height: 13px; }
 .rt-bar.is-running,
 .rt-swatch.is-running { stroke-dasharray: none; fill-opacity: 0.8; }
 .rt-cut { stroke: var(--critical); stroke-width: 2; }
-/* Sentinel's own tasks: solid like the real ones, with a small S beside the bar (also in the tooltip and the aria text) */
-.rt-own-mark {
+/* Sentinel is the norm: its own tasks are solid like the real ones, without a mark. The exception, a task
+   that is not Sentinel's where Sentinel conducts its kind: no fill, a dashed outline in the kind's colour
+   (red when it failed; the tooltip and the aria text open with "Not started by Sentinel"). */
+.rt-bar.is-real.is-foreign,
+.rt-swatch.is-real.is-foreign { fill: none; stroke-width: 2; stroke-dasharray: 4 2; }
+.rt-bar.is-real.is-foreign.is-tick { stroke-width: 3; stroke-dasharray: 3 2; }
+/* The count of an aggregate tick ("×n"). */
+.rt-mark {
   fill: var(--ink);
   font-size: 10px;
   font-weight: 700;
@@ -5157,15 +5199,14 @@ button.topo-gear svg { width: 13px; height: 13px; }
 }
 .rt-bar.is-real.is-muted,
 .rt-swatch.is-real.is-muted { fill-opacity: 0.3; stroke-opacity: 0.55; }
-.rt-own {
+.rt-foreign {
   display: inline-block;
-  min-width: 1.1em;
-  padding: 0 3px;
-  border: 1px solid var(--line);
+  padding: 0 4px;
+  border: 1px dashed var(--muted);
   border-radius: 3px;
+  color: var(--muted);
   font-size: 0.68rem;
-  font-weight: 700;
-  text-align: center;
+  font-weight: 600;
 }
 .rt-state { white-space: normal; }
 .rt-state summary { cursor: pointer; }
@@ -5195,10 +5236,10 @@ button.topo-gear svg { width: 13px; height: 13px; }
 .rt-table td { vertical-align: top; overflow-wrap: normal; }
 .rt-when { white-space: nowrap; }
 .rt-kind { font-weight: 600; }
-.rt-kind.is-backup { color: var(--running); }
-.rt-kind.is-sync { color: var(--accent-fill); }
-.rt-kind.is-verify { color: var(--verify); }
-.rt-kind.is-gc { color: var(--warn); }
+.rt-kind.is-backup { color: var(--kind-backup); }
+.rt-kind.is-sync { color: var(--kind-sync); }
+.rt-kind.is-verify { color: var(--kind-verify); }
+.rt-kind.is-gc { color: var(--kind-gc); }
 .rt-note { display: block; color: var(--muted); font-size: 0.74rem; }
 
 /* — Backup conductor: the readiness checklist (Run tab) —

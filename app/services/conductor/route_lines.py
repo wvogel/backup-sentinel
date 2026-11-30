@@ -12,8 +12,10 @@ namespace, remote, remote store, remote namespace, direction):
   own jobs only keeps ONE line (a pull slot job first, else the emergency job);
 - the line of a route Sentinel pulls (mode active) shows the LATEST of the job's last run and Sentinel's own
   last successful pull on that route (from the own-task table); an own pull that failed after both is shown
-  failed with its time; an own pull still open shows the line running. `sentinel` marks such a line (tooltip
-  "Sentinel zieht diese Route").
+  failed with its time; an own pull still open shows the line running. `sentinel` marks such a line (its
+  tooltip names the route only: Sentinel pulling is the norm);
+- the line of a route Sentinel knows but does not pull (mode dry run or off) carries `not_sentinel` = that mode
+  (the exception: the tooltip says "Nicht von Sentinel gezogen (Dry-Run)" / "(aus)").
 """
 
 from __future__ import annotations
@@ -114,7 +116,10 @@ def one_line_per_route(
     out += list(keep.values())
     for line in out:
         route = _route_of(line, hosts, routes)
-        if route is None or route.get("mode") != "active":
+        if route is None:
+            continue
+        if route.get("mode") != "active":  # the exception: a route Sentinel knows but does not pull
+            line["not_sentinel"] = route.get("mode") or "off"
             continue
         line["sentinel"] = True
         _overlay(line, pulls.get(route["id"], {}))

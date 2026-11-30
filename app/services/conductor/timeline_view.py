@@ -10,7 +10,7 @@ the same row objects: a bar of a virtual task carries `row`, the entry of
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta, tzinfo
 from typing import Any
@@ -65,6 +65,8 @@ _REFUSAL_REASONS = (backup_exec.PERMISSION_HELD, backup_exec.START_REFUSED)
 # --- stage 4: offsite --- the pull executor's reasons hold a start too
 HELD_REASONS |= frozenset(sync_exec.REASONS)
 # --- end stage 4 ---
+# What an active datastore hands to Sentinel (protect / unprotect are Sentinel's only).
+DS_DUTIES = ("prune", "gc", "verify", "protect", "unprotect")
 STARTS = ("backup", "sync", "verify", "gc")  # held "not started"; the others (prune, protect, abort) "not carried out"
 OWN_DAYS = dryrun.OWN_DAYS  # the box is offered while Sentinel has own tasks this recent
 
@@ -84,6 +86,9 @@ class Info:
     night: Mapping[str, int] | None = None  # an active cluster's night so far (`night_counts`)
     night_lists: list[dict[str, Any]] = field(default_factory=list)  # its open and failed guests (`night_lists`)
     day: Mapping[str, int] | None = None  # stage 3 (D1): today's hourly runs (`day_counts`)
+    # The datastores whose offsite routes into them are all active (Sentinel pulls them): a sync there that is
+    # not Sentinel's is the exception and drawn as such.
+    sync_active: Collection[tuple[str, str]] = ()
 
 
 def _pct(moment: datetime, since: datetime, until: datetime) -> float:
@@ -407,11 +412,15 @@ def _active_decision(d: Mapping[str, Any], tz: tzinfo, words: _Names) -> dict[st
     }
 
 
-def _real_tip(bar: Mapping[str, Any], tz: tzinfo) -> str:
+def _real_tip(bar: Mapping[str, Any], tz: tzinfo, foreign: bool = False, own_note: bool = False) -> str:
+    """A real bar's text. Sentinel is the norm: `foreign` (not Sentinel's, where Sentinel conducts the kind)
+    opens it with "Not started by Sentinel"; `own_note` (Sentinel's own on a lane where it does not conduct
+    the kind, e.g. after a switch back) says "Started by Sentinel"."""
     kind = _kind(bar["kind"])
     what = t(f"conductor.rt_kind_{kind}")
     guest = _guest(bar["group"], bar["guest"])
-    lines = [f"{what}: {guest}" if guest else what]
+    lines = [t("conductor.rt_foreign_tip")] if foreign else []
+    lines.append(f"{what}: {guest}" if guest else what)
     start, end = bar["start"], bar["end"]
     if end is None:
         lines.append(t("conductor.rt_range_running", start=_clock(start, tz, True)))
@@ -429,7 +438,8 @@ def _real_tip(bar: Mapping[str, Any], tz: tzinfo) -> str:
                 )
             )
     if bar.get("ours"):
-        lines.append(t("conductor.rt_own_tip"))
+        if own_note:
+            lines.append(t("conductor.rt_own_tip"))
         outcome = _outcome(bar)
         detail = str(bar.get("detail") or "")
         if outcome in ("failed", "aborted", "unknown"):
@@ -487,12 +497,9 @@ def _bar(
             classes.append("is-muted")
         if outcome == "aborted":
             cut = _num(min(100.0, x + w))
-    mark = ""
+    # Sentinel is the norm: its own bars carry no mark; a count marks an aggregate (whoever started it).
     count = int(src.get("agg") or 1)
-    if own:
-        mark = "S?" if outcome in ("aborted", "unknown") else "S"
-    if count > 1:
-        mark = f"×{count}"
+    mark = f"×{count}" if count > 1 else ""
     return {
         "x": _num(x),
         "w": _num(w),
@@ -504,7 +511,7 @@ def _bar(
         "mark": mark,
         "mark_x": _num(x + w) if x + w <= 94 else _num(x),
         "mark_end": x + w > 94,
-        "pad": 1.6 if own else 0,
+        "pad": 1.6 if mark else 0,
         "order": order,
         "tick": kind in INSTANT,
         "kind": kind,
@@ -529,13 +536,10 @@ def _notes(
     notes: list[dict[str, str]] = []
     hosts = {lane["host"] for lane in _ds_lane_ids(data)}
     nodes = {lane["label"] for lane in data["lanes"] if lane["kind"] == "node"}
-    if info.cluster_mode == "active":  # Sentinel runs the cluster's backups (seen live: the note said "off")
-        if active_ds and dry_ds:
-            notes.append({"cls": "info", "text": t("conductor.rt_note_cluster_active_ds_mixed")})
-        elif active_ds:
-            notes.append({"cls": "info", "text": t("conductor.rt_note_cluster_active_ds_active")})
-        elif dry_ds:
-            notes.append({"cls": "info", "text": t("conductor.rt_note_cluster_active_ds_dry")})
+    # Sentinel conducting is the norm: a note names only what it does NOT conduct.
+    if info.cluster_mode == "active":  # its backups are conducted (seen live: the note said "off")
+        if dry_ds:
+            notes.append({"cls": "info", "text": t("conductor.rt_note_ds_dry")})
     elif info.cluster_mode != "dry_run":
         if dry_ds:
             notes.append({"cls": "info", "text": t("conductor.rt_note_ds_only")})
@@ -613,12 +617,11 @@ def _aggregate_ticks(source: list[Mapping[str, Any]], tz: tzinfo) -> list[Mappin
     return rest
 
 
-def _agg_tip(bar: Mapping[str, Any], tz: tzinfo) -> str:
+def _agg_tip(bar: Mapping[str, Any], tz: tzinfo, foreign: bool = False, own_note: bool = False) -> str:
     kind = _kind(bar["kind"])
-    lines = [
-        f"{_fold_text(kind, bar['agg'])} {_clock(bar['start'], tz)}–{_clock(bar['agg_end'], tz)}",
-    ]
-    if bar.get("ours"):
+    lines = [t("conductor.rt_foreign_tip")] if foreign else []
+    lines.append(f"{_fold_text(kind, bar['agg'])} {_clock(bar['start'], tz)}–{_clock(bar['agg_end'], tz)}")
+    if bar.get("ours") and own_note:
         lines.append(t("conductor.rt_own_tip"))
     names = [n for n in bar["agg_names"] if n]
     if names:
@@ -627,10 +630,14 @@ def _agg_tip(bar: Mapping[str, Any], tz: tzinfo) -> str:
 
 
 def _real_jobs(
-    real: list[Mapping[str, Any]], lane_names: Mapping[str, list[str]], tz: tzinfo
+    real: list[Mapping[str, Any]],
+    lane_names: Mapping[str, list[str]],
+    tz: tzinfo,
+    foreign: Callable[[Mapping[str, Any]], bool] = lambda _r: False,
 ) -> tuple[list[dict[str, Any]], int]:
     """The real tasks as text, newest first, at most MAX_JOBS (and how many more
-    there were). A backup seen on its node and on the datastore is listed once."""
+    there were). A backup seen on its node and on the datastore is listed once.
+    `foreign` tells a task that is not Sentinel's where Sentinel conducts its kind (marked "foreign")."""
     on_datastore: dict[str, list[datetime]] = {}
     for r in real:
         if r["kind"] == "backup" and r["lane"].startswith("ds:"):
@@ -666,6 +673,7 @@ def _real_jobs(
         rows.append(
             {
                 "ours": bool(r.get("ours")),
+                "foreign": foreign(r),
                 "when": _clock(r["start"], tz, True),
                 "what": t(f"conductor.rt_kind_{kind}"),
                 "guest": r["guest"] or r["group"],
@@ -1124,11 +1132,35 @@ def build(
     counts = running_counts(virtual_now, now)
     own_counts = _own_counts(data["real"], active_lanes, info.cluster_id)
 
+    lane_by_id = {lane["id"]: lane for lane in data["lanes"]}
+    sync_active = set(info.sync_active)
+
+    def conducted(src: Mapping[str, Any]) -> bool:
+        """Whether Sentinel conducts this kind of task on the bar's lane: an active datastore's prune, GC and
+        verify; an active cluster's backups (of its own guests: `cluster_guest`, or an own backup); a sync into a
+        datastore whose routes are all active. Node lanes are shown in a cluster dry run only: never."""
+        lane = lane_by_id.get(src["lane"])
+        if lane is None or lane["kind"] != "datastore":
+            return False
+        if src["kind"] in DS_DUTIES:
+            return mode_of(lane) == "active"
+        if src["kind"] == "backup":
+            return info.cluster_mode == "active" and bool(src.get("ours") or src.get("cluster_guest"))
+        if src["kind"] == "sync":
+            return (lane["host"], lane["store"]) in sync_active
+        return False
+
+    def foreign(src: Mapping[str, Any]) -> bool:
+        """A real task that is not Sentinel's where Sentinel conducts its kind: the exception."""
+        return not src.get("ours") and conducted(src)
+
+    # The chip "Dry-Run" marks the exception: only in a box that also shows what Sentinel conducts.
+    chip_dry = bool(active_lanes) or info.cluster_mode == "active"
+
     lanes = []
     lane_names: dict[str, list[str]] = {}
     used_kinds: set[str] = set()
-    used_own: set[str] = set()  # "S" drawn / "S?" drawn
-    used_agg = False
+    used_muted = used_foreign = used_plain = used_agg = False
     order = 0
     for lane in data["lanes"]:
         if lane["kind"] == "node" and not node_lanes:
@@ -1155,10 +1187,19 @@ def build(
                         continue
                     bar.update(row=row, tip=row["tip"])
                 else:
-                    bar.update(row=None, tip=_agg_tip(src, tz) if src.get("agg") else _real_tip(src, tz))
+                    other = foreign(src)
+                    note = bool(src.get("ours")) and not conducted(src)
+                    if other:
+                        bar["cls"] += " is-foreign"
+                    bar.update(
+                        row=None,
+                        foreign=other,
+                        tip=_agg_tip(src, tz, other, note) if src.get("agg") else _real_tip(src, tz, other, note),
+                    )
+                    used_foreign = used_foreign or other
+                    used_plain = used_plain or not (other or bar["own"])
                 used_kinds.add(bar["kind"])
-                if bar["own"]:
-                    used_own.add(bar["mark"] if bar["count"] == 1 else "S")
+                used_muted = used_muted or "is-muted" in bar["cls"]
                 if bar["count"] > 1:
                     used_agg = True
                 bars.append(bar)
@@ -1195,7 +1236,7 @@ def build(
                 "slow": lane["kind"] == "datastore" and key in set(info.slow),
                 "mode": mode,
                 "ds_off": lane["kind"] == "datastore" and mode not in ("dry_run", "active"),
-                "ds_active": mode == "active",
+                "ds_dry": chip_dry and mode == "dry_run",
                 "rows": rows,
             }
         )
@@ -1213,7 +1254,7 @@ def build(
         notes.insert(0, {"cls": "info", "text": t("conductor.rt_empty_new")})
     table, table_more = _table([*decisions.values(), *active_rows.values(), *restore_rows], tz)
     legend_kinds = [k for k in (*KNOWN, "other") if k in KINDS or k in used_kinds]
-    jobs, jobs_more = _real_jobs(data["real"], lane_names, tz)
+    jobs, jobs_more = _real_jobs(data["real"], lane_names, tz, foreign)
 
     # Headline: what Sentinel really runs (active datastores), and what it would run (dry run).
     parts_text: list[dict[str, str]] = []
@@ -1228,7 +1269,13 @@ def build(
     switched_back = not dry_on and not active_lanes
     if switched_back:  # nothing is on any more; what Sentinel did meanwhile is still shown
         parts_text.append({"text": t("conductor.rt_switched_back", days=OWN_DAYS), "since": ""})
-    show_active = bool(active_lanes) or bool(active_rows) or bool(used_own) or bool(data.get("own_recent"))
+    used_own = any(r.get("ours") and r["lane"] in lane_names for r in data["real"])
+    show_active = bool(active_lanes) or bool(active_rows) or used_own or bool(data.get("own_recent"))
+    # "filled: scheduled jobs" only where the old world still runs: a lane Sentinel does not conduct (node lanes
+    # of a cluster dry run, datastores in dry run or off), or a filled bar that is neither Sentinel's nor foreign.
+    plain_lanes = any(
+        lane["kind"] == "node" or (lane["kind"] == "datastore" and lane["mode"] != "active") for lane in lanes
+    )
     return {
         "title": t("conductor.rt_title_run" if show_active else "conductor.rt_title"),
         "intro": t("conductor.rt_intro" if dry_on else "conductor.rt_intro_real"),
@@ -1243,8 +1290,9 @@ def build(
         "lanes": lanes,
         "legend": [{"kind": k, "label": t(f"conductor.rt_kind_{k}")} for k in legend_kinds],
         "legend_virtual": dry_on,
-        "legend_own": show_active,
-        "legend_muted": "S?" in used_own,
+        "legend_real": plain_lanes or used_plain,
+        "legend_foreign": used_foreign,
+        "legend_muted": used_muted,
         "legend_agg": used_agg,
         "show_state": show_active,
         "decisions": table,
@@ -1306,7 +1354,7 @@ def _restore_lane(restore: Mapping[str, Any], since: datetime, until: datetime, 
         "slow": False,
         "mode": "",
         "ds_off": False,
-        "ds_active": False,
+        "ds_dry": False,
         "rows": rows,
     }
 
@@ -1359,6 +1407,9 @@ def load(cluster: Mapping[str, Any], now: datetime | None = None) -> dict[str, A
     first = min((d["decided_at"] for d in data["decisions"]), default=None)
     active_marks = [d["active_since"] for d in shown.values() if d["mode"] == "active" and d.get("active_since")]
     night = _night_or_none(cid, settings, now)
+    route_modes: dict[tuple[str, str], list[str]] = {}
+    for route in db.list_conductor_routes():
+        route_modes.setdefault((route["dst_host"], route["dst_store"]), []).append(route.get("mode") or "off")
     info = Info(
         cluster_id=cid,
         cluster_mode=settings["mode"],
@@ -1371,6 +1422,7 @@ def load(cluster: Mapping[str, Any], now: datetime | None = None) -> dict[str, A
         night=night["counts"] if night else None,
         night_lists=night_lists(night),
         day=night.get("day") if night else None,
+        sync_active={k for k, modes in route_modes.items() if all(m == "active" for m in modes)},
     )
     display = pbs_topology.display_names(connections)
     data["restore"] = restore_timeline.load(cid, now - BACK, now + AHEAD, now, display)  # stage 5
