@@ -79,8 +79,8 @@ html[data-theme="dark"] {
   --ok-soft: rgba(52, 211, 153, 0.14);
   --warn: #dfb97f;
   --warn-soft: rgba(223, 185, 127, 0.13);
-  --critical: #f4a3ad;
-  --critical-soft: rgba(244, 63, 94, 0.16);
+  --critical: #ff5148;
+  --critical-soft: rgba(255, 81, 72, 0.16);
   --unknown: #c5ceda;
   --spark-ok: #2e7356;
   --spark-deleted: #8a6428;
@@ -302,7 +302,7 @@ aside {
 .header-nav-link.queue-down,
 .header-nav-link.queue-down:hover,
 .header-nav-area.queue-down,
-.header-nav-area.queue-down:hover { color: #f4a3ad; }
+.header-nav-area.queue-down:hover { color: #ff5148; }
 .header-nav-link.queue-running,
 .header-nav-link.queue-running:hover,
 .header-nav-area.queue-running,
@@ -342,7 +342,7 @@ aside {
   width: 8px;
   background: linear-gradient(90deg, #e8c17a 0 3px, transparent 3px 5px, #e8c17a 5px 8px);
 }
-.header-nav-area.conductor-stopped::after { background: #f4a3ad; border-radius: 1px; }
+.header-nav-area.conductor-stopped::after { background: #ff5148; border-radius: 1px; }
 .header-nav-link.queue-running .queue-icon,
 .header-nav-area.queue-running .queue-icon {
   transform-origin: 50% 55%;

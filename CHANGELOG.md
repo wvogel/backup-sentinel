@@ -5,6 +5,11 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.2.1] - 2026-11-30
+
+### Changed
+- **Dark theme: "failed" is red, not pink.** The dark theme's critical colour was a pastel pink (`#f4a3ad`); failed runs in the Run timeline and its tables, failure texts and critical marks looked rose. It is now a clear red (`#ff5148`, contrast about 5.5:1 on the panel); the soft critical background follows it. The light theme is unchanged.
+
 ## [v4.2.0] - 2026-11-30
 
 ### Changed
