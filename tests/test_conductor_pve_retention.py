@@ -341,7 +341,7 @@ class PveRetentionCase(unittest.TestCase):
         (off,) = pve_retention.off_items(self.cluster, pve_prune.entries(self.cid))
         self.assertEqual(off["restore_confirm"], "Zurück kommt: keep-last=3,keep-daily=7.")
         (item,) = pve_retention.for_datastore(HOST, STORE)
-        self.assertEqual(item["next"], "/clusters/pve-berlin#run")
+        self.assertEqual(item["next"], "/clusters/pve-berlin#pve-prune")  # the box on the tab "Bereitschaft"
         self.assertEqual(item["restore_confirm"], off["restore_confirm"])
 
     def test_restoring_a_job_without_its_own_value_says_the_storage_rule_applies_again(self) -> None:

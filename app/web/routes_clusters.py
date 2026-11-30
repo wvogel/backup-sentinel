@@ -315,7 +315,7 @@ def dry_run_fragment(request: Request, cluster_slug: str) -> HTMLResponse:
 
 @router.get("/clusters/{cluster_slug}/conductor/readiness-fragment", response_class=HTMLResponse)
 def readiness_fragment(request: Request, cluster_slug: str, fresh: int = 0) -> HTMLResponse:
-    """The readiness checklist of the Run tab (admins only; read-only: it asks
+    """The readiness checklist of the tab "Bereitschaft" (admins only; read-only: it asks
     PVE and PBS with GET requests). Cached for a minute; `?fresh=1` asks again."""
     if getattr(request.state, "role", "admin") != "admin":
         raise HTTPException(status_code=403, detail="Forbidden")

@@ -49,6 +49,14 @@ class PvePrunePage(ClusterPageCase):
         html = self.page(VIEWER)
         self.assertNotIn("pve-prune-box", html)
         self.assertIn('class="tab-marker tab-marker-pve"', html)
+        # On the tab "Bereitschaft", with the start page card's line for the viewer (the box is not theirs).
+        from test_cluster_tabs import panel
+
+        self.assertRegex(html, r'data-tab="run-readiness"[^>]*>[^<]*<span class="tab-marker tab-marker-pve"')
+        readiness = panel(html, "run-readiness")
+        self.assertIn('<div id="pve-prune">', readiness)
+        self.assertIn("PVE prunes by itself: 1 storage/job", readiness)
+        self.assertNotIn("Only admins", readiness)
 
     def test_nothing_without_a_pve_retention(self) -> None:
         html = self.page(ADMIN)

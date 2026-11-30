@@ -189,7 +189,7 @@ async def update_cluster(request: Request, cluster_slug: str) -> RedirectRespons
             **{f"{_NODE_FLEECING}{n}": "default" if v is None else v or "off" for n, v in node_fleecing.items()},
         }
         _audit(request, "conductor.cluster", cluster_slug, ", ".join(f"{k}={v}" for k, v in shown.items()))
-        return _redirect(f"/clusters/{cluster_slug}#run")
+        return _redirect(f"/clusters/{cluster_slug}#run-settings")
 
     return await _run(handle)
 
@@ -363,7 +363,7 @@ async def apply_proposal(request: Request, cluster_slug: str) -> RedirectRespons
             f"applied={result.applied}, conflicts={result.conflicts}, kept={result.kept}",
         )
         query = urlencode({"applied": result.applied, "conflicts": result.conflicts, "kept": result.kept})
-        return _redirect(f"/clusters/{cluster_slug}?{query}#run")
+        return _redirect(f"/clusters/{cluster_slug}?{query}#run-settings")
 
     return await _run(handle)
 

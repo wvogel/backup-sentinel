@@ -52,6 +52,11 @@ def test_rate_namespace_and_cycle():
 
 def test_relative_path_only():
     assert validate.relative_path("/clusters/a?x=1#run") == "/clusters/a?x=1#run"
+    for tab in ("overview", "run-settings", "run-readiness", "run-jobs"):
+        assert validate.relative_path(f"/clusters/a#{tab}") == f"/clusters/a#{tab}"
+    for box in ("cluster-active", "dryrun", "readiness", "pve-prune", "gone-guests"):  # tabs.js opens their tab
+        assert validate.relative_path(f"/clusters/a#{box}") == f"/clusters/a#{box}"
+    assert validate.relative_path("/settings#pve-prune") == "/settings"
     assert validate.relative_path("/clusters/a?x=1#restore") == "/clusters/a?x=1"  # no such tab any more
     assert validate.relative_path("/clusters/a?x=1#y") == "/clusters/a?x=1"
     for tab in ("cluster", "restore", "conductor", "benachrichtigungen", "appearance", "audit"):

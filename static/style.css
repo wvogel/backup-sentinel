@@ -5381,6 +5381,8 @@ button.topo-light:hover { transform: none; box-shadow: none; background: var(--p
   color: #141450; font-size: 0.65rem; font-weight: 700; line-height: 14px; text-align: center; vertical-align: 1px;
 }
 .cluster-pve-prune { display: flex; align-items: center; gap: 6px; margin: 4px 0 0; font-size: 0.82rem; color: var(--ink); }
+/* The viewer's line on the cluster page's tab "Bereitschaft" (the box is for admins and operators). */
+.cluster-pve-prune.pve-prune-line { margin: 0 0 var(--gap); }
 .conductor-take-adopt { margin-top: 6px; padding: 3px 12px; font-size: 0.8rem; }
 @media (max-width: 640px) {
   .pve-prune-facts { grid-template-columns: minmax(0, 1fr); }

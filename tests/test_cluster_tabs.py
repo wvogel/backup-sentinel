@@ -1,9 +1,10 @@
-"""The cluster page's two tabs (gated: database tests truncate tables)."""
+"""The cluster page's tabs: Overview, Run, Settings, Readiness, Jobs (gated: database tests truncate tables)."""
 
 import os
 import re
 import unittest
 from pathlib import Path
+from unittest import mock
 
 if os.environ.get("BSENTINEL_DB_TESTS") != "1":
     raise unittest.SkipTest("set BSENTINEL_DB_TESTS=1 to run database tests (they truncate all tables)")
@@ -27,16 +28,34 @@ def panel(html: str, name: str) -> str:
 
 
 class ClusterTabsTest(ClusterPageCase):
-    def test_two_tabs_in_the_settings_markup_with_stable_ids(self) -> None:
-        html = self.page(ADMIN)
+    def tabs(self, html: str) -> list[str]:
         bar = re.search(r'<div class="node-filter-bar settings-tabs" role="tablist".*?</div>', html, re.S).group(0)
-        keys = re.findall(r'role="tab" id="tab-(\w+)" data-tab="(\w+)" aria-controls="panel-(\w+)"', bar)
-        self.assertEqual(keys, [("overview", "overview", "overview"), ("run", "run", "run")])
-        for key in ("overview", "run"):
+        keys = re.findall(r'role="tab" id="tab-([\w-]+)" data-tab="([\w-]+)" aria-controls="panel-([\w-]+)"', bar)
+        for key, data, controls in keys:
+            self.assertEqual((data, controls), (key, key))
             self.assertRegex(html, rf'<div class="settings-tab-panel"[^>]*id="panel-{key}"[^>]*role="tabpanel"')
-        self.assertIn(">Overview<", bar)
-        self.assertIn(">Run<", bar)
+        return [key for key, _, _ in keys]
+
+    def test_five_tabs_for_an_admin_in_the_settings_markup_with_stable_ids(self) -> None:
+        html = self.page(ADMIN)
+        self.assertEqual(self.tabs(html), ["overview", "run", "run-settings", "run-readiness", "run-jobs"])
+        bar = re.search(r'role="tablist".*?</div>', html, re.S).group(0)
+        for label in (">Overview<", ">Run<", ">Settings<", ">Readiness<", ">Jobs<"):
+            self.assertIn(label, bar)
         self.assertNotIn("Restore", bar)
+        self.assertEqual(html.count('role="tabpanel"'), 5)
+
+    def test_a_viewer_gets_only_the_tabs_with_something_in_them(self) -> None:
+        # No settings box, no readiness checklist, no "PVE prunt selbst" box, no gone guests for a viewer.
+        self.assertEqual(self.tabs(self.page(VIEWER)), ["overview", "run", "run-jobs"])
+
+    def test_without_jobs_and_without_a_conductor_a_viewer_has_only_the_overview(self) -> None:
+        db.set_conductor_cluster(self.cid, mode="off")
+        db.replace_scheduled_jobs(("cluster", self.cid), [])
+        with mock.patch("app.web.routes_clusters.job_view.load_safe", return_value=None):
+            self.assertEqual(self.tabs(self.page(VIEWER)), ["overview"])
+            # An admin still has the settings (to switch the dry run on) and the readiness checklist.
+            self.assertEqual(self.tabs(self.page(ADMIN)), ["overview", "run-settings", "run-readiness"])
 
     def test_heading_and_tiles_stay_above_the_tabs(self) -> None:
         html = self.page(ADMIN)
@@ -53,13 +72,71 @@ class ClusterTabsTest(ClusterPageCase):
         self.assertNotIn('id="vm-table"', panel(html, "run"))
         self.assertNotIn("data-topology", html[html.index('role="tablist"') :].split('id="panel-run"')[1])
 
-    def test_run_has_the_conductor_box_and_the_scheduled_jobs(self) -> None:
+    def test_each_box_lives_in_its_tab(self) -> None:
+        from app.services import proxmox
+
+        db.replace_pve_storages(
+            self.cid, proxmox.pve_storages([{"storage": "pbs-a", "type": "pbs", "prune-backups": "keep-last=3"}])
+        )  # PVE prunes by itself: its box
         html = self.page(ADMIN)
-        run = panel(html, "run")
-        self.assertIn('class="dash-section conductor-box" id="conductor"', run)
-        self.assertLess(run.index("conductor-box"), run.index("jobs-box"))
+        run, settings = panel(html, "run"), panel(html, "run-settings")
+        readiness, jobs = panel(html, "run-readiness"), panel(html, "run-jobs")
+        places = {
+            "run": ('class="sw-line', 'id="cluster-active"', 'id="dryrun"', "data-run-fragment"),
+            "run-settings": (
+                'class="dash-section conductor-box" id="conductor"',
+                'class="conductor-form"',
+                "conductor-retention-form",
+                "Proposal from the existing jobs",
+                "conductor-conflicts",
+            ),
+            "run-readiness": ('id="readiness"', "data-readiness-fragment", 'id="pve-prune"'),
+            "run-jobs": ("jobs-box", "jobs-collisions-title"),
+        }
+        panels = {"run": run, "run-settings": settings, "run-readiness": readiness, "run-jobs": jobs}
+        for home, needles in places.items():
+            for needle in needles:
+                self.assertIn(needle, panels[home], (home, needle))
+                for other, markup in panels.items():
+                    if other != home:
+                        self.assertNotIn(needle, markup, (other, needle))
+        for markup in panels.values():
+            self.assertNotIn('id="vm-table"', markup)
+        # The status line (Pause/Stopp) is on the tab "Ablauf" only.
+        self.assertEqual(html.count('class="sw-line'), 1)
         self.assertNotIn("conductor-box", panel(html, "overview"))
         self.assertNotIn("jobs-box", panel(html, "overview"))
+
+    def test_the_forms_come_back_to_the_tab_of_their_box(self) -> None:
+        from app.services import proxmox
+
+        db.replace_pve_storages(
+            self.cid, proxmox.pve_storages([{"storage": "pbs-a", "type": "pbs", "prune-backups": "keep-last=3"}])
+        )
+        html = self.page(ADMIN)
+        nexts = {
+            key: set(re.findall(r'name="next" value="([^"]*)"', panel(html, key))) for key in ("run", "run-settings")
+        }
+        self.assertEqual(nexts["run"], {"/clusters/a#run"})  # the status line's pause and stop
+        self.assertEqual(nexts["run-settings"], {"/clusters/a#run-settings"})  # the retention
+        self.assertIn('id="pve-prune"', panel(html, "run-readiness"))
+        # "In PVE abstellen" and its restore (forms only with the token's rights known) land on the box.
+        source = (ROOT / "templates" / "_pve_prune.html").read_text()
+        self.assertIn("{%- set back = '/clusters/' ~ cluster.slug ~ '#pve-prune' %}", source)
+        self.assertEqual(source.count('name="next" value="{{ back }}"'), 2)
+
+    def test_the_run_tab_has_the_switch_then_the_active_operation_then_the_timeline(self) -> None:
+        run = panel(self.page(ADMIN), "run")
+        positions = [run.index(m) for m in ('class="sw-line', 'id="cluster-active"', 'id="dryrun"')]
+        self.assertEqual(positions, sorted(positions))
+
+    def test_the_guest_dialog_stays_outside_the_tabs(self) -> None:
+        html = self.page(ADMIN)
+        self.assertIn('id="conductor-bulk"', html)
+        source = (ROOT / "templates" / "cluster.html").read_text()
+        last_panel = source.rindex('class="settings-tab-panel"')
+        closed = source.index("</div>\n{%- endif %}", last_panel)
+        self.assertLess(closed, source.index('{% include "_conductor_guest_dialog.html" %}'))
 
     def test_no_restore_tab_panel_form_or_list(self) -> None:
         for headers in (ADMIN, VIEWER):
@@ -90,8 +167,9 @@ class ClusterTabsTest(ClusterPageCase):
         run = panel(html, "run")
         self.assertNotIn("conductor-form", html)
         self.assertNotIn('action="/clusters/a/conductor', html)
-        self.assertIn("jobs-box", run)
+        self.assertIn("jobs-box", panel(html, "run-jobs"))
         self.assertIn("conductor-mode-line", run)  # mode != off: read-only line
+        self.assertNotIn("conductor-mode-line", self.page(ADMIN))  # admins have the settings box
 
     def test_a_viewer_gets_no_mode_line_while_the_conductor_is_off(self) -> None:
         db.set_conductor_cluster(self.cid, mode="off")
@@ -101,25 +179,42 @@ class ClusterTabsTest(ClusterPageCase):
         bar = re.search(r'role="tablist".*?</div>', html, re.S).group(0)
         return {
             key: bool(re.search(rf'data-tab="{key}"[^>]*>[^<]*<span class="tab-marker"', bar))
-            for key in ("overview", "run")
+            for key in ("overview", "run", "run-settings", "run-readiness", "run-jobs")
         }
 
-    def test_run_tab_is_marked_for_admins_while_the_proposal_has_open_guests(self) -> None:
+    def test_settings_tab_is_marked_for_admins_while_the_proposal_has_open_guests(self) -> None:
         markers = self._markers(self.page(ADMIN))
-        self.assertTrue(markers["run"])  # guest 103 conflicts
-        self.assertFalse(markers["overview"])
-        self.assertFalse(self._markers(self.page(VIEWER))["run"])
+        self.assertEqual([k for k, on in markers.items() if on], ["run-settings"])  # guest 103 conflicts
+        self.assertFalse(any(self._markers(self.page(VIEWER)).values()))
 
-    def test_run_tab_has_no_marker_without_open_guests_or_conflicts(self) -> None:
+    def test_settings_tab_has_no_marker_without_open_guests_or_conflicts(self) -> None:
         db.replace_scheduled_jobs(("cluster", self.cid), [])
-        self.assertFalse(self._markers(self.page(ADMIN))["run"])
+        self.assertFalse(self._markers(self.page(ADMIN))["run-settings"])
+
+    def test_the_pve_prune_mark_is_on_the_readiness_tab(self) -> None:
+        from app.services import proxmox
+
+        db.replace_scheduled_jobs(("cluster", self.cid), [])
+        db.replace_pve_storages(
+            self.cid, proxmox.pve_storages([{"storage": "pbs-a", "type": "pbs", "prune-backups": "keep-last=3"}])
+        )
+        bar = re.search(r'role="tablist".*?</div>', self.page(ADMIN), re.S).group(0)
+        self.assertEqual(bar.count("tab-marker-pve"), 1)
+        self.assertRegex(bar, r'data-tab="run-readiness"[^>]*>[^<]*<span class="tab-marker tab-marker-pve"')
+
+    def test_no_readiness_marker_without_a_live_check(self) -> None:
+        # The checklist is asked live (and only cached for a minute): the page knows nothing to mark.
+        with mock.patch("app.web.routes_clusters.readiness.check_cluster") as check:
+            html = self.page(ADMIN)
+        check.assert_not_called()
+        self.assertFalse(self._markers(html)["run-readiness"])
 
     def test_german_labels(self) -> None:
         from app.i18n import set_language
 
         set_language("de")
         bar = re.search(r'role="tablist".*?</div>', self.page(ADMIN), re.S).group(0)
-        for label in (">Übersicht<", ">Ablauf<"):
+        for label in (">Übersicht<", ">Ablauf<", ">Einstellungen<", ">Bereitschaft<", ">Jobs<"):
             self.assertIn(label, bar)
 
 
@@ -141,6 +236,20 @@ class TabScriptTest(unittest.TestCase):
         self.assertIn("scrollIntoView", shown)
         self.assertIn(".focus(", shown)
         self.assertNotIn("data-conductor-edit", history)
+
+    def test_the_fragments_poll_only_while_their_own_tab_is_open(self) -> None:
+        for name in ("run-box.js", "readiness-box.js"):
+            script = (ROOT / "static" / "js" / name).read_text()
+            self.assertIn("host.closest('[role=\"tabpanel\"]')", script, name)
+            self.assertIn("!panel.hidden", script, name)
+
+    def test_the_readiness_list_keeps_a_box_the_hash_points_at_in_view(self) -> None:
+        script = (ROOT / "static" / "js" / "readiness-box.js").read_text()
+        keep = script[script.index("function keepHashTarget") :][:500]
+        self.assertIn("if (moved) return;", keep)
+        self.assertIn("panel.contains(target)", keep)
+        self.assertIn("scrollIntoView", keep)
+        self.assertIn("if (!loaded) keepHashTarget();", script)
 
     def test_a_malformed_hash_falls_back_to_the_default_tab(self) -> None:
         shared = (ROOT / "static" / "js" / "tabs.js").read_text()

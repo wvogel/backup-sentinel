@@ -304,7 +304,7 @@ class GoneGuestTest(ClusterPageCase):
         self.backup_event(100, last)
         self.missing(100)
         self.active()
-        run = panel(self.page(ADMIN), "run")
+        run = panel(self.page(ADMIN), "run-readiness")
         self.assertIn('<fieldset class="dash-section rt-gone" id="gone-guests">', run)
         self.assertIn("<legend>No longer in PVE</legend>", run)
         part = run[run.index('id="gone-guests"') :]
@@ -319,7 +319,7 @@ class GoneGuestTest(ClusterPageCase):
         self.assertIn("remove the backup group in PBS by hand", part)
         self.assertIn("prune no longer shrinks", part)
         box = self.box()
-        self.assertNotIn("No longer in PVE", box)  # its own box on the Run tab, not inside the timeline
+        self.assertNotIn("No longer in PVE", box)  # its own box on the tab "Bereitschaft", not inside the timeline
         night_line = box[box.index('class="rt-night"') :]
         self.assertNotIn("vm100 (100)", night_line[: night_line.index("</p>")])
 
@@ -336,8 +336,9 @@ class GoneGuestTest(ClusterPageCase):
         (gone,) = timeline_view.load_gone(db.list_cluster_guests(self.cid))
         self.assertIn("pbs-a / store-a: 1 Snapshot", " ".join(gone["where"]))
 
-    def test_the_run_tab_shows_the_most_important_boxes_first(self) -> None:
-        """v3.43.11: active operation, settings, timeline; then readiness, PVE prunes itself, gone guests, old jobs."""
+    def test_each_tab_shows_the_most_important_boxes_first(self) -> None:
+        """Ablauf: active operation, timeline; Einstellungen: the settings; Bereitschaft: readiness, PVE prunes
+        itself, gone guests; Jobs: the old jobs and their collisions."""
         from app.services import proxmox
 
         db.replace_pve_storages(
@@ -346,13 +347,18 @@ class GoneGuestTest(ClusterPageCase):
         self.backup_event(100, self.now - timedelta(days=21))
         self.missing(100)
         self.active()
-        run = panel(self.page(ADMIN), "run")
-        order = [
-            'id="cluster-active"', 'id="conductor"', 'id="dryrun"', 'id="readiness"', 'id="pve-prune"',
-            'id="gone-guests"', "jobs-box", "jobs-collisions-title",
-        ]  # fmt: skip
-        positions = [run.index(marker) for marker in order]
-        self.assertEqual(positions, sorted(positions))
+        html = self.page(ADMIN)
+        for key, order in (
+            ("run", ['id="cluster-active"', 'id="dryrun"']),
+            ("run-settings", ['id="conductor"']),
+            ("run-readiness", ['id="readiness"', 'id="pve-prune"', 'id="gone-guests"']),
+            ("run-jobs", ["jobs-box", "jobs-collisions-title"]),
+        ):
+            tab = panel(html, key)
+            positions = [tab.index(marker) for marker in order]
+            self.assertEqual(positions, sorted(positions), key)
+        tabs = [html.index(f'id="panel-{key}"') for key in ("run", "run-settings", "run-readiness", "run-jobs")]
+        self.assertEqual(tabs, sorted(tabs))
 
 
 if __name__ == "__main__":

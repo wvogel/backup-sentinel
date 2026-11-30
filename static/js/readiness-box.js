@@ -1,9 +1,15 @@
-// ── Readiness checklist of the cluster page's Run tab ────────────────────────
+// ── Readiness checklist of the cluster page's tab "Bereitschaft" ─────────────
 // The page carries only a placeholder. The checklist is fetched from
 // `data-readiness-fragment` when the tab is first visible (also on a direct
-// load with #run). It is NOT refreshed by itself: opening the tab again asks
-// the servers again only through the button "Check again" (`?fresh=1`); the
-// server reuses a result for a minute anyway. Read-only: GET requests.
+// load with #run-readiness, #readiness, #pve-prune, #gone-guests). It is NOT
+// refreshed by itself: opening the tab again asks the servers again only
+// through the button "Check again" (`?fresh=1`); the server reuses a result
+// for a minute anyway. Read-only: GET requests.
+//
+// The checklist stands above the other boxes of the tab: when it arrives, a
+// box the hash points at (#pve-prune, #gone-guests) is scrolled back into view
+// once, as tabs.js did before the list pushed it down - unless the reader has
+// scrolled, clicked or typed in the meantime.
 (function () {
   const host = document.querySelector("[data-readiness-fragment]");
   if (!host) return;
@@ -13,6 +19,23 @@
   let failedAt = 0;
 
   const visible = () => !document.hidden && (!panel || !panel.hidden);
+
+  let moved = false;
+  for (const kind of ["wheel", "touchmove", "keydown", "mousedown"]) {
+    window.addEventListener(kind, () => (moved = true), { once: true, passive: true });
+  }
+
+  function keepHashTarget() {
+    if (moved) return;
+    let id = "";
+    try {
+      id = location.hash.length > 1 ? decodeURIComponent(location.hash.slice(1)) : "";
+    } catch (_e) {
+      return;
+    }
+    const target = id && document.getElementById(id);
+    if (target && !host.contains(target) && panel && panel.contains(target)) target.scrollIntoView({ block: "center" });
+  }
 
   function failed() {
     const note = host.querySelector(".rd-loading");
@@ -30,6 +53,7 @@
       const response = await fetch(url, { cache: "no-store", credentials: "same-origin" });
       if (response.ok) {
         host.innerHTML = await response.text();
+        if (!loaded) keepHashTarget();
         loaded = true;
       } else {
         failedAt = Date.now();

@@ -1,4 +1,4 @@
-// ── Dry-run box of the cluster page's Run tab ────────────────────────────────
+// ── Dry-run box of the cluster page's tab "Ablauf" (Run) ─────────────────────
 // The page carries only a placeholder. The box is fetched from
 // `data-run-fragment` when the tab is first visible (also on a direct load with
 // #run), then again at most once a minute while the tab and window stay visible

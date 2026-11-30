@@ -108,7 +108,7 @@ class HourlyNightAndDay(ClusterPageCase):
         """Else "aus" was preselected and saving the window (or anything) was refused: "hand it back first"."""
         from test_cluster_tabs import panel
 
-        run = panel(self.page(ADMIN), "run")
+        run = panel(self.page(ADMIN), "run-settings")
         form = run[run.index('action="/clusters/a/conductor/cluster"') :]
         form = form[: form.index("</form>")]
         self.assertNotIn('name="mode"', form)

@@ -4,7 +4,7 @@
     token lacks a right) with its confirm box, the state of an earlier switch-off, and the storages/jobs Sentinel
     switched off (to restore); one muted line for the storages whose retention is not known. `pve_box` is app/services/conductor/pve_prune.py box(); shown to admins and
     operators. -#}
-{%- set back = '/clusters/' ~ cluster.slug ~ '#run' %}
+{%- set back = '/clusters/' ~ cluster.slug ~ '#pve-prune' %}
 <fieldset class="dash-section pve-prune-box{% if not pve_box['items'] %} is-off-only{% endif %}" id="pve-prune">
   {%- if pve_box['items'] %}
   <legend><span class="pve-prune-mark" aria-hidden="true">!</span> {{ t('pve_prune.title') }}</legend>

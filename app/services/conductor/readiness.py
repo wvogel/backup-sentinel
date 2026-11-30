@@ -1,4 +1,4 @@
-"""The readiness checklist of the Run tab: what is ready, and what is missing,
+"""The readiness checklist of the cluster page (tab "Bereitschaft"): what is ready, and what is missing,
 before a cluster may be switched from dry run to active (stage 3) — and
 what the dry run itself needs today.
 

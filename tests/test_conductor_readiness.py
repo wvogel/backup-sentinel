@@ -1070,14 +1070,16 @@ if os.environ.get("BSENTINEL_DB_TESTS") == "1":
                 response = self.get(ADMIN)
             self.assertEqual(response.status_code, 503)
 
-        def test_the_run_tab_has_a_placeholder_below_the_dry_run_box_for_admins_only(self) -> None:
-            run_tab = panel(self.page(ADMIN), "run")
-            self.assertIn("data-readiness-fragment", run_tab)
-            self.assertIn("<legend>Readiness</legend>", run_tab)
-            self.assertIn("Checking readiness", run_tab)
-            self.assertLess(run_tab.index('id="dryrun"'), run_tab.index('id="readiness"'))
-            self.assertNotIn("readiness", panel(self.page(VIEWER), "run"))
-            self.assertNotIn("data-readiness-fragment", panel(self.page(ADMIN), "overview"))
+        def test_the_readiness_tab_has_a_placeholder_first_for_admins_only(self) -> None:
+            html = self.page(ADMIN)
+            tab = panel(html, "run-readiness")
+            self.assertIn("data-readiness-fragment", tab)
+            self.assertIn("<legend>Readiness</legend>", tab)
+            self.assertIn("Checking readiness", tab)
+            self.assertTrue(tab.split(">", 1)[1].lstrip().startswith('<div class="rt-host" data-readiness-fragment'))
+            for key in ("overview", "run", "run-settings", "run-jobs"):
+                self.assertNotIn("data-readiness-fragment", panel(html, key))
+            self.assertNotIn("data-readiness-fragment", self.page(VIEWER))
 
     class LoadedContext(ClusterPageCase):
         """What `_load` reads from the database, on the page fixture's cluster."""

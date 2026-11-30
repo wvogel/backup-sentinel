@@ -66,14 +66,15 @@ class RunBoxTest(ClusterPageCase):
         self.assertEqual(response.status_code, 200)
         return response.text
 
-    def test_the_run_tab_has_a_placeholder_under_the_settings_and_above_the_jobs(self) -> None:
-        run = panel(self.page(ADMIN), "run")
+    def test_the_run_tab_has_a_placeholder_under_the_active_operation(self) -> None:
+        html = self.page(ADMIN)
+        run = panel(html, "run")
         self.assertIn('<fieldset class="dash-section rt-box" id="dryrun">', run)
         self.assertIn("<legend>Dry run</legend>", run)  # the heading sits in the border
         self.assertIn("Loading the dry run", run)
-        self.assertLess(run.index("conductor-box"), run.index('id="dryrun"'))
-        self.assertLess(run.index('id="dryrun"'), run.index("jobs-box"))
-        self.assertNotIn("dryrun", panel(self.page(ADMIN), "overview"))
+        self.assertLess(run.index('id="cluster-active"'), run.index('id="dryrun"'))
+        for key in ("overview", "run-settings", "run-readiness", "run-jobs"):
+            self.assertNotIn('id="dryrun"', panel(html, key))
 
     def test_the_page_itself_carries_no_chart_and_makes_no_timeline_query(self) -> None:
         self.decide(decision(self.cid, "start_backup", self.now - timedelta(hours=2), self.now - timedelta(hours=1)))

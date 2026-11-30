@@ -592,7 +592,7 @@ class ConductorPageTestCase(unittest.TestCase):
         html = self.page(ADMIN)
         block = self.block(html)
         self.assertIn("<legend>Retention</legend>", block)
-        self.assertIn('name="next" value="/clusters/a#run"', block)
+        self.assertIn('name="next" value="/clusters/a#run-settings"', block)
         names = re.findall(r'<strong class="conductor-ns-name">(.*?)</strong>', block, re.S)
         plain = [re.sub(r"<[^>]+>", "", n).strip() for n in names]
         self.assertEqual(plain, ["pbs-a / store-a", "pbs-a / store-b", "Offsite: pbs-c / store-c"])

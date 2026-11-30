@@ -97,6 +97,7 @@ class TakeRoutes(RoutesCase):
             response = self.post("activate", {"confirm_dropped": ["101@pbs-b", "102@pbs-a"]})
         self.assertEqual(response.status_code, 303)
         self.assertIn("cluster_takeover=active", response.headers["location"])
+        self.assertTrue(response.headers["location"].endswith("#run"))  # the box "Aktiver Betrieb" is on "Ablauf"
         self.assertEqual(sorted(take.call_args.kwargs["confirmed"]), ["101@pbs-b", "102@pbs-a"])
 
     def test_a_busy_take_is_409(self) -> None:
@@ -106,7 +107,9 @@ class TakeRoutes(RoutesCase):
     def test_hand_back(self) -> None:
         result = cluster_takeover.HandBackResult(done=True)
         with mock.patch.object(cluster_takeover, "hand_back", return_value=result):
-            self.assertIn("handed_back", self.post("hand-back").headers["location"])
+            location = self.post("hand-back").headers["location"]
+        self.assertIn("handed_back", location)
+        self.assertTrue(location.endswith("#run"))
 
 
 class ClusterForm(RoutesCase):

@@ -511,7 +511,7 @@ def by_datastore() -> dict[tuple[str, str], list[dict[str, Any]]]:
                     "label": f"{cluster['name']} · {label(*key)}",
                     "original": _original_text(row),
                     "restore_confirm": restore_confirm(row),
-                    "next": f"/clusters/{cluster['slug']}#run",
+                    "next": f"/clusters/{cluster['slug']}#pve-prune",
                     "when": t("pve_retention.state_off", when=_when(_off_at(row)), by=_off_by(row)),
                 }
             )

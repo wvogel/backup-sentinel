@@ -79,7 +79,7 @@
   {% if conductor.retention %}
   <form action="/conductor/retention" method="post" class="conductor-retention-form">
     <input type="hidden" name="cluster" value="{{ cluster.slug }}">
-    <input type="hidden" name="next" value="/clusters/{{ cluster.slug }}#run">
+    <input type="hidden" name="next" value="/clusters/{{ cluster.slug }}#run-settings">
     <fieldset class="dash-section conductor-ret-box">
       <legend>{{ t('conductor.retention') }}</legend>
       <p class="muted conductor-hint">{{ t('conductor.ret_hint') }}</p>

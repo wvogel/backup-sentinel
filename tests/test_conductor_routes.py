@@ -177,7 +177,7 @@ class ConductorRoutesTestCase(unittest.TestCase):
             },
         )  # fmt: skip
         self.assertEqual(response.status_code, 303)
-        self.assertEqual(response.headers["location"], "/clusters/a#run")
+        self.assertEqual(response.headers["location"], "/clusters/a#run-settings")  # the tab of the box
         row = db.get_conductor_cluster(self.cid)
         self.assertEqual(
             (row["mode"], str(row["start_time"]), str(row["night_end"]), row["weekly_day"]),
@@ -706,13 +706,13 @@ class ConductorRoutesTestCase(unittest.TestCase):
     def test_every_redirect_names_its_tab(self) -> None:
         ids = [str(self.ids[100])]
         self.assertEqual(
-            self.post("/clusters/a/conductor/cluster", {"mode": "off"}).headers["location"], "/clusters/a#run"
+            self.post("/clusters/a/conductor/cluster", {"mode": "off"}).headers["location"], "/clusters/a#run-settings"
         )
         self.assertEqual(
             self.post("/clusters/a/conductor/guests", {"vm_ids": ids, "cadence": "daily"}).headers["location"],
             "/clusters/a#overview",
         )
-        self.assertTrue(self.post("/clusters/a/conductor/apply-proposal").headers["location"].endswith("#run"))
+        self.assertTrue(self.post("/clusters/a/conductor/apply-proposal").headers["location"].endswith("#run-settings"))
         self.assertEqual(
             self.post(
                 "/conductor/datastore",
@@ -883,6 +883,10 @@ class ConductorRoutesTestCase(unittest.TestCase):
     def test_next_must_be_a_path_on_this_server(self) -> None:
         for target, expected in (
             ("/clusters/a#run", "/clusters/a#run"),
+            ("/clusters/a#run-settings", "/clusters/a#run-settings"),
+            ("/clusters/a#run-readiness", "/clusters/a#run-readiness"),
+            ("/clusters/a#run-jobs", "/clusters/a#run-jobs"),
+            ("/clusters/a#pve-prune", "/clusters/a#pve-prune"),
             ("/clusters/a#x", "/clusters/a"),
             ("/clusters/a#overview#run", "/clusters/a"),
             ("https://evil.example/", "/"),
@@ -976,8 +980,8 @@ class ConductorRoutesTestCase(unittest.TestCase):
             "ns": ["", "copy"],
         }
         data = grid | {"ret.0.daily.keep-daily": "14", "ret.0.weekly.keep-weekly": "4", "ret.1.offsite.keep-last": "2"}
-        response = self.post("/conductor/retention", data | {"next": "/clusters/a#run"})
-        self.assertEqual((response.status_code, response.headers["location"]), (303, "/clusters/a#run"))
+        response = self.post("/conductor/retention", data | {"next": "/clusters/a#run-settings"})
+        self.assertEqual((response.status_code, response.headers["location"]), (303, "/clusters/a#run-settings"))
         root = db.get_conductor_namespace(self.HOST, "store-a", "")
         self.assertEqual((root["retention_daily"], root["retention_weekly"]), ({"keep-daily": 14}, {"keep-weekly": 4}))
         # An offsite row is the retention of every copy there: both columns.

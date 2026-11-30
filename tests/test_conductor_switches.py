@@ -405,7 +405,11 @@ class ReachabilityTests(ClusterPageCase):
         db.set_conductor_datastore("pbs-a.example.de", "store-a", mode=mode if on else "off")
 
     def run_tab(self, headers: dict = ADMIN) -> str:
-        return self.page(headers).split('id="panel-run"', 1)[1]
+        """The tab "Ablauf" ("" when the cluster has none: nothing happens there)."""
+        from test_cluster_tabs import panel
+
+        html = self.page(headers)
+        return panel(html, "run") if 'id="panel-run"' in html else ""
 
     def start_page(self, headers: dict = ADMIN) -> str:
         with mock.patch("app.web.routes_dashboard.cached_running_backups", return_value={}):
@@ -434,6 +438,7 @@ class ReachabilityTests(ClusterPageCase):
 
     def test_a_cluster_that_is_not_conducted_shows_no_line(self) -> None:
         self.assertNotIn("sw-line", self.run_tab())
+        self.assertNotIn("sw-line", self.page(ADMIN))  # on no other tab either
 
     def test_a_live_stop_shows_with_continue_on_the_start_page_and_in_settings(self) -> None:
         db.set_switch("global", "", "stop", None, WHO)  # nothing in dry run, no datastore active
