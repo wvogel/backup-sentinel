@@ -559,3 +559,16 @@ document.addEventListener("change", (event) => {
   custom.required = select.value === "custom";
   if (custom.required) custom.focus();
 });
+
+// A link inside a card that is itself a link (the wrench of a maintenance window on a start page card): a
+// span with `data-href`; a click or Enter goes there instead of following the card.
+function followDataHref(event) {
+  const el = event.target.closest && event.target.closest("[data-href]");
+  if (!el) return;
+  if (event.type === "keydown" && event.key !== "Enter") return;
+  event.preventDefault();
+  event.stopPropagation();
+  window.location.href = el.dataset.href;
+}
+document.addEventListener("click", followDataHref);
+document.addEventListener("keydown", followDataHref);

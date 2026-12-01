@@ -2250,6 +2250,8 @@
   "maintenance.extend_step": "+ {duration}",
   "maintenance.extended_by": "verlängert um {duration}",
   "maintenance.help": "Erklärung",
+  "maintenance.planned_once": "Wartung geplant: {when} · {duration} – {reason}",
+  "maintenance.planned_weekly": "Wartung {kind} · {duration} – {reason} (nächste: {when})",
   "conductor_backup.maint_until": "Wartung bis {until}: {reason}",
   "conductor_backup.maint_was": "Wartung {start}–{end}: {reason}",
   "conductor_backup.maint_line": "Wartung bis {until} – {reason}",

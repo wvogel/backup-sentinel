@@ -153,10 +153,10 @@ def dashboard(request: Request) -> HTMLResponse:
     except Exception:
         logger.exception("The conductor modes of the clusters could not be read")
         conducted = set()
-    try:  # a maintenance window holds: a wrench at the cluster's name (tooltip: until, reason; database only)
+    try:  # one wrench per maintenance window after the cluster's name (database only)
         from app.services.conductor import maintenance_view
 
-        maint_marks = maintenance_view.marks(now)
+        maint_marks = maintenance_view.wrenches(now)
     except Exception:
         logger.exception("The maintenance windows of the clusters could not be read")
         maint_marks = {}
@@ -186,7 +186,7 @@ def dashboard(request: Request) -> HTMLResponse:
         summary["pve_prune_count"] = pve_counts.get(cid, 0)
         summary["conducted"] = cid in conducted
         summary["maintenance"] = _maintenance(cid) if cid in conducted else None
-        summary["maint_window"] = maint_marks.get(cid)
+        summary["maint_windows"] = maint_marks.get(cid, [])
 
     context = {
         "clusters": clusters,

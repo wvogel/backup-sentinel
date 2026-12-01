@@ -5591,4 +5591,21 @@ button.topo-light:hover { transform: none; box-shadow: none; background: var(--p
 }
 .node-filter-button .tab-marker-maint svg { display: block; width: 13px; height: 13px; }
 .node-filter-button.is-active .tab-marker-maint { color: inherit; }
-.maint-wrench { display: inline-flex; vertical-align: -0.12em; margin-right: 0.35rem; color: var(--warn); }
+/* One wrench per maintenance window after the cluster's name: grey while planned; in the shield's colour and
+   moving while it holds. */
+.maint-wrench {
+  display: inline-flex; vertical-align: -0.12em; margin-left: 0.35rem; color: var(--muted); opacity: 0.55;
+  cursor: default; transform-origin: 50% 50%;
+}
+a.maint-wrench, .maint-wrench[data-href] { cursor: pointer; }
+a.maint-wrench:hover, .maint-wrench[data-href]:hover, .maint-wrench:focus-visible { opacity: 1; }
+.maint-wrench.is-active { color: #ef7b2d; opacity: 1; animation: maintWrench 2.4s ease-in-out infinite; }
+.maint-wrench.is-active svg path { fill: rgba(239, 123, 45, .14); }
+@keyframes maintWrench {
+  0%, 55%, 100% { transform: rotate(0deg); }
+  65% { transform: rotate(-28deg); }
+  75% { transform: rotate(18deg); }
+  85% { transform: rotate(-12deg); }
+  93% { transform: rotate(6deg); }
+}
+@media (prefers-reduced-motion: reduce) { .maint-wrench.is-active { animation: none; } }

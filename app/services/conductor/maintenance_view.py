@@ -1,6 +1,7 @@
 """Maintenance windows as the pages show them (database only, no call to PVE or PBS): the box in the cluster's
-tab "Wartung", the status line (that tab and the Run tab) with "extend" and "end", and the wrench at the
-cluster's name (start page, cluster header) and at the tab.
+tab "Wartung", the status line (that tab and the Run tab) with "extend" and "end", and the wrenches after the
+cluster's name (start page, cluster header: one per window, grey while planned, animated while it holds) and the
+one at the tab.
 
 The normal state is unmarked: nothing is shown while no window holds, except the box listing the windows.
 """
@@ -175,16 +176,26 @@ def mark_text(span: Span, now: datetime) -> str:
     return t("conductor_backup.maint_until", until=clock(span.end, now), reason=span.reason)
 
 
-def marks(now: datetime) -> dict[int, str]:
-    """cluster id -> the wrench's tooltip for every cluster in maintenance now (one query for all)."""
-    from app.services.conductor import observer
-
-    out = {}
-    for cid, spans in observer.maintenance_spans(now).items():
-        span = maintenance.active(spans, now)
-        if span is not None:
-            out[cid] = mark_text(span, now)
-    return out
+def wrenches(now: datetime, cluster_id: int | None = None) -> dict[int, list[dict[str, Any]]]:
+    """cluster id -> one wrench per window that holds now or is still to come (next occurrence first; a past
+    one-time window has none): its id, whether it holds now (`active`) and its tooltip. One query for all."""
+    tz = _tz()
+    by_cluster: dict[int, list[tuple[datetime, dict[str, Any]]]] = {}
+    for r in db.list_maintenance(cluster_id):
+        w = Window.of(r)
+        occ = maintenance.next_occurrence(w, now, tz)
+        if occ is None or maintenance.past(w, now):
+            continue
+        active = occ.start <= now < occ.end
+        if active:
+            tip = t("conductor_backup.maint_until", until=clock(occ.end, now, tz), reason=w.reason)
+        else:
+            key = "maintenance.planned_weekly" if w.kind == "weekly" else "maintenance.planned_once"
+            tip = t(key, kind=kind_text(w), when=_when(occ, now, tz), duration=duration_text(w.duration_minutes),
+                    reason=w.reason)  # fmt: skip
+        by_cluster.setdefault(w.cluster_id, []).append((occ.start, {"id": w.id, "active": active, "tip": tip}))
+    return {cid: [mark for _, mark in sorted(found, key=lambda p: (p[0], p[1]["id"]))]
+            for cid, found in by_cluster.items()}  # fmt: skip
 
 
 def _holding(cluster_id: int, now: datetime) -> list[tuple[Window, Occurrence]]:

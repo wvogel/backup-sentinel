@@ -39,7 +39,7 @@
   {%- macro window_rows(rows) %}
   <ul class="mw-list">
     {%- for w in rows %}
-    <li class="mw-row{% if w.running %} is-running{% endif %}">
+    <li class="mw-row{% if w.running %} is-running{% endif %}" id="mw-{{ w.id }}">
       <div class="mw-main">
         <strong class="mw-when">{{ w.next }}</strong>
         {%- if w.running %} <span class="mw-chip">{{ w.running_text }}</span>{% endif %}
@@ -48,7 +48,7 @@
         <span class="muted mw-by">{% if w.by %}{{ t('maintenance.by', user=w.by) }}{% endif %}{% if w.ended %}{% if w.by %} · {% endif %}{{ w.ended }}{% endif %}</span>
       </div>
       <div class="mw-actions">
-        <details class="mw-edit">
+        <details class="mw-edit" data-open-on-target>
           <summary class="button-secondary">{{ t('maintenance.edit') }}</summary>
           {{ window_form('/clusters/' ~ cluster.slug ~ '/conductor/maintenance/' ~ w.id, w.form, 'e' ~ w.id, t('maintenance.save')) }}
         </details>

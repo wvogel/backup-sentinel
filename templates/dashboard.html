@@ -87,7 +87,7 @@
   <a class="hero-card cluster-row" href="/clusters/{{ cluster.cluster_slug }}">
     <div class="cluster-hero-main">
       <div class="cluster-row-title">
-        <h3>{{ conducted_marks.marks(cluster.conducted, cluster.maintenance, cluster.maint_window) }}{{ cluster.cluster_name }}</h3>
+        <h3>{{ conducted_marks.marks(cluster.conducted, cluster.maintenance) }}{{ cluster.cluster_name }}{{ conducted_marks.wrenches(cluster.maint_windows, cluster.cluster_slug, nested=True) }}</h3>
         {#- One symbol for PVE and one per PBS, coloured by how current its
             sync is; one shared tooltip for all of them. #}
         {%- set sync_lines -%}

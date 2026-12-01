@@ -459,9 +459,10 @@ def cluster_detail(request: Request, cluster_slug: str) -> HTMLResponse:
         stopped = bool(cluster_active and (cluster_active.get("switch") or {}).get("state") == "stopped")
         maint_status = maintenance_view.status(cluster["id"], now, running_backups, stopped=stopped)
         maint_box = maintenance_view.box(cluster["id"], now) if admin else None
+        maint_windows = maintenance_view.wrenches(now, cluster["id"]).get(cluster["id"], [])
     except Exception:
         logger.exception("The maintenance windows of cluster %s could not be read", cluster_slug)
-        maint_status, maint_box = None, None
+        maint_status, maint_box, maint_windows = None, None, []
     run_on = _dry_run_on(cluster, topology)
     gone_box: list[dict] = []
     if run_on:  # v3.43.11: the guests no longer in PVE (database only)
@@ -480,6 +481,7 @@ def cluster_detail(request: Request, cluster_slug: str) -> HTMLResponse:
         "maintenance": maintenance,
         "maint_status": maint_status,
         "maint_box": maint_box,
+        "maint_windows": maint_windows,
         "maint_notice": _maint_notice(request),
         "run": run_on,
         "gone_box": gone_box,

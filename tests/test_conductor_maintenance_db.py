@@ -413,7 +413,17 @@ class ViewModels(Base):
         self.assertEqual(line["text"], "Wartung bis 02.12. 01:00 – switch swap")
         self.assertEqual(line["running"], ["Noch laufend: Backup von db-01 (101) seit 21:40"])
         self.assertTrue(line["stopped"])
-        self.assertEqual(maintenance_view.marks(NOW), {self.cid: "Wartung bis 02.12. 01:00: switch swap"})
+        once = self.add(once_fields(local(3, "21:00"), 120, "firmware"))
+        self.add(once_fields(local(20, "10:00", month=11), 60, "old"))  # over: no wrench
+        series = db.list_maintenance(self.cid)[0]["id"]
+        self.assertEqual(maintenance_view.wrenches(NOW), {self.cid: [
+            {"id": series, "active": True, "tip": "Wartung bis 02.12. 01:00: switch swap"},
+            {"id": once, "active": False, "tip": "Wartung geplant: Do 03.12.2026 21:00 · 2 h – firmware"},
+        ]})  # fmt: skip
+        db.end_maintenance_occurrence(series, local(1, "22:00"), NOW, "alice@example.com")
+        (ended,) = [w for w in maintenance_view.wrenches(NOW, self.cid)[self.cid] if w["id"] == series]
+        self.assertEqual((ended["active"], ended["tip"]), (
+            False, "Wartung wöchentlich Di 22:00 · 3 h – switch swap (nächste: Di 08.12.2026 22:00)"))  # fmt: skip
 
     def test_the_band_is_in_percent_with_its_tooltip(self) -> None:
         spans = [maintenance.Span(local(1, "22:00"), local(2, "01:00"), ("switch swap",))]
@@ -467,10 +477,17 @@ class Pages(ClusterPageCase):
         self.assertLess(tab.index("maintenance-extend"), tab.index('id="maintenance"'))
         self.assertRegex(html, r'id="tab-run-maintenance"[^>]*>Maintenance<span class="tab-marker tab-marker-maint"')
         self.assertEqual(html.count('id="maintenance-line"'), 1)
-        self.assertIn('class="maint-wrench" role="img" aria-label="Maintenance until 02.12. 01:00: switch swap"', html)
+        wid = db.list_maintenance(self.cid)[0]["id"]
+        # after the cluster's name: the running window's wrench leads an admin to its edit form
+        self.assertIn(f'A<a class="maint-wrench is-active" href="/clusters/a#mw-{wid}" '
+                      'aria-label="Maintenance until 02.12. 01:00: switch swap"', html)  # fmt: skip
+        self.assertIn(f'id="mw-{wid}"', html)
+        self.assertIn('<details class="mw-edit" data-open-on-target>', html)
         viewer = self.page(VIEWER)
         self.assertIn('id="maintenance-line"', viewer)
         self.assertNotIn("maintenance-end", viewer)
+        self.assertIn('<span class="maint-wrench is-active" role="img"', viewer)  # no tab to link to
+        self.assertNotIn("#mw-", viewer)
 
     def test_the_timeline_band_and_its_legend(self) -> None:
         db.insert_maintenance(self.cid, weekly_fields(1, "22:00", 180, "switch swap"), "alice@example.com", NOW)
@@ -495,8 +512,15 @@ class Pages(ClusterPageCase):
         with mock.patch("app.web.routes_dashboard.cached_running_backups", return_value={}):
             self.assertNotIn("maint-wrench", client.get("/").text)
             db.insert_maintenance(self.cid, weekly_fields(1, "22:00", 180, "switch swap"), "alice@example.com", NOW)
+            db.insert_maintenance(self.cid, once_fields(local(3, "21:00"), 120, "firmware"), "a", NOW)
             html = client.get("/").text
-        self.assertIn('class="maint-wrench" role="img" aria-label="Maintenance until 02.12. 01:00: switch swap"', html)
+        first, second = (w["id"] for w in db.list_maintenance(self.cid))
+        # one wrench per window after the name; inside the card (a link) a span that leads to the edit form
+        self.assertEqual(
+            re.findall(r'<span class="(maint-wrench[^"]*)" role="link" tabindex="0" data-href="([^"]*)"', html),
+            [("maint-wrench is-active", f"/clusters/a#mw-{first}"), ("maint-wrench", f"/clusters/a#mw-{second}")],
+        )
+        self.assertIn("Maintenance planned: Thu 03.12.2026 21:00 · 2 h – firmware", html)
 
 
 import test_conductor_backup_exec as be

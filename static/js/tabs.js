@@ -45,6 +45,9 @@
       const panel = target && target.closest('[role="tabpanel"]');
       const holder = panel && tabs.find((tab) => tab.getAttribute("aria-controls") === panel.id);
       activate((own || holder || tabs[0]).dataset.tab);
+      // A link to a row with a folded form (a maintenance window's edit form): open it.
+      const fold = target && target.querySelector("details[data-open-on-target]");
+      if (fold) fold.open = true;
       if (target && holder && scrollToTarget) target.scrollIntoView({ block: "center" });
     }
 
