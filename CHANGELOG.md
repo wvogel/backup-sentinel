@@ -5,6 +5,15 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.7.0] - 2026-12-01
+
+### Added
+- **Run timeline: an estimate for running tasks.** After a task Sentinel started that is still running, the timeline draws a dashed outline in the kind's colour from *now* to its estimated end; the tooltip adds *probably until {end} (estimate)*, or *takes longer than estimated (estimate: until {end})* once that moment passed (then nothing is drawn). The end is the one the executor wrote into the task's decision row when it started it (decided at + the last run's duration, found by the UPID). Legend entry only when drawn. Tasks that are not Sentinel's have no estimate.
+- **Run timeline: guest names of other clusters on a shared datastore.** A verify, GC, prune, sync or backup on a datastore of this cluster's diagram that belongs to another cluster's guest now carries that guest's name and the cluster (*Verify: name (vm/101) · cluster*; the jobs table shows the name too). Evidence: the task's own cluster for an own backup or pull, else the namespace when exactly one cluster writes or copies into it - never the bare vmid. Such a task still does not count as this cluster's.
+
+### Fixed
+- **Tests: two tests of the Run tab's night line no longer depend on the time of day** (they failed between the end of the night window and its next start).
+
 ## [v4.6.0] - 2026-12-01
 
 ### Added

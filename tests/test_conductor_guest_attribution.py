@@ -8,6 +8,7 @@ import unittest
 from datetime import UTC, datetime, timedelta
 
 from app.services.conductor import dryrun
+from app.services.conductor.model import Action
 
 NOW = datetime(2026, 11, 28, 12, 0, tzinfo=UTC)
 HOST = "pbs-a.example.de"
@@ -117,8 +118,12 @@ class SharedDatastoreTimelineTests(unittest.TestCase):
         one, two = NOW - timedelta(hours=3), NOW - timedelta(hours=2)
         self.writer("UPID:one", "a", one)
         self.writer("UPID:two", "b", two)
-        self.assertEqual(self.ds_backups(self.cids[0]), [(one, "app-one", True), (two, None, False)])
-        self.assertEqual(self.ds_backups(self.cids[1]), [(one, None, False), (two, "db-two", True)])
+        # the other cluster's run carries ITS guest's name (by its namespace), never counted as this cluster's
+        self.assertEqual(self.ds_backups(self.cids[0]), [(one, "app-one", True), (two, "db-two", False)])
+        self.assertEqual(self.ds_backups(self.cids[1]), [(one, "app-one", False), (two, "db-two", True)])
+        data = dryrun.timeline(self.cids[0], NOW - timedelta(hours=24), NOW + timedelta(hours=12), now=NOW)
+        whose = {r["guest"]: r["guest_cluster"] for r in data["real"] if r["lane"].startswith("ds:")}
+        self.assertEqual(whose, {"app-one": None, "db-two": "pve-two"})
 
     def test_shared_namespace_attributed_by_the_clusters_own_pve_run(self) -> None:
         self.targets("", "")
@@ -152,10 +157,27 @@ class SharedDatastoreTimelineTests(unittest.TestCase):
         self.own_verify("a", one)
         self.own_verify("b", two)
         # each cluster names only the verify of its own vm/100; the namespace travels with the bar
-        self.assertEqual(self.own_verifies(self.cids[0]), [(one, "app-one", "a"), (two, None, "b")])
-        self.assertEqual(self.own_verifies(self.cids[1]), [(one, None, "a"), (two, "db-two", "b")])
+        # and the verify of the other cluster's vm/100 carries that guest's name (its namespace is the evidence)
+        self.assertEqual(self.own_verifies(self.cids[0]), [(one, "app-one", "a"), (two, "db-two", "b")])
+        self.assertEqual(self.own_verifies(self.cids[1]), [(one, "app-one", "a"), (two, "db-two", "b")])
         self.targets("", "")
         self.assertEqual(self.own_verifies(self.cids[0]), [(one, None, "a"), (two, None, "b")])  # no evidence
+
+    def test_a_running_own_task_carries_the_end_its_decision_expects(self) -> None:
+        self.clear_own_tasks()
+        self.addCleanup(self.clear_own_tasks)
+        self.targets("a", "b")
+        start = NOW - timedelta(hours=1)
+        db.record_own_task(pbs_host=HOST, store="store-a", ns="a", grp="vm/100", kind="verify",
+                           upid="UPID:pbs:running:verify", started_at=start)  # fmt: skip
+        self.own_verify("b", NOW - timedelta(hours=3))  # finished: no estimate
+        row = dryrun.decision_row(
+            Action("start_verify", ds=(HOST, "store-a"), ns="a", group="vm/100", reason="verify_due",
+                   upid="UPID:pbs:running:verify"), start, 4 * 3600, mode="active")  # fmt: skip
+        db.insert_conductor_decisions([row])
+        data = dryrun.timeline(self.cids[0], NOW - timedelta(hours=24), NOW + timedelta(hours=12), now=NOW)
+        ends = {r["ns"]: r["expected_end"] for r in data["real"] if r["kind"] == "verify"}
+        self.assertEqual(ends, {"a": start + timedelta(hours=4), "b": None})
 
     def test_shared_namespace_without_a_pve_run_shows_no_name(self) -> None:
         self.targets("", "")

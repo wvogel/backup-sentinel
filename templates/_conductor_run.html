@@ -94,6 +94,7 @@
             {%- else %}
             <rect class="{{ bar.cls }}" x="{{ bar.x }}%" y="{{ bar.y }}" width="{{ bar.w }}%" data-tooltip="{{ bar.tip }}"/>
             {%- endif %}
+            {%- if bar.guess_w %}<rect class="rt-guess is-{{ bar.kind }}" x="{{ bar.guess_x }}%" y="{{ bar.y }}" width="{{ bar.guess_w }}%" data-tooltip="{{ bar.tip }}"/>{% endif %}
             {%- if bar.mark %}<text class="rt-mark" x="{{ bar.mark_x }}%" y="{{ bar.y + bar.h - 1 }}" dx="{{ -3 if bar.mark_end else 3 }}" text-anchor="{{ 'end' if bar.mark_end else 'start' }}" aria-hidden="true">{{ bar.mark }}</text>{% endif %}
             {%- if bar.cut %}<line class="rt-cut" x1="{{ bar.cut }}%" x2="{{ bar.cut }}%" y1="{{ bar.y - 2 }}" y2="{{ bar.y + bar.h + 2 }}"/>{% endif %}
             {%- endfor %}
@@ -127,6 +128,9 @@
     <li><svg width="16" height="12" aria-hidden="true"><rect aria-hidden="true" class="rt-swatch is-virtual is-ink" x="1" y="2" width="8" height="8" rx="2"/><line class="rt-cut" x1="9.5" x2="9.5" y1="0" y2="12"/></svg>{{ t('conductor.rt_legend_cut') }}</li>
     {% endif %}
     <li><svg width="16" height="10" aria-hidden="true"><rect aria-hidden="true" class="rt-swatch is-real is-ink is-failed" x="1" y="1" width="14" height="8" rx="2"/></svg>{{ t('conductor.rt_legend_failed') }}</li>
+    {% if run.legend_guess %}
+    <li><svg width="16" height="10" aria-hidden="true"><rect aria-hidden="true" class="rt-guess is-ink" x="1" y="1" width="14" height="8" rx="2"/></svg>{{ t('conductor.rt_legend_guess') }}</li>
+    {% endif %}
     {% if run.legend_maint %}
     <li><svg width="16" height="10" aria-hidden="true"><rect aria-hidden="true" class="rt-maint is-swatch" x="1" y="1" width="14" height="8" rx="2"/></svg>{{ t('conductor_backup.maint_legend') }}</li>
     {% endif %}

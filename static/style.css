@@ -5186,6 +5186,14 @@ button.topo-gear svg { width: 13px; height: 13px; }
 .rt-bar.is-running,
 .rt-swatch.is-running { stroke-dasharray: none; fill-opacity: 0.8; }
 .rt-cut { stroke: var(--critical); stroke-width: 2; }
+/* A guess: how long a task still running will probably take - dashed, without a fill, from now to its
+   estimated end, in the kind's colour. */
+.rt-guess { fill: none; stroke: var(--muted); stroke-width: 1.5; stroke-dasharray: 4 3; }
+.rt-lane .rt-guess { height: 10px; rx: 2px; }
+.rt-guess.is-backup { stroke: var(--kind-backup); }
+.rt-guess.is-sync { stroke: var(--kind-sync); }
+.rt-guess.is-verify { stroke: var(--kind-verify); }
+.rt-guess.is-gc { stroke: var(--kind-gc); }
 /* Sentinel is the norm: its own tasks are solid like the real ones, without a mark. The exception, a task
    that is not Sentinel's where Sentinel conducts its kind: no fill, a dashed outline in the kind's colour
    (red when it failed; the tooltip and the aria text open with "Not started by Sentinel"). */

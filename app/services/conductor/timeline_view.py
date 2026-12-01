@@ -459,7 +459,12 @@ def _active_decision(
 
 
 def _real_tip(
-    bar: Mapping[str, Any], tz: tzinfo, foreign: bool = False, own_note: bool = False, place: str = ""
+    bar: Mapping[str, Any],
+    tz: tzinfo,
+    foreign: bool = False,
+    own_note: bool = False,
+    place: str = "",
+    now: datetime | None = None,
 ) -> str:
     """A real bar's text. Sentinel is the norm: `foreign` (not Sentinel's, where Sentinel conducts the kind)
     opens it with "Not started by Sentinel"; `own_note` (Sentinel's own on a lane where it does not conduct
@@ -468,11 +473,16 @@ def _real_tip(
     kind = _kind(bar["kind"])
     what = t(f"conductor.rt_kind_{kind}")
     guest = _guest(bar["group"], bar["guest"])
+    if guest and bar.get("guest_cluster"):  # another cluster's guest on a shared datastore: say whose
+        guest = f"{guest} · {bar['guest_cluster']}"
     lines = [t("conductor.rt_foreign_tip")] if foreign else []
     lines.append(f"{what}: {guest}" if guest else what)
     start, end = bar["start"], bar["end"]
     if end is None:
         lines.append(t("conductor.rt_range_running", start=_clock(start, tz, True)))
+        if (guess := bar.get("expected_end")) is not None:  # an estimate, drawn dotted after the bar
+            late = now is not None and guess <= now
+            lines.append(t("conductor.rt_guess_late" if late else "conductor.rt_guess", end=_clock(guess, tz, True)))
     else:
         same_day = end.astimezone(tz).date() == start.astimezone(tz).date()
         if kind in INSTANT and (end - start) < timedelta(minutes=2):
@@ -558,7 +568,14 @@ def _bar(
     # Sentinel is the norm: its own bars carry no mark; a count marks an aggregate (whoever started it).
     count = int(src.get("agg") or 1)
     mark = f"×{count}" if count > 1 else ""
+    # A task still running with an estimate of its end: the rest of it, dotted, from now to there (a guess).
+    guess_w = 0.0
+    guess = src.get("expected_end") if not virtual and src["end"] is None else None
+    if guess is not None and guess > now and kind not in INSTANT:
+        guess_w = max(0.0, min(100.0, _pct(guess, since, until)) - (x + w))
     return {
+        "guess_x": _num(x + w) if guess_w else None,
+        "guess_w": _num(guess_w) if guess_w else None,
         "x": _num(x),
         "w": _num(w),
         "h": BAR_H,
@@ -569,7 +586,7 @@ def _bar(
         "mark": mark,
         "mark_x": _num(x + w) if x + w <= 94 else _num(x),
         "mark_end": x + w > 94,
-        "pad": 1.6 if mark else 0,
+        "pad": (1.6 if mark else 0) + guess_w,
         "order": order,
         "tick": kind in INSTANT,
         "kind": kind,
@@ -1265,7 +1282,7 @@ def build(
     lanes = []
     lane_names: dict[str, list[str]] = {}
     used_kinds: set[str] = set()
-    used_muted = used_foreign = used_plain = used_agg = False
+    used_muted = used_foreign = used_plain = used_agg = used_guess = False
     order = 0
     for lane in data["lanes"]:
         if lane["kind"] == "node" and not node_lanes:
@@ -1301,8 +1318,9 @@ def build(
                         foreign=other,
                         tip=_agg_tip(src, tz, other, note)
                         if src.get("agg")
-                        else _real_tip(src, tz, other, note, _real_place(src, words)),
+                        else _real_tip(src, tz, other, note, _real_place(src, words), now),
                     )
+                    used_guess = used_guess or bool(bar["guess_w"])
                     used_foreign = used_foreign or other
                     used_plain = used_plain or not (other or bar["own"])
                 used_kinds.add(bar["kind"])
@@ -1402,6 +1420,7 @@ def build(
         "legend_foreign": used_foreign,
         "legend_muted": used_muted,
         "legend_agg": used_agg,
+        "legend_guess": used_guess,
         # the cluster's maintenance windows: a band behind the bars of its node lanes (legend only when drawn)
         "maint_bands": bands,
         "legend_maint": bool(bands),

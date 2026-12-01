@@ -137,6 +137,32 @@ class PositionTests(ViewTestCase):
         self.assertIn("is-running", bar["cls"])
         self.assertIn("28.11. 17:00 – running", bar["tip"])
 
+    def test_a_running_task_with_an_estimate_draws_the_rest_dotted_into_the_future(self) -> None:
+        start = NOW - timedelta(hours=2)
+        run = real("verify", start, None, ok=None) | {"expected_end": start + timedelta(hours=5)}
+        view = build(data(real=[run]))
+        (bar,) = row_bars(view, DS, False)
+        self.assertAlmostEqual(float(bar["guess_x"]), float(view["now"]["x"]), places=2)  # from now ...
+        self.assertAlmostEqual(float(bar["guess_w"]), 3 / 36 * 100, places=2)  # ... three more hours
+        self.assertIn("probably until 28.11. 22:00 (estimate)", bar["tip"])
+        self.assertTrue(view["legend_guess"])
+
+    def test_no_guess_without_an_estimate_for_a_finished_task_or_one_past_its_estimate(self) -> None:
+        start = NOW - timedelta(hours=2)
+        late = real("verify", start, None, ok=None) | {"expected_end": NOW - timedelta(minutes=30)}
+        over = real("gc", start, NOW - timedelta(hours=1)) | {"expected_end": NOW + timedelta(hours=1)}
+        view = build(data(real=[late, over, real("backup", start, None, "node:pve1", ok=None)]))
+        bars = row_bars(view, DS, False) + row_bars(view, "node:pve1", False)
+        self.assertEqual([b["guess_w"] for b in bars], [None, None, None])
+        self.assertFalse(view["legend_guess"])
+        self.assertIn("takes longer than estimated (estimate: until 28.11. 18:30)", bars[0]["tip"] + bars[1]["tip"])
+
+    def test_another_clusters_guest_is_named_with_its_cluster(self) -> None:
+        run = real("verify", NOW - timedelta(hours=3), NOW - timedelta(hours=2)) | {
+            "guest": "db-two", "guest_cluster": "pve-two"}  # fmt: skip
+        (bar,) = row_bars(build(data(real=[run])), DS, False)
+        self.assertIn("Verify: db-two (vm/100) · pve-two", bar["tip"])
+
     def test_a_task_of_a_few_minutes_keeps_a_minimum_width(self) -> None:
         view = build(
             data(real=[real("gc", NOW - timedelta(hours=3), NOW - timedelta(hours=3) + timedelta(seconds=40))])

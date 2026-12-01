@@ -5,6 +5,7 @@ import os
 import unittest
 from datetime import UTC, datetime, timedelta
 from unittest import mock
+from zoneinfo import ZoneInfo
 
 if os.environ.get("BSENTINEL_DB_TESTS") != "1":
     raise unittest.SkipTest("set BSENTINEL_DB_TESTS=1 to run database tests (they truncate all tables)")
@@ -251,8 +252,11 @@ class GoneGuestTest(ClusterPageCase):
 
     def test_the_open_and_failed_guests_are_named_with_their_reason(self) -> None:
         settings = self.active()
-        night = timeline_view.load_night_detail(self.cid, settings, self.now)
-        start = max(night["day_start"], self.now - timedelta(minutes=5))
+        # 23:00 local of the last evening: inside a backup night whatever the time of day the test runs at
+        local = self.now.astimezone(ZoneInfo("Europe/Berlin")).replace(hour=23, minute=0, second=0, microsecond=0)
+        at = (local if local <= self.now else local - timedelta(days=1)).astimezone(UTC)
+        night = timeline_view.load_night_detail(self.cid, settings, at)
+        start = max(night["day_start"], at - timedelta(minutes=5))
         # vm100: held by the executor (node busy); vm103: its own backup failed
         db.insert_conductor_decisions(
             [
@@ -267,7 +271,7 @@ class GoneGuestTest(ClusterPageCase):
         task = db.record_own_backup(cluster_id=self.cid, node="node-a", vmid=103, pbs_host=HOST, store="store-a",
                                     ns="", grp="vm/103", upid="UPID:node-a:f", started_at=start)  # fmt: skip
         db.finish_own_task(task, ended_at=start + timedelta(minutes=3), ok=False, detail="job errors: disk full")
-        night = timeline_view.load_night_detail(self.cid, settings, self.now)
+        night = timeline_view.load_night_detail(self.cid, settings, at)
         opened = {g["vmid"]: g["reason"] for g in night["open"]}
         failed = {g["vmid"]: g["reason"] for g in night["failed"]}
         self.assertIn("A vzdump already runs on the node", opened[100])

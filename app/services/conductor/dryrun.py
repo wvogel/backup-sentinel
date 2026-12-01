@@ -330,6 +330,38 @@ def guest_places(cluster_id: int, hosts: Mapping[int, str]) -> tuple[set[tuple[s
     return here, other
 
 
+def _other_guests(cluster_id: int, hosts: Mapping[int, str]) -> Any:
+    """A lookup (place, group, cluster id of an own task or None) -> (guest name, cluster name) or None for a
+    group on a shared datastore that is ANOTHER cluster's guest: by an own task's cluster, else by its
+    namespace when exactly one cluster writes (or copies) into it - never by the bare vmid. The other
+    clusters' guests are read once, only when asked."""
+    routes = db.list_conductor_routes()
+    clusters = {row["id"]: row for row in db.list_clusters() if row["id"] != cluster_id}
+    here = observer._cluster_places(cluster_id, hosts, routes)
+    cache: dict[str, Any] = {}
+
+    def owner_of(place: tuple[str, str, str]) -> int | None:
+        if "places" not in cache:
+            cache["places"] = {cid: observer._cluster_places(cid, hosts, routes) for cid in clusters}
+        owners = [cid for cid, found in cache["places"].items() if place in found]
+        return owners[0] if len(owners) == 1 and place not in here else None
+
+    def names_of(cid: int) -> dict[str, str]:
+        if cid not in cache:
+            cache[cid] = {
+                f"{'ct' if g['guest_type'] == 'lxc' else 'vm'}/{g['vmid']}": g["name"]
+                for g in db.list_cluster_guests(cid)
+            }
+        return cache[cid]
+
+    def lookup(place: tuple[str, str, str], group: str, own_cluster: int | None = None) -> tuple[str, str] | None:
+        cid = own_cluster if own_cluster in clusters else owner_of(place)
+        name = names_of(cid).get(group) if cid is not None and group else None
+        return (name, str(clusters[cid].get("name") or clusters[cid].get("slug") or "")) if name else None
+
+    return lookup
+
+
 def owns_group(
     place: tuple[str, str, str],
     group: str,
@@ -383,6 +415,14 @@ def timeline(
 
     real: list[dict[str, Any]] = []
     places = guest_places(cluster_id, host_of)
+    elsewhere = _other_guests(cluster_id, host_of)
+    # when an own task still running is expected to end: its decision row (decided at + the estimate the
+    # executor wrote, `expected_seconds`), found by the task's UPID
+    expected = {
+        r["upid"]: r["virtual_end"]
+        for r in db.list_conductor_decisions(since, mode="active")
+        if r.get("upid") and r["kind"] in TASK_KIND
+    }
     backup_runs = db.list_cluster_backup_runs(cluster_id, since, until)
     pve_runs = [(f"{'ct' if r['guest_type'] == 'lxc' else 'vm'}/{r['vmid']}", r["started_at"]) for r in backup_runs]
     for run in backup_runs:
@@ -448,12 +488,15 @@ def timeline(
         mine = task["group"] in names and owns_group(
             (task["host"], task["store"], task["ns"]), task["group"], task["kind"], task["started"], places, pve_runs
         )
+        # another cluster's guest on a datastore of this diagram: its name and its cluster
+        other = None if mine else elsewhere((task["host"], task["store"], task["ns"]), task["group"])
         real.append(
             {
                 "lane": task["lane"],
                 "kind": task["kind"],
                 "group": task["group"],
-                "guest": names.get(task["group"]) if mine else None,
+                "guest": names.get(task["group"]) if mine else (other[0] if other else None),
+                "guest_cluster": other[1] if other else None,
                 "start": task["started"],
                 "end": task["ended"],
                 "ok": task["ok"],
@@ -485,16 +528,21 @@ def timeline(
         if named and not (own["kind"] in ("backup", "sync") and own.get("cluster_id") == cluster_id):
             place = (own["pbs_host"], own["store"], own["ns"] or "")
             named = owns_group(place, own["grp"], own["kind"], own["started_at"], places, pve_runs)
+        other = None
+        if not named and own["grp"]:
+            other = elsewhere((own["pbs_host"], own["store"], own["ns"] or ""), own["grp"], own.get("cluster_id"))
         real.append(
             {
                 "lane": lane,
                 "kind": own["kind"],
                 "group": own["grp"],
-                "guest": names.get(own["grp"]) if named else None,
+                "guest": names.get(own["grp"]) if named else (other[0] if other else None),
+                "guest_cluster": other[1] if other else None,
                 "start": own["started_at"],
                 "end": ended,
                 "ok": ok,
                 "ours": True,
+                "expected_end": expected.get(own.get("upid")) if ended is None else None,
                 "detail": own["detail"],
                 "excerpt": own.get("log_excerpt"),
                 "task_id": own["id"],

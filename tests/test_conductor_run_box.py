@@ -6,6 +6,7 @@ import unittest
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest import mock
+from zoneinfo import ZoneInfo
 
 if os.environ.get("BSENTINEL_DB_TESTS") != "1":
     raise unittest.SkipTest("set BSENTINEL_DB_TESTS=1 to run database tests (they truncate all tables)")
@@ -418,16 +419,18 @@ class RunBoxTest(ClusterPageCase):
 
         db.set_conductor_cluster(self.cid, mode="active")
         settings = db.get_conductor_cluster(self.cid)
-        night = timeline_view.load_night(self.cid, settings, self.now)
+        # 23:00 local of the last evening: inside a backup night whatever the time of day the test runs at
+        local = self.now.astimezone(ZoneInfo("Europe/Berlin")).replace(hour=23, minute=0, second=0, microsecond=0)
+        at = (local if local <= self.now else local - timedelta(days=1)).astimezone(UTC)
+        night = timeline_view.load_night(self.cid, settings, at)
         self.assertIsNotNone(night)
         due = night["due"]
         self.assertEqual(night, {"due": due, "done": 0, "running": 0, "open": due, "failed": 0})
-        start = self.now - timedelta(minutes=1)  # inside every backup night
         db.record_own_backup(cluster_id=self.cid, node="pve-node-1", vmid=990, pbs_host=HOST, store="store-a",
-                             ns="", grp="vm/990", upid="UPID:a", started_at=start)  # fmt: skip
-        night = timeline_view.load_night(self.cid, settings, self.now)
+                             ns="", grp="vm/990", upid="UPID:a", started_at=at - timedelta(minutes=1))  # fmt: skip
+        night = timeline_view.load_night(self.cid, settings, at)
         self.assertEqual((night["due"], night["running"]), (due + 1, 1))
-        self.assertIn(timeline_view.night_text(night), self.box())
+        self.assertIn(timeline_view.night_text(timeline_view.load_night(self.cid, settings, self.now)), self.box())
         db.set_conductor_cluster(self.cid, mode="dry_run")
         self.assertIsNone(timeline_view.load_night(self.cid, db.get_conductor_cluster(self.cid), self.now))
 
