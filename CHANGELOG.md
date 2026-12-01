@@ -5,6 +5,11 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.7.2] - 2026-12-01
+
+### Fixed
+- **Offsite: a run of another route's sync job no longer counts for this route's groups.** Two routes may copy into one namespace from different datastores. The last successful run of a sync job that Sentinel did not start counted for every group in the target namespace, whatever datastore the job pulled from: one route's run marked the other route's groups as *pulled this cycle*, and they waited for the next weekly cycle although their own job had failed or was aborted. A job's run now counts only for the groups whose guest backs up into the datastore that job pulls from (by the job's id; a job whose source is unknown counts as before). The same holds for the back-off after a failed run.
+
 ## [v4.7.1] - 2026-12-01
 
 ### Fixed

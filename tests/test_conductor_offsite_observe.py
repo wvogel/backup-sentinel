@@ -82,3 +82,34 @@ def test_runs_of_own_pull_jobs_never_count_for_the_whole_namespace() -> None:
     ]  # fmt: skip
     last, _failures = observer._sync_history(observer._History(rows), [g])
     assert last[g.offsite] == NOW - timedelta(days=3)  # the old job's run counts, the own slot job's does not
+
+
+def test_another_routes_job_into_the_same_namespace_does_not_count_for_this_group() -> None:
+    """Two routes copy into one namespace from two datastores: the run of the other route's job neither marks
+    this group pulled nor backs it off; a job whose source is unknown counts as before."""
+    other_src = (DS_A[0], "store-other")
+    g = guest(100, ds=DS_A, offsite=DS_B, route_id=1)
+    ok, aborted = NOW - timedelta(days=2), NOW - timedelta(hours=1)
+    row = {"host": DS_B[0], "store": DS_B[1], "ns": "", "group": "", "kind": "sync"}
+    rows = [
+        {**row, "upid": "UPID:own-old", "started": NOW - timedelta(days=9), "ended": NOW - timedelta(days=9),
+         "ok": True, "job_id": "s-own"},
+        {**row, "upid": "UPID:other", "started": ok, "ended": ok, "ok": True, "job_id": "s-other"},
+        {**row, "upid": "UPID:other-fail", "started": aborted, "ended": aborted, "ok": False, "job_id": "s-other"},
+    ]  # fmt: skip
+    sources = {(DS_B[0], "s-own"): (DS_A[0], DS_A[1]), (DS_B[0], "s-other"): other_src}
+    last, failures = observer._sync_history(observer._History(rows), [g], sources)
+    assert last[g.offsite] == NOW - timedelta(days=9)
+    assert g.offsite not in failures
+    last, failures = observer._sync_history(observer._History(rows), [g], {})  # sources unknown: as before
+    assert last[g.offsite] == ok and g.offsite in failures
+
+
+def test_a_pull_jobs_source_is_its_remote_datastore() -> None:
+    hosts = {1: DS_A[0], 2: DS_B[0]}
+    job = {"pbs_id": 2, "job_id": "s-1", "direction": "pull", "store": DS_B[1], "ns": "", "remote_name": "r",
+           "remote_store": DS_A[1], "remote_pbs_id": 1}  # fmt: skip
+    unknown = {**job, "job_id": "s-2", "remote_pbs_id": None}
+    assert observer.job_sources([job, unknown, {**job, "job_id": "s-3", "direction": "push"}], hosts) == {
+        (DS_B[0], "s-1"): (DS_A[0], DS_A[1])
+    }

@@ -2282,7 +2282,7 @@ def _observe(now: datetime) -> Observation:
             not_before[("gc", (*key, "", ""))] = until
     for key, until in (*overlay.holds.items(), *overlay.quiet.items()):  # (only `holds` alarm)
         not_before[("verify", key)] = max(not_before.get(("verify", key), until), until)
-    last_sync, sync_failures = _sync_history(history, guests)
+    last_sync, sync_failures = _sync_history(history, guests, job_sources(sync_jobs, hosts))
     for key, until in sync_failures.items():
         not_before[("sync", key)] = until
     # Verification not listed yet (after the upgrade, until the next sync):
@@ -2496,16 +2496,41 @@ def _group_history(
     return last_prune, not_before, verify_est
 
 
-def _sync_history(history: _History, guests: list[Guest]) -> tuple[dict[GroupKey, datetime], dict[GroupKey, datetime]]:
+def job_sources(sync_jobs: Iterable[Mapping[str, Any]], hosts: Mapping[int, str]) -> dict[tuple[str, str], DsKey]:
+    """(PBS host, id of a pull sync job on it) -> the datastore it pulls from. A job whose remote PBS is not
+    registered has no entry (its source is unknown)."""
+    out: dict[tuple[str, str], DsKey] = {}
+    for job in sync_jobs:
+        host = hosts.get(job["pbs_id"])
+        if job.get("direction") != "pull" or not host or not job.get("remote_store"):
+            continue
+        remote = hosts.get(job.get("remote_pbs_id")) if job.get("remote_name") else host
+        if remote:
+            out[(host, job["job_id"])] = (remote, job["remote_store"])
+    return out
+
+
+def _sync_history(
+    history: _History, guests: list[Guest], sources: Mapping[tuple[str, str], DsKey] | None = None
+) -> tuple[dict[GroupKey, datetime], dict[GroupKey, datetime]]:
     """Per offsite group: the end of the last successful pull into its
     namespace and the back-off after failed ones.
 
     Accepted approximation: a pull job copies a whole namespace (its worker
     id names no group), so it counts for every offsite group in or below its
     namespace; a one-off pull names no namespace and counts for the datastore.
-    A group filter on the job is not visible."""
+    A group filter on the job is not visible.
+
+    Two routes may copy into ONE namespace from different datastores. A run of a job whose source is known
+    (`sources`, by its job id) counts only for the groups whose guest backs up into that source: another
+    route's run copied nothing of this group, so it neither marks it pulled this cycle nor backs it off."""
+    sources = sources or {}
     last: dict[GroupKey, datetime] = {}
     runs: dict[GroupKey, list[tuple[datetime, datetime | None, bool | None]]] = {}
+    origins: dict[GroupKey, set[DsKey]] = {}
+    for g in guests:
+        if g.offsite and g.target:
+            origins.setdefault(g.offsite, set()).add((g.target[0], g.target[1]))
     for key in {g.offsite for g in guests if g.offsite}:
         for row in history.sync_by_store.get((key[0], key[1]), ()):
             if not _under(key[2], row["ns"]):
@@ -2515,6 +2540,9 @@ def _sync_history(history: _History, guests: list[Guest]) -> tuple[dict[GroupKey
             if offsite_ids.is_own_pull_job(row.get("job_id") or ""):
                 continue
             # --- end stage 4 ---
+            source = sources.get((key[0], row.get("job_id") or ""))
+            if source is not None and origins.get(key) and source not in origins[key]:
+                continue  # another route's job into the same namespace
             runs.setdefault(key, []).append((row["started"], row["ended"], row["ok"]))
             if row["ok"] and row["ended"] is not None:
                 last[key] = max(last.get(key, row["ended"]), row["ended"])

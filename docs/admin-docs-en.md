@@ -358,7 +358,7 @@ An offsite route (source datastore/namespace → offsite datastore/namespace) ha
 
 #### What an active route does
 
-- Sentinel pulls each guest group of the route **once per cycle** (the route's weekly cycle setting, however often the guest is backed up) inside the windows: the newest verified and encrypted snapshot. If it is offsite already, nothing is pulled.
+- Sentinel pulls each guest group of the route **once per cycle** (the route's weekly cycle setting, however often the guest is backed up) inside the windows: the newest verified and encrypted snapshot. If it is offsite already, nothing is pulled. A successful run of a sync job Sentinel did not start counts as the cycle's pull only for the groups whose guest backs up into the datastore that job pulls from (two routes may copy into one namespace from different datastores).
 - Every pull is a run of a sync job of Sentinel's own **without schedule** (`bs-pull-…`, comment with Sentinel's mark, one per slot), set to exactly that group right before: `group-filter=group:<group>`, namespaces, bandwidth, `transfer-last=1`, `max-depth=0`, `remove-vanished=0`, `verified-only`/`encrypted-only` as the taken-over job had them. `POST /pull` is not used (it would make the caller the owner and cannot be attributed).
 - **Owners stay as they are.** The job runs as exactly the owner the group has offsite (read fresh per group – owners are mixed within one namespace); a new group gets the taken-over job's owner (none given: `root@pam`). Sentinel never changes a group's owner.
 - Never two pulls of one group, never a pull beside a sync into the same namespace (or above it) – also not beside a manual "Run now"; at most *pulls per direction* into and out of a PBS; on a slow datastore not beside a backup or verify.
