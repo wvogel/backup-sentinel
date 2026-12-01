@@ -163,9 +163,18 @@ class GuestSettingsTestCase(ClusterPageCase):
         grey = {n: re.search(r'placeholder="([^"]*)"', a).group(1) if "placeholder" in a else None for n, a in inputs}
         self.assertEqual(grey, {"keep-last": None, "keep-hourly": None, "keep-daily": "14", "keep-weekly": None,
                                 "keep-monthly": None, "keep-yearly": None})  # fmt: skip
-        own = self.fragment(101)  # weekly guest: weekly defaults in grey, its own value filled in
-        self.assertIn('name="keep-weekly" value="9" placeholder="5"', own)
-        self.assertIn('name="keep-monthly" placeholder="6"', own)
+        own = self.fragment(101)  # an own retention replaces the default whole: its value, nothing in grey
+        self.assertIn('name="keep-weekly" value="9">', own)
+        self.assertIn('name="keep-monthly">', own)
+        self.assertNotIn("placeholder=", re.search(r'<div class="conductor-keep">.*?</div>', own, re.S).group(0))
+
+    def test_a_target_namespace_set_to_do_not_prune_says_so_instead_of_greys(self) -> None:
+        db.set_conductor_namespace("pbs-a.example.de", "store-a", "", {"keep-daily": 14}, None, no_prune=True)
+        self.addCleanup(db.set_conductor_namespace, "pbs-a.example.de", "store-a", "", None, None, no_prune=False)
+        html = self.fragment(100)
+        self.assertNotIn("placeholder=", re.search(r'<div class="conductor-keep">.*?</div>', html, re.S).group(0))
+        self.assertRegex(html, r'<p class="conductor-hint conductor-keep-noprune js-keep-noprune">')
+        self.assertRegex(html, r'<p class="muted conductor-hint js-keep-hint" hidden>')
 
     def test_the_form_carries_the_numbers_the_greys_follow_the_choices_with(self) -> None:
         import json

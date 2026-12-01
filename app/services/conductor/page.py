@@ -441,12 +441,12 @@ def _retention_defaults(
 
     def kinds(host: str, key: tuple[str, str, str] | None) -> dict[str, dict[str, Any]]:
         pull = key in pulled_into
+        ns_row = inh.ns.get(key) if key else None
+        no_prune = bool(ns_row and ns_row.get("no_prune"))  # nothing applies there, not even a guest's own
         result = {}
         for kind in ("daily", "weekly", "hourly"):  # an hourly guest resolves like a daily one (D3)
-            found = chain.resolve_retention_sourced(
-                None, kind, inh.ns.get(key) if key else None, inh.pbs.get(host), inh.app, pull_target=pull
-            )
-            result[kind] = {"keep": found.value, "source": inh.label(found.source, host)}
+            found = chain.resolve_retention_sourced(None, kind, ns_row, inh.pbs.get(host), inh.app, pull_target=pull)
+            result[kind] = {"keep": found.value, "source": inh.label(found.source, host), "no_prune": no_prune}
         return result
 
     result = {"": kinds("", None)}
@@ -834,8 +834,10 @@ def guest_settings(cluster: dict[str, Any], vm: Mapping[str, Any], admin: bool) 
         "guest": guest,
         "retention": retention,
         "default_storage": settings.get("default_storage"),
-        "placeholders": placeholder["keep"],
+        # an own retention replaces the default whole: nothing is inherited, nothing shown in grey
+        "placeholders": {} if guest["keep"] else placeholder["keep"],
         "placeholder_title": placeholder["source"],
+        "no_prune": placeholder["no_prune"],
         "summary": _summary(guest, labels, routes),
         "vmid": vm["vmid"],
         "attention": _attention(cid).get(vm["vmid"]) if settings["mode"] == "active" else None,  # L1

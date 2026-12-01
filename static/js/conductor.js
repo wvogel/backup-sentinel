@@ -67,11 +67,45 @@
     const kind = cadence.value === "inferred" ? cadence.selectedOptions[0].dataset.kind : cadence.value;
     const shown = kinds[kind] || {};
     const keep = shown.keep || {};
-    for (const input of guestForm.querySelectorAll(".conductor-keep input")) {
-      input.placeholder = keep[input.name] ?? "";
+    // A guest's own retention replaces the default whole: with one field filled nothing is inherited,
+    // so nothing is shown in grey.
+    for (const [cls, on] of [[".js-keep-noprune", !!shown.no_prune], [".js-keep-hint", !shown.no_prune]]) {
+      const note = guestForm.querySelector(cls);
+      if (note) note.hidden = !on;
+    }
+    const inputs = [...guestForm.querySelectorAll(".conductor-keep input")];
+    const own = inputs.some((input) => input.value !== "");
+    for (const input of inputs) {
+      input.placeholder = own ? "" : (keep[input.name] ?? "");
       input.title = input.placeholder ? shown.source || "" : ""; // the source belongs to the grey value
     }
   }
+
+  // The same in a namespace's or PBS's grid: the row's greys go while one of its fields is filled
+  // and come back when all are empty again.
+  function refreshGridRow(input) {
+    const grid = input.closest(".conductor-keepgrid");
+    if (!grid) return;
+    const prefix = input.name.slice(0, input.name.lastIndexOf(".") + 1);
+    const row = [...grid.querySelectorAll("input[type=number]")].filter((el) => el.name.startsWith(prefix));
+    const own = row.some((el) => el.value !== "");
+    for (const el of row) {
+      if (own && el.placeholder) {
+        el.dataset.grey = el.placeholder;
+        el.dataset.greyTitle = el.title;
+        el.placeholder = el.title = "";
+      } else if (!own && el.dataset.grey) {
+        el.placeholder = el.dataset.grey;
+        el.title = el.dataset.greyTitle || "";
+      }
+    }
+  }
+  document.addEventListener("input", (event) => {
+    const el = event.target;
+    if (!el.matches || !el.matches("input[type=number]")) return;
+    if (el.closest(".conductor-keep") && el.form?.classList.contains("js-guest-form")) refreshPlaceholders(el.form);
+    else refreshGridRow(el);
+  });
 
   // Fleecing storages are offered per node: what all the selected guests' nodes can use.
   const fixedFleecing = ["", "default", "off"];

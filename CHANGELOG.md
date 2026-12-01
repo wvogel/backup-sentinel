@@ -5,6 +5,12 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.7.1] - 2026-12-01
+
+### Fixed
+- **A guest's own retention no longer shows the default's numbers in grey next to it.** A guest's own retention replaces the default whole (as it always did); the form still showed the inherited values in the empty fields, which read as if they applied too. Now the greys show only while all fields are empty, vanish as soon as one field is filled (also while typing, in the namespace and PBS grids too) and come back when all are emptied. The hint says so: *All fields empty = the default (shown in grey). Once one field is filled, only what is entered applies; empty fields then keep nothing.*
+- **A guest whose target namespace is set to *do not prune* says so.** Its retention fields showed no grey values and no reason. The box now says that Sentinel removes nothing there, that there is no default and that a retention entered here has no effect while that stays (follows the chosen target live).
+
 ## [v4.7.0] - 2026-12-01
 
 ### Added

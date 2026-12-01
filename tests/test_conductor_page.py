@@ -193,7 +193,7 @@ class ConductorPageTestCase(unittest.TestCase):
         # The column labels are given once per namespace block.
         self.assertEqual(dialog.count("conductor-keepgrid-head"), 6)
         self.assertIn("Daily guests", dialog)
-        self.assertIn("Empty fields use the default (shown in grey).", dialog)
+        self.assertIn("All fields empty = the default (shown in grey).", dialog)
 
     def test_a_stale_default_target_stays_visible_in_the_select(self) -> None:
         db.set_conductor_cluster(self.cid, default_storage="gone")
@@ -745,8 +745,8 @@ class ConductorPageTestCase(unittest.TestCase):
         db.set_conductor_namespace("pbs-c.example.de", "store-c", "", {"keep-last": 4}, {"keep-last": 4})
         self.assertNotIn("saving sets both", self.block(self.page(ADMIN)))
 
-    def test_the_selection_dialog_says_its_empty_fields_use_the_guests_default(self) -> None:
-        self.assertIn("Empty fields use the respective default of the guest.", self.page(ADMIN))
+    def test_the_selection_dialog_says_what_empty_fields_mean(self) -> None:
+        self.assertIn("All fields empty = each guest follows its default again.", self.page(ADMIN))
 
     def test_the_pbs_gear_and_dialog_are_for_admins_only(self) -> None:
         html = self.page(ADMIN)
