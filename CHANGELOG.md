@@ -5,6 +5,18 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.6.0] - 2026-12-01
+
+### Added
+- **One wrench per maintenance window after the cluster's name** (start page card and cluster page header). A planned window - one-time or weekly - shows a grey wrench whose tooltip names time, duration and reason (*Maintenance planned: Thu 03.12.2026 21:00 · 2 h – firmware*, *Maintenance weekly Tue 22:00 · 3 h – … (next: …)*); the window that holds is drawn in the shield's colour and moves (no motion with `prefers-reduced-motion`). For admins a click opens that window's edit form on the *Maintenance* tab (`#mw-{id}`; tabs.js opens a folded form the hash points at). A past one-time window has none. The wrench moved from before the name to after it.
+
+### Changed
+- **A verify waits for a write of its group that is about to come.** A verify of a group no longer starts when a write of that group is pending or would start before the verify ends - the guest's own backup on a backup namespace, the route's pull on an offsite namespace (a source snapshot not pulled yet, or the source's backup of tonight). One verify afterwards takes the old and the new snapshot instead of two verifies reading nearly the same chunks (seen: a 4 h 43 min verify at 17:24, the backup at 18:36 inside it, a second 4 h verify right after; PBS remembers read chunks only within one task). Expected run: the group's last successful verify (1 h without one) plus 30 min, at most 8 h. No wait for hourly guests, guests gone/excluded/needing attention, nodes offline or in maintenance, a backup or pull in back-off, clusters or routes not conducted, paused, stopped or in a maintenance window; a pending write holds at most until the night window ends and 12 h after the backup day started (a pull: 12 h after the source snapshot ended). Derived from the database every minute (survives a restart), identical in the dry run and the simulator. The Run tab says *Verify of vm/… on … waits for tonight's backup* (or *… for the offsite pull*).
+
+### Fixed
+- **Run tab: the tooltip and the jobs table of a real verify, GC, prune or sync now name its namespace.**
+- **Run tab: on a datastore two clusters share, Sentinel's own verify, GC or prune of another cluster's vm/NNN no longer carries this cluster's guest name** (same evidence as for PBS tasks).
+
 ## [v4.5.0] - 2026-12-01
 
 ### Added
