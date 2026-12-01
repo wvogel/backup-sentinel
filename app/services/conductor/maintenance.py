@@ -8,6 +8,8 @@ zone for the weekly ones:
   the clocks go forward moves to the next valid local time (02:30 -> 03:00); a start in the hour repeated when
   they go back happens once, at its first occurrence;
 - the duration is real elapsed time (a 2-hour window across the change is still 2 hours long);
+- "extend" adds minutes to the occurrence that holds only (`extended_occurrence_start` / `extended_minutes` on
+  the row): a weekly series keeps its duration next week;
 - "end now" ends only the occurrence that holds (`ended_occurrence_start` / `ended_at` on the row): a weekly
   series continues next week; an ended or past one-time window is kept as history (`past`).
 
@@ -32,6 +34,7 @@ MIN_MINUTES = 15
 MAX_MINUTES = 7 * 24 * 60
 REASON_MAX = 200
 PRESETS = (60, 120, 240, 480)  # the form's quick choices (1 h, 2 h, 4 h, 8 h)
+EXTEND_STEPS = (30, 60, 120)  # "extend" while a window holds: by this many minutes per click
 KEEP_PAST_DAYS = 90  # an over one-time window is deleted this long after its end
 # How far the observer reads occurrences (the dry-run timeline looks 24 h back and 12 h ahead; a night began at
 # most a day ago).
@@ -53,6 +56,12 @@ class Window:
     ended_occurrence_start: datetime | None = None
     ended_at: datetime | None = None
     ended_by: str = ""
+    extended_occurrence_start: datetime | None = None
+    extended_minutes: int = 0
+
+    def extra_minutes(self, start: datetime) -> int:
+        """The minutes the occurrence that began at `start` was extended by."""
+        return self.extended_minutes if self.extended_occurrence_start == start else 0
 
     @classmethod
     def of(cls, row: Mapping[str, Any]) -> Window:
@@ -69,6 +78,8 @@ class Window:
             ended_occurrence_start=row.get("ended_occurrence_start"),
             ended_at=row.get("ended_at"),
             ended_by=str(row.get("ended_by") or ""),
+            extended_occurrence_start=row.get("extended_occurrence_start"),
+            extended_minutes=int(row.get("extended_minutes") or 0),
         )
 
 
@@ -78,8 +89,9 @@ class Occurrence:
     start: datetime  # UTC
     end: datetime  # UTC (an occurrence ended early: when it was ended)
     reason: str
-    planned_end: datetime  # the end without "end now"
+    planned_end: datetime  # the end without "end now" (an extension included)
     ended_early: bool = False
+    extended_minutes: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,10 +121,11 @@ def local_start(day: date, at: time, tz: ZoneInfo) -> datetime:
 
 
 def _with_end(w: Window, start: datetime) -> Occurrence:
-    planned = start + timedelta(minutes=w.duration_minutes)
+    extra = w.extra_minutes(start)
+    planned = start + timedelta(minutes=w.duration_minutes + extra)
     ended = w.ended_occurrence_start == start and w.ended_at is not None and w.ended_at < planned
     end = max(start, w.ended_at) if ended and w.ended_at is not None else planned
-    return Occurrence(w.id, start, end, w.reason, planned, ended)
+    return Occurrence(w.id, start, end, w.reason, planned, ended, extra)
 
 
 def occurrences(w: Window, since: datetime, until: datetime, tz: ZoneInfo) -> list[Occurrence]:
@@ -123,7 +136,7 @@ def occurrences(w: Window, since: datetime, until: datetime, tz: ZoneInfo) -> li
         if w.start_at is not None:
             found.append(_with_end(w, w.start_at))
     elif w.kind == "weekly" and w.weekday is not None and w.start_time is not None:
-        back = timedelta(minutes=w.duration_minutes) + timedelta(days=8)
+        back = timedelta(minutes=w.duration_minutes + w.extended_minutes) + timedelta(days=8)
         day = (since - back).astimezone(tz).date()
         last = until.astimezone(tz).date() + timedelta(days=1)
         while day <= last:
@@ -159,6 +172,17 @@ def active(spans: Iterable[Span], now: datetime) -> Span | None:
 def holding(occs: Iterable[Occurrence], now: datetime) -> list[Occurrence]:
     """The occurrences that hold at `now` (what "end now" ends)."""
     return [o for o in occs if o.start <= now < o.end]
+
+
+def extended_total(w: Window, occ: Occurrence, minutes: int) -> int:
+    """The occurrence's extension after `minutes` more (raises `Invalid`: not a step, or longer than the
+    maximum in all)."""
+    if minutes not in EXTEND_STEPS:
+        raise Invalid("maintenance.err_extend")
+    total = occ.extended_minutes + minutes
+    if w.duration_minutes + total > MAX_MINUTES:
+        raise Invalid("maintenance.err_duration_range", min=MIN_MINUTES, max_days=MAX_MINUTES // 1440)
+    return total
 
 
 def next_occurrence(w: Window, now: datetime, tz: ZoneInfo) -> Occurrence | None:

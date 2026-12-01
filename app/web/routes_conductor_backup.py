@@ -229,8 +229,15 @@ async def takeover_item(request: Request, cluster_slug: str) -> RedirectResponse
 def _back_settings(slug: str, **params: str) -> RedirectResponse:
     query = "&".join(f"{k}={v}" for k, v in params.items())
     return RedirectResponse(
-        url=f"/clusters/{slug}{'?' + query if query else ''}#run-settings", status_code=status.HTTP_303_SEE_OTHER
+        url=f"/clusters/{slug}{'?' + query if query else ''}#run-maintenance", status_code=status.HTTP_303_SEE_OTHER
     )
+
+
+def _back_from(form: Any, slug: str, **params: str) -> RedirectResponse:
+    """Back to the tab the status line was used in (`tab`: the Run tab or the tab "Wartung")."""
+    if str(form.get("tab") or "") == "run-maintenance":
+        return _back_settings(slug, **params)
+    return _back(slug, **params)
 
 
 def _window(cluster: dict[str, Any], window_id: int) -> dict[str, Any]:
@@ -246,7 +253,7 @@ def _spec(fields: Any, reason: str) -> str:
 
 @router.post("/clusters/{cluster_slug}/conductor/maintenance")
 async def maintenance_create(request: Request, cluster_slug: str) -> RedirectResponse:
-    """A new maintenance window (one-time or weekly); validated on the server, back to the settings tab."""
+    """A new maintenance window (one-time or weekly); validated on the server, back to the tab "Wartung"."""
     form = await request.form()
 
     def handle() -> RedirectResponse:
@@ -302,6 +309,7 @@ async def maintenance_delete(request: Request, cluster_slug: str, window_id: int
 async def maintenance_end(request: Request, cluster_slug: str) -> RedirectResponse:
     """End the maintenance that holds now: only the current occurrence of each window (a weekly series goes on
     next week). A manual pause or stop of the cluster is not touched."""
+    form = await request.form()
 
     def handle() -> RedirectResponse:
         cluster = _cluster(cluster_slug)
@@ -311,6 +319,37 @@ async def maintenance_end(request: Request, cluster_slug: str) -> RedirectRespon
                       "weekday": window.weekday, "start_time": window.start_time,
                       "duration_minutes": window.duration_minutes}  # fmt: skip
             _audit(request, "conductor.maintenance_ended", cluster["slug"], f"ended: {_spec(fields, window.reason)}")
-        return _back(cluster_slug)
+        return _back_from(form, cluster_slug)
+
+    return await _run(handle)
+
+
+@router.post("/clusters/{cluster_slug}/conductor/maintenance-extend")
+async def maintenance_extend(request: Request, cluster_slug: str) -> RedirectResponse:
+    """Extend the maintenance that holds now by one of the offered steps: only the current occurrence (a weekly
+    series keeps its duration next week)."""
+    form = await request.form()
+
+    def handle() -> RedirectResponse:
+        cluster = _cluster(cluster_slug)
+        now = datetime.now(UTC)
+        raw = str(form.get("minutes") or "")
+        try:
+            done = maintenance_view.extend_now(
+                cluster["id"], now, int(raw) if raw.isdigit() else 0, settings_actor(request)
+            )
+        except maintenance.Invalid as error:
+            return _back_from(form, cluster_slug, maint_error=error.key.removeprefix("maintenance."))
+        if done is None:
+            return _back_from(form, cluster_slug, maint_error="err_not_running")
+        window, occ, end = done
+        fields = {"kind": window.kind, "start_at": occ.start if window.kind == "once" else None,
+                  "weekday": window.weekday, "start_time": window.start_time,
+                  "duration_minutes": int((end - occ.start).total_seconds() // 60)}  # fmt: skip
+        _audit(
+            request, "conductor.maintenance_extended", cluster["slug"],
+            f"extended: {_spec(fields, window.reason)}",
+        )  # fmt: skip
+        return _back_from(form, cluster_slug, maint="extended")
 
     return await _run(handle)

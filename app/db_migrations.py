@@ -584,6 +584,17 @@ MIGRATIONS: list[tuple[int, str, list[str]]] = [
             "CREATE INDEX IF NOT EXISTS idx_conductor_maintenance_cluster ON conductor_maintenance (cluster_id)",
         ],
     ),
+    (
+        42,
+        "Conductor: a running maintenance window can be extended",
+        # "Extend" adds minutes to the occurrence that holds only (extended_occurrence_start names it); a weekly
+        # series keeps its duration next week. Additive; running it again changes nothing.
+        [
+            "ALTER TABLE conductor_maintenance ADD COLUMN IF NOT EXISTS extended_occurrence_start TIMESTAMPTZ",
+            "ALTER TABLE conductor_maintenance ADD COLUMN IF NOT EXISTS extended_minutes INTEGER",
+            "ALTER TABLE conductor_maintenance ADD COLUMN IF NOT EXISTS extended_by TEXT",
+        ],
+    ),
 ]
 
 

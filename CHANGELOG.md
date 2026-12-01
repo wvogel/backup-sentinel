@@ -5,6 +5,14 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.5.0] - 2026-12-01
+
+### Added
+- **Extend a running maintenance window.** While a maintenance holds, its line offers *Extend by + 30 min / + 1 h / + 2 h* beside *End maintenance* (admins; new POST `/clusters/{slug}/conductor/maintenance-extend`). A click lengthens only the occurrence that holds (with overlapping windows: the one that ends last); clicks add up, duration plus extension at most 7 days. A weekly window has its normal duration again next week; editing a window drops its extension. The list shows *extended by …* at the running window; audited as `conductor.maintenance_extended` and listed in the report's conductor events. Migration 42 adds `extended_occurrence_start`, `extended_minutes` and `extended_by` to `conductor_maintenance`.
+
+### Changed
+- **Maintenance windows have their own tab.** The cluster page gets a tab *Maintenance* after *Run* (`#run-maintenance`, admins) with the box *Maintenance windows*; it left the *Settings* tab. While a maintenance holds, the tab carries a wrench and shows the maintenance line (extend, end) above the box - the same line as on the *Run* tab; *End maintenance* is the primary button there, and both forms return to the tab they were used in. The box's explanation moved behind a *?* at its heading.
+
 ## [v4.4.0] - 2026-11-30
 
 ### Added

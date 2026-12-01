@@ -1,9 +1,10 @@
-{#- The Run tab's line while a maintenance window of the cluster holds (`maint_status`,
-    app/services/conductor/maintenance_view.status): every role sees it, admins the button that ends the current
-    occurrence (no confirmation; audited). A stop of the cluster wins in wording; ending the maintenance does not
+{#- The line while a maintenance window of the cluster holds (`maint_status`,
+    app/services/conductor/maintenance_view.status), in the Run tab and in the tab "Wartung" (`maint_tab`: where
+    the forms come back to): every role sees it, admins the buttons that extend the current occurrence by a step
+    and the one that ends it (no confirmation; audited). A stop of the cluster wins in wording; ending the maintenance does not
     lift a manual pause or stop. -#}
 {%- set ms = maint_status %}
-<div class="sw-line sw-maint" id="maintenance-line">
+<div class="sw-line sw-maint"{% if maint_tab == 'run' %} id="maintenance-line"{% endif %}>
   <div class="sw-maint-text">
     <p class="sw-state"><span class="sw-maint-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3.6 17.4a1.4 1.4 0 0 0 2 2l5.7-5.7a4 4 0 0 0 5.4-5.4l-2.5 2.5-2-2z"/></svg></span>
       {%- if ms.stopped %}<strong>{{ t('conductor_backup.switch_stopped') }}</strong> <span class="muted">{{ ms.text }}</span>
@@ -13,9 +14,17 @@
     {%- endif %}
   </div>
   {%- if role == 'admin' %}
-  <div class="sw-buttons">
+  <div class="sw-buttons sw-maint-buttons">
+    <form action="/clusters/{{ cluster.slug }}/conductor/maintenance-extend" method="post" class="sw-maint-extend" role="group" aria-label="{{ t('maintenance.extend_label') }}">
+      <input type="hidden" name="tab" value="{{ maint_tab }}">
+      <span class="muted sw-maint-extend-label">{{ t('maintenance.extend_label') }}</span>
+      {%- for step in ms.extend %}
+      <button type="submit" name="minutes" value="{{ step.minutes }}" class="button-secondary">{{ step.label }}</button>
+      {%- endfor %}
+    </form>
     <form action="/clusters/{{ cluster.slug }}/conductor/maintenance-end" method="post">
-      <button type="submit" class="button-secondary">{{ t('conductor_backup.maint_end_button') }}</button>
+      <input type="hidden" name="tab" value="{{ maint_tab }}">
+      <button type="submit" class="button-primary">{{ t('conductor_backup.maint_end_button') }}</button>
     </form>
   </div>
   {%- endif %}

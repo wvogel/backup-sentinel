@@ -1,4 +1,4 @@
-{#- The box "Wartungsfenster" of the cluster's settings tab (admins; `maint_box` is
+{#- The box "Wartungsfenster" of the cluster's tab "Wartung" (admins; `maint_box` is
     app/services/conductor/maintenance_view.box). A window is a planned pause of the cluster with a reason,
     one-time or weekly; the server validates every field (`maintenance.parse_form`) and comes back here. The
     fields that only apply to one kind or to a custom duration are hidden by CSS (:has), never by a script. -#}
@@ -34,8 +34,7 @@
 <div class="js-save-status" hidden data-ok="{{ '1' if maint_notice.ok else '0' }}" data-title="{{ t('maintenance.title') }}" data-msg="{{ maint_notice.text }}"></div>
 {% endif %}
 <fieldset class="dash-section mw-box" id="maintenance">
-  <legend>{{ t('maintenance.title') }}</legend>
-  <p class="muted conductor-intro">{{ t('maintenance.intro') }}</p>
+  <legend>{{ t('maintenance.title') }} <span class="help-dot" tabindex="0" role="img" aria-label="{{ t('maintenance.help') }}: {{ t('maintenance.intro') }}" data-tooltip="{{ t('maintenance.intro') }}">?</span></legend>
   {%- if maint_notice and not maint_notice.ok %}<p class="conductor-takeover-warn" role="alert">{{ maint_notice.text }}</p>{% endif %}
   {%- macro window_rows(rows) %}
   <ul class="mw-list">
@@ -44,7 +43,7 @@
       <div class="mw-main">
         <strong class="mw-when">{{ w.next }}</strong>
         {%- if w.running %} <span class="mw-chip">{{ w.running_text }}</span>{% endif %}
-        <span class="mw-meta">{{ w.kind }} · {{ w.duration }}</span>
+        <span class="mw-meta">{{ w.kind }} · {{ w.duration }}{% if w.extended %} · {{ w.extended }}{% endif %}</span>
         <span class="mw-reason-text">{{ w.reason }}</span>
         <span class="muted mw-by">{% if w.by %}{{ t('maintenance.by', user=w.by) }}{% endif %}{% if w.ended %}{% if w.by %} · {% endif %}{{ w.ended }}{% endif %}</span>
       </div>

@@ -36,14 +36,16 @@ class ClusterTabsTest(ClusterPageCase):
             self.assertRegex(html, rf'<div class="settings-tab-panel"[^>]*id="panel-{key}"[^>]*role="tabpanel"')
         return [key for key, _, _ in keys]
 
-    def test_five_tabs_for_an_admin_in_the_settings_markup_with_stable_ids(self) -> None:
+    def test_six_tabs_for_an_admin_in_the_settings_markup_with_stable_ids(self) -> None:
         html = self.page(ADMIN)
-        self.assertEqual(self.tabs(html), ["overview", "run", "run-settings", "run-readiness", "run-jobs"])
+        self.assertEqual(
+            self.tabs(html), ["overview", "run", "run-maintenance", "run-settings", "run-readiness", "run-jobs"]
+        )
         bar = re.search(r'role="tablist".*?</div>', html, re.S).group(0)
-        for label in (">Overview<", ">Run<", ">Settings<", ">Readiness<", ">Jobs<"):
+        for label in (">Overview<", ">Run<", ">Maintenance<", ">Settings<", ">Readiness<", ">Jobs<"):
             self.assertIn(label, bar)
         self.assertNotIn("Restore", bar)
-        self.assertEqual(html.count('role="tabpanel"'), 5)
+        self.assertEqual(html.count('role="tabpanel"'), 6)
 
     def test_a_viewer_gets_only_the_tabs_with_something_in_them(self) -> None:
         # No settings box, no readiness checklist, no "PVE prunt selbst" box, no gone guests for a viewer.
@@ -55,7 +57,9 @@ class ClusterTabsTest(ClusterPageCase):
         with mock.patch("app.web.routes_clusters.job_view.load_safe", return_value=None):
             self.assertEqual(self.tabs(self.page(VIEWER)), ["overview"])
             # An admin still has the settings (to switch the dry run on) and the readiness checklist.
-            self.assertEqual(self.tabs(self.page(ADMIN)), ["overview", "run-settings", "run-readiness"])
+            self.assertEqual(
+                self.tabs(self.page(ADMIN)), ["overview", "run-maintenance", "run-settings", "run-readiness"]
+            )
 
     def test_heading_and_tiles_stay_above_the_tabs(self) -> None:
         html = self.page(ADMIN)

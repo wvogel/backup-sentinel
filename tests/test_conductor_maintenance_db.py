@@ -74,14 +74,15 @@ class Migration(unittest.TestCase):
         self.addCleanup(db.init_db)
         with db.connect() as conn, conn.cursor() as cur:
             cur.execute("DROP TABLE IF EXISTS conductor_maintenance")
-            cur.execute("DELETE FROM schema_migrations WHERE version = 41")
+            cur.execute("DELETE FROM schema_migrations WHERE version IN (41, 42)")
             conn.commit()
-        self.assertEqual(db_migrations.run_migrations(), [41])
+        self.assertEqual(db_migrations.run_migrations(), [41, 42])
         with db.connect() as conn, conn.cursor() as cur:
             cur.execute("SELECT column_name FROM information_schema.columns WHERE table_name = 'conductor_maintenance'")
             columns = {r["column_name"] for r in cur.fetchall()}
         self.assertTrue({"cluster_id", "kind", "start_at", "weekday", "start_time", "duration_minutes", "reason",
-                         "created_by", "ended_occurrence_start", "ended_at", "ended_by"} <= columns)  # fmt: skip
+                         "created_by", "ended_occurrence_start", "ended_at", "ended_by",
+                         "extended_occurrence_start", "extended_minutes", "extended_by"} <= columns)  # fmt: skip
         self.assertEqual(db_migrations.run_migrations(), [])
 
     def test_the_database_refuses_what_the_form_refuses(self) -> None:
@@ -151,15 +152,22 @@ class Routes(Base):
     def test_only_admins_may_create_edit_delete_or_end_like_the_pause(self) -> None:
         wid = self.add(weekly_fields(1, "22:00", 180, "switch swap"))
         for headers in (OPERATOR, VIEWER):
-            for path in ("maintenance", f"maintenance/{wid}", f"maintenance/{wid}/delete", "maintenance-end", "pause"):
+            for path in (
+                "maintenance",
+                f"maintenance/{wid}",
+                f"maintenance/{wid}/delete",
+                "maintenance-end",
+                "maintenance-extend",
+                "pause",
+            ):
                 self.assertEqual(self.post(path, self.form(), headers=headers).status_code, 403, (path, headers))
         self.assertEqual(len(db.list_maintenance(self.cid)), 1)
         self.assertIsNone(db.get_maintenance(wid)["ended_at"])
 
-    def test_create_validates_on_the_server_and_comes_back_to_the_settings_tab(self) -> None:
+    def test_create_validates_on_the_server_and_comes_back_to_the_maintenance_tab(self) -> None:
         response = self.post("maintenance", self.form(reason="  "))
         self.assertEqual(response.status_code, 303)
-        self.assertTrue(response.headers["location"].endswith("?maint_error=err_reason_missing#run-settings"))
+        self.assertTrue(response.headers["location"].endswith("?maint_error=err_reason_missing#run-maintenance"))
         for bad, key in ((self.form(preset="custom", hours="0", minutes="5"), "err_duration_range"),
                          (self.form(time="25:00"), "err_time"), (self.form(date="2026-11-30"), "err_in_past"),
                          (self.form(kind="weekly", weekday="9"), "err_weekday"),
@@ -167,7 +175,7 @@ class Routes(Base):
             self.assertIn(f"maint_error={key}", self.post("maintenance", bad).headers["location"])
         self.assertEqual(db.list_maintenance(self.cid), [])
         response = self.post("maintenance", self.form())
-        self.assertTrue(response.headers["location"].endswith("?maint=saved#run-settings"))
+        self.assertTrue(response.headers["location"].endswith("?maint=saved#run-maintenance"))
         (row,) = db.list_maintenance(self.cid)
         self.assertEqual((row["kind"], row["start_at"], row["duration_minutes"], row["reason"], row["created_by"]),
                          ("once", local(3, "21:00"), 120, "firmware", "alice@example.com"))  # fmt: skip
@@ -215,6 +223,49 @@ class Routes(Base):
         self.assertEqual(observer.cluster_switches(NOW)[0][self.cid][0], NOW + timedelta(hours=1), "pause stays")
         (audit,) = self.audits()
         self.assertEqual(audit["new_value"], "ended: weekly_1 · 22:00 · 180 min — switch swap")
+
+    def test_extend_adds_minutes_to_the_current_occurrence_only(self) -> None:
+        series = self.add(weekly_fields(1, "22:00", 180, "switch swap"))  # Tuesdays 22:00-01:00: holds at NOW
+        end = local(1, "22:00") + timedelta(hours=3)
+        response = self.post("maintenance-extend", {"minutes": "30", "tab": "run-maintenance"})
+        self.assertTrue(response.headers["location"].endswith("?maint=extended#run-maintenance"))
+        self.assertEqual(observer.maintenance_now(self.cid, NOW).end, end + timedelta(minutes=30))
+        response = self.post("maintenance-extend", {"minutes": "60"})  # from the Run tab: adds up
+        self.assertTrue(response.headers["location"].endswith("?maint=extended#run"))
+        self.assertEqual(observer.maintenance_now(self.cid, NOW).end, end + timedelta(minutes=90))
+        row = db.get_maintenance(series)
+        self.assertEqual((row["extended_occurrence_start"], row["extended_minutes"], row["extended_by"],
+                          row["duration_minutes"]), (local(1, "22:00"), 90, "alice@example.com", 180))  # fmt: skip
+        next_week = observer.maintenance_now(self.cid, local(8, "22:30"))
+        self.assertEqual(next_week.end - next_week.start, timedelta(hours=3), "the series keeps its duration")
+        self.assertEqual([a["new_value"] for a in self.audits()],
+                         ["extended: weekly_1 · 22:00 · 210 min — switch swap",
+                          "extended: weekly_1 · 22:00 · 270 min — switch swap"])  # fmt: skip
+        # an extended window can still be ended at once
+        self.assertEqual(self.post("maintenance-end", {"tab": "run-maintenance"}).headers["location"],
+                         "/clusters/pve-berlin#run-maintenance")  # fmt: skip
+        self.assertIsNone(observer.maintenance_now(self.cid, NOW + timedelta(minutes=1)))
+
+    def test_extend_refuses_an_unknown_step_no_running_window_and_more_than_the_maximum(self) -> None:
+        self.assertIn(
+            "maint_error=err_not_running", self.post("maintenance-extend", {"minutes": "30"}).headers["location"]
+        )
+        wid = self.add(weekly_fields(1, "22:00", 7 * 24 * 60 - 20, "long"))
+        for minutes in ("45", "", "x", "-30"):
+            self.assertIn(
+                "maint_error=err_extend", self.post("maintenance-extend", {"minutes": minutes}).headers["location"]
+            )
+        self.assertIn(
+            "maint_error=err_duration_range", self.post("maintenance-extend", {"minutes": "30"}).headers["location"]
+        )
+        self.assertIsNone(db.get_maintenance(wid)["extended_minutes"])
+
+    def test_editing_a_window_drops_its_extension(self) -> None:
+        wid = self.add(weekly_fields(1, "22:00", 180, "switch swap"))
+        self.post("maintenance-extend", {"minutes": "120"})
+        self.post(f"maintenance/{wid}", self.form(kind="weekly", weekday="1", time="22:00", preset="60"))
+        row = db.get_maintenance(wid)
+        self.assertEqual((row["extended_occurrence_start"], row["extended_minutes"]), (None, None))
 
     def test_the_report_lists_the_events_without_the_reason(self) -> None:
         self.post("maintenance", self.form())
@@ -391,7 +442,8 @@ class Pages(ClusterPageCase):
         db.insert_maintenance(self.cid, weekly_fields(1, "22:00", 180, "switch swap"), "alice@example.com", NOW)
         html = self.page(ADMIN)
         box = re.search(r'<fieldset class="dash-section mw-box" id="maintenance">.*?\n</fieldset>', html, re.S).group(0)
-        self.assertIn("<legend>Maintenance windows</legend>", box)
+        self.assertIn('<legend>Maintenance windows <span class="help-dot"', box)
+        self.assertNotIn("conductor-intro", box)  # the explanation is behind the "?"
         self.assertIn("weekly Tue 22:00", box)
         self.assertIn('action="/clusters/a/conductor/maintenance"', box)
         self.assertIn("js-confirm-submit", box)
@@ -407,6 +459,14 @@ class Pages(ClusterPageCase):
         line = re.search(r'<div class="sw-line sw-maint" id="maintenance-line">.*?</div>\n</div>', html, re.S).group(0)
         self.assertIn("Maintenance until 02.12. 01:00 – switch swap", line)
         self.assertIn('action="/clusters/a/conductor/maintenance-end"', line)
+        self.assertEqual(re.findall(r'name="minutes" value="(\d+)"', line), ["30", "60", "120"])
+        self.assertIn('name="tab" value="run"', line)
+        # the tab "Wartung" carries the same line (coming back to itself) above the box, and a wrench at its label
+        tab = re.search(r'id="panel-run-maintenance".*?id="panel-run-settings"', html, re.S).group(0)
+        self.assertIn('name="tab" value="run-maintenance"', tab)
+        self.assertLess(tab.index("maintenance-extend"), tab.index('id="maintenance"'))
+        self.assertRegex(html, r'id="tab-run-maintenance"[^>]*>Maintenance<span class="tab-marker tab-marker-maint"')
+        self.assertEqual(html.count('id="maintenance-line"'), 1)
         self.assertIn('class="maint-wrench" role="img" aria-label="Maintenance until 02.12. 01:00: switch swap"', html)
         viewer = self.page(VIEWER)
         self.assertIn('id="maintenance-line"', viewer)

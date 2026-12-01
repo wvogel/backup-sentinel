@@ -72,6 +72,7 @@
 {%- set mode_line = conductor and not conductor.admin and conductor.settings.mode != 'off' %}
 {%- set show_active = cluster_active and cluster_active.mode != 'off' %}
 {%- set has_run = switch or show_active or mode_line or run or maint_status %}
+{%- set has_maintenance = maint_box %}
 {%- set has_settings = admin_conductor %}
 {%- set has_readiness = admin_conductor or pve_box or pve_notice or pve_count or gone_box %}
 {%- set has_jobs = jobs_view %}
@@ -83,6 +84,9 @@
   <button type="button" class="node-filter-button" role="tab" id="tab-overview" data-tab="overview" aria-controls="panel-overview">{{ t('cluster.tab_overview') }}</button>
   {%- if has_run %}
   <button type="button" class="node-filter-button" role="tab" id="tab-run" data-tab="run" aria-controls="panel-run">{{ t('cluster.tab_run') }}</button>
+  {%- endif %}
+  {%- if has_maintenance %}
+  <button type="button" class="node-filter-button" role="tab" id="tab-run-maintenance" data-tab="run-maintenance" aria-controls="panel-run-maintenance">{{ t('cluster.tab_maintenance') }}{% if maint_status %}<span class="tab-marker tab-marker-maint" role="img" aria-label="{{ t('cluster.tab_maintenance_now') }}" data-tooltip="{{ maint_status.mark }}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3.6 17.4a1.4 1.4 0 0 0 2 2l5.7-5.7a4 4 0 0 0 5.4-5.4l-2.5 2.5-2-2z"/></svg></span>{% endif %}</button>
   {%- endif %}
   {%- if has_settings %}
   <button type="button" class="node-filter-button" role="tab" id="tab-run-settings" data-tab="run-settings" aria-controls="panel-run-settings">{{ t('cluster.tab_settings') }}{% if settings_marker %}<span class="tab-marker" role="img" aria-label="{{ t('cluster.tab_run_attention') }}" data-tooltip="{{ t('cluster.tab_run_attention') }}"></span>{% endif %}</button>
@@ -388,7 +392,7 @@
 {#- The operator's switch (every role sees the state, admins the buttons): not tied to the dry-run box below. -#}
 {% if switch %}{% from "_conductor_switch.html" import line as switch_line with context %}{{ switch_line(switch, '/clusters/' ~ cluster.slug ~ '#run') }}{% endif %}
 {#- A maintenance window of the cluster holds: its line (every role; admins can end it). -#}
-{% if maint_status %}{% include "_conductor_maintenance_line.html" %}{% endif %}
+{% if maint_status %}{% set maint_tab = 'run' %}{% include "_conductor_maintenance_line.html" %}{% endif %}
 {% if show_active %}{% include "_conductor_cluster_active.html" %}{% endif %}{#- stage 3 -#}
 {#- Viewers and operators: the mode in one line (admins set it in the tab "Einstellungen"). -#}
 {% if mode_line %}<p class="muted conductor-mode-line">{{ t('conductor.mode_line', mode=t('conductor.mode_' ~ conductor.settings.mode)) }}</p>{% endif %}
@@ -397,10 +401,17 @@
 </div>
 {%- endif %}
 
+{%- if has_maintenance %}
+<div class="settings-tab-panel" id="panel-run-maintenance" role="tabpanel" aria-labelledby="tab-run-maintenance">
+{#- While a window holds: the same line as in the Run tab (extend, end), then the box with every window. -#}
+{% if maint_status %}{% set maint_tab = 'run-maintenance' %}{% include "_conductor_maintenance_line.html" %}{% endif %}
+{% include "_conductor_maintenance.html" %}
+</div>
+{%- endif %}
+
 {%- if has_settings %}
 <div class="settings-tab-panel" id="panel-run-settings" role="tabpanel" aria-labelledby="tab-run-settings">
 {% include "_conductor_settings.html" %}
-{% if maint_box %}{% include "_conductor_maintenance.html" %}{% endif %}
 </div>
 {%- endif %}
 

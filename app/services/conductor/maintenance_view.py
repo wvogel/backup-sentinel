@@ -1,5 +1,6 @@
 """Maintenance windows as the pages show them (database only, no call to PVE or PBS): the box in the cluster's
-settings tab, the status line of its Run tab, and the wrench at the cluster's name (start page, cluster header).
+tab "Wartung", the status line (that tab and the Run tab) with "extend" and "end", and the wrench at the
+cluster's name (start page, cluster header) and at the tab.
 
 The normal state is unmarked: nothing is shown while no window holds, except the box listing the windows.
 """
@@ -82,6 +83,9 @@ def row(w: Window, now: datetime, tz: ZoneInfo | None = None) -> dict[str, Any]:
         "running": running,
         "running_text": t("maintenance.running_until", until=clock(occ.end, now, tz)) if running and occ else "",
         "duration": duration_text(w.duration_minutes),
+        "extended": t("maintenance.extended_by", duration=duration_text(occ.extended_minutes))
+        if running and occ and occ.extended_minutes
+        else "",
         "reason": w.reason,
         "by": w.created_by,
         "ended": ended,
@@ -90,7 +94,7 @@ def row(w: Window, now: datetime, tz: ZoneInfo | None = None) -> dict[str, Any]:
 
 
 def box(cluster_id: int, now: datetime) -> dict[str, Any]:
-    """The box "Wartungsfenster" of the settings tab: the windows still to come or running (next occurrence first)
+    """The box "Wartungsfenster" of the tab "Wartung": the windows still to come or running (next occurrence first)
     and the past one-time windows (newest first, folded)."""
     tz = _tz()
     windows = [Window.of(r) for r in db.list_maintenance(cluster_id)]
@@ -162,7 +166,9 @@ def status(
         "mark": mark_text(span, now),
         "running": _running_backups(cluster_id, running_rows, now),
         "stopped": stopped,
-    }
+        "extend": [{"minutes": m, "label": t("maintenance.extend_step", duration=duration_text(m))}
+                   for m in maintenance.EXTEND_STEPS],
+    }  # fmt: skip
 
 
 def mark_text(span: Span, now: datetime) -> str:
@@ -181,16 +187,33 @@ def marks(now: datetime) -> dict[int, str]:
     return out
 
 
+def _holding(cluster_id: int, now: datetime) -> list[tuple[Window, Occurrence]]:
+    tz = _tz()
+    found = []
+    for r in db.list_maintenance(cluster_id):
+        w = Window.of(r)
+        near = maintenance.occurrences(w, now - timedelta(minutes=1), now + timedelta(minutes=1), tz)
+        found += [(w, occ) for occ in maintenance.holding(near, now)]
+    return found
+
+
+def extend_now(cluster_id: int, now: datetime, minutes: int, by: str) -> tuple[Window, Occurrence, datetime] | None:
+    """Extend the maintenance that holds now by `minutes`: the occurrence that ends last gets them (only that
+    occurrence: a weekly series keeps its duration). Returns (window, occurrence, new end), None while no window
+    holds; raises `maintenance.Invalid` for a step that is not offered or a window longer than the maximum."""
+    holding_now = _holding(cluster_id, now)
+    if not holding_now:
+        return None
+    w, occ = max(holding_now, key=lambda pair: (pair[1].end, pair[0].id))
+    total = maintenance.extended_total(w, occ, minutes)
+    db.extend_maintenance_occurrence(w.id, occ.start, total, by)
+    return w, occ, occ.end + timedelta(minutes=minutes)
+
+
 def end_now(cluster_id: int, now: datetime, by: str) -> list[tuple[Window, Occurrence]]:
     """End every occurrence of the cluster's windows that holds now (only that occurrence: a weekly series goes
     on next week). Returns what was ended."""
-    tz = _tz()
-    ended = []
-    for r in db.list_maintenance(cluster_id):
-        w = Window.of(r)
-        for occ in maintenance.holding(
-            maintenance.occurrences(w, now - timedelta(minutes=1), now + timedelta(minutes=1), tz), now
-        ):
-            db.end_maintenance_occurrence(w.id, occ.start, now, by)
-            ended.append((w, occ))
+    ended = _holding(cluster_id, now)
+    for w, occ in ended:
+        db.end_maintenance_occurrence(w.id, occ.start, now, by)
     return ended

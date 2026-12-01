@@ -65,6 +65,7 @@ _EVENT_KEYS = {
     "conductor.maintenance_changed": "maintenance_changed",
     "conductor.maintenance_deleted": "maintenance_deleted",
     "conductor.maintenance_ended": "maintenance_ended",
+    "conductor.maintenance_extended": "maintenance_extended",
     # stage 4: a route's own pulls (target "<src host>/<store>[/ns] -> <dst host>/<store>[/ns]"; see _route_events)
     "conductor.route_activate": "route_activate",
     "conductor.route_hand_back": "route_hand_back",
@@ -80,8 +81,10 @@ EVENTS = (
     "route_activate", "route_hand_back", "route_mode", "sync_jobs_off", "sync_jobs_on", "emergency_sync_created",
     "emergency_sync_removed", "other_takeover",
     "maintenance_created", "maintenance_changed", "maintenance_deleted", "maintenance_ended",
+    "maintenance_extended",
 )  # fmt: skip
-_MAINTENANCE_EVENTS = ("maintenance_created", "maintenance_changed", "maintenance_deleted", "maintenance_ended")
+_MAINTENANCE_EVENTS = ("maintenance_created", "maintenance_changed", "maintenance_deleted", "maintenance_ended",
+                       "maintenance_extended")  # fmt: skip
 # The job lists a cluster's take / hand-back names in its audit details ("<label>: a, b; ..."): only the job
 # ids are shown, never a reason or a failure (the "skipped" part is not read at all).
 _CLUSTER_LISTS = {

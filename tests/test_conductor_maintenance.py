@@ -182,3 +182,39 @@ class Validation(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Extension(unittest.TestCase):
+    def test_an_extension_lengthens_only_the_occurrence_it_names(self) -> None:
+        start = local(2026, 12, 1, 22)
+        w = weekly(1, "22:00", 120, extended_occurrence_start=start, extended_minutes=90)
+        got = starts(w, local(2026, 12, 1), local(2026, 12, 9, 12))
+        self.assertEqual(got, [(start, start + timedelta(minutes=210)),
+                               (local(2026, 12, 8, 22), local(2026, 12, 9, 0))])  # fmt: skip
+
+    def test_an_extended_occurrence_can_be_ended_early_and_the_end_wins(self) -> None:
+        start = local(2026, 12, 1, 22)
+        w = once(start, 120, extended_occurrence_start=start, extended_minutes=60, ended_occurrence_start=start,
+                 ended_at=start + timedelta(minutes=150))  # fmt: skip
+        (occ,) = maintenance.occurrences(w, start, start + timedelta(days=1), TZ)
+        self.assertEqual((occ.end, occ.planned_end, occ.ended_early, occ.extended_minutes),
+                         (start + timedelta(minutes=150), start + timedelta(minutes=180), True, 60))  # fmt: skip
+
+    def test_a_long_extension_is_still_found_a_week_later(self) -> None:
+        start = local(2026, 12, 1, 22)
+        w = weekly(1, "22:00", 120, extended_occurrence_start=start, extended_minutes=7 * 24 * 60 - 120)
+        holding = maintenance.holding(maintenance.occurrences(w, local(2026, 12, 8, 20), local(2026, 12, 8, 21), TZ),
+                                      local(2026, 12, 8, 20, 30))  # fmt: skip
+        self.assertEqual([o.start for o in holding], [start])
+
+    def test_only_offered_steps_up_to_the_maximum_in_all(self) -> None:
+        start = local(2026, 12, 1, 22)
+        w = once(start, 120, extended_occurrence_start=start, extended_minutes=30)
+        (occ,) = maintenance.occurrences(w, start, start + timedelta(days=1), TZ)
+        self.assertEqual(maintenance.extended_total(w, occ, 60), 90)
+        with self.assertRaises(Invalid):
+            maintenance.extended_total(w, occ, 45)
+        long = once(start, maintenance.MAX_MINUTES - 20)
+        (occ,) = maintenance.occurrences(long, start, start + timedelta(days=1), TZ)
+        with self.assertRaises(Invalid):
+            maintenance.extended_total(long, occ, 30)

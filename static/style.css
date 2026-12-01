@@ -5583,4 +5583,12 @@ button.topo-light:hover { transform: none; box-shadow: none; background: var(--p
 .sw-maint-icon { display: inline-flex; vertical-align: -0.12em; margin-right: 6px; color: var(--warn); }
 .sw-maint-icon svg, .maint-wrench svg { width: 1.05em; height: 1.05em; }
 .sw-maint-running { margin: 0; padding-left: 18px; font-size: 0.85rem; }
+.sw-maint-buttons { justify-content: flex-end; gap: 8px 16px; }
+.sw-maint-extend-label { font-size: 0.82rem; white-space: nowrap; }
+/* The tab "Wartung" while a window holds: the wrench after its label (no dot). */
+.node-filter-button .tab-marker-maint {
+  width: auto; height: auto; border-radius: 0; background: none; color: var(--warn); vertical-align: -2px;
+}
+.node-filter-button .tab-marker-maint svg { display: block; width: 13px; height: 13px; }
+.node-filter-button.is-active .tab-marker-maint { color: inherit; }
 .maint-wrench { display: inline-flex; vertical-align: -0.12em; margin-right: 0.35rem; color: var(--warn); }

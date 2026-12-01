@@ -15,6 +15,7 @@ from app.db_core import connect
 __all__ = [
     "delete_maintenance",
     "end_maintenance_occurrence",
+    "extend_maintenance_occurrence",
     "get_maintenance",
     "insert_maintenance",
     "list_maintenance",
@@ -24,7 +25,8 @@ __all__ = [
 
 _COLUMNS = (
     "id, cluster_id, kind, start_at, weekday, start_time, duration_minutes, reason, created_by, created_at,"
-    " updated_by, updated_at, ended_occurrence_start, ended_at, ended_by"
+    " updated_by, updated_at, ended_occurrence_start, ended_at, ended_by, extended_occurrence_start,"
+    " extended_minutes, extended_by"
 )
 
 
@@ -61,12 +63,14 @@ def insert_maintenance(cluster_id: int, fields: dict[str, Any], by: str, at: dat
 
 
 def update_maintenance(window_id: int, fields: dict[str, Any], by: str, at: datetime) -> None:
-    """Replace the window's schedule and reason; an earlier "end now" no longer applies (the times changed)."""
+    """Replace the window's schedule and reason; an earlier "end now" or extension no longer applies (the times
+    changed)."""
     with connect() as conn, conn.cursor() as cur:
         cur.execute(
             "UPDATE conductor_maintenance SET kind = %s, start_at = %s, weekday = %s, start_time = %s,"
             " duration_minutes = %s, reason = %s, updated_by = %s, updated_at = %s,"
-            " ended_occurrence_start = NULL, ended_at = NULL, ended_by = NULL WHERE id = %s",
+            " ended_occurrence_start = NULL, ended_at = NULL, ended_by = NULL,"
+            " extended_occurrence_start = NULL, extended_minutes = NULL, extended_by = NULL WHERE id = %s",
             (fields["kind"], fields["start_at"], fields["weekday"], fields["start_time"], fields["duration_minutes"],
              fields["reason"], by, at, window_id),
         )  # fmt: skip
@@ -89,12 +93,25 @@ def end_maintenance_occurrence(window_id: int, occurrence_start: datetime, at: d
         conn.commit()
 
 
+def extend_maintenance_occurrence(window_id: int, occurrence_start: datetime, minutes: int, by: str) -> None:
+    """The occurrence that began at `occurrence_start` lasts `minutes` longer in all (the series itself keeps
+    its duration)."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "UPDATE conductor_maintenance SET extended_occurrence_start = %s, extended_minutes = %s,"
+            " extended_by = %s WHERE id = %s",
+            (occurrence_start, minutes, by, window_id),
+        )
+        conn.commit()
+
+
 def trim_maintenance(before: datetime) -> int:
     """Delete the one-time windows over before `before` (their end, or when they were ended); returns how many."""
     with connect() as conn, conn.cursor() as cur:
         cur.execute(
             "DELETE FROM conductor_maintenance WHERE kind = 'once' AND"
-            " LEAST(start_at + duration_minutes * INTERVAL '1 minute',"
+            " LEAST(start_at + (duration_minutes + CASE WHEN extended_occurrence_start = start_at"
+            " THEN COALESCE(extended_minutes, 0) ELSE 0 END) * INTERVAL '1 minute',"
             " CASE WHEN ended_occurrence_start = start_at THEN ended_at END) < %s",
             (before,),
         )

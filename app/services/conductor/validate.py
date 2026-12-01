@@ -22,7 +22,14 @@ DATASTORE_MODES = ("off", "dry_run", "active")
 CADENCES = ("daily", "weekly", "hourly")  # hourly: every N hours within the cluster's daytime window (D1)
 # What the guest form posts for the cadence: "inferred" = as the backup jobs say (no cadence of its own).
 CADENCE_CHOICES = (*CADENCES, "inferred")
-TABS = ("overview", "run", "run-settings", "run-readiness", "run-jobs")  # the cluster page's tabs, as URL fragments
+TABS = (
+    "overview",
+    "run",
+    "run-maintenance",
+    "run-settings",
+    "run-readiness",
+    "run-jobs",
+)  # the cluster page's tabs, as URL fragments
 # Boxes of the cluster page a link may point at (tabs.js opens their tab and scrolls to them).
 BOXES = ("cluster-active", "dryrun", "readiness", "pve-prune", "gone-guests")
 SETTINGS_TABS = ("cluster", "restore", "conductor", "benachrichtigungen", "appearance", "audit")  # of /settings
