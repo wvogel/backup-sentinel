@@ -547,6 +547,34 @@ class EmptyStateTests(ViewTestCase):
         )
         self.assertEqual(len([n for n in view["notes"] if "verify state" in n["text"]]), 1)
 
+    def test_a_real_task_names_its_namespace_in_the_tip_and_the_jobs_table(self) -> None:
+        start = NOW - timedelta(hours=3)
+        at_ns = real("verify", start, start + timedelta(hours=1)) | {"host": HOST, "store": "store-a", "ns": "b"}
+        at_root = real("gc", start, start + timedelta(hours=1), group="") | {"host": HOST, "store": "store-a", "ns": ""}
+        view = build(data(real=[at_ns, at_root]))
+        tips = [bar["tip"] for bar in row_bars(view, DS, False)]
+        self.assertIn("pbs-main/store-a/b", next(tip for tip in tips if tip.startswith("Verify")).split("\n"))
+        self.assertFalse(any("pbs-main/store-a" in tip for tip in tips if tip.startswith("GC")), tips)
+        where = {job["what"]: job["where"] for job in view["jobs"]}
+        self.assertEqual(where, {"Verify": ["pbs-main", "store-a/b"], "GC": ["pbs-main", "store-a"]})
+
+    def test_a_verify_that_waits_for_a_write_of_its_group(self) -> None:
+        waits = {
+            (HOST, "store-a", "", "vm/100"): "backup",
+            (HOST, "store-a", "offsite", "vm/200"): "pull",
+            ("other.example.de", "x", "", "vm/300"): "backup",  # a datastore the diagram does not show
+        }
+        texts = [n["text"] for n in build(data(), waits=waits)["notes"] if "waits for" in n["text"]]
+        self.assertEqual(
+            texts,
+            [
+                "Verify of vm/100 on pbs-main / store-a waits for tonight's backup: one verify afterwards checks"
+                " the old and the new snapshot in one pass.",
+                "Verify of vm/200 on pbs-main / store-a/offsite waits for the offsite pull: one verify afterwards"
+                " checks the old and the new snapshot in one pass.",
+            ],
+        )
+
 
 # --- the reasons ---
 

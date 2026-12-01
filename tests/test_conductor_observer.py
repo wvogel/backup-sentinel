@@ -977,6 +977,21 @@ class ObserverTestCase(unittest.TestCase):
         observer.invalidate()
         self.assertEqual(observer.observe(NOW).snaps[offsite][0].verified, at + timedelta(hours=2, minutes=15))
 
+    def test_verify_duration_and_next_window_come_from_the_database_every_tick(self) -> None:
+        # What a verify's wait for a write of its group needs (planner.verify_wait): survives a restart.
+        _, primary = self.offsite_setup()
+        self.snapshot(self.pbs_a, "store-a", "vm/100", NOW - timedelta(days=1))
+        self.history(self.pbs_a, "verify", "store-a", "vm/100", NOW - timedelta(hours=20), 283, True)
+        for _ in range(2):  # a restart forgets everything in memory
+            observer.reset()
+            observer.invalidate()
+            state = observer.observe_full(NOW).state
+            self.assertEqual(state.verify_est_s[primary], 283 * 60)
+            (route,) = state.routes
+            self.assertEqual(route.next_open is None, route.window_open)
+            if route.next_open is not None:
+                self.assertGreater(route.next_open, NOW)
+
     def test_verify_waits_for_a_listing_with_verification(self) -> None:
         # Datastore duties only: with the cluster in dry run, vm/100 is due and its
         # chosen backup holds back any verify of its group (planner rule since task 10).

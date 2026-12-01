@@ -130,6 +130,33 @@ class SharedDatastoreTimelineTests(unittest.TestCase):
         self.assertEqual(self.ds_backups(self.cids[0]), [(one, "app-one", True), (two, None, False)])
         self.assertEqual(self.ds_backups(self.cids[1]), [(one, None, False), (two, "db-two", True)])
 
+    def own_verify(self, ns: str, started: datetime) -> None:
+        db.record_own_task(pbs_host=HOST, store="store-a", ns=ns, grp="vm/100", kind="verify",
+                           upid=f"UPID:pbs:{ns or 'root'}:verify", started_at=started,
+                           ended_at=started + timedelta(minutes=30), ok=True)  # fmt: skip
+
+    def own_verifies(self, cid: int) -> list[tuple]:
+        data = dryrun.timeline(cid, NOW - timedelta(hours=24), NOW + timedelta(hours=12), now=NOW)
+        return sorted((r["start"], r["guest"], r["ns"]) for r in data["real"] if r["kind"] == "verify")
+
+    def clear_own_tasks(self) -> None:
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute("TRUNCATE conductor_tasks RESTART IDENTITY CASCADE")
+            conn.commit()
+
+    def test_an_own_verify_is_named_with_the_same_evidence_as_a_pbs_task(self) -> None:
+        self.clear_own_tasks()
+        self.addCleanup(self.clear_own_tasks)  # recent own tasks would offer the Run tab elsewhere
+        self.targets("a", "b")
+        one, two = NOW - timedelta(hours=3), NOW - timedelta(hours=2)
+        self.own_verify("a", one)
+        self.own_verify("b", two)
+        # each cluster names only the verify of its own vm/100; the namespace travels with the bar
+        self.assertEqual(self.own_verifies(self.cids[0]), [(one, "app-one", "a"), (two, None, "b")])
+        self.assertEqual(self.own_verifies(self.cids[1]), [(one, None, "a"), (two, "db-two", "b")])
+        self.targets("", "")
+        self.assertEqual(self.own_verifies(self.cids[0]), [(one, None, "a"), (two, None, "b")])  # no evidence
+
     def test_shared_namespace_without_a_pve_run_shows_no_name(self) -> None:
         self.targets("", "")
         self.writer("UPID:one", "", NOW - timedelta(hours=3))

@@ -59,6 +59,7 @@ from app.services.conductor.settings import (
     VERIFY_RECHECK_DAYS,
     GuestPlan,
     in_window,
+    next_window_start,
 )
 
 BERLIN = ZoneInfo("Europe/Berlin")
@@ -260,6 +261,7 @@ class World:
         # (group, snapshot time) Sentinel protected itself -> the source namespace it was set for
         self.own_protected: dict[tuple[GroupKey, datetime], tuple[str, str, str]] = {}
         self.last_sync: dict[GroupKey, datetime] = {}
+        self.verify_est: dict[GroupKey, int] = {}  # group -> seconds its last successful verify took
         self.not_before: dict[tuple[str, GroupKey], datetime] = {}
         # (cluster_id, vmid) -> (backup day start, failures in that day)
         self.failures: dict[tuple[int, int], tuple[datetime, int]] = {}
@@ -491,6 +493,7 @@ class World:
                     window_end=end,
                     cycle_start=self.cycle_start(r.id),
                     longest_window_s=longest_window_s(r.windows),
+                    next_open=None if open_ else next_window_start(r.windows, now, self.tz),
                 )
             )
         sync_est = {}
@@ -536,6 +539,7 @@ class World:
             retention=retention,
             own_protected=dict(self.own_protected),
             copies=planner.copies_of(guests),
+            verify_est_s=dict(self.verify_est),
         )
 
     def retention_of(self, key: GroupKey) -> dict[str, int] | None:
@@ -787,6 +791,8 @@ class World:
         ]
         if bad:  # the task ends with an error: the observer backs the group off as after any failed verify
             self.not_before[("verify", t.key)] = at + BACKOFF
+        elif complete:
+            self.verify_est[t.key] = int(elapsed)
 
     def _finish_gc(self, t: RunningTask, at: datetime) -> None:
         self.datastores[t.ds].last_gc_end = at

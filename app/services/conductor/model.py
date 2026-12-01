@@ -165,6 +165,8 @@ class Route:
     # keeps the pure tests and the simulator in stage-1 behaviour (pulls planned as a dry run).
     mode: str = "dry_run"
     # --- end stage 4 ---
+    # While the window is closed: when it opens next (UTC); None = open now, or unknown.
+    next_open: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -219,6 +221,9 @@ class State:
     # Stage 5: the queued restore tests the observer knows (queue order); the
     # planner judges each one (`planner.restore_verdicts`) and emits no action.
     restore_queue: tuple[RestoreWant, ...] = ()
+    # group -> seconds its last successful verify took (the observer's `verify_est`, from the task history with
+    # Sentinel's own tasks merged in): how long a verify of it would run (`planner.verify_wait`).
+    verify_est_s: Mapping[GroupKey, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)

@@ -1564,6 +1564,8 @@
   "conductor.rt_log_truncated": "Only the last {count} lines.",
   "conductor.rt_result_failed_why": "failed – {reason}",
   "conductor.rt_note_verify_unchanged": "Verify of {group} on {name} not started: the last verify of this group failed; nothing has changed since.",
+  "conductor.rt_note_verify_waits_backup": "Verify of {group} on {name} waits for tonight's backup: one verify afterwards checks the old and the new snapshot in one pass.",
+  "conductor.rt_note_verify_waits_pull": "Verify of {group} on {name} waits for the offsite pull: one verify afterwards checks the old and the new snapshot in one pass.",
   "conductor.rt_exec_failed_detail": "attempted: failed – {detail}",
   "conductor.rt_exec_aborted": "aborted",
   "conductor.rt_exec_aborted_why": "aborted by Sentinel: {reason}",

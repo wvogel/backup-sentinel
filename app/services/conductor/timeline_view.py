@@ -92,6 +92,8 @@ class Info:
     sync_active: Collection[tuple[str, str]] = ()
     # Groups not verified again: their last own verify failed and nothing changed since (observer.verify_unchanged()).
     unchanged: Collection[tuple[str, str, str, str]] = ()
+    # Groups whose verify waits for a write of them about to come -> "backup" | "pull" (engine.last_verify_waits()).
+    waits: Mapping[tuple[str, str, str, str], str] = field(default_factory=dict)
     # The cluster's maintenance windows around the shown period (`maintenance.Span`, overlapping ones as one):
     # a shaded band across its node lanes, and the text of a backup held by one.
     maintenance: tuple[Any, ...] = ()
@@ -456,10 +458,13 @@ def _active_decision(
     }
 
 
-def _real_tip(bar: Mapping[str, Any], tz: tzinfo, foreign: bool = False, own_note: bool = False) -> str:
+def _real_tip(
+    bar: Mapping[str, Any], tz: tzinfo, foreign: bool = False, own_note: bool = False, place: str = ""
+) -> str:
     """A real bar's text. Sentinel is the norm: `foreign` (not Sentinel's, where Sentinel conducts the kind)
     opens it with "Not started by Sentinel"; `own_note` (Sentinel's own on a lane where it does not conduct
-    the kind, e.g. after a switch back) says "Started by Sentinel"."""
+    the kind, e.g. after a switch back) says "Started by Sentinel". `place`: where it ran with its namespace
+    (`_real_place`), under the times as in a planned bar's text."""
     kind = _kind(bar["kind"])
     what = t(f"conductor.rt_kind_{kind}")
     guest = _guest(bar["group"], bar["guest"])
@@ -481,6 +486,8 @@ def _real_tip(bar: Mapping[str, Any], tz: tzinfo, foreign: bool = False, own_not
                     duration=_duration(start, end),
                 )
             )
+    if place:
+        lines.append(place)
     if bar.get("ours"):
         if own_note:
             lines.append(t("conductor.rt_own_tip"))
@@ -493,6 +500,13 @@ def _real_tip(bar: Mapping[str, Any], tz: tzinfo, foreign: bool = False, own_not
     elif bar["ok"] is False:
         lines.append(t("conductor.rt_failed"))
     return "\n".join(lines)
+
+
+def _real_place(bar: Mapping[str, Any], words: _Names) -> str:
+    """A real task's datastore with its namespace, as a planned bar names it; "" without a namespace."""
+    if not bar.get("ns") or not bar.get("host"):
+        return ""
+    return "/".join(words.store(bar["host"], bar["store"], bar["ns"]))
 
 
 def _place(items: list[dict[str, Any]]) -> int:
@@ -620,6 +634,15 @@ def _notes(
                 ),
             }
         )
+    for (host, store, ns, group), why in sorted(kv for kv in info.waits.items() if (kv[0][0], kv[0][1]) in shown):
+        notes.append(
+            {
+                "cls": "info",
+                "text": t(
+                    f"conductor.rt_note_verify_waits_{why}", group=group, name=" / ".join(words.store(host, store, ns))
+                ),
+            }
+        )
     return notes
 
 
@@ -684,6 +707,13 @@ def _agg_tip(bar: Mapping[str, Any], tz: tzinfo, foreign: bool = False, own_note
     return "\n".join(lines)
 
 
+def _with_ns(parts: list[str], r: Mapping[str, Any]) -> list[str]:
+    """A datastore lane's name with the task's namespace (as `_Names.store`), a node lane's as it is."""
+    if not r.get("ns") or not r["lane"].startswith("ds:"):
+        return parts
+    return [*parts[:-1], f"{parts[-1]}/{r['ns']}"]
+
+
 def _real_jobs(
     real: list[Mapping[str, Any]],
     lane_names: Mapping[str, list[str]],
@@ -736,7 +766,7 @@ def _real_jobs(
                 "what": t(f"conductor.rt_kind_{kind}"),
                 "guest": r["guest"] or r["group"],
                 "group": r["group"] if r["guest"] else "",
-                "where": lane_names[r["lane"]],
+                "where": _with_ns(lane_names[r["lane"]], r),
                 "result": t("conductor.rt_result_failed_why", reason=why)
                 if result == "failed" and why
                 else t(f"conductor.rt_result_{result}")
@@ -1269,7 +1299,9 @@ def build(
                     bar.update(
                         row=None,
                         foreign=other,
-                        tip=_agg_tip(src, tz, other, note) if src.get("agg") else _real_tip(src, tz, other, note),
+                        tip=_agg_tip(src, tz, other, note)
+                        if src.get("agg")
+                        else _real_tip(src, tz, other, note, _real_place(src, words)),
                     )
                     used_foreign = used_foreign or other
                     used_plain = used_plain or not (other or bar["own"])
@@ -1519,11 +1551,18 @@ def load(cluster: Mapping[str, Any], now: datetime | None = None) -> dict[str, A
         day=night.get("day") if night else None,
         sync_active={k for k, modes in route_modes.items() if all(m == "active" for m in modes)},
         unchanged=observer.verify_unchanged(),
+        waits=_verify_waits(),
         maintenance=_maintenance_or_none(cid, now),
     )
     display = pbs_topology.display_names(connections)
     data["restore"] = restore_timeline.load(cid, now - BACK, now + AHEAD, now, display)  # stage 5
     return build(data, info, display)
+
+
+def _verify_waits() -> dict[tuple[str, str, str, str], str]:
+    from app.services.conductor import engine  # engine imports the dry run, which this module imports
+
+    return engine.last_verify_waits()
 
 
 def _maintenance_or_none(cluster_id: int, now: datetime) -> tuple[Any, ...]:

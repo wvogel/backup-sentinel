@@ -1564,6 +1564,8 @@
   "conductor.rt_log_truncated": "Nur die letzten {count} Zeilen.",
   "conductor.rt_result_failed_why": "fehlgeschlagen – {reason}",
   "conductor.rt_note_verify_unchanged": "Verify von {group} auf {name} nicht gestartet: Der letzte Verify dieser Gruppe ist fehlgeschlagen; seitdem hat sich nichts geändert.",
+  "conductor.rt_note_verify_waits_backup": "Verify von {group} auf {name} wartet auf das Backup von heute Nacht: Ein Verify danach prüft den alten und den neuen Snapshot in einem Durchgang.",
+  "conductor.rt_note_verify_waits_pull": "Verify von {group} auf {name} wartet auf den Offsite-Pull: Ein Verify danach prüft den alten und den neuen Snapshot in einem Durchgang.",
   "conductor.rt_exec_failed_detail": "versucht: fehlgeschlagen – {detail}",
   "conductor.rt_exec_aborted": "abgebrochen",
   "conductor.rt_exec_aborted_why": "von Sentinel abgebrochen: {reason}",

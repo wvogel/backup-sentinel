@@ -25,6 +25,17 @@ Back-off: a sync, verify, prune or GC candidate whose `State.not_before` entry
 lies in the future is skipped, so a failing task does not block the line or
 slot.
 
+A verify waits for a write of its group that is about to come (`verify_wait`), so one task covers the old and
+the new snapshot (PBS reads a chunk once per task): the guest's own backup on a backup namespace, the route's
+pull on an offsite namespace (a source snapshot not pulled yet, or the source's backup of tonight: backup ->
+pull). Only when the write would fall inside the verify's expected run (its last successful duration,
+`State.verify_est_s`, else VERIFY_DEFAULT_S, plus VERIFY_WAIT_MARGIN, at most VERIFY_WAIT_LEAD_MAX) or is
+pending right now, and only when it is really coming: not for an hourly guest, a guest gone, excluded or
+needing attention, a node offline or in maintenance, a backup or pull in its failure back-off, a cluster or
+route not conducted (mode active or dry run), paused, stopped or in maintenance (now or when the night
+starts). A pending write holds at most VERIFY_WAIT_MAX: from the start of the backup day for a backup, from the
+end of the source snapshot for a pull; after that the verify runs anyway.
+
 A group whose last own verify failed is not verified again until it changed (a
 new or removed snapshot, a verification after it: `State.verify_unchanged`, the
 observer derives it from the database) - a verify that fails deterministically
@@ -278,6 +289,7 @@ class _Ctx:
     actions: list[Action] = field(default_factory=list)
     restore: list[RestoreVerdict] = field(default_factory=list)
     _emitted: set[Action] = field(default_factory=set)
+    _writers: dict[GroupKey, list[Guest]] | None = None
 
     @classmethod
     def build(cls, state: State) -> _Ctx:
@@ -295,6 +307,15 @@ class _Ctx:
         self._emitted.add(action)
         self.actions.append(action)
         self.occ.choose(action)
+
+    def writers(self) -> dict[GroupKey, list[Guest]]:
+        """Group -> the guests whose backup (target) or pull (offsite) writes it."""
+        if self._writers is None:
+            self._writers = {}
+            for g in self.state.guests:
+                for key in {g.target, g.offsite} - {None}:
+                    self._writers.setdefault(key, []).append(g)
+        return self._writers
 
     def maintained(self) -> list[Datastore]:
         """Datastores whose duties (prune, GC, verify) Sentinel may start now."""
@@ -683,11 +704,106 @@ def _being_written(ctx: _Ctx, key: GroupKey) -> bool:
     return ctx.occ.has_group("backup", key) or ctx.occ.has_group("sync", key)
 
 
+VERIFY_DEFAULT_S = 3600  # a group without a verify on record: one hour (as the dry run's UNKNOWN_S)
+VERIFY_WAIT_MARGIN = timedelta(minutes=30)  # a verify must end this long before the write to not wait for it
+VERIFY_WAIT_LEAD_MAX = timedelta(hours=8)  # a verify never waits longer than this for a write still to start
+VERIFY_WAIT_MAX = timedelta(hours=12)  # nor for a pending write: from the backup day's start / the snapshot's end
+WAIT_BACKUP = "backup"
+WAIT_PULL = "pull"
+
+
+def _next_backup(ctx: _Ctx, g: Guest) -> datetime | None:
+    """When the guest's next backup is expected to start: `now` while it is pending (due in the night window,
+    for at most VERIFY_WAIT_MAX after the backup day's start), else the start of the next backup day (a
+    weekly guest not due: of the next backup week). None: no backup is coming that a verify should wait for -
+    an hourly guest (its next backup is always near), a guest gone, excluded or needing attention, its node
+    offline or in maintenance, its retry in the back-off gap, its own backup still open, a cluster not
+    conducted or held (now or at that start), the global switches."""
+    state, now = ctx.state, ctx.state.now
+    if g.plan.cadence == "hourly" or not g.plan.backup or g.target is None or g.needs_attention or g.gone:
+        return None
+    c = ctx.clusters.get(g.cluster_id)
+    if not _cluster_may_start(c, state):
+        return None
+    node = ctx.nodes.get((g.cluster_id, g.node))
+    if node is None or not node.online or _active(node.maintenance_until, now):
+        return None
+    if (g.attempts and _held_back(ctx, "backup", g.target)) or g.target in state.open_backup_groups:
+        return None
+    if night_due(g, state.snaps.get(g.target), c):
+        if in_night(c, now) and now - c.day_start < VERIFY_WAIT_MAX:
+            return now
+        start = c.day_start + timedelta(days=1)
+    elif g.plan.cadence == "weekly":
+        start = c.week_start + timedelta(days=7)
+    else:
+        start = c.day_start + timedelta(days=1)
+    return None if _cluster_held(c, start) else start
+
+
+def _next_pull(ctx: _Ctx, g: Guest) -> datetime | None:
+    """When the route's next pull of the guest's offsite group is expected: not before the route's next cycle
+    when this one's pull is done, not before the window opens (`Route.next_open`), and only for a write to
+    copy - a finished, encrypted source snapshot newer than every copy that ended within VERIFY_WAIT_MAX, or
+    the source's next backup (`_next_backup`: backup -> pull). None: no pull is coming (route unknown, off or
+    held, the pull in its back-off, nothing to copy)."""
+    state, now = ctx.state, ctx.state.now
+    r = next((r for r in state.routes if r.id == g.route_id), None)
+    if r is None or g.offsite is None or g.target is None or not _pull_may_start(ctx, g, r):
+        return None
+    if _held_back(ctx, "sync", g.offsite):
+        return None
+    copied = max((s.time for s in state.snaps.get(g.offsite, ())), default=None)
+    new = [s for s in finished(state.snaps.get(g.target)) if s.encrypted and (copied is None or s.time > copied)]
+    writes = []
+    if new and now - max(s.ended for s in new) < VERIFY_WAIT_MAX:
+        writes.append(now)
+    if (backup := _next_backup(ctx, g)) is not None:
+        writes.append(backup)
+    if not writes:
+        return None
+    at = max(min(writes), now if _sync_due(ctx, g, r) else r.cycle_start + timedelta(days=7))
+    if _window_open(r, now):
+        return at
+    return None if r.next_open is None else max(at, r.next_open)
+
+
+def verify_wait(ctx: _Ctx, key: GroupKey) -> str:
+    """Why a verify of the group waits now (WAIT_BACKUP / WAIT_PULL), "" when it does not: a write of the
+    group is pending or would start before the verify ended (see the module docstring)."""
+    est = ctx.state.verify_est_s.get(key) or VERIFY_DEFAULT_S
+    horizon = ctx.state.now + min(timedelta(seconds=est) + VERIFY_WAIT_MARGIN, VERIFY_WAIT_LEAD_MAX)
+    for g in ctx.writers().get(key, ()):
+        if g.target == key and (at := _next_backup(ctx, g)) is not None and at < horizon:
+            return WAIT_BACKUP
+        if g.offsite == key and (at := _next_pull(ctx, g)) is not None and at < horizon:
+            return WAIT_PULL
+    return ""
+
+
+def verify_waits(state: State) -> dict[GroupKey, str]:
+    """The groups with an open snapshot on a datastore whose duties may start that wait for a write
+    (`verify_wait`) -> why: for the Run tab. A group held for another reason (its back-off, a failed verify
+    with nothing changed since) is left out: that reason is the one to show."""
+    ctx = _Ctx.build(state)
+    out = {}
+    for d in ctx.maintained():
+        for key, snaps in state.snaps.items():
+            if key[:2] != d.key or not any(_needs_verify(s, d, state.now) for s in finished(snaps)):
+                continue
+            if key in state.verify_unchanged or _held_back(ctx, "verify", key):
+                continue
+            if why := verify_wait(ctx, key):
+                out[key] = why
+    return out
+
+
 def _verify_order(ctx: _Ctx, d: Datastore) -> list[GroupKey]:
     """First the newest snapshot of guests with an offsite route (newest first),
     so something fresh is verified for the pull; then the group with the oldest
     unverified or outdated snapshot. Ties by group key. A group being written
-    (backup or pull into it, running or chosen) is not verified now."""
+    (backup or pull into it, running or chosen) is not verified now, nor one whose
+    write is about to come (`verify_wait`)."""
     now = ctx.state.now
     offsite_sources = {g.target for g in ctx.state.guests if g.route_id is not None and g.offsite is not None}
     first: list[tuple[float, GroupKey]] = []
@@ -702,10 +818,11 @@ def _verify_order(ctx: _Ctx, d: Datastore) -> list[GroupKey]:
             continue
         newest = max(snaps, key=lambda s: s.time)
         if key in offsite_sources and _needs_verify(newest, d, now):
-            first.append((-newest.time.timestamp(), key))
+            if not verify_wait(ctx, key):  # a write of it is about to come: one verify after it
+                first.append((-newest.time.timestamp(), key))
             continue
         pending = [s.time for s in snaps if _needs_verify(s, d, now)]
-        if pending:
+        if pending and not verify_wait(ctx, key):
             rest.append((min(pending), key))
     return [k for _, k in sorted(first)] + [k for _, k in sorted(rest)]
 

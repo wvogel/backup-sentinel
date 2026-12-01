@@ -394,3 +394,28 @@ class TrimTests(EngineTestCase):
             cur.execute("SELECT upid FROM conductor_tasks")
             left = {row["upid"] for row in cur.fetchall()}
         self.assertEqual(left, {"UPID:old_protect", "UPID:old_unprotect", "UPID:old_open", "UPID:recent_gc"})
+
+
+class VerifyWaitTests(EngineTestCase):
+    """The groups whose verify waits for a write of them: for the Run tab, from the plan that applies."""
+
+    def waiting_state(self, ds_mode: str) -> State:
+        last_night = Snap(DAY_START + timedelta(minutes=10), DAY_START + timedelta(minutes=40), None, True)
+        # 12:00, the next backup day starts 17:30: a verify of 6 h would still run then
+        return make_state(NOW, self.cid, ds_mode=ds_mode, snaps={KEY: (last_night,)}, verify_est_s={KEY: 6 * 3600})
+
+    def test_the_dry_run_waits_and_says_so(self) -> None:
+        db.set_conductor_cluster(self.cid, mode="dry_run")
+        db.set_conductor_datastore(*DS, mode="dry_run")
+        self.state = self.waiting_state("dry_run")
+        self.tick()
+        self.assertNotIn("start_verify", [d["kind"] for d in self.decisions()])
+        self.assertEqual(engine.last_verify_waits(), {KEY: "backup"})
+
+    def test_the_real_plan_does_not_wait_for_a_cluster_in_dry_run(self) -> None:
+        db.set_conductor_cluster(self.cid, mode="dry_run")
+        db.set_conductor_datastore(*DS, mode="active")
+        self.state = self.waiting_state("active")
+        self.tick()
+        self.assertIn("start_verify", [a.kind for a in self.acted_actions()])
+        self.assertEqual(engine.last_verify_waits(), {})

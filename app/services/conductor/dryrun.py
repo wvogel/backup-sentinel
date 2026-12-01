@@ -26,7 +26,7 @@ from app import db
 from app.services import job_view, topology_store
 from app.services.conductor import observer
 from app.services.conductor.model import Action, GroupKey, Snap, State, Task
-from app.services.conductor.planner import expected_backup_s, plan
+from app.services.conductor.planner import expected_backup_s, plan, verify_waits
 
 logger = logging.getLogger(__name__)
 
@@ -254,11 +254,12 @@ def tick(now: datetime) -> None:
     engine.tick(now, act=None)
 
 
-def record(obs: observer.Observation, now: datetime) -> None:
+def record(obs: observer.Observation, now: datetime) -> dict[GroupKey, str]:
     """The dry-run half of a cycle (see the module docstring): lay the dry
     run's virtual tasks over the observation, plan, record what a switch in
     dry run would start. A datastore in mode `active` gets no rows (its real
-    tasks are Sentinel's own)."""
+    tasks are Sentinel's own). Returns the groups on datastores in dry run whose
+    verify waits for a write of them (`planner.verify_waits`), for the Run tab."""
     with _lock:
         rows = db.list_conductor_decisions(now - timedelta(days=EFFECT_DAYS), mode=MODE)
         rows += [r for r in db.latest_protection_decisions(MODE) if r["id"] not in {x["id"] for x in rows}]
@@ -285,6 +286,8 @@ def record(obs: observer.Observation, now: datetime) -> None:
         db.insert_conductor_decisions(new)  # ended marks and trimming: engine.tick, for every mode
         if new:
             logger.debug("Conductor dry run: %d decision(s) recorded", len(new))
+        dry = {d.key for d in state.datastores if d.mode == "dry_run"}
+        return {k: why for k, why in verify_waits(state).items() if k[:2] in dry}
 
 
 # --- the timeline (data only; the cluster page draws it) ---
@@ -455,6 +458,9 @@ def timeline(
                 "end": task["ended"],
                 "ok": task["ok"],
                 "cluster_guest": mine,
+                "host": task["host"],
+                "store": task["store"],
+                "ns": task["ns"],
             }
         )
     for own in sorted(own_rows, key=lambda t: t["id"]):
@@ -473,12 +479,18 @@ def timeline(
             ended, ok = seen_row["ended"], seen_row["ok"]  # PBS says it is over; the executor has not noticed yet
         if lane is None or own["started_at"] >= until or (ended or now) < since:
             continue
+        # The guest's name only with the evidence a PBS task needs (`owns_group`): this cluster's own backup or
+        # pull, else the namespace - another cluster's vm/100 on a shared datastore is not this cluster's vm/100.
+        named = own["grp"] in names and not other_cluster
+        if named and not (own["kind"] in ("backup", "sync") and own.get("cluster_id") == cluster_id):
+            place = (own["pbs_host"], own["store"], own["ns"] or "")
+            named = owns_group(place, own["grp"], own["kind"], own["started_at"], places, pve_runs)
         real.append(
             {
                 "lane": lane,
                 "kind": own["kind"],
                 "group": own["grp"],
-                "guest": names.get(own["grp"]) if own["grp"] and not other_cluster else None,
+                "guest": names.get(own["grp"]) if named else None,
                 "start": own["started_at"],
                 "end": ended,
                 "ok": ok,
@@ -487,6 +499,9 @@ def timeline(
                 "excerpt": own.get("log_excerpt"),
                 "task_id": own["id"],
                 "cluster_id": own.get("cluster_id"),  # an own backup's cluster (its count is the cluster's)
+                "host": own["pbs_host"],
+                "store": own["store"],
+                "ns": own["ns"] or "",
             }
         )
 

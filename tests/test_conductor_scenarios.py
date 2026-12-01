@@ -582,8 +582,18 @@ class Scenarios(unittest.TestCase):
         self.assertTrue(done_during)
         pruned = {key for t, key in w.prunes if t >= gc.end}
         self.assertTrue(done_during <= pruned, "their prunes waited for the GC")
-        old = [s for v in w.snaps.values() for s in v if s.ended is not None and s.ended < w.now - timedelta(hours=4)]
+        # A group whose next backup is pending waits for it (at most planner.VERIFY_WAIT_MAX): one verify then
+        # takes both snapshots.
+        waiting = {k for k, why in planner_module.verify_waits(w.state()).items() if why == "backup"}
+        old = [
+            s
+            for k, v in w.snaps.items()
+            if k not in waiting
+            for s in v
+            if s.ended is not None and s.ended < w.now - timedelta(hours=4)
+        ]
         self.assertTrue(all(s.verified is not None for s in old), "verify catches up")
+        self.assertLessEqual(len(waiting), 2, "only the night's last guests wait for their next backup")
 
     def test_offsite_copies_get_their_own_verify(self):
         w = world_at(FRI)
@@ -799,11 +809,14 @@ class Scenarios(unittest.TestCase):
         self.assertEqual([t.astimezone(berlin).strftime("%H:%M") for t in first], ["18:30", "18:30"])
 
     def test_backup_may_start_while_its_group_is_verified(self):
-        w = world_at(SAT - timedelta(minutes=30), verify_snap_s=20 * M)
+        w = world_at(SAT - timedelta(minutes=45), verify_snap_s=20 * M)
         w.add_guest(101, "pve-node-1", DS_A, inc_s=30 * M, full_s=2 * H)
         w.seed(days=4)
         target = w.guest(101).target
         w.snaps[target] = [replace(s, verified=None, verified_on=None) for s in w.snaps[target]]
+        # Its last verify took a minute (one snapshot): it would end long before the backup, so it does not wait
+        # for it - and runs 80 minutes.
+        w.verify_est[target] = 60
         w.run(SAT + timedelta(hours=5, minutes=30), step_s=60)
         assert_invariants(w)
 

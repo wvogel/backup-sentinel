@@ -321,3 +321,18 @@ def in_window(windows: list[dict], at: datetime, tz: ZoneInfo) -> tuple[bool, da
                 if best is None or finish > best:
                     best = finish
     return (best is not None, best)
+
+
+def next_window_start(windows: list[dict], at: datetime, tz: ZoneInfo) -> datetime | None:
+    """The next start of any window strictly after `at` (UTC), None without windows. Wall-clock like
+    `in_window`."""
+    local = at.astimezone(tz)
+    now = local.weekday() * 1440 + local.hour * 60 + local.minute
+    week_start = datetime(local.year, local.month, local.day) - timedelta(days=local.weekday())
+    best: datetime | None = None
+    for window in windows:
+        ahead = (_minute(window["from"]) - now) % _WEEK_MINUTES or _WEEK_MINUTES
+        start = (week_start + timedelta(minutes=now + ahead)).replace(tzinfo=tz).astimezone(UTC)
+        if best is None or start < best:
+            best = start
+    return best

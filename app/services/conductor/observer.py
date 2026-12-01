@@ -59,7 +59,7 @@ from app.services.conductor.model import (
     Task,
 )
 from app.services.conductor.prefill import KEEP_KEYS
-from app.services.conductor.settings import GuestPlan, in_window
+from app.services.conductor.settings import GuestPlan, in_window, next_window_start
 from app.services.pbs import (
     fetch_datastore_maintenance,
     fetch_gc_status,
@@ -2340,6 +2340,7 @@ def _observe(now: datetime) -> Observation:
         open_backup_groups=open_backup_groups,
         verify_aborted_for_backup=verify_aborted_for_backup(own_rows),
         restore_queue=_restore_queue(),  # stage 5: the queued restore tests the gate was asked about
+        verify_est_s=verify_est,  # how long a verify of a group runs: a verify waits for a write inside it
     )
     # --- stage 4: offsite --- Sentinel's own pulls: their groups, last pulls, back-off and estimates
     state = offsite_observe.apply(
@@ -2415,6 +2416,7 @@ def _route(r: Mapping[str, Any], now: datetime, tz: ZoneInfo, app: Mapping[str, 
         cycle_start=cycle_start(now, tz, chain.resolve_route_value("cycle_start", r, app).value),
         longest_window_s=longest_window_s(windows),
         mode=r.get("mode") or "off",  # stage 4: the route's own switch
+        next_open=None if is_open else next_window_start(windows, now, tz),
     )
 
 

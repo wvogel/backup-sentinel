@@ -29,8 +29,8 @@ from datetime import datetime, timedelta
 
 from app import db
 from app.services.conductor import dryrun, maintenance, observer
-from app.services.conductor.model import Action, State
-from app.services.conductor.planner import plan
+from app.services.conductor.model import Action, GroupKey, State
+from app.services.conductor.planner import plan, verify_waits
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +49,9 @@ Act = Callable[[list[Action], observer.Observation, datetime], None]
 _lock = threading.Lock()  # one tick at a time in this process
 _last_lock = threading.Lock()
 _last: tuple[observer.Observation, list[Action]] | None = None
+# The last tick's groups whose verify waits for a write about to come (`planner.verify_waits`) -> why: on an
+# active datastore from the real plan's state, on one in dry run from the dry run's. For the Run tab's notes.
+_waits: dict[GroupKey, str] = {}
 _lock_busy_logged = False
 _lock_lost_logged = False
 
@@ -57,13 +60,26 @@ def reset() -> None:
     """Forget the last tick (tests)."""
     global _lock_busy_logged, _lock_lost_logged
     _set_last(None)
+    _set_waits({})
     _lock_busy_logged = _lock_lost_logged = False
+
+
+def _set_waits(value: dict[GroupKey, str]) -> None:
+    global _waits
+    with _last_lock:
+        _waits = value
 
 
 def _set_last(value: tuple[observer.Observation, list[Action]] | None) -> None:
     global _last
     with _last_lock:
         _last = value
+
+
+def last_verify_waits() -> dict[GroupKey, str]:
+    """The groups whose verify waited for a write of them in the last tick (see `_waits`)."""
+    with _last_lock:
+        return dict(_waits)
 
 
 def last() -> tuple[observer.Observation, list[Action]] | None:
@@ -142,10 +158,13 @@ def tick(now: datetime, act: Act | None = None) -> None:
             _set_last(None)
             obs = observer.observe_full(now)
             failure: Exception | None = None
+            waits: dict[GroupKey, str] = {}
             try:
                 state = real_state(obs.state)
                 real = plan(state)  # nothing virtual in it, no backup or sync of a cluster not active
                 _set_last((obs, real))
+                active = {d.key for d in state.datastores if d.mode == "active"}
+                waits.update((k, why) for k, why in verify_waits(state).items() if k[:2] in active)
                 if act is not None:
                     if lock.alive():
                         _lock_lost_logged = False
@@ -157,12 +176,13 @@ def tick(now: datetime, act: Act | None = None) -> None:
                 failure = exc
             if dry_run:
                 try:
-                    dryrun.record(obs, now)
+                    waits.update(dryrun.record(obs, now) or {})
                 except Exception as exc:
                     if failure is None:
                         failure = exc
                     else:
                         logger.exception("Conductor dry run failed as well")
+            _set_waits(waits)
             try:  # mark ended virtual tasks, delete rows older than KEEP_DAYS: dry run and active alike
                 db.finish_conductor_decisions(now, now - timedelta(days=dryrun.KEEP_DAYS))
                 db.trim_own_tasks(now - timedelta(days=OWN_TASK_KEEP_DAYS))  # protect/unprotect are kept
