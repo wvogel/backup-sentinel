@@ -30,6 +30,7 @@ from app.services.conductor import (
     restore_timeline,
     sync_exec,  # stage 4: offsite
 )
+from app.services.conductor.planner import PULL_HOLDS
 
 BACK = timedelta(hours=24)
 AHEAD = timedelta(hours=12)
@@ -94,6 +95,8 @@ class Info:
     unchanged: Collection[tuple[str, str, str, str]] = ()
     # Groups whose verify waits for a write of them about to come -> "backup" | "pull" (engine.last_verify_waits()).
     waits: Mapping[tuple[str, str, str, str], str] = field(default_factory=dict)
+    # Active routes with offsite copies missing and why they are not pulled now (engine.last_pull_holds()).
+    pulls: Collection[Mapping[str, Any]] = ()
     # The cluster's maintenance windows around the shown period (`maintenance.Span`, overlapping ones as one):
     # a shaded band across its node lanes, and the text of a backup held by one.
     maintenance: tuple[Any, ...] = ()
@@ -658,6 +661,18 @@ def _notes(
                 "text": t(
                     f"conductor.rt_note_verify_waits_{why}", group=group, name=" / ".join(words.store(host, store, ns))
                 ),
+            }
+        )
+    for route in info.pulls:
+        if route["src"][:2] not in shown and route["dst"][:2] not in shown:
+            continue
+        counts = route["counts"]
+        parts = [t(f"conductor.rt_pull_{why}", n=counts[why]) for why in PULL_HOLDS if counts.get(why)]
+        name = " → ".join(" / ".join(words.store(*side)) for side in (route["src"], route["dst"]))
+        notes.append(
+            {
+                "cls": "info",
+                "text": t("conductor.rt_note_pulls", route=name, n=sum(counts.values()), parts="; ".join(parts)),
             }
         )
     return notes
@@ -1571,11 +1586,18 @@ def load(cluster: Mapping[str, Any], now: datetime | None = None) -> dict[str, A
         sync_active={k for k, modes in route_modes.items() if all(m == "active" for m in modes)},
         unchanged=observer.verify_unchanged(),
         waits=_verify_waits(),
+        pulls=_pull_holds(),
         maintenance=_maintenance_or_none(cid, now),
     )
     display = pbs_topology.display_names(connections)
     data["restore"] = restore_timeline.load(cid, now - BACK, now + AHEAD, now, display)  # stage 5
     return build(data, info, display)
+
+
+def _pull_holds() -> list[dict[str, Any]]:
+    from app.services.conductor import engine  # as `_verify_waits`
+
+    return engine.last_pull_holds()
 
 
 def _verify_waits() -> dict[tuple[str, str, str, str], str]:

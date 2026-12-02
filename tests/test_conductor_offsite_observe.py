@@ -113,3 +113,17 @@ def test_a_pull_jobs_source_is_its_remote_datastore() -> None:
     assert observer.job_sources([job, unknown, {**job, "job_id": "s-3", "direction": "push"}], hosts) == {
         (DS_B[0], "s-1"): (DS_A[0], DS_A[1])
     }
+
+
+def test_a_run_of_unknown_source_does_not_count_in_a_namespace_fed_from_several_datastores() -> None:
+    """A row stored before job ids were (or of a job that is gone): with two sources into the namespace nobody
+    knows whose run it was, so no group is marked pulled by it; with one source it counts as ever."""
+    one = guest(100, ds=DS_A, offsite=DS_B, route_id=1)
+    two = guest(101, ds=(DS_A[0], "store-other"), offsite=DS_B, route_id=2)
+    ok = NOW - timedelta(days=1)
+    rows = [{"host": DS_B[0], "store": DS_B[1], "ns": "", "group": "", "kind": "sync", "upid": "UPID:x",
+             "started": ok, "ended": ok, "ok": True, "job_id": ""}]  # fmt: skip
+    last, _failures = observer._sync_history(observer._History(rows), [one, two], {})
+    assert last == {}
+    last, _failures = observer._sync_history(observer._History(rows), [one], {})
+    assert last[one.offsite] == ok

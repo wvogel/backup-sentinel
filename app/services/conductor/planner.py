@@ -94,6 +94,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from app.services.conductor import maintenance
 from app.services.conductor.maintenance import Span
@@ -795,6 +796,56 @@ def verify_waits(state: State) -> dict[GroupKey, str]:
                 continue
             if why := verify_wait(ctx, key):
                 out[key] = why
+    return out
+
+
+# Why a missing offsite copy is not being pulled right now, in the order the reasons are checked.
+PULL_HOLDS = ("running", "cycle", "not_pullable", "window", "held", "backoff", "namespace", "busy", "line", "fit",
+              "next")  # fmt: skip
+
+
+def _pull_hold(ctx: _Ctx, g: Guest, r: Route) -> str:
+    """One of `PULL_HOLDS` for a guest whose newest pullable snapshot has no copy offsite."""
+    if ctx.occ.has_group("sync", g.offsite):
+        return "running"
+    if not _sync_due(ctx, g, r):
+        return "cycle"
+    if not _pullable(ctx.state.snaps.get(g.target)):
+        return "not_pullable"
+    if not _window_open(r, ctx.state.now):
+        return "window"
+    if not _pull_may_start(ctx, g, r):
+        return "held"
+    if _held_back(ctx, "sync", g.offsite):
+        return "backoff"
+    if _namespace_pull_running(ctx, g.offsite):
+        return "namespace"
+    src, dst = (g.target[0], g.target[1]), (g.offsite[0], g.offsite[1])
+    if not (_sync_end_ok(ctx, src) and _sync_end_ok(ctx, dst)):
+        return "busy"
+    if not _line_free(ctx, src, dst):
+        return "line"
+    return "next" if _may_start_in_window(ctx, g, r) else "fit"
+
+
+def pull_holds(state: State) -> list[dict[str, Any]]:
+    """Per active route with offsite copies missing (the newest pullable snapshot of a guest is not offsite):
+    {"src", "dst", "counts": {reason: groups}} with the reasons of `PULL_HOLDS` - what the Run tab says when
+    "nothing happens". A group whose copy is current is not counted; a group several guests share counts once."""
+    ctx = _Ctx.build(state)
+    routes = {r.id: r for r in state.routes if r.mode == "active"}
+    found: dict[int, dict[GroupKey, str]] = {}
+    for g in state.guests:
+        r = routes.get(g.route_id) if g.route_id is not None else None
+        if r is None or g.offsite is None or g.target is None or _nothing_new(ctx, g):
+            continue
+        found.setdefault(r.id, {}).setdefault(g.offsite, _pull_hold(ctx, g, r))
+    out = []
+    for rid in sorted(found):
+        counts: dict[str, int] = {}
+        for why in found[rid].values():
+            counts[why] = counts.get(why, 0) + 1
+        out.append({"src": routes[rid].src, "dst": routes[rid].dst, "counts": counts})
     return out
 
 

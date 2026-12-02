@@ -30,7 +30,7 @@ from datetime import datetime, timedelta
 from app import db
 from app.services.conductor import dryrun, maintenance, observer
 from app.services.conductor.model import Action, GroupKey, State
-from app.services.conductor.planner import plan, verify_waits
+from app.services.conductor.planner import plan, pull_holds, verify_waits
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +52,8 @@ _last: tuple[observer.Observation, list[Action]] | None = None
 # The last tick's groups whose verify waits for a write about to come (`planner.verify_waits`) -> why: on an
 # active datastore from the real plan's state, on one in dry run from the dry run's. For the Run tab's notes.
 _waits: dict[GroupKey, str] = {}
+# The last tick's active routes with offsite copies missing and why they are not pulled (`planner.pull_holds`).
+_pull_holds: list[dict] = []
 _lock_busy_logged = False
 _lock_lost_logged = False
 
@@ -61,6 +63,7 @@ def reset() -> None:
     global _lock_busy_logged, _lock_lost_logged
     _set_last(None)
     _set_waits({})
+    _set_pull_holds([])
     _lock_busy_logged = _lock_lost_logged = False
 
 
@@ -68,6 +71,18 @@ def _set_waits(value: dict[GroupKey, str]) -> None:
     global _waits
     with _last_lock:
         _waits = value
+
+
+def _set_pull_holds(value: list[dict]) -> None:
+    global _pull_holds
+    with _last_lock:
+        _pull_holds = value
+
+
+def last_pull_holds() -> list[dict]:
+    """The active routes with offsite copies missing in the last tick and why (see `_pull_holds`)."""
+    with _last_lock:
+        return list(_pull_holds)
 
 
 def _set_last(value: tuple[observer.Observation, list[Action]] | None) -> None:
@@ -165,6 +180,7 @@ def tick(now: datetime, act: Act | None = None) -> None:
                 _set_last((obs, real))
                 active = {d.key for d in state.datastores if d.mode == "active"}
                 waits.update((k, why) for k, why in verify_waits(state).items() if k[:2] in active)
+                _set_pull_holds(pull_holds(state))
                 if act is not None:
                     if lock.alive():
                         _lock_lost_logged = False

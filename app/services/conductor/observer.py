@@ -2523,7 +2523,10 @@ def _sync_history(
 
     Two routes may copy into ONE namespace from different datastores. A run of a job whose source is known
     (`sources`, by its job id) counts only for the groups whose guest backs up into that source: another
-    route's run copied nothing of this group, so it neither marks it pulled this cycle nor backs it off."""
+    route's run copied nothing of this group, so it neither marks it pulled this cycle nor backs it off. A run
+    whose source is NOT known (a job that is gone, a row stored before job ids were) does not count in a
+    namespace fed from several datastores: counting it could hide a missed copy for a whole cycle, not counting
+    it costs at most one pull that finds something new (a group whose copy is current is never pulled)."""
     sources = sources or {}
     last: dict[GroupKey, datetime] = {}
     runs: dict[GroupKey, list[tuple[datetime, datetime | None, bool | None]]] = {}
@@ -2531,6 +2534,16 @@ def _sync_history(
     for g in guests:
         if g.offsite and g.target:
             origins.setdefault(g.offsite, set()).add((g.target[0], g.target[1]))
+    fed: dict[Place, set[DsKey]] = {}  # (host, store, a run's namespace) -> the datastores its groups come from
+
+    def several_sources(host: str, store: str, ns: str) -> bool:
+        place = (host, store, ns)
+        if place not in fed:
+            fed[place] = {
+                o for k, found in origins.items() if (k[0], k[1]) == (host, store) and _under(k[2], ns) for o in found
+            }
+        return len(fed[place]) > 1
+
     for key in {g.offsite for g in guests if g.offsite}:
         for row in history.sync_by_store.get((key[0], key[1]), ()):
             if not _under(key[2], row["ns"]):
@@ -2543,6 +2556,8 @@ def _sync_history(
             source = sources.get((key[0], row.get("job_id") or ""))
             if source is not None and origins.get(key) and source not in origins[key]:
                 continue  # another route's job into the same namespace
+            if source is None and several_sources(key[0], key[1], row["ns"]):
+                continue  # whose run it was is not known
             runs.setdefault(key, []).append((row["started"], row["ended"], row["ok"]))
             if row["ok"] and row["ended"] is not None:
                 last[key] = max(last.get(key, row["ended"]), row["ended"])

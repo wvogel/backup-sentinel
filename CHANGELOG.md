@@ -5,6 +5,14 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.7.3] - 2026-12-03
+
+### Added
+- **Run tab: why offsite copies are not being pulled.** For every active route of a datastore the diagram shows that has copies missing (a guest's newest verified and encrypted snapshot is not offsite), a note says how many and why, by reason: being pulled now, already pulled in this weekly cycle, no verified and encrypted snapshot yet, waiting for the next window, held (pause, stop, maintenance), backing off after a failure, a sync running into the namespace, a slow datastore busy, no free pull slot, no longer fitting this window, or starting next. From the last cycle's plan; no call to a PBS.
+
+### Fixed
+- **Offsite: a sync run whose source is not known no longer marks a whole shared namespace as pulled.** v4.7.2 attributes a foreign sync job's run to its own source datastore by the job's id. Runs stored before job ids were recorded (and runs of a job that is gone) carry none and still counted for every group in the namespace, so the groups of a second route into that namespace kept waiting for the next weekly cycle. Such a run now does not count in a namespace fed from several datastores (with one source it counts as before). Not counting costs at most one pull that finds something new: a group whose copy is current is never pulled.
+
 ## [v4.7.2] - 2026-12-01
 
 ### Fixed
