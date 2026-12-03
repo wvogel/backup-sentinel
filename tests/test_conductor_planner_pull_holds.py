@@ -34,7 +34,7 @@ def test_the_reasons_in_the_order_they_are_checked() -> None:
     cycle, raw, due = (guest(v, offsite=DS_B, route_id=1) for v in (100, 101, 102))
     last = {cycle.offsite: CYCLE_START + timedelta(hours=1)}
     s = build([cycle, raw, due], routes=[route(mode="active")], last_sync=last, unverified={101})
-    assert counts(s)[((*DS_A, ""), (*DS_B, ""))] == {"cycle": 1, "not_pullable": 1, "next": 1}
+    assert counts(s)[((*DS_A, ""), (*DS_B, ""))] == {"not_pullable": 1, "next": 1}  # pulled this cycle: not owed
     closed = build([due], routes=[route(mode="active", window_open=False, window_end=None)])
     assert counts(closed)[((*DS_A, ""), (*DS_B, ""))] == {"window": 1}
     backed = build([due], routes=[route(mode="active")], not_before={("sync", due.offsite): NOW + timedelta(hours=1)})

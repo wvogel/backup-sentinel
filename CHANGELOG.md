@@ -5,6 +5,11 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.7.6] - 2026-12-03
+
+### Changed
+- **Run tab: the offsite note names only pulls that are still owed.** The note counted every group whose offsite copy is older than its newest snapshot, including those *already pulled in this weekly cycle* – with daily backups and weekly pulls that is every group, every day, so the note read as if copies were missing while everything was as planned. A group pulled in this cycle is no longer counted; a route with nothing owed says nothing. The line is shorter: the datastores without the PBS names, short reasons (*Offsite store-a → store-c/site: 4 pulls are owed – 3 wait, datastore busy; 1 start next.*).
+
 ## [v4.7.5] - 2026-12-03
 
 ### Fixed

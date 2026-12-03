@@ -668,7 +668,7 @@ def _notes(
             continue
         counts = route["counts"]
         parts = [t(f"conductor.rt_pull_{why}", n=counts[why]) for why in PULL_HOLDS if counts.get(why)]
-        name = " → ".join(" / ".join(words.store(*side)) for side in (route["src"], route["dst"]))
+        name = " → ".join(words.store(*side)[-1] for side in (route["src"], route["dst"]))  # stores, no PBS names
         notes.append(
             {
                 "cls": "info",

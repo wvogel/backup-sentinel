@@ -799,17 +799,14 @@ def verify_waits(state: State) -> dict[GroupKey, str]:
     return out
 
 
-# Why a missing offsite copy is not being pulled right now, in the order the reasons are checked.
-PULL_HOLDS = ("running", "cycle", "not_pullable", "window", "held", "backoff", "namespace", "busy", "line", "fit",
-              "next")  # fmt: skip
+# Why a pull that is still owed in this cycle is not running right now, in the order the reasons are checked.
+PULL_HOLDS = ("running", "not_pullable", "window", "held", "backoff", "namespace", "busy", "line", "fit", "next")
 
 
 def _pull_hold(ctx: _Ctx, g: Guest, r: Route) -> str:
-    """One of `PULL_HOLDS` for a guest whose newest pullable snapshot has no copy offsite."""
+    """One of `PULL_HOLDS` for a guest whose pull of this cycle is still owed."""
     if ctx.occ.has_group("sync", g.offsite):
         return "running"
-    if not _sync_due(ctx, g, r):
-        return "cycle"
     if not _pullable(ctx.state.snaps.get(g.target)):
         return "not_pullable"
     if not _window_open(r, ctx.state.now):
@@ -829,9 +826,11 @@ def _pull_hold(ctx: _Ctx, g: Guest, r: Route) -> str:
 
 
 def pull_holds(state: State) -> list[dict[str, Any]]:
-    """Per active route with offsite copies missing (the newest pullable snapshot of a guest is not offsite):
-    {"src", "dst", "counts": {reason: groups}} with the reasons of `PULL_HOLDS` - what the Run tab says when
-    "nothing happens". A group whose copy is current is not counted; a group several guests share counts once."""
+    """Per active route with pulls still owed in this cycle (the newest pullable snapshot of a guest is not
+    offsite and the group was not pulled since the cycle began): {"src", "dst", "counts": {reason: groups}} with
+    the reasons of `PULL_HOLDS` - what the Run tab says when "nothing happens". A group pulled in this cycle is
+    not counted (its copy ages until the next cycle: the normal state), nor one whose copy is current; a group
+    several guests share counts once."""
     ctx = _Ctx.build(state)
     routes = {r.id: r for r in state.routes if r.mode == "active"}
     found: dict[int, dict[GroupKey, str]] = {}
@@ -839,6 +838,8 @@ def pull_holds(state: State) -> list[dict[str, Any]]:
         r = routes.get(g.route_id) if g.route_id is not None else None
         if r is None or g.offsite is None or g.target is None or _nothing_new(ctx, g):
             continue
+        if not ctx.occ.has_group("sync", g.offsite) and not _sync_due(ctx, g, r):
+            continue  # pulled in this cycle: nothing owed
         found.setdefault(r.id, {}).setdefault(g.offsite, _pull_hold(ctx, g, r))
     out = []
     for rid in sorted(found):

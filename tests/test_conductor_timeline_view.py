@@ -587,14 +587,13 @@ class EmptyStateTests(ViewTestCase):
     def test_a_route_with_missing_offsite_copies_says_how_many_and_why(self) -> None:
         pulls = [
             {"src": (HOST, "store-a", ""), "dst": ("off.example.de", "store-c", "site"),
-             "counts": {"next": 1, "cycle": 3}},
+             "counts": {"next": 1, "busy": 3}},
             {"src": ("other.example.de", "x", ""), "dst": ("off.example.de", "y", ""), "counts": {"next": 2}},
         ]  # fmt: skip
         texts = [n["text"] for n in build(data(), pulls=pulls)["notes"] if n["text"].startswith("Offsite")]
         self.assertEqual(len(texts), 1, texts)  # the route of a datastore the diagram does not show: no note
-        self.assertIn("4 copies are not current", texts[0])
-        self.assertIn("3 already pulled in this weekly cycle (again from the next cycle start); 1 start next.",
-                      texts[0])  # fmt: skip
+        self.assertEqual(texts[0], "Offsite store-a → store-c/site: 4 pulls are owed – 3 wait, datastore busy; "
+                                   "1 start next.")  # fmt: skip
 
     def test_a_verify_that_waits_for_a_write_of_its_group(self) -> None:
         waits = {
