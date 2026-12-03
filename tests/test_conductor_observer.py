@@ -960,6 +960,17 @@ class ObserverTestCase(unittest.TestCase):
         (snap,) = observer.observe(NOW).snaps[("pbs-a.example.de", "store-a", "", "vm/100")]
         self.assertIsNone(snap.ended)
 
+    def test_unfinished_copy_in_a_pulled_namespace_is_no_copy(self) -> None:
+        """What an aborted pull left behind (a snapshot directory without a manifest) is listed unfinished: it
+        stays in progress, with no pull running too, until a listing shows it finished."""
+        offsite, _ = self.offsite_setup()
+        at = NOW - timedelta(hours=14)
+        earlier = at - timedelta(days=1)
+        self.snapshot(self.pbs_b, "store-b", "vm/100", earlier, finished=True)
+        self.snapshot(self.pbs_b, "store-b", "vm/100", at, finished=False)
+        snaps = observer.observe(NOW).snaps[offsite]
+        self.assertEqual([(s.time, s.ended is None) for s in snaps], [(earlier, False), (at, True)])
+
     def test_in_progress_snapshot_does_not_count_for_the_bitmap(self) -> None:
         started = NOW - timedelta(minutes=20)
         self.running["pbs-a.example.de"] = [self.task("backup", "store-a", "vm/100", started=started)]

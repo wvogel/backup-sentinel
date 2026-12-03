@@ -709,7 +709,8 @@ def _snapshots(stored: _Stored, ctx: _SnapContext) -> _Snapshots:
 
     `ended` is None only for a snapshot still being written: unfinished in the
     stored listing AND its group's backup seen running now (or, on a PBS that
-    cannot be read, unfinished as listed). A finished one — or an unfinished
+    cannot be read, unfinished as listed; or in a namespace a pull writes into,
+    where an aborted pull leaves such a row behind). A finished one — or an unfinished
     one whose backup no longer runs on a readable PBS (it ended since the
     last sync) — ends when its PBS backup task ended, else after the logged
     duration, else at its own time. A running backup the listing does not
@@ -835,6 +836,12 @@ def _snapshots(stored: _Stored, ctx: _SnapContext) -> _Snapshots:
                 encrypted = event["encrypted"]
             if not row["finished"] and (key in running_groups or key[0] not in ctx.readable):
                 # in progress (or cannot be told)
+                out.append(Snap(at, None, None, bool(encrypted), protected=row.get("protected")))
+                continue
+            if not row["finished"] and sources is not None and not _task_near(backups.get(key, ()), at):
+                # A namespace a pull writes into: an unfinished row is a copy being pulled or what an aborted or
+                # failed pull left behind (a directory without a manifest). Its time is the source backup's, so no
+                # task tells the two apart: it is no copy until a listing shows it finished.
                 out.append(Snap(at, None, None, bool(encrypted), protected=row.get("protected")))
                 continue
             if not row["finished"] and _task_near(failed_backups.get(key, ()), at):

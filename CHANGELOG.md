@@ -5,6 +5,11 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.7.4] - 2026-12-03
+
+### Fixed
+- **Offsite: no verify of a copy an aborted pull left unfinished.** A pull Sentinel aborts at the end of the sync window can leave a snapshot directory without a manifest at the target. PBS lists it as unfinished, and with no backup running Sentinel took it for a snapshot that had finished since the last listing: the group's verify started and failed at once (*manifest load error*). In a namespace a pull writes into, a snapshot listed unfinished is now never a copy until a listing shows it finished: it gets no verify and no protection and does not count as the current copy, so the next pull fetches it.
+
 ## [v4.7.3] - 2026-12-03
 
 ### Added
