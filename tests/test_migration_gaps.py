@@ -30,6 +30,14 @@ def _versions() -> set[int]:
 
 class MigrationGapTest(unittest.TestCase):
     def test_a_v3_44_0_database_gets_33_and_38_after_35_and_36(self) -> None:
+        from app import db_core
+
+        def fresh_pool() -> None:  # re-added columns sit at the end: the pooled connections' cached plans are stale
+            if db_core._pool is not None:
+                db_core._pool.close()
+            db_core._pool = None
+
+        self.addCleanup(fresh_pool)
         self.addCleanup(db.init_db)  # whatever happens: the schema is complete again for the other tests
         with db.connect() as conn, conn.cursor() as cur:  # the database as v3.44.0 left it
             cur.execute("DELETE FROM schema_migrations WHERE version IN (33, 38)")
