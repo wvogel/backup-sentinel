@@ -267,6 +267,7 @@ def _datastores(
                     "row": row,
                     "gc": _inherited(inh, "gc_interval_days", host),
                     "verify": _inherited(inh, "verify_recheck_days", host),
+                    "verify_every": _inherited(inh, "verify_every_days", host),
                     "namespaces": namespaces,
                     "routes": mine,
                     "takeover": takeover_view.dialog_state(
@@ -344,6 +345,7 @@ def _pbs_dialogs(topology: Mapping[str, Any], hosts: Mapping[int, str], inh: Inh
                 "pulls": {"value": inherited_pulls.value, "title": inh.label(inherited_pulls.source)},
                 "gc": _app_only(inh, "gc_interval_days"),
                 "verify": _app_only(inh, "verify_recheck_days"),
+                "verify_every": _app_only(inh, "verify_every_days"),
                 "grid": {"rows": rows},
             }
     return result

@@ -1295,6 +1295,7 @@ class ObserverTestCase(unittest.TestCase):
         """30 snapshots of ct/9100: the oldest verified 40 days ago (outdated after 30), 27 verified by older
         tasks 1-27 days ago (recent), the two newest never verified. Returns (key, times, older upids)."""
         key = (*self.verify_setup()[:3], "ct/9100")
+        db.set_conductor_datastore(*key[:2], verify_every_days=1)  # its turn: last verified a day ago
         times = [NOW - timedelta(days=30, hours=-i) for i in range(30)]
         older = {}
         for i, at in enumerate(times):
@@ -1598,7 +1599,8 @@ class ObserverTestCase(unittest.TestCase):
         state = observer.observe(NOW)
         self.assertEqual((state.retention[primary], state.retention[offsite]), ({"keep-last": 12}, {"keep-last": 2}))
         prunes = {(a.ds, a.group): a.keep for a in plan(state) if a.kind == "prune"}
-        self.assertEqual(prunes, {(self.B, "vm/777"): {"keep-last": 2}})  # the others are being written or verified
+        # vm/100 is being written or verified; the verifies wait for the night's backups, so vm/555 is pruned too
+        self.assertEqual(prunes, {(self.A, "vm/555"): {"keep-daily": 9}, (self.B, "vm/777"): {"keep-last": 2}})
 
     def test_a_failed_verification_reaches_the_planner_and_waits_seven_days(self) -> None:
         key = self.verify_setup()

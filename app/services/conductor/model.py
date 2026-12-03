@@ -121,6 +121,10 @@ class Datastore:
     # definition, `observer.pull_namespaces`). There a snapshot's verification
     # may be the source's, so a verify must not rely on PBS's ignore-verified.
     pull_namespaces: frozenset[str] = frozenset()
+    # A group is verified again this many days after its last verification on this datastore (one task then
+    # takes every snapshot written since: PBS reads a chunk once per task). 0: no cadence, every open
+    # snapshot at once.
+    verify_every_days: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -224,6 +228,9 @@ class State:
     # group -> seconds its last successful verify took (the observer's `verify_est`, from the task history with
     # Sentinel's own tasks merged in): how long a verify of it would run (`planner.verify_wait`).
     verify_est_s: Mapping[GroupKey, int] = field(default_factory=dict)
+    # datastore -> start of the latest verify there (any group, whoever started it; from the task history with
+    # Sentinel's own tasks merged in): whether the backup day's first verify has started (`planner._verify_order`).
+    last_verify_start: Mapping[DsKey, datetime] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)

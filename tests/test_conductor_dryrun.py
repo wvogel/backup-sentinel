@@ -259,7 +259,7 @@ class DryRunTestCase(unittest.TestCase):
         self.tick(NOW)
         self.assertEqual(self.decisions(), [])
 
-    def test_abort_ends_a_virtual_task(self) -> None:
+    def test_a_backup_does_not_abort_a_virtual_verify(self) -> None:
         db.set_conductor_datastore(*DS, mode="dry_run")
         key = (*DS, "", "vm/100")
         today = {key: (Snap(DAY_START + timedelta(hours=1), DAY_START + timedelta(hours=2), None, True),)}
@@ -271,19 +271,13 @@ class DryRunTestCase(unittest.TestCase):
         )
         self.feed(replace(not_due, last_prune={key: NOW}), due)
         self.tick(NOW)  # the snapshot is unverified: a verify starts
-        self.tick(NOW + timedelta(minutes=1))  # the guest is due: the backup takes the slow datastore
+        self.tick(NOW + timedelta(minutes=1))  # the guest is due: the backup runs beside the verify
         rows = {d["kind"]: d for d in self.decisions()}
-        self.assertEqual(sorted(rows), ["abort", "start_backup", "start_verify"])
-        verify = rows["start_verify"]
-        self.assertEqual(verify["aborted_at"], NOW + timedelta(minutes=1))
-        self.assertEqual(verify["virtual_end"], NOW + timedelta(minutes=1))
-        self.assertEqual(rows["abort"]["upid"], f"virtual:{verify['id']}")
-        self.tick(NOW + timedelta(minutes=2))  # no second abort
-        self.assertEqual(len(self.decisions()), 3)
+        self.assertEqual(sorted(rows), ["start_backup", "start_verify"])
+        self.assertIsNone(rows["start_verify"]["aborted_at"])
 
-    def test_a_real_backup_aborts_a_virtual_verify_on_a_slow_dry_run_datastore(self) -> None:
-        """The planner yields an own verify to an observed running backup too:
-        on a slow datastore in dry run, the virtual verify is aborted."""
+    def test_a_real_backup_does_not_abort_a_virtual_verify_on_a_slow_dry_run_datastore(self) -> None:
+        """A verify is never aborted for a backup, an observed running one neither."""
         db.set_conductor_cluster(self.cid, mode="off")
         db.set_conductor_datastore(*DS, mode="dry_run")
         db.insert_conductor_decisions(
@@ -299,9 +293,8 @@ class DryRunTestCase(unittest.TestCase):
         self.feed(make_state(NOW, self.cid, [], slow=True, ds_mode="dry_run", tasks=(backup,)))
         self.tick(NOW)
         rows = {d["kind"]: d for d in self.decisions()}
-        self.assertEqual(sorted(rows), ["abort", "start_verify"])
-        self.assertEqual((rows["abort"]["upid"], rows["abort"]["reason"]), ("virtual:1", "backup_due"))
-        self.assertEqual(rows["start_verify"]["aborted_at"], NOW)
+        self.assertEqual(sorted(rows), ["start_verify"])
+        self.assertIsNone(rows["start_verify"]["aborted_at"])
 
     def test_mode_off_records_nothing_and_asks_nothing(self) -> None:
         db.set_conductor_cluster(self.cid, mode="off")

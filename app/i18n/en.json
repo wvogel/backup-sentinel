@@ -1060,6 +1060,7 @@
   "conductor.slow": "Slow datastore (only 1 heavy task at a time)",
   "conductor.gc_days": "GC every … days",
   "conductor.verify_days": "Re-verify after … days",
+  "conductor.verify_every": "Verify new snapshots every … days",
   "conductor.ns_title": "Retention per namespace",
   "conductor.ns_root": "(root)",
   "conductor.ret_daily": "Daily guests",

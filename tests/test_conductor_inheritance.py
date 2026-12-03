@@ -250,7 +250,7 @@ class SettingsTabTestCase(unittest.TestCase):
         }  # fmt: skip
         posts = {
             "retention": {"ret.daily.keep-daily": "14", "ret.weekly.keep-weekly": "3", "ret.offsite.keep-last": "2"},
-            "maintenance": {"gc_interval_days": "3", "verify_recheck_days": "20"},
+            "maintenance": {"gc_interval_days": "3", "verify_recheck_days": "20", "verify_every_days": "7"},
             "day": {"start_time": "19:00", "night_end": "06:00", "weekly_day": "0"},
             "sync": windows | {"cycle_day": "3", "cycle_time": "09:00", "pulls_per_direction": "2"},
         }
@@ -266,6 +266,7 @@ class SettingsTabTestCase(unittest.TestCase):
                 "retention_offsite": {"keep-last": 2},
                 "gc_interval_days": 3,
                 "verify_recheck_days": 20,
+                "verify_every_days": 7,
                 "start_time": "19:00",
                 "night_end": "06:00",
                 "weekly_day": 0,
@@ -289,6 +290,8 @@ class SettingsTabTestCase(unittest.TestCase):
             ("maintenance", {"gc_interval_days": "31"}),
             ("maintenance", {"gc_interval_days": "91"}),
             ("maintenance", {"verify_recheck_days": "366"}),
+            ("maintenance", {"verify_every_days": "0"}),
+            ("maintenance", {"verify_every_days": "91"}),
             ("maintenance", {"gc_interval_days": "x"}),
             ("day", {"start_time": "24:00"}),
             ("day", {"night_end": "7"}),

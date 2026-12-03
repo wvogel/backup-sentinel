@@ -880,7 +880,8 @@ class _Run:
         if writers is None:
             return RECHECK_FAILED
         ds = self.datastores.get(action.ds)
-        slots = backup_slots(ds) if ds is not None else 1  # (unknown datastore: the safe one)
+        verifying = any(t.get("kind") == "verify" and t.get("store") == store for t in writers)
+        slots = backup_slots(ds, verifying) if ds is not None else 1  # (unknown datastore: the safe one)
         busy = sum(1 for t in writers if t.get("kind") == "backup" and t.get("store") == store)
         if busy + self.started_on.get(action.ds, 0) >= slots:
             return SLOT_FULL

@@ -45,6 +45,7 @@ MARK = "backup-sentinel"
 HISTORY_DAYS = 35
 GC_INTERVAL_MAX_DAYS = 30
 VERIFY_RECHECK_DAYS = 30
+VERIFY_EVERY_DAYS = 5  # a group is verified again this many days after its last verification here
 START_TIME = "18:30"  # the backup day starts
 NIGHT_END = "07:00"  # the night ends, the working day starts
 WEEKLY_DAY = 4  # Friday
@@ -135,6 +136,7 @@ BUILTINS: dict[str, Any] = {
     "retention_offsite": OFFSITE_DEFAULT,
     "gc_interval_days": GC_INTERVAL_DAYS,
     "verify_recheck_days": VERIFY_RECHECK_DAYS,
+    "verify_every_days": VERIFY_EVERY_DAYS,
     "start_time": START_TIME,
     "night_end": NIGHT_END,
     "weekly_day": WEEKLY_DAY,
@@ -174,6 +176,7 @@ _APP_PARSERS: dict[str, Callable[[str], Any]] = {
     "retention_offsite": _parse_retention,
     "gc_interval_days": lambda text: validate.number(text, 1, 3650, "gc_interval_days"),  # clamped on resolve
     "verify_recheck_days": lambda text: validate.number(text, 1, 365, "verify_recheck_days"),
+    "verify_every_days": lambda text: validate.number(text, 1, 90, "verify_every_days"),
     "start_time": validate.hhmm,
     "night_end": validate.hhmm,
     "weekly_day": validate.weekday,
@@ -238,6 +241,10 @@ def resolve_gc_interval(ds_row: Mapping | None, pbs_row: Mapping | None, app: Ma
 
 def resolve_verify_recheck(ds_row: Mapping | None, pbs_row: Mapping | None, app: Mapping | None) -> Resolved:
     return resolve_value("verify_recheck_days", [(NAMESPACE, ds_row), (PBS, pbs_row)], app)
+
+
+def resolve_verify_every(ds_row: Mapping | None, pbs_row: Mapping | None, app: Mapping | None) -> Resolved:
+    return resolve_value("verify_every_days", [(NAMESPACE, ds_row), (PBS, pbs_row)], app)
 
 
 def resolve_pulls(pbs_row: Mapping | None, app: Mapping | None) -> Resolved:

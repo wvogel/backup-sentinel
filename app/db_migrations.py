@@ -605,6 +605,15 @@ MIGRATIONS: list[tuple[int, str, list[str]]] = [
             "ALTER TABLE conductor_cluster ADD COLUMN IF NOT EXISTS hourly_judged_for DATE",
         ],
     ),
+    (
+        44,
+        "Conductor: how often a group is verified (days), per datastore and PBS",
+        # NULL = inherit (PBS, app default, built-in 5). Additive.
+        [
+            "ALTER TABLE conductor_datastore ADD COLUMN IF NOT EXISTS verify_every_days INTEGER",
+            "ALTER TABLE conductor_pbs ADD COLUMN IF NOT EXISTS verify_every_days INTEGER",
+        ],
+    ),
 ]
 
 

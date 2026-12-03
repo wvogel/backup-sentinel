@@ -6,7 +6,7 @@ what to start now; it keeps no memory between calls, reads no clock (time is
 
 Rules (spec "Backups", "Prune", "Offsite sync", "Verify", "Garbage
 collection", "Resources and limits", "Priorities") are composed in `plan()` in
-this order: backups, abort of slow-datastore verifies for those backups, abort
+this order: backups, abort
 of pulls whose window closed, sync, verify, prune, GC. Each step sees what runs
 and what this plan already chose through one `_Occupancy`. An aborted task
 keeps its line/slot for the rest of the plan (deliberate: what it frees is used
@@ -78,9 +78,13 @@ no action: the restore queue starts the run itself and only asks the planner
 (`restore_gate`). The planner never aborts a restore test, nor anything for one.
 
 Aborts are emitted only for tasks Sentinel started (`ours`): a sync whose route
-window closed (or whose guest's route no longer exists), and a verify on a slow datastore where a backup starts in the
-same plan. Never for a backup, GC, prune or restore, and never because of a
-pause or stop (that is the executor's business).
+window closed (or whose guest's route no longer exists). Never for a backup, verify, GC, prune or restore, and
+never because of a pause or stop (that is the executor's business). A verify is not aborted for a backup: beside a
+running verify a slow datastore takes one backup writer instead of two (`backup_slots`).
+
+Verify cadence: a group is verified every `Datastore.verify_every_days` days (one task for the snapshots written
+since), planned anew every cycle - the longest group first after the night's backups, then only what is expected
+to end before the next backup day starts (`_verify_order`).
 
 Maintenance windows (`Cluster.maintenance`): while one of a cluster's windows holds at `state.now`, the cluster
 is held exactly like a paused one - no backup of its guests (hourly ones included) and no pull of their
@@ -139,10 +143,11 @@ _TASK_KIND = {
 _NEVER = datetime.min.replace(tzinfo=UTC)
 
 
-def backup_slots(ds: Datastore) -> int:
+def backup_slots(ds: Datastore, verifying: bool = False) -> int:
     """Concurrent backup writers a datastore takes: 2, a slow one too (operator decision 2026-11-29: incremental
-    backups write little; the "one heavy thing" rule for verify/GC/sync against backups stays)."""
-    return 2
+    backups write little) - but 1 on a slow datastore while a verify runs there (operator decision 2026-12-03:
+    a verify is never aborted for a backup; beside it one writer at a time)."""
+    return 1 if ds.slow and verifying else 2
 
 
 def expected_backup_s(g: Guest) -> int:
@@ -330,7 +335,6 @@ def plan(state: State) -> list[Action]:
 def _run(state: State) -> _Ctx:
     ctx = _Ctx.build(state)
     _plan_backups(ctx)
-    _abort_slow_verifies_for_backups(ctx)
     _abort_syncs_at_window_end(ctx)
     _plan_syncs(ctx)
     _plan_restore_tests(ctx)  # stage 5: judged only, no action
@@ -435,7 +439,7 @@ def _can_start(ctx: _Ctx, g: Guest) -> bool:
         return False
     if _pbs_held(ctx, pbs_host):
         return False
-    return ctx.occ.ds_backups(ds.key) < backup_slots(ds)
+    return ctx.occ.ds_backups(ds.key) < backup_slots(ds, ctx.occ.count(ds.key, "verify") > 0)
 
 
 def _fresh_can_start(ctx: _Ctx, fresh: Iterable[Guest]) -> bool:
@@ -484,18 +488,6 @@ def _abort(ctx: _Ctx, t: Task, reason: str) -> None:
     if not t.upid:  # nothing the executor could abort
         return
     ctx.emit(Action(kind="abort", ds=t.ds, ns=t.ns, group=t.group, upid=t.upid, reason=reason))
-
-
-def _abort_slow_verifies_for_backups(ctx: _Ctx) -> None:
-    """An own verify on a slow datastore (one heavy thing) yields to a backup
-    there — one starting now or one already running (e.g. started by a PVE
-    job); on a fast datastore it keeps running alongside."""
-    for t in ctx.state.tasks:
-        if t.kind != "verify" or not t.ours:
-            continue
-        d = ctx.datastores.get(t.ds)
-        if d is not None and d.slow and ctx.occ.ds_backups(t.ds) > 0:  # running + chosen
-            _abort(ctx, t, "backup_due")
 
 
 def _window_open(r: Route, now: datetime) -> bool:
@@ -790,7 +782,10 @@ def verify_waits(state: State) -> dict[GroupKey, str]:
     out = {}
     for d in ctx.maintained():
         for key, snaps in state.snaps.items():
-            if key[:2] != d.key or not any(_needs_verify(s, d, state.now) for s in finished(snaps)):
+            done = finished(snaps)
+            if key[:2] != d.key or not any(_needs_verify(s, d, state.now) for s in done):
+                continue
+            if not _verify_turn(d, done, state.now):  # not its turn by the cadence: it waits for nothing
                 continue
             if key in state.verify_unchanged or _held_back(ctx, "verify", key):
                 continue
@@ -850,33 +845,63 @@ def pull_holds(state: State) -> list[dict[str, Any]]:
     return out
 
 
+VERIFY_EVERY_SLACK = timedelta(hours=12)  # "every N days" counts from the last verification, less this slack
+
+
+def _verify_turn(d: Datastore, snaps: Iterable[Snap], now: datetime) -> bool:
+    """Whether the group's turn has come by the datastore's cadence (`verify_every_days`): never verified here,
+    a failed snapshot due again, or its latest verification here at least that many days ago (less
+    VERIFY_EVERY_SLACK, so the turn does not drift later every round). One task then takes every snapshot
+    written since: PBS reads a chunk once per task. 0: no cadence."""
+    if not d.verify_every_days or any(_retry_due(s, now) for s in snaps):
+        return True
+    last = max((s.verified for s in snaps if s.verified is not None), default=None)
+    return last is None or now - last >= timedelta(days=d.verify_every_days) - VERIFY_EVERY_SLACK
+
+
+def _backup_day(ctx: _Ctx, d: Datastore) -> tuple[datetime, datetime] | None:
+    """(start of the current backup day, start of the next one) of the clusters whose guests back up into `d`:
+    the latest current start, the earliest next one. None: no guest backs up there (an offsite datastore)."""
+    starts = {
+        c.day_start
+        for g in ctx.state.guests
+        if g.plan.backup and g.target is not None and not g.gone and (g.target[0], g.target[1]) == d.key
+        and (c := ctx.clusters.get(g.cluster_id)) is not None
+    }  # fmt: skip
+    return (max(starts), min(starts) + timedelta(days=1)) if starts else None
+
+
 def _verify_order(ctx: _Ctx, d: Datastore) -> list[GroupKey]:
-    """First the newest snapshot of guests with an offsite route (newest first),
-    so something fresh is verified for the pull; then the group with the oldest
-    unverified or outdated snapshot. Ties by group key. A group being written
-    (backup or pull into it, running or chosen) is not verified now, nor one whose
-    write is about to come (`verify_wait`)."""
+    """The groups whose verify may start now, the longest first (its last successful verify's duration,
+    `State.verify_est_s`, else VERIFY_DEFAULT_S; ties: the oldest open snapshot, then the group key). A group
+    has open snapshots and its turn by the cadence (`_verify_turn`); one being written (backup or pull into
+    it, running or chosen) is not verified now, nor one whose write is about to come (`verify_wait`).
+
+    Planned anew every cycle, to keep the next night's backups free: the first verify of a backup day (none
+    started on `d` since the day began, `State.last_verify_start`) is the longest one, whether it fits or not;
+    after it only groups expected to end before the next backup day starts. A verify that runs longer than
+    expected is not aborted - it ends beside the backups."""
     now = ctx.state.now
-    offsite_sources = {g.target for g in ctx.state.guests if g.route_id is not None and g.offsite is not None}
-    first: list[tuple[float, GroupKey]] = []
-    rest: list[tuple[datetime, GroupKey]] = []
+    found: list[tuple[int, datetime, GroupKey]] = []
     for key, all_snaps in ctx.state.snaps.items():
         if (key[0], key[1]) != d.key or _held_back(ctx, "verify", key) or _being_written(ctx, key):
             continue
         if key in ctx.state.verify_unchanged:  # its last own verify failed and nothing changed since
             continue
         snaps = finished(all_snaps)
-        if not snaps:
-            continue
-        newest = max(snaps, key=lambda s: s.time)
-        if key in offsite_sources and _needs_verify(newest, d, now):
-            if not verify_wait(ctx, key):  # a write of it is about to come: one verify after it
-                first.append((-newest.time.timestamp(), key))
-            continue
         pending = [s.time for s in snaps if _needs_verify(s, d, now)]
-        if pending and not verify_wait(ctx, key):
-            rest.append((min(pending), key))
-    return [k for _, k in sorted(first)] + [k for _, k in sorted(rest)]
+        if not pending or not _verify_turn(d, snaps, now) or verify_wait(ctx, key):
+            continue
+        found.append((-(ctx.state.verify_est_s.get(key) or VERIFY_DEFAULT_S), min(pending), key))
+    found.sort()
+    day = _backup_day(ctx, d)
+    if day is None or not found:
+        return [key for _est, _at, key in found]
+    start, next_start = day
+    fitting = [key for est, _at, key in found if now + timedelta(seconds=-est) <= next_start]
+    if ctx.state.last_verify_start.get(d.key, _NEVER) < start and found[0][2] not in fitting:
+        return [found[0][2], *fitting]  # the day's first verify: the longest, although it will not fit
+    return fitting
 
 
 def _verify_may_start(ctx: _Ctx, d: Datastore) -> bool:
@@ -887,7 +912,7 @@ def _verify_may_start(ctx: _Ctx, d: Datastore) -> bool:
         return False
     if _gc_due(ctx, d) and not ctx.occ.heavy(d.key):
         return False
-    if d.slow and _night_still_due(ctx, d):
+    if _night_still_due(ctx, d):  # verifies start after the night's backups, on a fast datastore too
         return False
     return not d.slow or not ctx.occ.heavy(d.key)
 
@@ -904,14 +929,15 @@ def _backups_flowing(ctx: _Ctx, d: Datastore) -> bool:
 
 
 def _night_still_due(ctx: _Ctx, d: Datastore) -> bool:
-    """Whether a new verify on slow `d` waits for the night's backups (it would be aborted for the next one a
-    minute later - seen live v3.43.8): backups are flowing into `d`, and a cluster WITH a night window, inside it
+    """Whether a new verify on `d` waits for the night's backups (the verifies of a backup day start after
+    them): backups are flowing into `d`, and a cluster WITH a night window, inside it
     and allowed to start, has a guest still due there that could start - its node online and not in maintenance
     or settling, not in its retry gap, no own backup of it still open. A hold the planner cannot see (the
     executor's guest_refused, target_differs_from_job, guest_locked, permission hold) is bounded by the flow:
     with no backup into `d` for NIGHT_FLOW_GAP the verifies run - unless an own verify on `d` was aborted for a
-    backup in this night already (L6, `State.verify_aborted_for_backup`): then the hold lasts while a guest is still
-    due, flow or not. A gone guest never counts. A running verify is still aborted for a backup."""
+    backup in this night already (L6, `State.verify_aborted_for_backup`; until v4.7.6 a verify on a slow datastore
+    was aborted for a backup): then the hold lasts while a guest is still due, flow or not. A gone guest never
+    counts. A running verify is never aborted for a backup."""
     now = ctx.state.now
     due = False
     aborted = ctx.state.verify_aborted_for_backup.get(d.key)

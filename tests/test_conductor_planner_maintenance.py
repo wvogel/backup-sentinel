@@ -227,22 +227,21 @@ def test_running_prune_of_group_is_not_doubled():
 # --- verify ---
 
 
-def test_offsite_guests_newest_snapshot_first():
-    off = guest(100, offsite=DS_B, route_id=1)
-    snaps = {
-        off.target: (unverified(NOW - timedelta(days=2)), unverified(DONE_TODAY)),  # ended today: not due
-        key(200): (unverified(NOW - timedelta(days=40)),),  # the oldest unverified snapshot overall
-    }
-    actions = plan(maint(snaps, guests=[off], last_prune=pruned_now(snaps)))
-    assert actions == [Action(kind="start_verify", ds=DS_A, ns="", group="vm/100", outdated_after_days=30)]
+def test_verify_order_longest_group_first():
+    """The group whose last successful verify ran longest goes first; without a duration on record a group
+    counts as one hour."""
+    snaps = {key(100): (unverified(NOW - timedelta(days=2)),), key(200): (unverified(NOW - timedelta(days=40)),)}
+    st = maint(snaps, last_prune=pruned_now(snaps), verify_est_s={key(100): 9 * 3600})
+    assert [a.group for a in plan(st)] == ["vm/100"]
+    assert [a.group for a in plan(replace(st, verify_est_s={}))] == ["vm/200"]  # equal: the oldest open snapshot
 
 
-def test_offsite_guests_ordered_by_newest_snapshot():
+def test_a_guest_with_an_offsite_route_has_no_preference():
     a = guest(100, "pve-node-1", offsite=DS_B, route_id=1)
-    b = guest(101, "pve-node-2", offsite=DS_B, route_id=1)
-    snaps = {a.target: (unverified(DONE_TODAY),), b.target: (unverified(DONE_TODAY + timedelta(minutes=5)),)}
+    b = guest(101, "pve-node-2")
+    snaps = {a.target: (unverified(DONE_TODAY + timedelta(minutes=5)),), b.target: (unverified(DONE_TODAY),)}
     actions = plan(maint(snaps, guests=[a, b], last_prune=pruned_now(snaps)))
-    assert [(x.kind, x.group) for x in actions] == [("start_verify", "vm/101")]
+    assert [(x.kind, x.group) for x in actions] == [("start_verify", "vm/101")]  # the older open snapshot
 
 
 def test_offsite_guest_with_verified_newest_falls_into_oldest_first_class():
@@ -298,7 +297,7 @@ def test_fast_store_verify_alongside_backup():
     assert [a.kind for a in running] == ["start_verify"]
 
 
-def test_slow_store_verify_aborted_when_backup_due():
+def test_a_verify_on_a_slow_store_is_not_aborted_for_a_backup():
     g = guest(100)
     verify = task("verify", 200, ns="tenant", upid="UPID:pbs-a:verify")
     slow = [ds(slow=True, last_gc_end=RECENT_GC)]
@@ -307,8 +306,16 @@ def test_slow_store_verify_aborted_when_backup_due():
         Action(
             kind="start_backup", ds=DS_A, ns="", group="vm/100", node="pve-node-1", cluster_id=1, reason="due_daily"
         ),
-        Action(kind="abort", ds=DS_A, ns="tenant", group="vm/200", upid="UPID:pbs-a:verify", reason="backup_due"),
     ]
+
+
+def test_beside_a_verify_a_slow_store_takes_one_backup_writer():
+    guests = [guest(100, "pve-node-1"), guest(101, "pve-node-2")]
+    verify = task("verify", 200, upid="UPID:pbs-a:verify")
+    slow, fast = [ds(slow=True, last_gc_end=RECENT_GC)], [ds(last_gc_end=RECENT_GC)]
+    assert [a.group for a in plan(maint(guests=guests, datastores=slow, tasks=[verify]))] == ["vm/100"]
+    assert [a.group for a in plan(maint(guests=guests, datastores=slow))] == ["vm/100", "vm/101"]  # no verify: two
+    assert [a.group for a in plan(maint(guests=guests, datastores=fast, tasks=[verify]))] == ["vm/100", "vm/101"]
 
 
 def test_slow_store_verify_abort_only_for_ours_and_only_when_backup_starts():
@@ -325,20 +332,11 @@ def test_slow_store_verify_abort_only_for_ours_and_only_when_backup_starts():
     assert [a.kind for a in plan(maint(guests=[on_b], datastores=other_ds, tasks=[ours]))] == ["start_backup"]
 
 
-def test_slow_store_own_verify_yields_to_an_observed_running_backup():
-    """One heavy thing on a slow datastore: an own verify yields to a backup
-    already running there (started by a PVE job), not only to one chosen now."""
+def test_an_own_verify_keeps_running_beside_an_observed_backup():
     verify = task("verify", 200, upid="UPID:pbs-a:verify")
     foreign_backup = backup_task(900, "pve-node-9", ours=False)
-    slow = [ds(slow=True, last_gc_end=RECENT_GC)]
-    actions = plan(maint(datastores=slow, tasks=[verify, foreign_backup]))
-    assert actions == [
-        Action(kind="abort", ds=DS_A, ns="", group="vm/200", upid="UPID:pbs-a:verify", reason="backup_due")
-    ]
-    fast = [ds(last_gc_end=RECENT_GC)]
-    assert plan(maint(datastores=fast, tasks=[verify, foreign_backup])) == []
-    foreign_verify = task("verify", 200, upid="UPID:foreign", ours=False)
-    assert plan(maint(datastores=slow, tasks=[foreign_verify, foreign_backup])) == []
+    for stores in ([ds(slow=True, last_gc_end=RECENT_GC)], [ds(last_gc_end=RECENT_GC)]):
+        assert plan(maint(datastores=stores, tasks=[verify, foreign_backup])) == []
 
 
 def test_planner_never_aborts_backup_gc_prune_restore():
@@ -750,11 +748,10 @@ def night_verifies(*, ended_ago=timedelta(minutes=10), guests=None, clusters=Non
     return [a.group for a in plan(state_) if a.kind == "start_verify" and a.ds == DS_A]
 
 
-def test_no_new_verify_on_a_slow_store_while_the_nights_backups_flow_there():
-    """Seen live (v3.43.8): a verify started on a slow datastore between two backups and was aborted a minute
-    later for the next one, again and again."""
+def test_no_new_verify_while_the_nights_backups_flow_there():
+    """The verifies of a backup day start after the night's backups - on a slow and on a fast datastore."""
     assert night_verifies() == []
-    assert night_verifies(datastores=[ds(last_gc_end=RECENT_GC), ds(DS_B, last_gc_end=RECENT_GC)]) == ["vm/200"]
+    assert night_verifies(datastores=[ds(last_gc_end=RECENT_GC), ds(DS_B, last_gc_end=RECENT_GC)]) == []
 
 
 def test_the_slow_store_verify_rule_needs_backups_flowing_into_it():
@@ -781,12 +778,53 @@ def test_a_guest_that_cannot_start_does_not_hold_the_slow_store_verifies():
     assert night_verifies(guests=[guest(100, needs_attention=True), guest(101)]) == ["vm/200"]
 
 
-def test_a_running_own_verify_on_a_slow_store_is_still_aborted_for_a_backup():
+def test_a_running_own_verify_on_a_slow_store_is_not_aborted_for_a_backup():
     ours = task("verify", 200, upid="UPID:ours")
     snaps = {**TO_VERIFY}
     actions = plan(maint(snaps, guests=[guest(100)], datastores=SLOW, clusters=[NIGHT], tasks=[ours],
                          last_prune=pruned_now(snaps)))  # fmt: skip
-    assert [a.kind for a in actions] == ["start_backup", "abort"]
+    assert [a.kind for a in actions] == ["start_backup"]
+
+
+# --- the verify cadence: every N days, planned anew every cycle ---
+
+EVERY5 = [ds(last_gc_end=RECENT_GC, verify_every_days=5)]
+
+
+def cadence_verifies(snaps, **kw):
+    return [a.group for a in plan(maint(snaps, datastores=EVERY5, last_prune=pruned_now(snaps), **kw))]
+
+
+def test_a_group_is_verified_every_n_days_not_after_every_backup():
+    fresh = {key(100): (vsnap(NOW - timedelta(days=2), verified=NOW - timedelta(days=1)), unverified(DONE_TODAY))}
+    assert cadence_verifies(fresh) == []  # verified a day ago: the new snapshot waits for the group's turn
+    due = {key(100): (vsnap(NOW - timedelta(days=6), verified=NOW - timedelta(days=5)),
+                      unverified(NOW - timedelta(days=3)), unverified(DONE_TODAY))}  # fmt: skip
+    assert cadence_verifies(due) == ["vm/100"]  # one task for the snapshots written since
+    nearly = {key(100): (vsnap(NOW - timedelta(days=6), verified=NOW - timedelta(days=4, hours=13)),
+                         unverified(DONE_TODAY))}  # fmt: skip
+    assert cadence_verifies(nearly) == ["vm/100"]  # the slack: the turn does not drift later every round
+    assert cadence_verifies({key(100): (unverified(DONE_TODAY),)}) == ["vm/100"]  # never verified here: at once
+
+
+def test_the_days_first_verify_is_the_longest_then_only_what_fits_before_the_next_night():
+    guests = [guest(100)]
+    done = snap(DONE_TODAY)  # tonight's backup of the guest is through
+    old = NOW - timedelta(days=9)
+    snaps = {
+        key(100): (vsnap(old, verified=old), done),
+        key(200): (unverified(old),),
+        key(300): (unverified(old),),
+    }
+    left_s = int((DAY_START + timedelta(days=1) - NOW).total_seconds())
+    est = {key(200): left_s + 7200, key(300): 600, key(100): left_s + 3600}
+    # nothing verified since the backup day began: the longest goes first although it cannot end before the night
+    assert cadence_verifies(snaps, guests=guests, verify_est_s=est) == ["vm/200"]
+    started_today = {DS_A: DAY_START + timedelta(minutes=45)}
+    # the day's first verify ran already: only a group that ends before the next backup day starts
+    assert cadence_verifies(snaps, guests=guests, verify_est_s=est, last_verify_start=started_today) == ["vm/300"]
+    too_long = {key(200): left_s + 7200, key(300): left_s + 60, key(100): left_s + 3600}
+    assert cadence_verifies(snaps, guests=guests, verify_est_s=too_long, last_verify_start=started_today) == []
 
 
 def test_a_gone_guest_does_not_hold_the_slow_store_verifies():

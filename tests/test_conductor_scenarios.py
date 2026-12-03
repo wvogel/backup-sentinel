@@ -121,10 +121,14 @@ def assert_invariants(world, *, coverage=True, exempt=()):
             if i.ours and i.kind in ("backup", "sync", "verify") and i.group == key and i.start <= t < _end(world, i):
                 problems.append(f"prune of {key} at {t} during our {i.kind}")
 
+    # Beside a verify a slow datastore takes one backup writer (a verify is never aborted for a backup).
     for v in (i for i in iv if i.kind == "verify" and world.datastores[i.ds].slow):
-        for b in iv:
-            if b.kind == "backup" and b.ds == v.ds and _overlap_s(world, v, b) > step.total_seconds():
-                problems.append(f"verify {v.group} overlapped backup {b.group} on slow {v.ds}")
+        beside = [
+            b for b in iv if b.kind == "backup" and b.ds == v.ds and _overlap_s(world, v, b) > step.total_seconds()
+        ]
+        for a, b in pairwise(sorted(beside, key=lambda i: i.start)):
+            if b.start < _end(world, a) and b.start >= v.start and _overlap_s(world, a, b) > step.total_seconds():
+                problems.append(f"two backups ({a.group}, {b.group}) beside verify {v.group} on slow {v.ds}")
 
     for t, a in world.log:
         if a.kind == "prune" and not a.keep:
@@ -473,10 +477,7 @@ class Scenarios(unittest.TestCase):
         ]
         self.assertTrue(old and all(s.verified is not None for s in old), "verify keeps up")
         yielded = [v for v in intervals(w, "verify") if v.aborted_by == "planner"]
-        self.assertTrue(yielded, "a verify on the slow datastore yields to the night's backups")
-        for v in yielded:
-            again = [x for x in intervals(w, "verify") if x.group == v.group and x.start > v.end and not x.aborted]
-            self.assertTrue(again, f"{v.group} verified later")
+        self.assertEqual(yielded, [], "a verify is never aborted for a backup")
         weekly = [i for i in intervals(w, "backup", "vm/203") if not i.aborted and not i.failed]
         self.assertEqual(len([i for i in weekly if i.end < FRI + timedelta(days=7, minutes=30)]), 1, "once a week")
         cycle_end = FRI + timedelta(days=7)
@@ -487,6 +488,31 @@ class Scenarios(unittest.TestCase):
             self.assertTrue(
                 [i for i in copies if i.end is not None and FRI <= i.end < cycle_end], f"vm/{g.vmid} weekly copy"
             )
+
+    def test_verify_every_five_days_two_weeks(self):
+        """The cadence on a slow datastore: no verify is aborted, every group is verified at least every six
+        days, far fewer verifies than backups, and beside a verify one backup writer at a time."""
+        w = World(FRI)
+        w.add_cluster(1)
+        w.add_node("pve-node-1")
+        w.add_node("pve-node-2")
+        w.add_datastore(DS_S, slow=True, gc_s=2 * H, verify_snap_s=4 * H, last_gc_end=FRI, verify_every_days=5)
+        w.add_guest(101, "pve-node-1", DS_S, inc_s=H, full_s=4 * H)
+        w.add_guest(102, "pve-node-1", DS_S, inc_s=H, full_s=4 * H)
+        w.add_guest(201, "pve-node-2", DS_S, inc_s=H, full_s=4 * H)
+        w.seed()
+        end = FRI + timedelta(days=14, hours=1)
+        w.run(end, step_s=300)
+        assert_invariants(w, coverage=False)
+        verifies = [v for v in intervals(w, "verify") if v.ours]
+        self.assertEqual([v for v in verifies if v.aborted], [], "no verify is aborted")
+        backups = [b for b in intervals(w, "backup") if not b.aborted and not b.failed]
+        self.assertLess(len(verifies), len(backups) / 2, "far fewer verifies than backups")
+        for g in w.guests.values():
+            done = sorted(v.end for v in verifies if v.group[3] == g.group and v.end is not None)
+            self.assertGreaterEqual(len(done), 2, f"{g.group} verified at least twice in two weeks")
+            gaps = [b - a for a, b in pairwise(done)]
+            self.assertTrue(all(timedelta(days=4) <= gap <= timedelta(days=7) for gap in gaps), (g.group, gaps))
 
     def test_failed_backup_retries_once_then_needs_attention(self):
         w = world_at(SAT)

@@ -125,6 +125,7 @@ class SimDatastore:
     mode: str = "active"
     gc_interval_days: int = GC_INTERVAL_DAYS
     verify_recheck_days: int = VERIFY_RECHECK_DAYS
+    verify_every_days: int = 0  # as model.Datastore: 0 = no cadence
     last_gc_end: datetime | None = None
     known: bool = True
     gc_s: int = 2 * 3600
@@ -262,6 +263,7 @@ class World:
         self.own_protected: dict[tuple[GroupKey, datetime], tuple[str, str, str]] = {}
         self.last_sync: dict[GroupKey, datetime] = {}
         self.verify_est: dict[GroupKey, int] = {}  # group -> seconds its last successful verify took
+        self.last_verify_start: dict[DsKey, datetime] = {}  # datastore -> start of the latest verify there
         self.not_before: dict[tuple[str, GroupKey], datetime] = {}
         # (cluster_id, vmid) -> (backup day start, failures in that day)
         self.failures: dict[tuple[int, int], tuple[datetime, int]] = {}
@@ -475,6 +477,7 @@ class World:
                 slow=d.slow,
                 gc_interval_days=d.gc_interval_days,
                 verify_recheck_days=d.verify_recheck_days,
+                verify_every_days=d.verify_every_days,
                 last_gc_end=d.last_gc_end,
                 known=d.known,
                 pull_namespaces=self.pull_namespaces(d.key),
@@ -540,6 +543,7 @@ class World:
             own_protected=dict(self.own_protected),
             copies=planner.copies_of(guests),
             verify_est_s=dict(self.verify_est),
+            last_verify_start=dict(self.last_verify_start),
         )
 
     def retention_of(self, key: GroupKey) -> dict[str, int] | None:
@@ -652,6 +656,7 @@ class World:
         scope = tuple(sorted((s.time for s in candidates if self._passes_filter(s, a)), reverse=True))
         g = self._guest_by(None, "target", key) or self._guest_by(None, "offsite", key)
         vmid = g.vmid if g else None
+        self.last_verify_start[a.ds] = self.now
         self._start(
             a,
             "verify",

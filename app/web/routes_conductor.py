@@ -472,6 +472,8 @@ async def update_datastore(request: Request) -> RedirectResponse:
             fields["gc_interval_days"] = _optional_number(form, "gc_interval_days", 1, chain.GC_INTERVAL_MAX_DAYS)
         if "verify_recheck_days" in form:
             fields["verify_recheck_days"] = _optional_number(form, "verify_recheck_days", 1, 365)
+        if "verify_every_days" in form:
+            fields["verify_every_days"] = _optional_number(form, "verify_every_days", 1, 90)
         grids = _grids(form, only=(host, store))
         pulled = proposal_store.pull_targets()
         for g_host, g_store, g_ns, keep, _no_prune in grids:
@@ -541,6 +543,7 @@ async def update_pbs(request: Request) -> RedirectResponse:
             ("pulls_per_direction", 1, 8),
             ("gc_interval_days", 1, chain.GC_INTERVAL_MAX_DAYS),
             ("verify_recheck_days", 1, 365),
+            ("verify_every_days", 1, 90),
         ):
             if name in form:
                 fields[name] = _optional_number(form, name, low, high)

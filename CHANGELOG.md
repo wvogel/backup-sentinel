@@ -5,6 +5,16 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.8.0] - 2026-12-03
+
+### Changed
+- **Verify: a group's new snapshots every five days in one task, planned anew every day, never aborted for a backup.** Until now every group was verified after every backup. PBS reads a chunk once per task, so that read nearly the same data every day, and on a slow datastore a verify of a large group that needs more than a day's free hours was aborted every evening when the backups started, without ever finishing. Now:
+  - A group with new snapshots gets its verify when its last verified snapshot is *Verify new snapshots every … days* old: a new setting, default 5 (1 to 90), in *Settings → Run → Maintenance*, per PBS and per datastore (migration 44). It holds for every datastore, fast or slow; the groups spread over the days by themselves. A group without any verified snapshot, a failed verify and the re-check are due at once, as before.
+  - Each day is planned on its own: no new verify on a datastore while the night's backups still flow there; after them the due group with the longest expected verify starts first, then the others only while they are expected to end before the next night's backups start.
+  - Sentinel no longer aborts its verify when a backup starts on a slow datastore. A verify that takes longer than expected runs on beside the backups, over two days if need be.
+  - While a verify runs on a slow datastore, one backup writes there at a time instead of two.
+  - To know: a pull copies only verified snapshots, so an offsite copy can be up to five days older than the newest backup.
+
 ## [v4.7.6] - 2026-12-03
 
 ### Changed

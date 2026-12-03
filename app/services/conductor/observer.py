@@ -1757,6 +1757,16 @@ def _own_failures(
     return out
 
 
+def _last_verify_start(rows: Iterable[Mapping[str, Any]]) -> dict[DsKey, datetime]:
+    """Datastore -> start of the latest verify there (group verify or verification job, whatever its outcome)."""
+    out: dict[DsKey, datetime] = {}
+    for row in rows:
+        key = (row["host"], row["store"])
+        if key not in out or row["started"] > out[key]:
+            out[key] = row["started"]
+    return out
+
+
 def verify_aborted_for_backup(own_rows: Iterable[Mapping[str, Any]]) -> dict[DsKey, datetime]:
     """L6: datastore -> the latest end (else start) of an own verify aborted for a backup (`aborted: backup_due`)."""
     out: dict[DsKey, datetime] = {}
@@ -2275,6 +2285,7 @@ def _observe(now: datetime) -> Observation:
                 slow=bool(row["slow"]),
                 gc_interval_days=int(chain.resolve_gc_interval(row, pbs_rows.get(key[0]), app).value),
                 verify_recheck_days=int(chain.resolve_verify_recheck(row, pbs_rows.get(key[0]), app).value),
+                verify_every_days=int(chain.resolve_verify_every(row, pbs_rows.get(key[0]), app).value),
                 last_gc_end=last_gc_end,
                 known=known,
                 pull_namespaces=frozenset(p[2] for p in pulled if p[:2] == key),
@@ -2348,6 +2359,7 @@ def _observe(now: datetime) -> Observation:
         verify_aborted_for_backup=verify_aborted_for_backup(own_rows),
         restore_queue=_restore_queue(),  # stage 5: the queued restore tests the gate was asked about
         verify_est_s=verify_est,  # how long a verify of a group runs: a verify waits for a write inside it
+        last_verify_start=_last_verify_start(merged["verify"]),
     )
     # --- stage 4: offsite --- Sentinel's own pulls: their groups, last pulls, back-off and estimates
     state = offsite_observe.apply(

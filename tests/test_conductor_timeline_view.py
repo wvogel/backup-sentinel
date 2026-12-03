@@ -653,7 +653,6 @@ class ReasonTests(unittest.TestCase):
                 "due_weekly",
                 "retry",
                 "window_end",
-                "backup_due",
                 "unknown_estimate",
                 "too_long_for_any_window",
             }

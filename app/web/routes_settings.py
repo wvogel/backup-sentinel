@@ -169,6 +169,7 @@ def _group_values(group: str, form) -> dict:
         return {
             "gc_interval_days": _optional_number(form, "gc_interval_days", 1, chain.GC_INTERVAL_MAX_DAYS),
             "verify_recheck_days": _optional_number(form, "verify_recheck_days", 1, 365),
+            "verify_every_days": _optional_number(form, "verify_every_days", 1, 90),
         }
     if group == "day":
         return {

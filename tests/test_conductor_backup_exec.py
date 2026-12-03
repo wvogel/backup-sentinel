@@ -288,6 +288,18 @@ class StartAndSettle(ExecCase):
         )
         assert len(self.posts()) == 1  # the last free slot: one start, also within one tick
 
+    def test_beside_a_verify_a_slow_datastore_takes_one_writer_on_the_live_read(self) -> None:
+        writer = {"kind": "backup", "store": STORE, "ns": "", "group": "vm/900", "upid": "UPID:x"}
+        verify = {"kind": "verify", "store": STORE, "ns": "", "group": "vm/800", "upid": "UPID:v"}
+        self.pbs_tasks = [writer, verify]  # a verify runs: the one writer beside it is there
+        self.act(self.action(100), obs=self.obs(slow=True))
+        assert self.posts() == [] and {r for _g, r, _u in self.decisions()} == {"slot_full"}
+        self.pbs_tasks = [verify]
+        self.act(
+            self.action(100), self.action(101, "pve-node-2"), obs=self.obs(slow=True), now=NOW + timedelta(minutes=1)
+        )
+        assert len(self.posts()) == 1  # one start beside the verify, not two
+
     def test_running_pulls_take_no_backup_slot_also_on_a_slow_datastore(self) -> None:
         # stage 4: Sentinel's own pulls (and foreign syncs) out of and into the datastore never hold a backup
         pull = {"kind": "sync", "store": STORE, "ns": "", "group": "vm/900", "upid": "UPID:pull-a"}

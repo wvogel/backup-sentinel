@@ -65,8 +65,10 @@ def ds(
     recheck_days=30,
     last_gc_end=None,
     pull_namespaces=(),
+    verify_every_days=0,
 ):
     return Datastore(
+        verify_every_days=verify_every_days,
         key=key,
         mode=mode,
         slow=slow,

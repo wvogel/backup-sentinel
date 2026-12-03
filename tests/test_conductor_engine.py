@@ -171,8 +171,8 @@ class RealAndVirtualTests(EngineTestCase):
         self.assertFalse(any(a.kind in ("start_backup", "start_sync") for a in real))
         self.assertEqual([(d["kind"], d["grp"]) for d in self.decisions()], [("start_backup", "vm/100")])
 
-    def test_an_own_verify_yields_to_an_observed_backup(self) -> None:
-        """A backup a PVE job started on the slow active datastore: the own verify is aborted."""
+    def test_an_own_verify_is_not_aborted_for_an_observed_backup(self) -> None:
+        """A backup a PVE job started on the slow active datastore: the own verify keeps running."""
         verify = Task("verify", DS, "", "vm/100", "", None, NOW - timedelta(minutes=10), True, upid="UPID:pbs:verify")
         backup = Task(
             "backup", DS, "", "vm/101", "pve2", None, NOW - timedelta(minutes=1), False, self.cid, "UPID:pve2:b"
@@ -180,9 +180,7 @@ class RealAndVirtualTests(EngineTestCase):
         today = Snap(DAY_START + timedelta(hours=1), DAY_START + timedelta(hours=2), None, True)
         self.state = self.active_ds_dry_run_cluster(slow=True, tasks=(verify, backup), snaps={KEY: (today,)})
         self.tick()
-        self.assertEqual(
-            [(a.kind, a.upid, a.reason) for a in self.acted_actions()], [("abort", "UPID:pbs:verify", "backup_due")]
-        )
+        self.assertEqual([(a.kind, a.upid, a.reason) for a in self.acted_actions()], [])
 
 
 class ActiveActionsTests(unittest.TestCase):
