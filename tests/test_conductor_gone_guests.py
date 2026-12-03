@@ -256,6 +256,9 @@ class GoneGuestTest(ClusterPageCase):
         local = self.now.astimezone(ZoneInfo("Europe/Berlin")).replace(hour=23, minute=0, second=0, microsecond=0)
         at = (local if local <= self.now else local - timedelta(days=1)).astimezone(UTC)
         night = timeline_view.load_night_detail(self.cid, settings, at)
+        if timeline_view.load_night_detail(self.cid, settings, self.now)["day_start"] != night["day_start"]:
+            at = self.now  # the evening before 23:00: a new backup day has begun, the box shows this one
+            night = timeline_view.load_night_detail(self.cid, settings, at)
         start = max(night["day_start"], at - timedelta(minutes=5))
         # vm100: held by the executor (node busy); vm103: its own backup failed
         db.insert_conductor_decisions(
