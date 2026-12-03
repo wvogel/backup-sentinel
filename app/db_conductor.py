@@ -222,6 +222,7 @@ def pbs_connection_labels(pbs_ids: Collection[int]) -> dict[int, dict[str, str]]
 _CLUSTER_FIELDS = {
     "mode", "start_time", "night_end", "weekly_day", "default_storage", "default_offsite_route", "default_fleecing",
     "active_since", "hourly_start", "hourly_end",  # stage 3
+    "night_judged_for", "hourly_judged_for",  # the backup day / day already judged for missed backups
 }  # fmt: skip
 _CLUSTER_DEFAULTS: dict[str, Any] = {
     "mode": "off",

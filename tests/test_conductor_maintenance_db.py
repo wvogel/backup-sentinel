@@ -367,6 +367,7 @@ class MissedAlarms(Base):
             obs, _g = self.obs(whole, cadence="hourly")
             backup_exec._notify_hourly_missed(obs, local(2, "19:05"), {self.cid: "pve-berlin"})
             self.assertEqual(sent, [])
+            db.set_conductor_cluster(self.cid, hourly_judged_for=None)  # judged once a day: the other case anew
             obs, _g = self.obs(part, cadence="hourly")
             backup_exec._notify_hourly_missed(obs, local(2, "19:05"), {self.cid: "pve-berlin"})
             self.assertEqual(sent, [("hourly_missed", "pve-berlin/100")])

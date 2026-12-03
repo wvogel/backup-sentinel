@@ -580,6 +580,21 @@ class NightWindow(EndToEnd):
         assert self.tick_at(self.at("07:05", day=30)) == []
         assert ("backup_missed", "pve-berlin/101") in sent
 
+    def test_a_guest_made_due_by_a_change_in_the_day_is_no_miss_of_the_night(self) -> None:
+        """The night is judged once, at its end: a guest without a backup then, given one in the afternoon, was
+        not due when the night ended."""
+        db.set_conductor_cluster(self.cid, active_since=self.at("12:00", day=28))
+        vm_id = {g["vmid"]: g["id"] for g in db.list_cluster_guests(self.cid)}[100]
+        db.upsert_guest_conductor(vm_id, c_backup="none")
+        sent = []
+        self.mp.setattr(backup_exec.notifications, "notify_conductor", lambda k, s, d="", **p: sent.append((k, s)))
+        assert self.tick_at(self.at("07:05", day=30)) == []
+        missed = [s for k, s in sent if k == "backup_missed"]
+        assert "pve-berlin/100" not in missed
+        db.upsert_guest_conductor(vm_id, c_backup="default")
+        assert self.tick_at(self.at("16:10", day=30)) == []
+        assert [s for k, s in sent if k == "backup_missed"] == missed  # nothing new: the night was judged at 07:05
+
     def test_an_hourly_guest_starts_in_its_daytime_window_and_daily_ones_wait(self) -> None:
         """D1: the hourly run is the exception to the night window (planner and the executor's own check); its
         daytime run is no "backup missed" of the night and the daily guests still wait."""

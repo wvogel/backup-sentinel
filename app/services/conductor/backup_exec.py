@@ -292,13 +292,20 @@ def notify_state(obs: Observation, now: datetime) -> None:
     for c in obs.state.clusters:  # A4: a guest still due when the night ends was not done (carried to tonight)
         if c.mode != MODE or c.night_end is None or now < c.night_end:
             continue
-        since = db.get_conductor_cluster(c.id).get("active_since")
+        row = db.get_conductor_cluster(c.id)
+        guests = [g for g in obs.state.guests if g.cluster_id == c.id]
+        # A night is judged once, by the first cycle after its end that sees the cluster's guests: a guest a
+        # settings change makes due later in the day (weekly -> daily, another target) was not due then.
+        if not guests or row.get("night_judged_for") == c.day_start:
+            continue
+        db.set_conductor_cluster(c.id, night_judged_for=c.day_start)
+        since = row.get("active_since")
         if since is not None and since > c.day_start:  # R2: active only since this night began - not its miss
             continue
         if missed_by_maintenance(c):  # a planned pause, not an alarm: the night list names it with its reason
             continue
-        for g in obs.state.guests:
-            if g.cluster_id == c.id and g.plan.backup and g.target is not None and not g.needs_attention and \
+        for g in guests:
+            if g.plan.backup and g.target is not None and not g.needs_attention and \
                     not g.gone and planner_night_due(g, obs.state.snaps.get(g.target), c):  # fmt: skip
                 _notify("backup_missed", f"{names.get(c.id, c.id)}/{g.vmid}", f"{c.day_start:%Y-%m-%d}")
     _notify_hourly_missed(obs, now, names)
@@ -400,8 +407,8 @@ def _notify_unreachable_targets(obs: Observation, now: datetime, names: Mapping[
 def _notify_hourly_missed(obs: Observation, now: datetime, names: Mapping[int, str]) -> None:
     """D1: once today's daytime window has ended, an hourly guest of an active cluster that has NO backup ended
     within it is announced once per guest and day (`hourly_missed`). A single skipped slot is not: the next slot
-    counts (missed slots are never caught up). A guest all of whose slots that day lay inside a maintenance window
-    of its cluster is not announced (a planned pause)."""
+    counts (missed slots are never caught up). The window is judged once (`hourly_judged_for`). A guest all of
+    whose slots that day lay inside a maintenance window of its cluster is not announced (a planned pause)."""
     from zoneinfo import ZoneInfo
 
     from app.config import DEFAULT_TIMEZONE
@@ -423,8 +430,10 @@ def _notify_hourly_missed(obs: Observation, now: datetime, names: Mapping[int, s
         end = chain.resolve_cluster_value("hourly_end", row, app).value
         day = now.astimezone(tz).date()
         begin, finish = cadence.window(day, tz, start, end)
-        if now < finish:
+        if now < finish or row.get("hourly_judged_for") == day:
             continue
+        # The window is judged once, after its end: a guest switched to hourly later that day missed no slot.
+        db.set_conductor_cluster(c.id, hourly_judged_for=day)
         since = row.get("active_since")
         if since is not None and since > begin:  # active only since the window began: not its miss
             continue

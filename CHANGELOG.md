@@ -5,6 +5,11 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.7.5] - 2026-12-03
+
+### Fixed
+- **No *backup missed* alarm for a guest a settings change makes due in the day.** The check ran every minute after the night's end and asked only whether a guest was due now: switching a weekly guest to daily in the afternoon (even for a minute) sent *The backup of … was still due when the night ended*, although it was not due then. A night is now judged once, in the first cycle after its end; what a change of cadence, target or the backup switch makes due later is no miss of that night. The same holds for *hourly_missed* and the daytime window (migration 43, two columns on `conductor_cluster`).
+
 ## [v4.7.4] - 2026-12-03
 
 ### Fixed

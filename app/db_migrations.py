@@ -595,6 +595,16 @@ MIGRATIONS: list[tuple[int, str, list[str]]] = [
             "ALTER TABLE conductor_maintenance ADD COLUMN IF NOT EXISTS extended_by TEXT",
         ],
     ),
+    (
+        43,
+        "Conductor: a night and a daytime window are judged for missed backups once",
+        # The backup day (its start) whose night was judged for `backup_missed`, the day whose hourly window was
+        # judged for `hourly_missed`: a guest a settings change makes due later is no miss. Additive.
+        [
+            "ALTER TABLE conductor_cluster ADD COLUMN IF NOT EXISTS night_judged_for TIMESTAMPTZ",
+            "ALTER TABLE conductor_cluster ADD COLUMN IF NOT EXISTS hourly_judged_for DATE",
+        ],
+    ),
 ]
 
 

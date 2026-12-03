@@ -98,7 +98,10 @@ class HourlyNightAndDay(ClusterPageCase):
             self.assertEqual(sent, [])  # the window is still open: a skipped slot is never announced
             backup_exec._notify_hourly_missed(obs, local(1, "19:05"), {self.cid: "pve-berlin"})
             self.assertEqual(sent, [("hourly_missed", "pve-berlin/100", "2026-12-01")])
+            backup_exec._notify_hourly_missed(obs, local(1, "19:30"), {self.cid: "pve-berlin"})
+            self.assertEqual(len(sent), 1)  # the window is judged once
             sent.clear()
+            db.set_conductor_cluster(self.cid, hourly_judged_for=None)
             ok, g = self.obs()
             ok, _ = self.obs({g.target: (f.snap(local(1, "13:10")),)})
             backup_exec._notify_hourly_missed(ok, local(1, "19:05"), {self.cid: "pve-berlin"})
