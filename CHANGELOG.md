@@ -5,6 +5,11 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.12.1] - 2026-12-04
+
+### Fixed
+- **Run tab notes name every guest they can.** v4.12.0 named a group's guest only when a task of it stood in the shown period; the name now comes from the namespace the group lies in (whose cluster writes or copies into it), as for the timeline's bars.
+
 ## [v4.12.0] - 2026-12-04
 
 ### Changed

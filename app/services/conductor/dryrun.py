@@ -416,6 +416,13 @@ def timeline(
     real: list[dict[str, Any]] = []
     places = guest_places(cluster_id, host_of)
     elsewhere = _other_guests(cluster_id, host_of)
+
+    def guest_name_of(place: tuple[str, str, str], group: str) -> str | None:
+        if place in places[0] and place not in places[1]:
+            return names.get(group)
+        other = elsewhere(place, group)
+        return other[0] if other else None
+
     # when an own task still running is expected to end: its decision row (decided at + the estimate the
     # executor wrote, `expected_seconds`), found by the task's UPID
     expected = {
@@ -672,4 +679,6 @@ def timeline(
         "active_decisions": active_decisions,
         # Sentinel started something on a datastore of the diagram in the last OWN_DAYS days
         "own_recent": own_recent,
+        # (place, group) -> the guest's name where the place says whose it is (never by the bare vmid), else None
+        "guest_name": guest_name_of,
     }

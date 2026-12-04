@@ -600,6 +600,9 @@ class EmptyStateTests(ViewTestCase):
         known = [real("backup", NOW - timedelta(hours=3), NOW - timedelta(hours=2))]  # vm/100 is "vm100" there
         (note,) = [n for n in build(data(real=known), waits=waits)["notes"] if "tip" in n]
         self.assertEqual(note["tip"], "pbs-main / store-a: vm100 vm/100, vm/7")  # no name known: the group alone
+        by_place = {**data(), "guest_name": lambda place, group: "seven" if (place[2], group) == ("", "vm/7") else None}
+        (note,) = [n for n in build(by_place, waits=waits)["notes"] if "tip" in n]
+        self.assertEqual(note["tip"], "pbs-main / store-a: vm/100, seven vm/7")  # named by its place
 
     def test_a_verify_that_waits_for_a_write_of_its_group(self) -> None:
         waits = {

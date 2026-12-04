@@ -640,9 +640,10 @@ def _ds_lane_ids(data: Mapping[str, Any]) -> list[Mapping[str, Any]]:
 
 
 def _guest_namer(data: Mapping[str, Any]) -> Any:
-    """(host, store, group) -> "NAME vm/102": a group never stands alone where the box knows its guest. The names
-    are those the timeline already carries with their evidence (bars and decisions): first one on that datastore's
-    lane, else the only name the group has anywhere in the box; a group with two names or none stays bare."""
+    """(host, store, ns, group) -> "NAME vm/102": a group never stands alone where its guest is known. The name
+    comes from the place (`dryrun.timeline`'s "guest_name": whose namespace it is), else from what the timeline
+    carries with its evidence (bars and decisions): one on that datastore's lane, else the only name the group has
+    anywhere in the box; a group with two names or none stays bare."""
     on_lane: dict[tuple[str, str], str] = {}
     anywhere: dict[str, set[str]] = {}
     for item in (*data.get("real", ()), *data.get("virtual", ()), *data.get("decisions", ())):
@@ -656,8 +657,13 @@ def _guest_namer(data: Mapping[str, Any]) -> Any:
     for lane in _ds_lane_ids(data):
         lanes.setdefault((lane["host"], lane["store"]), []).append(lane["id"])
 
-    def named(host: str, store: str, group: str) -> str:
-        found = next((on_lane[(i, group)] for i in lanes.get((host, store), ()) if (i, group) in on_lane), None)
+    lookup = data.get("guest_name")
+
+    def named(host: str, store: str, ns: str, group: str) -> str:
+        found = lookup((host, store, ns), group) if lookup else None
+        found = found or next(
+            (on_lane[(i, group)] for i in lanes.get((host, store), ()) if (i, group) in on_lane), None
+        )
         if found is None and len(anywhere.get(group, ())) == 1:
             (found,) = anywhere[group]
         return f"{found} {group}" if found else group
@@ -707,7 +713,7 @@ def _notes(
                 "cls": "warn",
                 "text": t(
                     "conductor.rt_note_verify_unchanged",
-                    group=named(host, store, group),
+                    group=named(host, store, ns, group),
                     name=PATH.join(words.store(host, store, ns)),
                 ),
             }
@@ -716,7 +722,7 @@ def _notes(
     waiting: dict[str, dict[str, list[str]]] = {}
     for (host, store, ns, group), why in sorted(kv for kv in info.waits.items() if (kv[0][0], kv[0][1]) in shown):
         waiting.setdefault(why, {}).setdefault(PATH.join(words.store(host, store, ns)), []).append(
-            named(host, store, group)
+            named(host, store, ns, group)
         )
     for why in sorted(waiting):
         n = sum(len(groups) for groups in waiting[why].values())
@@ -749,7 +755,7 @@ def _notes(
         host, store, ns, group = hold["group"]
         when = _clock(hold["until"], ZoneInfo(DEFAULT_TIMEZONE), True)
         name = PATH.join(words.store(host, store, ns))
-        text = t(f"conductor.reason.{hold['reason']}", group=named(host, store, group), name=name, date=when)
+        text = t(f"conductor.reason.{hold['reason']}", group=named(host, store, ns, group), name=name, date=when)
         notes.append({"cls": "info", "text": text})
     # --- end interrupted pulls ---
     return notes
