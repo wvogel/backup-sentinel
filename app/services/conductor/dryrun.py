@@ -480,6 +480,7 @@ def timeline(
                  "upid": "" if t["kind"] == "backup" else t["upid"], "started": t["started_at"]}
                 for t in mine
             ],
+            ns_unnamed=kind == "backup",
         )  # fmt: skip
         for t, hit in zip(mine, found, strict=True):
             row = history[of_kind[hit][0]] if hit is not None else None

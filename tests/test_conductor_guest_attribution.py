@@ -149,6 +149,20 @@ class SharedDatastoreTimelineTests(unittest.TestCase):
             cur.execute("TRUNCATE conductor_tasks RESTART IDENTITY CASCADE")
             conn.commit()
 
+    def test_an_own_backup_into_a_namespace_is_drawn_once(self) -> None:
+        # PBS names no namespace in a backup task's id: its history row of Sentinel's own backup has ns ""
+        self.clear_own_tasks()
+        self.addCleanup(self.clear_own_tasks)
+        self.targets("a", "b")
+        start = NOW - timedelta(hours=3)
+        task = db.record_own_backup(cluster_id=self.cids[0], node="pve1", vmid=100, pbs_host=HOST, store="store-a",
+                                    ns="a", grp="vm/100", upid="UPID:pve1:own", started_at=start)  # fmt: skip
+        db.finish_own_task(task, ended_at=start + timedelta(minutes=10), ok=True, detail="")
+        self.writer("UPID:pbs:writer", "", start + timedelta(seconds=20))
+        data = dryrun.timeline(self.cids[0], NOW - timedelta(hours=24), NOW + timedelta(hours=12), now=NOW)
+        backups = [(r["lane"], r["guest"], bool(r.get("ours"))) for r in data["real"] if r["kind"] == "backup"]
+        self.assertEqual(backups, [(f"ds:{HOST}/store-a", "app-one", True)])
+
     def test_an_own_verify_is_named_with_the_same_evidence_as_a_pbs_task(self) -> None:
         self.clear_own_tasks()
         self.addCleanup(self.clear_own_tasks)  # recent own tasks would offer the Run tab elsewhere
