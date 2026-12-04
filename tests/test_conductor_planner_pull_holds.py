@@ -3,7 +3,7 @@ Pure. Neutral names only."""
 
 from datetime import timedelta
 
-from conductor_factories import CYCLE_START, DS_A, DS_B, NOW, ds, guest, route, state, vsnap
+from conductor_factories import CYCLE_START, DS_A, DS_B, NOW, ds, guest, route, state, sync_task, vsnap
 
 from app.services.conductor import planner
 
@@ -44,3 +44,12 @@ def test_the_reasons_in_the_order_they_are_checked() -> None:
 def test_a_route_that_is_not_active_says_nothing() -> None:
     g = guest(100, offsite=DS_B, route_id=1)
     assert planner.pull_holds(build([g], routes=[route(mode="dry_run")])) == []
+
+
+def test_a_running_pull_counts_as_running_while_its_unfinished_copy_is_listed() -> None:
+    # Seen live: three pulls ran and the line said "1 running" - the listing showed the other two's unfinished
+    # copies (same snapshot time), which counted as "copy is current".
+    listed, fresh, due = (guest(v, offsite=DS_B, route_id=1) for v in (100, 101, 102))
+    s = build([listed, fresh, due], routes=[route(mode="active")], offsite_snaps=[listed],
+              tasks=(sync_task(100), sync_task(101)), pulls_per_direction={DS_A[0]: 3, DS_B[0]: 3})  # fmt: skip
+    assert counts(s)[((*DS_A, ""), (*DS_B, ""))] == {"running": 2, "next": 1}

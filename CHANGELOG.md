@@ -5,6 +5,13 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.12.7] - 2026-12-04
+
+### Fixed
+- Run tab: the line of a route's owed pulls ("20 pulls …: 2 running, 18 wait") dropped a running pull as soon as the listing showed its unfinished copy, so fewer ran on the page than on the PBS. A pull counts as running until it ends.
+- Overview and Run tab: "N syncs running" counted every own pull into a datastore of the cluster's diagram, also another cluster's pulls into a shared offsite datastore. A pull now counts only for the cluster whose diagram holds its source datastore too.
+- Wording: "2 running" in German was singular; the setting is now called "Concurrent pulls per PBS (in, and out)", which is how it has always counted.
+
 ## [v4.12.6] - 2026-12-04
 
 ### Fixed

@@ -729,7 +729,8 @@ def _notes(
         short: dict[str, int] = {}
         for why in PULL_HOLDS:
             if counts.get(why):
-                word = t(f"conductor.rt_pull_short_{why}")
+                many = why == "running" and counts[why] != 1  # "1 läuft", "2 laufen"
+                word = t(f"conductor.rt_pull_short_{why}{'_other' if many else ''}")
                 short[word] = short.get(word, 0) + counts[why]
         total = sum(counts.values())
         said = next(iter(short)) if len(short) == 1 else ", ".join(f"{n} {word}" for word, n in short.items())
@@ -740,7 +741,14 @@ def _notes(
                 "text": t(
                     f"conductor.rt_note_pulls_{'one' if total == 1 else 'other'}", n=total, route=name, parts=said
                 ),
-                "tip": "\n".join(t(f"conductor.rt_pull_{why}", n=counts[why]) for why in PULL_HOLDS if counts.get(why)),
+                "tip": "\n".join(
+                    t(
+                        f"conductor.rt_pull_{why}{'_other' if why == 'running' and counts[why] != 1 else ''}",
+                        n=counts[why],
+                    )
+                    for why in PULL_HOLDS
+                    if counts.get(why)
+                ),
             }
         )
     # --- interrupted pulls: a GC / verify held for one (planner.pull_waits) ---
@@ -894,10 +902,15 @@ def _real_jobs(
 
 
 def _own_counts(
-    real: Iterable[Mapping[str, Any]], lanes: Collection[str], cluster_id: int | None = None
+    real: Iterable[Mapping[str, Any]],
+    lanes: Collection[str],
+    cluster_id: int | None = None,
+    shown: Collection[str] | None = None,
 ) -> dict[str, int]:
     """Sentinel's own open tasks on the given lanes, per kind that counts - and the cluster's own backups on any
-    lane (an active cluster backing up to a datastore in dry run: they are real all the same)."""
+    lane (an active cluster backing up to a datastore in dry run: they are real all the same). A pull counts
+    only when its source is a datastore of this diagram too (`shown`: every lane): another cluster's pull into a
+    shared offsite datastore is not this cluster's."""
     counts = dict.fromkeys(COUNTED, 0)
     for r in real:
         if not r.get("ours") or r["end"] is not None or r["kind"] not in counts:
@@ -906,6 +919,8 @@ def _own_counts(
             mine = r["cluster_id"] == cluster_id
         else:
             mine = r["lane"] in lanes
+            if mine and r["kind"] == "sync" and r.get("src_host") and shown is not None:
+                mine = f"ds:{r['src_host']}/{r['src_store']}" in shown
         if mine:
             counts[r["kind"]] += 1
     return counts
@@ -1393,7 +1408,7 @@ def build(
         )
     ]
     counts = running_counts(virtual_now, now)
-    own_counts = _own_counts(data["real"], active_lanes, info.cluster_id)
+    own_counts = _own_counts(data["real"], active_lanes, info.cluster_id, {lane["id"] for lane in data["lanes"]})
 
     lane_by_id = {lane["id"]: lane for lane in data["lanes"]}
     sync_active = set(info.sync_active)
@@ -1813,7 +1828,7 @@ def gone_box(cluster_id: int) -> list[dict[str, Any]]:
 
 def own_counts_by_cluster(now: datetime) -> dict[int, dict[str, int]]:
     """cluster id → what Sentinel really runs right now: its own backups of the cluster, and its own tasks on the
-    active datastores of the cluster's diagram (one query for the open own tasks; only clusters where something
+    active datastores of the cluster's diagram - a pull only when its source is in the diagram too (one query for the open own tasks; only clusters where something
     runs)."""
     open_tasks = [t_ for t_ in db.open_own_tasks() if t_["kind"] in COUNTED]
     if not open_tasks:
@@ -1824,7 +1839,8 @@ def own_counts_by_cluster(now: datetime) -> dict[int, dict[str, int]]:
     topologies = db.list_cluster_topologies()
     backing_up = {t_["cluster_id"] for t_ in open_tasks if t_["kind"] == "backup" and t_.get("cluster_id") is not None}
     for cid in sorted(set(topologies) | backing_up):
-        stores = {k for k in dryrun.topology_stores(topologies.get(cid) or {}, hosts) if modes.get(k) == "active"}
+        shown = set(dryrun.topology_stores(topologies.get(cid) or {}, hosts))
+        stores = {k for k in shown if modes.get(k) == "active"}
         counts = dict.fromkeys(COUNTED, 0)
         for task in open_tasks:
             if task["kind"] == "backup" and task.get("cluster_id") is not None:
@@ -1832,7 +1848,9 @@ def own_counts_by_cluster(now: datetime) -> dict[int, dict[str, int]]:
                 # backing up to a datastore in dry run showed only the dry run's part)
                 counts["backup"] += task["cluster_id"] == cid
             elif (task["pbs_host"], task["store"]) in stores:
-                counts[task["kind"]] += 1
+                # a pull from a datastore outside this diagram is another cluster's (a shared offsite datastore)
+                foreign = task["kind"] == "sync" and task.get("src_host")
+                counts[task["kind"]] += not foreign or (task["src_host"], task["src_store"]) in shown
         if any(counts.values()):
             result[cid] = counts
     return result

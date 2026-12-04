@@ -555,6 +555,8 @@ def timeline(
                 "excerpt": own.get("log_excerpt"),
                 "task_id": own["id"],
                 "cluster_id": own.get("cluster_id"),  # an own backup's cluster (its count is the cluster's)
+                "src_host": own.get("src_host") or "",  # an own pull's source (its count: `_own_counts`)
+                "src_store": own.get("src_store") or "",
                 "host": own["pbs_host"],
                 "store": own["store"],
                 "ns": own["ns"] or "",

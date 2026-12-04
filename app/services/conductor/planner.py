@@ -878,10 +878,12 @@ def pull_holds(state: State) -> list[dict[str, Any]]:
     found: dict[int, dict[GroupKey, str]] = {}
     for g in state.guests:
         r = routes.get(g.route_id) if g.route_id is not None else None
-        if r is None or g.offsite is None or g.target is None or _nothing_new(ctx, g):
+        if r is None or g.offsite is None or g.target is None:
             continue
-        if not ctx.occ.has_group("sync", g.offsite) and not _sync_due(ctx, g, r):
-            continue  # pulled in this cycle: nothing owed
+        # A pull that runs counts as running until it ends: the listing shows its unfinished copy long before
+        # (seen live: three pulls ran, the line said "1 running").
+        if not ctx.occ.has_group("sync", g.offsite) and (_nothing_new(ctx, g) or not _sync_due(ctx, g, r)):
+            continue  # its copy is current, or it was pulled in this cycle: nothing owed
         found.setdefault(r.id, {}).setdefault(g.offsite, _pull_hold(ctx, g, r))
     out = []
     for rid in sorted(found):
