@@ -5228,14 +5228,17 @@ button.topo-gear svg { width: 13px; height: 13px; }
    status takes the rest (a symbol, words only where they say something). It scrolls inside its own height. */
 .rt-rows { table-layout: auto; margin-top: 10px; }
 .rt-rows th, .rt-rows td { white-space: nowrap; padding-right: 22px; }
+.rt-rows th:first-child, .rt-rows td:first-child { padding-right: 6px; }
 .rt-rows th:last-child, .rt-rows td:last-child { width: 100%; max-width: 0; padding-right: 0; }
 /* What a status says in words stays on its line (cut where the column ends, whole in its hover and its log). */
 .rt-rows .rt-txt, .rt-rows .rt-log > summary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.rt-rows .rt-txt { display: inline-block; max-width: calc(100% - 24px); vertical-align: top; }
-.rt-rows .rt-log { width: calc(100% - 24px); white-space: normal; }
+.rt-rows .rt-txt { display: block; }
+.rt-rows .rt-log { white-space: normal; }
+.rt-says.is-failed { color: var(--critical); }
+.rt-pager { padding: 10px 0 0; }
+.rt-pager button { cursor: pointer; font-family: inherit; }
+.rt-pager button:disabled { opacity: 0.4; cursor: default; }
 .rt-rows td:last-child { min-width: 180px; }
-.rt-rows-scroll { max-height: 70vh; overflow-y: auto; }
-.rt-rows thead th { position: sticky; top: 0; z-index: 1; background: var(--panel); }
 .rt-state.is-failed { color: var(--critical); }
 /* A failed own task's log excerpt: opens from its status cell; the log's own text, monospace, wrapping, scrolling
    inside its box (never the page). The summary keeps the status colour; the block reads in the ink colour. */

@@ -5,6 +5,13 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.11.0] - 2026-12-04
+
+### Changed
+- **Run table: the status symbol stands in front** (first column); the words of a row that has some (why not started, why failed) stand at its end, on one line, whole in their hover.
+- **Run table: pages instead of a scroll box.** 20 rows on a page, *Back* / *Next* turn them; the page is kept while the box refreshes.
+- A failed task says *failed – …* instead of *attempted: failed – …*.
+
 ## [v4.10.0] - 2026-12-04
 
 ### Changed

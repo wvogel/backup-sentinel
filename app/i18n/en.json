@@ -1564,7 +1564,7 @@
   "conductor.rt_state_done_plain": "carried out – result not recorded",
   "conductor.rt_exec_running": "running",
   "conductor.rt_exec_ok": "done",
-  "conductor.rt_exec_failed": "attempted: failed",
+  "conductor.rt_exec_failed": "failed",
   "conductor.rt_log_skipped": "… {count} lines left out …",
   "conductor.rt_log_label": "Excerpt of the task log",
   "conductor.rt_log_full": "Whole log",
@@ -1588,7 +1588,7 @@
   "conductor.rt_pull_fit": "{n} no longer fit the window",
   "conductor.rt_pull_next": "{n} start next",
   "conductor.rt_note_verify_waits_pull": "Verify of {group} on {name} waits for the offsite pull: one verify afterwards checks the old and the new snapshot in one pass.",
-  "conductor.rt_exec_failed_detail": "attempted: failed – {detail}",
+  "conductor.rt_exec_failed_detail": "failed – {detail}",
   "conductor.rt_exec_aborted": "aborted",
   "conductor.rt_exec_aborted_why": "aborted: {reason}",
   "conductor.rt_exec_unknown": "outcome unknown",
@@ -2300,5 +2300,7 @@
   "nis2.conductor_word_weekly_5": "weekly Sat",
   "maintenance.wd_6": "Sun",
   "nis2.conductor_word_weekly_6": "weekly Sun",
+  "conductor.rt_th_note": "Note",
+  "conductor.rt_pager": "Pages of the table",
   "conductor.rt_log_summary": "Log"
 }

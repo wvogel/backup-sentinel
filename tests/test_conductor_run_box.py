@@ -189,6 +189,8 @@ class RunBoxTest(ClusterPageCase):
         run = self.box()
         self.assertEqual(len(re.findall(r'<tr data-decision="', run)), 100)
         self.assertIn("Older entries not shown (5 more).", run)
+        self.assertEqual(len(re.findall(r'<tr data-decision="[^>]*hidden>', run)), 80)  # 20 on a page, the pager turns
+        self.assertIn('data-rt-pages="5"', run)
 
     def test_names_are_escaped_in_tooltips_labels_and_the_table(self) -> None:
         with db.connect() as conn, conn.cursor() as cur:
@@ -373,7 +375,7 @@ class RunBoxTest(ClusterPageCase):
                         reason="gc_running", grp="")  # fmt: skip
         self.decide(row, held)
         box = self.box()
-        self.assertIn("attempted: failed – refused: boom", box)
+        self.assertIn("failed – refused: boom", box)
         self.assertIn("not carried out", box)
         self.assertIn("garbage collection", box)
         self.assertIn('data-mode="active"', box)

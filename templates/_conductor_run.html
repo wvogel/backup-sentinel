@@ -173,28 +173,36 @@
   {% endfor %}{% endif %}
   {% if run.day %}<p class="rt-night">{{ run.day }}</p>{% endif %}
   {% if run.rows %}
-  <div class="table-scroll rt-rows-scroll">
+  {%- set per = run.rows_per_page %}{% set pages = ((run.rows|length - 1) // per) + 1 %}
+  <div class="table-scroll">
     <table class="rt-table rt-rows">
       <thead><tr>
-        <th>{{ t('conductor.rt_th_time') }}</th><th>{{ t('conductor.rt_th_what') }}</th><th>{{ t('conductor.rt_th_where') }}</th><th class="rt-c-state">{{ t('conductor.rt_th_state') }}</th>
+        <th class="rt-c-state"><span class="sr-only">{{ t('conductor.rt_th_state') }}</span></th><th>{{ t('conductor.rt_th_time') }}</th><th>{{ t('conductor.rt_th_what') }}</th><th>{{ t('conductor.rt_th_where') }}</th><th><span class="sr-only">{{ t('conductor.rt_th_note') }}</span></th>
       </tr></thead>
       <tbody>
         {% for row in run.rows %}
-        <tr{% if row.id != '' %} data-decision="{{ row.id }}"{% endif %} data-mode="{{ row.mode }}">
+        <tr{% if row.id != '' %} data-decision="{{ row.id }}"{% endif %} data-mode="{{ row.mode }}" data-page="{{ loop.index0 // per + 1 }}"{% if loop.index0 >= per %} hidden{% endif %}>
+          <td class="rt-state is-{{ row.key }}">{{ state_icon(row.key, row.tip, row.tip) }}<span class="sr-only">{{ row.label }}</span></td>
           <td class="rt-when">{{ row.when }}</td>
-          <td class="nb">{{ kind_icon(row.kind, row.what) }}{% if row.foreign %} <span class="rt-foreign" aria-hidden="true">{{ t('conductor.rt_foreign_mark') }}</span><span class="sr-only">{{ t('conductor.rt_foreign_tip') }}</span>{% endif %}{% if row.guest %} {{ row.guest }}{% endif %}{% if row.group %} <span class="muted">{{ row.group }}</span>{% endif %}</td>
-          <td class="nb">{{ row.where | join(' → ') }}</td>
-          <td class="rt-state is-{{ row.key }}">
-            {{- state_icon(row.key, row.tip, row.tip) }}
+          <td>{{ kind_icon(row.kind, row.what) }}{% if row.foreign %} <span class="rt-foreign" aria-hidden="true">{{ t('conductor.rt_foreign_mark') }}</span><span class="sr-only">{{ t('conductor.rt_foreign_tip') }}</span>{% endif %}{% if row.guest %} {{ row.guest }}{% endif %}{% if row.group %} <span class="muted">{{ row.group }}</span>{% endif %}</td>
+          <td>{{ row.where | join(' → ') }}</td>
+          <td class="rt-says is-{{ row.key }}">
             {%- if row.log %}{{ log_details(row.log, row.text or t('conductor.rt_log_summary'), 'rt-log-' ~ row.uid) }}
-            {%- elif row.text %}<span class="rt-txt">{{ row.text }}</span>
-            {%- endif %}{% if not row.text %}<span class="sr-only">{{ row.label }}</span>{% endif -%}
+            {%- elif row.text %}<span class="rt-txt" data-tooltip="{{ row.text }}">{{ row.text }}</span>
+            {%- endif -%}
           </td>
         </tr>
         {% endfor %}
       </tbody>
     </table>
   </div>
+  {% if pages > 1 %}
+  <nav class="pagination rt-pager" aria-label="{{ t('conductor.rt_pager') }}" data-rt-pages="{{ pages }}">
+    <button type="button" class="pagination-link" data-rt-page="prev" disabled>{{ t('notifications.page_prev') }}</button>
+    <span class="pagination-info"><span data-rt-page-now>1</span> / {{ pages }}</span>
+    <button type="button" class="pagination-link" data-rt-page="next">{{ t('notifications.page_next') }}</button>
+  </nav>
+  {% endif %}
   {% if run.rows_more %}<p class="muted">{{ run.rows_more }}</p>{% endif %}
   {% endif %}
 </fieldset>

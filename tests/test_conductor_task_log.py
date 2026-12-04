@@ -235,12 +235,12 @@ class RunTabAndLog(ClusterPageCase):
         bad = "verify store-a:vm/100/x failed: <script>alert(1)</script> & more"
         self.failed(f"… 3 …\n{bad}\n{CHUNK}\nTASK ERROR: {FAILED}")
         box = self.box()
-        cell = re.search(r'<td class="rt-state is-failed">.*?</td>', box, re.S).group(0)
+        cell = re.search(r'<td class="rt-says is-failed">.*?</td>', box, re.S).group(0)
         self.assertIn('<details class="rt-log" data-keep-open="rt-log-d', cell)
         summary = re.search(r"<summary>(.*?)</summary>", cell, re.S).group(1)
         self.assertEqual(
             summary,
-            "attempted: failed – verify store-a:vm/100/x failed: &lt;script&gt;alert(1)&lt;/script&gt; &amp; more",
+            "failed – verify store-a:vm/100/x failed: &lt;script&gt;alert(1)&lt;/script&gt; &amp; more",
         )
         self.assertNotIn("<script>", box)
         self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", cell)
@@ -252,7 +252,7 @@ class RunTabAndLog(ClusterPageCase):
 
     def test_without_a_better_line_pbs_summary_stays(self) -> None:
         self.failed(f"TASK ERROR: {FAILED}")
-        self.assertIn(f"<summary>attempted: failed – {FAILED}</summary>", self.box())
+        self.assertIn(f"<summary>failed – {FAILED}</summary>", self.box())
 
     def test_a_failed_task_stands_once_in_the_one_table(self) -> None:
         self.failed(f"{CHUNK}\nTASK ERROR: {FAILED}")

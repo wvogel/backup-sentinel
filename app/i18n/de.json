@@ -1564,7 +1564,7 @@
   "conductor.rt_state_done_plain": "ausgeführt – Ergebnis nicht erfasst",
   "conductor.rt_exec_running": "läuft",
   "conductor.rt_exec_ok": "fertig",
-  "conductor.rt_exec_failed": "versucht: fehlgeschlagen",
+  "conductor.rt_exec_failed": "fehlgeschlagen",
   "conductor.rt_log_skipped": "… {count} Zeilen ausgelassen …",
   "conductor.rt_log_label": "Auszug aus dem Task-Log",
   "conductor.rt_log_full": "Ganzes Log",
@@ -1588,7 +1588,7 @@
   "conductor.rt_pull_fit": "{n} passen nicht mehr ins Fenster",
   "conductor.rt_pull_next": "{n} starten als Nächstes",
   "conductor.rt_note_verify_waits_pull": "Verify von {group} auf {name} wartet auf den Offsite-Pull: Ein Verify danach prüft den alten und den neuen Snapshot in einem Durchgang.",
-  "conductor.rt_exec_failed_detail": "versucht: fehlgeschlagen – {detail}",
+  "conductor.rt_exec_failed_detail": "fehlgeschlagen – {detail}",
   "conductor.rt_exec_aborted": "abgebrochen",
   "conductor.rt_exec_aborted_why": "abgebrochen: {reason}",
   "conductor.rt_exec_unknown": "Ausgang unbekannt",
@@ -2300,5 +2300,7 @@
   "nis2.conductor_word_weekly_5": "wöchentlich Sa",
   "maintenance.wd_6": "So",
   "nis2.conductor_word_weekly_6": "wöchentlich So",
+  "conductor.rt_th_note": "Hinweis",
+  "conductor.rt_pager": "Seiten der Tabelle",
   "conductor.rt_log_summary": "Log"
 }

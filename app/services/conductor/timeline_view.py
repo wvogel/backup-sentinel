@@ -43,6 +43,7 @@ KNOWN = (*KINDS, "restore", "protect", "unprotect")
 INSTANT = dryrun.INSTANT  # no duration: drawn as a tick at their moment
 MAX_BARS = 150  # per row of a lane; beyond that the ones nearest to "now" stay
 MAX_JOBS = 100  # real tasks read for the table
+ROWS_PER_PAGE = 20  # lines of the one table on a page (the pager turns them in the browser)
 MAX_ROWS = 100  # lines of the one table (decisions and real tasks); what needs a look is never cut
 # What a bar needs of its row: its height, the pitch of stacked bars, the room above and below.
 BAR_H = 10
@@ -1525,6 +1526,7 @@ def build(
         "jobs": jobs,
         "jobs_more": t("conductor.rt_more_not_shown", count=jobs_more) if jobs_more else "",
         "rows": rows,
+        "rows_per_page": ROWS_PER_PAGE,
         "rows_more": t("conductor.rt_more_not_shown", count=rows_more) if rows_more else "",
         "span": t(
             "conductor.rt_span", back=int(BACK.total_seconds() // 3600), ahead=int(AHEAD.total_seconds() // 3600)

@@ -174,6 +174,19 @@
     }
     if (msg) msg.textContent = entry.note;
   }
+  // — the table's pages: turned here, the page kept across the refresh —
+  let page = 1;
+  function showPage() {
+    const pager = host.querySelector("[data-rt-pages]");
+    if (!pager) return;
+    page = Math.min(Math.max(1, page), Number(pager.dataset.rtPages) || 1);
+    host.querySelectorAll(".rt-rows tr[data-page]").forEach((row) => {
+      row.hidden = Number(row.dataset.page) !== page;
+    });
+    pager.querySelector("[data-rt-page-now]").textContent = String(page);
+    pager.querySelector('[data-rt-page="prev"]').disabled = page <= 1;
+    pager.querySelector('[data-rt-page="next"]').disabled = page >= Number(pager.dataset.rtPages);
+  }
   function reopen(keys) {
     host.querySelectorAll("details[data-keep-open]").forEach((d) => {
       if (keys.includes(d.dataset.keepOpen)) d.open = true;
@@ -211,6 +224,12 @@
     const logButton = event.target.closest && event.target.closest("[data-rt-log]");
     if (logButton && host.contains(logButton)) {
       loadLog(logButton);
+      return;
+    }
+    const turn = event.target.closest && event.target.closest("[data-rt-page]");
+    if (turn && host.contains(turn)) {
+      page += turn.dataset.rtPage === "next" ? 1 : -1;
+      showPage();
       return;
     }
     const button = event.target.closest && event.target.closest("[data-rt-span], [data-rt-zoom]");
@@ -386,6 +405,7 @@
         const keys = openKeys();
         host.innerHTML = await response.text();
         reopen(keys);
+        showPage();
         decorate();
         restore();
         loaded = true;

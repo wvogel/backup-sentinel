@@ -736,7 +736,7 @@ class ActiveLaneTests(ViewTestCase):
         (bar,) = row_bars(view, DS, False)
         self.assertIn("is-failed", bar["cls"])
         self.assertNotIn("is-muted", bar["cls"])
-        self.assertIn("attempted: failed – refused: x", bar["tip"])
+        self.assertIn("failed – refused: x", bar["tip"])
 
     def test_an_aborted_or_unknown_own_task_is_muted_without_a_mark(self) -> None:
         start = NOW - timedelta(hours=5)
@@ -898,7 +898,7 @@ class ActiveLaneTests(ViewTestCase):
         rows = {r["id"]: r for r in view["decisions"]}
         self.assertEqual(rows[10]["state"], "carried out: running")
         self.assertEqual(rows[11]["state"], "carried out: done")
-        self.assertEqual(rows[12]["state"], "attempted: failed – refused: x")
+        self.assertEqual(rows[12]["state"], "failed – refused: x")
         self.assertEqual(rows[13]["state"], "carried out: aborted")
         self.assertEqual(rows[14]["state"], "not started")
         self.assertIn("Already running", rows[14]["reason"])
