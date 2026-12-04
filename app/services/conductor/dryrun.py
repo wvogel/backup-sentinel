@@ -556,6 +556,20 @@ def timeline(
     virtual: list[dict[str, Any]] = []
     decisions: list[dict[str, Any]] = []
     rows = db.list_conductor_decisions(since, mode=MODE)
+
+    def guest_name(row: Mapping[str, Any], kind: str) -> str | None:
+        """The guest of a decision row, named like a real task's: this cluster's guest with the evidence
+        `owns_group` asks for, else another cluster's guest on a datastore of this diagram."""
+        grp = row["grp"]
+        if not grp:
+            return None
+        place = (row["pbs_host"], row["store"], row["ns"] or "")
+        at = row["virtual_start"]
+        if grp in names and (row["cluster_id"] == cluster_id or owns_group(place, grp, kind, at, places, pve_runs)):
+            return names[grp]
+        other = elsewhere(place, grp)
+        return other[0] if other else names.get(grp)  # nobody else's: this cluster's name for the id, as before
+
     abort_reasons = {  # an abort row names the virtual task it ended in its upid
         int(r["upid"].removeprefix(VIRTUAL_PREFIX)): r["reason"]
         for r in rows
@@ -572,7 +586,7 @@ def timeline(
             "id": row["id"],
             "kind": kind,
             "group": row["grp"],
-            "guest": names.get(row["grp"]) if row["grp"] else None,
+            "guest": guest_name(row, kind),
             "start": row["virtual_start"],
             "end": row["virtual_end"],
             "reason": row["reason"],
@@ -622,7 +636,7 @@ def timeline(
                 "id": row["id"],
                 "kind": kind,
                 "group": row["grp"],
-                "guest": names.get(row["grp"]) if row["grp"] else None,
+                "guest": guest_name(row, kind),
                 "start": row["virtual_start"],
                 "end": row["virtual_end"],
                 "reason": row["reason"],

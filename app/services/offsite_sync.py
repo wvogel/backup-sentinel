@@ -342,7 +342,7 @@ def _fresh_tasks(pbs_id: int) -> list[_Task] | None:
 
 
 def _side(names: Mapping[str, str], host: str, store: str, ns: str) -> str:
-    return f"{names.get(host) or host}/{store}" + (f"/{ns}" if ns else "")
+    return f"{names.get(host) or host} / {store}" + (f" / {ns}" if ns else "")
 
 
 def _plan_storages(cluster_id: int, vm_rows: list[dict[str, Any]]) -> dict[int, str | None]:

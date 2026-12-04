@@ -1,0 +1,201 @@
+"""Interrupted pulls (an own pull aborted at the window end, none completed since): resumed first, the
+destination's GC waits for them (at most GC_HOLD_FOR_PULL_DAYS), and on a slow destination no verify starts that
+would still run when the pull's window opens (pure)."""
+
+from dataclasses import replace
+from datetime import timedelta
+
+from conductor_factories import DAY_START, DS_A, DS_B, NOW, ds, guest, kinds, route, state, task, vsnap
+
+from app.services.conductor.planner import (
+    GC_HOLD_FOR_PULL_DAYS,
+    GC_WAITS_FOR_PULL,
+    VERIFY_WAITS_FOR_PULL,
+    plan,
+    pull_waits,
+)
+
+DS_C = ("pbs-c", "store-c")
+DONE = DAY_START + timedelta(minutes=30)
+OTHER = (*DS_B, "", "vm/200")  # a group on the destination no guest writes: the one a verify would take
+CLOSED = replace(route(window_open=False, window_end=None), next_open=NOW + timedelta(hours=4))
+
+
+def sguest(vmid, *, route_id=1):
+    return guest(vmid, ds=DS_A, offsite=DS_B, route_id=route_id)
+
+
+def pullable(*guests):
+    return {g.target: (vsnap(DONE - timedelta(days=1)), vsnap(DONE, verified=None)) for g in guests}
+
+
+def pulls(actions):
+    return [a.group for a in kinds(actions, "start_sync")]
+
+
+def gcs(actions):
+    return [a.ds for a in kinds(actions, "start_gc")]
+
+
+def verifies(actions):
+    return [(a.ds, a.group) for a in kinds(actions, "start_verify")]
+
+
+# --- rule 1: interrupted pulls first, with the whole window ---
+
+
+def test_an_interrupted_pull_goes_before_every_other_and_the_longest_waiting_first() -> None:
+    guests = [sguest(100), sguest(101), sguest(102)]
+    base = state(
+        guests,
+        datastores=[ds(DS_A, mode="off"), ds(DS_B, mode="off")],
+        snaps=pullable(*guests),
+        routes=(route(),),
+        sync_est_s={guests[1].offsite: 600},  # the shortest known estimate: first without an interruption
+    )
+    assert pulls(plan(base)) == ["vm/101"]  # one line per PBS: the order decides
+    one = replace(base, interrupted_pulls={guests[0].offsite: NOW - timedelta(days=1)})
+    assert pulls(plan(one)) == ["vm/100"]
+    two = replace(
+        base,
+        interrupted_pulls={guests[0].offsite: NOW - timedelta(days=1), guests[2].offsite: NOW - timedelta(days=3)},
+    )
+    assert pulls(plan(two)) == ["vm/102"]  # waiting longest
+
+
+def test_an_interrupted_pull_takes_the_whole_window_although_its_estimate_does_not_fit() -> None:
+    g = sguest(100)
+    s = state(
+        [g],
+        datastores=[ds(DS_A, mode="off"), ds(DS_B, mode="off")],
+        snaps=pullable(g),
+        routes=(route(window_end=NOW + timedelta(hours=1), longest_window_s=8 * 3600),),
+        sync_est_s={g.offsite: 5 * 3600},  # fits a window, but not the rest of this one
+    )
+    assert pulls(plan(s)) == []
+    assert pulls(plan(replace(s, interrupted_pulls={g.offsite: NOW - timedelta(days=1)}))) == ["vm/100"]
+
+
+# --- rule 2: no GC on the destination while an interrupted pull into it waits ---
+
+
+def gc_state(first_abort, *, routes=(CLOSED,), last_sync=None):
+    g = sguest(100)
+    return state(
+        [g],
+        datastores=[ds(DS_A), ds(DS_B), ds(DS_C)],  # GC due everywhere (never ran)
+        snaps=pullable(g),
+        retention={},  # no prune in the way of a GC
+        routes=routes,
+        interrupted_pulls={} if first_abort is None else {g.offsite: first_abort},
+        last_sync=last_sync or {},
+    )
+
+
+def test_gc_on_the_destination_waits_for_an_interrupted_pull_and_says_so() -> None:
+    first = NOW - timedelta(days=2)
+    s = gc_state(first)
+    assert gcs(plan(s)) == [DS_A, DS_C]  # the source and another datastore are not held
+    assert pull_waits(s) == [
+        {"reason": GC_WAITS_FOR_PULL, "ds": DS_B, "group": (*DS_B, "", "vm/100"),
+         "until": first + timedelta(days=GC_HOLD_FOR_PULL_DAYS)},
+    ]  # fmt: skip
+    assert gcs(plan(gc_state(None))) == [DS_A, DS_B, DS_C]
+    assert pull_waits(gc_state(None)) == []
+
+
+def test_the_gc_hold_ends_after_fourteen_days_from_the_first_abort() -> None:
+    almost = gc_state(NOW - timedelta(days=GC_HOLD_FOR_PULL_DAYS) + timedelta(minutes=1))
+    assert DS_B not in gcs(plan(almost))
+    over = gc_state(NOW - timedelta(days=GC_HOLD_FOR_PULL_DAYS))
+    assert DS_B in gcs(plan(over))
+    assert pull_waits(over) == []
+
+
+def test_no_gc_hold_for_a_pull_no_longer_due_or_on_a_route_switched_off() -> None:
+    first = NOW - timedelta(days=2)
+    pulled = gc_state(first, last_sync={(*DS_B, "", "vm/100"): NOW - timedelta(hours=1)})  # pulled this cycle
+    assert DS_B in gcs(plan(pulled))
+    off = gc_state(first, routes=(replace(CLOSED, mode="off"),))
+    assert DS_B in gcs(plan(off))
+
+
+def test_a_held_gc_holds_no_verify_back() -> None:
+    s = replace(gc_state(NOW - timedelta(days=2)), snaps={**gc_state(None).snaps, OTHER: (vsnap(DONE, verified=None),)})
+    assert (DS_B, "vm/200") in verifies(plan(s))  # a due GC would have held it (fast datastore)
+
+
+# --- rule 3: on a slow destination no verify that would still run when the pull's window opens ---
+
+
+def verify_state(*, slow=True, est=None, interrupted=True, tasks=(), routes=(CLOSED,)):
+    g = sguest(100)
+    return state(
+        [g],
+        datastores=[ds(DS_A, mode="off"), ds(DS_B, slow=slow, last_gc_end=NOW - timedelta(days=1))],
+        snaps={**pullable(g), OTHER: (vsnap(DONE, verified=None),)},
+        routes=routes,
+        tasks=tasks,
+        interrupted_pulls={g.offsite: NOW - timedelta(days=1)} if interrupted else {},
+        verify_est_s={} if est is None else {OTHER: est},
+    )
+
+
+def test_a_verify_that_ends_before_the_window_opens_starts() -> None:
+    s = verify_state(est=3600)  # 1 h + margin before the window in 4 h
+    assert verifies(plan(s)) == [(DS_B, "vm/200")]
+    assert pull_waits(s) == []
+
+
+def test_a_verify_that_would_still_run_or_has_no_estimate_waits_and_says_so() -> None:
+    for est in (4 * 3600, None):
+        s = verify_state(est=est)
+        assert verifies(plan(s)) == []
+        assert pull_waits(s) == [
+            {"reason": VERIFY_WAITS_FOR_PULL, "ds": DS_B, "group": (*DS_B, "", "vm/100"), "until": CLOSED.next_open}
+        ]
+    # without an interrupted pull, or on a fast destination, it starts as before
+    assert verifies(plan(verify_state(est=4 * 3600, interrupted=False))) == [(DS_B, "vm/200")]
+    assert verifies(plan(verify_state(est=None, slow=False))) == [(DS_B, "vm/200")]
+
+
+def test_a_verify_waits_when_the_pulls_next_window_start_is_unknown() -> None:
+    unknown = replace(CLOSED, next_open=None)
+    assert verifies(plan(verify_state(est=60, routes=(unknown,)))) == []
+
+
+def test_a_running_verify_on_the_slow_destination_is_never_aborted() -> None:
+    running = task("verify", 200, ds_key=DS_B, upid="UPID:own:verify")
+    actions = plan(verify_state(est=4 * 3600, tasks=[running]))
+    assert kinds(actions, "abort") == []
+    assert verifies(actions) == []
+
+
+# --- the Run tab names both holds ---
+
+
+def test_the_run_tab_names_a_gc_and_a_verify_held_for_an_interrupted_pull() -> None:
+    from zoneinfo import ZoneInfo
+
+    from app.i18n import set_language
+    from app.services.conductor import timeline_view as tv
+
+    lane = {"id": "ds:pbs-b/store-b", "kind": "datastore", "label": "pbs-b/store-b", "host": DS_B[0], "store": DS_B[1]}
+    data = {"now": NOW, "since": NOW - tv.BACK, "until": NOW + tv.AHEAD, "lanes": [lane], "real": [], "virtual": [],
+            "decisions": []}  # fmt: skip
+    group = (*DS_B, "", "vm/100")
+    holds = [
+        {"reason": GC_WAITS_FOR_PULL, "ds": DS_B, "group": group, "until": NOW + timedelta(days=12)},
+        {"reason": VERIFY_WAITS_FOR_PULL, "ds": DS_B, "group": group, "until": NOW + timedelta(hours=4)},
+        {"reason": GC_WAITS_FOR_PULL, "ds": DS_C, "group": (*DS_C, "", "vm/1"), "until": NOW},  # not shown here
+    ]
+    set_language("en")
+    try:
+        info = tv.Info(cluster_id=1, cluster_mode="dry_run", pull_waits=holds)
+        texts = [n["text"] for n in tv.build(data, info, {}, ZoneInfo("Europe/Berlin"))["notes"]]
+    finally:
+        set_language("de")
+    assert [x for x in texts if "interrupted" in x] == [
+        "GC waits: the interrupted sync of vm/100 into pbs-b / store-b is resumed first (at most until 10.12. 21:00).",
+        "Verify on pbs-b / store-b waits: the interrupted sync of vm/100 goes first (sync window from 29.11. 01:00).",
+    ]

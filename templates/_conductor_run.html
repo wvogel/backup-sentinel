@@ -45,10 +45,10 @@
   'unknown': '<circle cx="12" cy="12" r="10"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3"/><path d="M12 17h.01"/>',
 } %}
 {%- macro kind_icon(kind, label) -%}
-<span class="rt-kind is-{{ kind }}" data-tooltip="{{ label }}"><svg class="rt-ico" viewBox="0 0 24 24" aria-hidden="true">{{ KIND_ICONS.get(kind, KIND_ICONS['other'])|safe }}</svg><span class="sr-only">{{ label }}</span></span>
+<span class="rt-kind is-{{ kind }}" data-tooltip="{{ label }}"><svg class="rt-ico" aria-hidden="true"><use href="#rt-k-{{ kind if kind in KIND_ICONS else 'other' }}"/></svg><span class="sr-only">{{ label }}</span></span>
 {%- endmacro -%}
 {%- macro state_icon(key, label, tip) -%}
-<span class="rt-st is-{{ key }}"{% if tip %} data-tooltip="{{ label }}"{% endif %}><svg class="rt-ico" viewBox="0 0 24 24" aria-hidden="true">{{ STATE_ICONS.get(key, STATE_ICONS['unknown'])|safe }}</svg></span>
+<span class="rt-st is-{{ key }}"{% if tip %} data-tooltip="{{ label }}"{% endif %}><svg class="rt-ico" aria-hidden="true"><use href="#rt-s-{{ key if key in STATE_ICONS else 'unknown' }}"/></svg></span>
 {%- endmacro -%}
 <fieldset class="dash-section rt-box" id="dryrun">
   <legend>{{ run.title }} <span class="help-dot" tabindex="0" role="img" aria-label="{{ t('conductor.rt_help') }}: {{ run.intro }}" data-tooltip="{{ run.intro }}">?</span></legend>
@@ -61,6 +61,9 @@
 
   <svg class="rt-defs" width="0" height="0" aria-hidden="true" focusable="false">
     <defs>
+      {#- The table's symbols, once: every row draws them with <use>. -#}
+      {%- for name, body in KIND_ICONS.items() %}<symbol id="rt-k-{{ name }}" viewBox="0 0 24 24">{{ body|safe }}</symbol>{% endfor %}
+      {%- for name, body in STATE_ICONS.items() %}<symbol id="rt-s-{{ name }}" viewBox="0 0 24 24">{{ body|safe }}</symbol>{% endfor %}
       {#- The grid and the now line, once: every row draws them with <use>. -#}
       <g id="rt-grid">
         {%- for tick in run.ticks %}<line class="rt-grid{% if tick.midnight %} is-midnight{% endif %}" x1="{{ tick.x }}%" x2="{{ tick.x }}%" y1="0" y2="100%"/>{% endfor %}
@@ -183,13 +186,11 @@
           <td>{{ kind_icon(row.kind, row.what) }}{% if row.guest %} <span class="nb">{{ row.guest }}</span>{% endif %}{% if row.group %} <span class="muted nb">{{ row.group }}</span>{% endif %}</td>
           {% if run.show_state %}<td class="rt-state is-{{ row.mode }}{% if row.outcome %} is-{{ row.outcome }}{% endif %}">
             {%- set key = 'virtual' if row.mode == 'virtual' else ('abort' if row.kind == 'abort' else (row.outcome or 'unknown')) %}
-            {%- set quiet = key in ('virtual', 'ok', 'running') and not row.folded and not row.log %}
+            {%- set quiet = key in ('virtual', 'ok', 'running') and not row.log %}
             {{- state_icon(key, row.state, quiet) }}
             {%- if quiet %}<span class="sr-only">{{ row.state }}</span>
             {%- elif row.log %}{{ log_details(row.log, row.state, 'rt-log-d' ~ row.id) }}
-            {%- elif row.folded %}<details data-keep-open="rt-fold-{{ row.id }}"><summary>{{ row.state }}</summary>
-              <ul class="rt-fold">{% for sub in row.folded %}<li><span class="rt-when">{{ sub.when }}</span>{% if sub.guest %} <span class="nb">{{ sub.guest }}</span>{% endif %}{% if sub.group %} <span class="muted nb">{{ sub.group }}</span>{% endif %}{% if sub.note %} <span class="muted">{{ sub.note }}</span>{% endif %}</li>{% endfor %}</ul>
-            </details>{% else %}{{ row.state }}{% endif -%}
+            {%- else %}{{ row.state }}{% endif -%}
           </td>{% endif %}
           <td>{% for place in row.where %}<span class="nb">{{ place }}</span>{% if not loop.last %} → {% endif %}{% endfor %}</td>
           <td>{{ row.reason }}{% if row.note %}<span class="rt-note">{{ row.note }}</span>{% endif %}</td>
@@ -213,9 +214,14 @@
           {% for job in run.jobs %}
           <tr{% if job.failed %} class="is-failed"{% endif %}>
             <td class="rt-when">{{ job.when }}</td>
-            <td><span class="rt-kind">{{ job.what }}</span>{% if job.foreign %} <span class="rt-foreign" aria-hidden="true">{{ t('conductor.rt_foreign_mark') }}</span><span class="sr-only">{{ t('conductor.rt_foreign_tip') }}</span>{% endif %}{% if job.guest %} <span class="nb">{{ job.guest }}</span>{% endif %}{% if job.group %} <span class="muted nb">{{ job.group }}</span>{% endif %}</td>
+            <td>{{ kind_icon(job.kind, job.what) }}{% if job.foreign %} <span class="rt-foreign" aria-hidden="true">{{ t('conductor.rt_foreign_mark') }}</span><span class="sr-only">{{ t('conductor.rt_foreign_tip') }}</span>{% endif %}{% if job.guest %} <span class="nb">{{ job.guest }}</span>{% endif %}{% if job.group %} <span class="muted nb">{{ job.group }}</span>{% endif %}</td>
             <td>{% for place in job.where %}<span class="nb">{{ place }}</span>{% if not loop.last %} / {% endif %}{% endfor %}</td>
-            <td class="rt-state">{% if job.log %}{{ log_details(job.log, job.result, 'rt-log-j' ~ job.log.task) }}{% else %}{{ job.result }}{% endif %}</td>
+            <td class="rt-state">
+              {%- set jquiet = job.outcome in ('ok', 'running') and not job.log %}
+              {{- state_icon(job.outcome, job.result, jquiet) }}
+              {%- if jquiet %}<span class="sr-only">{{ job.result }}</span>
+              {%- elif job.log %}{{ log_details(job.log, job.result, 'rt-log-j' ~ job.log.task) }}{% else %}{{ job.result }}{% endif -%}
+            </td>
           </tr>
           {% endfor %}
         </tbody>

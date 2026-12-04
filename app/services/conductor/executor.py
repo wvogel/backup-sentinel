@@ -69,7 +69,13 @@ from app.services.api_client import APIError
 from app.services.conductor import backup_exec, dryrun, observer, pbs_write, readiness, sync_exec, task_log
 from app.services.conductor.model import Action, DsKey
 from app.services.conductor.observer import LOST_PREFIX, Observation
-from app.services.conductor.planner import MAX_PROTECTS_PER_DATASTORE, MAX_PRUNES_PER_DATASTORE, protected_without_copy
+from app.services.conductor.planner import (
+    GC_WAITS_FOR_PULL,
+    MAX_PROTECTS_PER_DATASTORE,
+    MAX_PRUNES_PER_DATASTORE,
+    protected_without_copy,
+    pull_waits,
+)
 from app.services.pbs import (
     fetch_group_snapshots,
     fetch_running_tasks,
@@ -428,8 +434,10 @@ def _after_end(row: Mapping[str, Any], conn: Mapping[str, Any], ok: bool | None,
 def _notify_state(obs: Observation, now: datetime) -> None:
     for key in sorted(obs.verify_mismatch):
         _notify("provenance_mismatch", _label(*key))
+    # a GC held on purpose for an interrupted pull (planner.pull_waits) is not overdue: no alarm for it
+    gc_held = {w["ds"] for w in pull_waits(obs.state) if w["reason"] == GC_WAITS_FOR_PULL}
     for d in obs.state.datastores:
-        if d.mode != MODE or not d.known or d.last_gc_end is None:
+        if d.mode != MODE or not d.known or d.last_gc_end is None or d.key in gc_held:
             continue
         if now - d.last_gc_end > 2 * timedelta(days=d.gc_interval_days):
             _notify("gc_overdue", _label(*d.key), f"{d.last_gc_end:%Y-%m-%d %H:%M} UTC")

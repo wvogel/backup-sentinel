@@ -692,6 +692,12 @@ class SettleTests(ExecutorTestCase):
         self.assertIsNone(task["ok"])
         self.assertTrue(task["detail"].startswith("lost: status unreadable"))
 
+    def test_a_gc_held_for_an_interrupted_pull_is_not_reported_overdue(self) -> None:
+        held = [{"reason": executor.GC_WAITS_FOR_PULL, "ds": DS, "group": (*DS, "", "vm/100"), "until": NOW}]
+        with mock.patch.object(executor, "pull_waits", return_value=held):
+            self.act([], self.obs(last_gc_end=NOW - timedelta(days=15)))
+        self.assertEqual([k for k, _s, _d in self.notified], [])
+
     def test_notifications_for_mismatch_and_overdue_gc(self) -> None:
         key = (*DS, "", "vm/100")
         self.act([], self.obs(mismatch=frozenset({key}), last_gc_end=NOW - timedelta(days=15)))

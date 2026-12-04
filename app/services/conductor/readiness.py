@@ -278,7 +278,7 @@ def _names(items: list[str]) -> str:
 
 def _label(ctx: Context, host: str, store: str) -> str:
     name = next((p.name for p in ctx.pbs if p.host == host), host)
-    return f"{name}/{store}"
+    return f"{name} / {store}"
 
 
 # --- the checks: each returns the rows of its kind ------------------------------------------

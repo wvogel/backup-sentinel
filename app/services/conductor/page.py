@@ -96,8 +96,8 @@ def _keep_text(keep: Mapping[str, int]) -> str:
 
 
 def _side(names: Mapping[str, str], host: str, store: str, ns: str) -> str:
-    """`<PBS name>/<store>[/<ns>]`: the name the diagram shows, the host when none is known."""
-    return f"{names.get(host) or host}/{store}" + (f"/{ns}" if ns else "")
+    """`<PBS name> / <store>[ / <ns>]`: the name the diagram shows, the host when none is known."""
+    return f"{names.get(host) or host} / {store}" + (f" / {ns}" if ns else "")
 
 
 def route_label(route: Mapping[str, Any], names: Mapping[str, str]) -> str:
@@ -540,7 +540,7 @@ def _retention_block(
     grids = []
     for (host, store, ns), offsite_only in places.items():
         grid = retention_grid(inh, host, store, ns, pull=(host, store, ns) in pulled_into)
-        place = f"{store}/{ns}" if ns else store
+        place = f"{store} / {ns}" if ns else store
         count = not_pruned.get((host, store, ns), 0)
         unplaced_key = "conductor.ret_unplaced_one" if count == 1 else "conductor.ret_unplaced_other"
         grids.append(

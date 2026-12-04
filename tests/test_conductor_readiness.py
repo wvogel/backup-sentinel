@@ -32,7 +32,7 @@ def conn(cid: int, host: str, token: str = TOKEN) -> dict:
 def route(rid: int = 1, remote: str = "remote-a", dst_ns: str = "") -> dict:
     return {
         "id": rid,
-        "label": "Vault One/store-a → Vault Two/store-c",
+        "label": "Vault One / store-a → Vault Two/store-c",
         "src_host": HOST_A,
         "src_store": "store-a",
         "src_ns": "",
@@ -561,7 +561,7 @@ class Offsite(unittest.TestCase):
     def test_remote_exists_and_the_token_owns_the_group(self) -> None:
         check = one(run(offsite_context(), offsite_remote()), "offsite")
         self.assertIs(check.ok, True)
-        self.assertIn("Vault One/store-a", check.title)
+        self.assertIn("Vault One / store-a", check.title)
 
     def test_a_missing_remote_is_missing(self) -> None:
         check = one(run(offsite_context(), offsite_remote(remotes=("other",))), "offsite")
@@ -1170,7 +1170,7 @@ class PvePrunesDriftGuard(unittest.TestCase):
     def test_a_pve_retention_into_an_active_datastore_is_missing(self) -> None:
         (row,) = self.rows()
         self.assertIs(row.ok, False)
-        self.assertIn("PVE prunt auf Vault One/store-a: Storage pbs-a · letzte 3", row.title)
+        self.assertIn("PVE prunt auf Vault One / store-a: Storage pbs-a · letzte 3", row.title)
         self.assertIn("Keep all", row.fix + " Keep all")  # where to switch it off
         self.assertIn("Alle behalten", row.fix)
 

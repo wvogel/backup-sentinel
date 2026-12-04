@@ -66,9 +66,9 @@ class GuestSettingsTestCase(ClusterPageCase):
         self.assertEqual(
             options(html, "offsite"),
             [
-                ("default", "default (= pbs-a/store-a → pbs-c.example.de/store-c)", False),
+                ("default", "default (= pbs-a / store-a → pbs-c.example.de / store-c)", False),
                 ("none", "none", False),
-                (f"route:{self.route}", "pbs-a/store-a → pbs-c.example.de/store-c", True),
+                (f"route:{self.route}", "pbs-a / store-a → pbs-c.example.de / store-c", True),
             ],
         )
         self.assertEqual([o for o in options(html, "cadence") if o[2]], [("weekly", "weekly", True)])
@@ -296,7 +296,7 @@ class GuestSettingsTestCase(ClusterPageCase):
         text = re.sub(r"<[^>]+>", "", html)
         self.assertEqual(
             re.sub(r"\s+", " ", text).strip(),
-            "Target: pbs-a · Cadence: weekly · Offsite: pbs-a/store-a → pbs-c.example.de/store-c · Fleecing: off"
+            "Target: pbs-a · Cadence: weekly · Offsite: pbs-a / store-a → pbs-c.example.de / store-c · Fleecing: off"
             " · Retention: default",
         )
 

@@ -281,11 +281,11 @@ class WordsTests(ViewTestCase):
             [
                 "Backup: vm100 (vm/100)",
                 "28.11. 15:00 – 16:15 (estimated) · 1 h 15 min",
-                "pve1 → pbs-main/store-a",
+                "pve1 → pbs-main / store-a",
                 "Dry run, nothing is started: The daily backup is due.",
             ],
         )
-        self.assertIn("pbs-main/store-b → pbs-main/store-a/berlin", tips[2])
+        self.assertIn("pbs-main / store-b → pbs-main / store-a / berlin", tips[2])
         self.assertIn("The sync is due in this cycle.", tips[2])
         self.assertIn("Verify: vm100 (vm/100)", tips[3])
         self.assertTrue(tips[4].startswith("GC\n"))
@@ -337,7 +337,8 @@ class WordsTests(ViewTestCase):
         run = (NOW - timedelta(minutes=5), NOW + timedelta(hours=1))
         view = build(data(decisions=[decision(1, "backup", *run)]))
         self.assertEqual(view["headline"], "Sentinel würde jetzt 1 Backup laufen lassen.")
-        self.assertIn("Das tägliche Backup ist fällig.", view["decisions"][0]["reason"])
+        self.assertEqual(view["decisions"][0]["reason"], "")  # "it is due" is the norm: no words for it
+        self.assertIn("Das tägliche Backup ist fällig.", view["decisions"][0]["tip"])
 
 
 class LaneTests(ViewTestCase):
@@ -365,7 +366,7 @@ class LaneTests(ViewTestCase):
         for lane in ("node:pve1", DS):
             (bar,) = row_bars(view, lane, True)
             self.assertIs(bar["row"], table_row)
-        self.assertEqual(table_row["where"], ["pve1", "pbs-main/store-a"])
+        self.assertEqual(table_row["where"], ["pve1", "pbs-main / store-a"])
 
     def test_the_table_lists_the_latest_30_newest_first(self) -> None:
         decisions = [
@@ -579,10 +580,10 @@ class EmptyStateTests(ViewTestCase):
         at_root = real("gc", start, start + timedelta(hours=1), group="") | {"host": HOST, "store": "store-a", "ns": ""}
         view = build(data(real=[at_ns, at_root]))
         tips = [bar["tip"] for bar in row_bars(view, DS, False)]
-        self.assertIn("pbs-main/store-a/b", next(tip for tip in tips if tip.startswith("Verify")).split("\n"))
+        self.assertIn("pbs-main / store-a / b", next(tip for tip in tips if tip.startswith("Verify")).split("\n"))
         self.assertFalse(any("pbs-main/store-a" in tip for tip in tips if tip.startswith("GC")), tips)
         where = {job["what"]: job["where"] for job in view["jobs"]}
-        self.assertEqual(where, {"Verify": ["pbs-main", "store-a/b"], "GC": ["pbs-main", "store-a"]})
+        self.assertEqual(where, {"Verify": ["pbs-main", "store-a", "b"], "GC": ["pbs-main", "store-a"]})
 
     def test_a_route_with_missing_offsite_copies_says_how_many_and_why(self) -> None:
         pulls = [
@@ -592,7 +593,7 @@ class EmptyStateTests(ViewTestCase):
         ]  # fmt: skip
         texts = [n["text"] for n in build(data(), pulls=pulls)["notes"] if n["text"].startswith("Offsite")]
         self.assertEqual(len(texts), 1, texts)  # the route of a datastore the diagram does not show: no note
-        self.assertEqual(texts[0], "Offsite store-a → store-c/site: 4 pulls are owed – 3 wait, datastore busy; "
+        self.assertEqual(texts[0], "Offsite store-a → store-c / site: 4 pulls are owed – 3 wait, datastore busy; "
                                    "1 start next.")  # fmt: skip
 
     def test_a_verify_that_waits_for_a_write_of_its_group(self) -> None:
@@ -607,7 +608,7 @@ class EmptyStateTests(ViewTestCase):
             [
                 "Verify of vm/100 on pbs-main / store-a waits for tonight's backup: one verify afterwards checks"
                 " the old and the new snapshot in one pass.",
-                "Verify of vm/200 on pbs-main / store-a/offsite waits for the offsite pull: one verify afterwards"
+                "Verify of vm/200 on pbs-main / store-a / offsite waits for the offsite pull: one verify afterwards"
                 " checks the old and the new snapshot in one pass.",
             ],
         )
@@ -769,13 +770,13 @@ class ActiveLaneTests(ViewTestCase):
             ]
         )  # fmt: skip
         results = {j["group"] or j["guest"]: j["result"] for j in view["jobs"]}
-        self.assertEqual(results["vm/1"], "aborted by Sentinel: A backup takes precedence on a slow datastore.")
-        self.assertEqual(results["vm/2"], "aborted by Sentinel: Stopped by the operator: an own run was aborted.")
+        self.assertEqual(results["vm/1"], "aborted: A backup takes precedence on a slow datastore.")
+        self.assertEqual(results["vm/2"], "aborted: Stopped by the operator: an own run was aborted.")
         self.assertEqual(results["vm/3"], "aborted")
         self.assertEqual(results[""], "outcome unknown")
         bars = {b["tip"].splitlines()[0]: b for b in row_bars(view, DS, False)}
         tip = next(b["tip"] for k, b in bars.items() if "vm/1" in k)
-        self.assertIn("aborted by Sentinel: A backup takes precedence on a slow datastore.", tip)
+        self.assertIn("aborted: A backup takes precedence on a slow datastore.", tip)
 
     def test_prune_and_protect_are_ticks(self) -> None:
         at = NOW - timedelta(hours=3)
@@ -993,7 +994,7 @@ class FixRoundTests(ViewTestCase):
         self.assertTrue(any(j["failed"] for j in view["jobs"]))
         self.assertEqual(len(view["jobs"]), tv.MAX_JOBS)
 
-    def test_successful_instant_rows_fold_into_one_line_per_hour_and_important_rows_survive(self) -> None:
+    def test_instant_rows_stay_single_and_important_rows_survive(self) -> None:
         night = NOW - timedelta(hours=8)
         folded = [active_row(100 + i, "prune", "", night + timedelta(minutes=i), {"end": night, "ok": True, "detail": ""},
                              group=f"vm/{i}", guest=None, decided_at=night + timedelta(minutes=i)) for i in range(23)]  # fmt: skip
@@ -1007,10 +1008,7 @@ class FixRoundTests(ViewTestCase):
                              decided_at=night - timedelta(hours=2, minutes=i)) for i in range(tv.LATEST_DECISIONS + 5)]  # fmt: skip
         view = self.view(active=[*folded, failed, held, *filler])
         rows = view["decisions"]
-        fold = [r for r in rows if r.get("folded")]
-        self.assertEqual(len(fold), 1)
-        self.assertEqual(len(fold[0]["folded"]), 23)
-        self.assertIn("23 prunes", fold[0]["state"])
+        self.assertFalse([r for r in rows if r.get("folded")])  # every prune is its own row (2026-12-04)
         ids = {r["id"] for r in rows}
         self.assertIn(300, ids)
         self.assertIn(301, ids)

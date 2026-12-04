@@ -82,6 +82,14 @@ window closed (or whose guest's route no longer exists). Never for a backup, ver
 never because of a pause or stop (that is the executor's business). A verify is not aborted for a backup: beside a
 running verify a slow datastore takes one backup writer instead of two (`backup_slots`).
 
+Interrupted pulls (`State.interrupted_pulls`: the group's latest own pull was aborted at the window end, none
+completed since): PBS keeps the chunks already fetched and the next pull skips them, so progress accumulates -
+unless something gets in the way. Such a pull goes first in its window (the one waiting longest first) and
+takes the whole window (no fit check); while one into a datastore is still due, that datastore's GC is not due
+(a GC would delete the fetched chunks) for at most GC_HOLD_FOR_PULL_DAYS from the streak's first abort; and on a
+slow destination no verify starts that would still run when the pull's next window opens (an unknown estimate:
+none), within the same days. A running verify is never aborted for it. `pull_waits` names these holds.
+
 Verify cadence: a group is verified every `Datastore.verify_every_days` days (one task for the snapshots written
 since), planned anew every cycle - the longest group first after the night's backups, then only what is expected
 to end before the next backup day starts (`_verify_order`).
@@ -604,8 +612,45 @@ def _sync_estimate(ctx: _Ctx, g: Guest) -> int | None:
 
 
 def _sync_sort_key(ctx: _Ctx, g: Guest) -> tuple:
+    """Interrupted pulls first (the one waiting longest first), then the shortest estimate first, unknown last."""
+    first_abort = ctx.state.interrupted_pulls.get(g.offsite)
     estimate = _sync_estimate(ctx, g)
-    return (estimate is None, estimate or 0, g.offsite)  # shortest first, unknown last
+    return (first_abort is None, first_abort or _NEVER, estimate is None, estimate or 0, g.offsite)
+
+
+# --- interrupted pulls: resumed first; the destination's GC and a long verify on a slow one wait for them ---
+
+# A GC on the destination waits for an interrupted pull at most this long, counted from the streak's first abort.
+GC_HOLD_FOR_PULL_DAYS = 14
+GC_WAITS_FOR_PULL = "gc_waits_for_pull"
+VERIFY_WAITS_FOR_PULL = "verify_waits_for_pull"
+
+
+def _waiting_pulls(ctx: _Ctx, ds: DsKey) -> list[tuple[datetime, GroupKey, Route]]:
+    """The interrupted pulls into `ds` (`State.interrupted_pulls`) still due on a route that pulls (mode active or
+    dry run) whose streak began less than GC_HOLD_FOR_PULL_DAYS ago: (first abort, offsite group, route), the one
+    waiting longest first. PBS keeps the chunks a pull fetched until a GC finds them unreferenced (after about a
+    day): while one of these waits, the next attempt must find them."""
+    now = ctx.state.now
+    routes = {r.id: r for r in ctx.state.routes}
+    found: dict[tuple[GroupKey, int], tuple[datetime, GroupKey, Route]] = {}
+    for g in ctx.state.guests:
+        if g.offsite is None or g.route_id is None or (g.offsite[0], g.offsite[1]) != ds:
+            continue
+        first = ctx.state.interrupted_pulls.get(g.offsite)
+        r = routes.get(g.route_id)
+        if first is None or r is None or r.mode not in _ACTIVE_MODES or not _sync_due(ctx, g, r):
+            continue
+        if now - first < timedelta(days=GC_HOLD_FOR_PULL_DAYS):
+            found[(g.offsite, r.id)] = (first, g.offsite, r)
+    return sorted(found.values(), key=lambda f: (f[0], f[1], f[2].id))
+
+
+def _next_pull_window(ctx: _Ctx, waiting: Iterable[tuple[datetime, GroupKey, Route]]) -> datetime:
+    """When the earliest of these pulls' windows opens: now while one is open; unknown (closed, no next start)
+    counts as now - a verify must not block a window it cannot see."""
+    now = ctx.state.now
+    return min((now if _window_open(r, now) or r.next_open is None else r.next_open) for _f, _k, r in waiting)
 
 
 def _sync_end_ok(ctx: _Ctx, d: DsKey) -> bool:
@@ -634,9 +679,11 @@ def _may_start_in_window(ctx: _Ctx, g: Guest, r: Route) -> bool:
     """A pull with a known estimate that does not fit the rest of this window
     waits for a window with enough room. One that fits no window at all is
     started anyway (aborted at window end, resumed next time), and so is one
-    without an estimate or in a window whose end is unknown."""
+    without an estimate, in a window whose end is unknown, or interrupted."""
     estimate = _sync_estimate(ctx, g)
     if estimate is None or r.window_end is None or _too_long_for_any_window(ctx, g, r):
+        return True
+    if g.offsite in ctx.state.interrupted_pulls:  # an interrupted pull takes the whole window: it resumes
         return True
     return estimate <= (r.window_end - ctx.state.now).total_seconds()
 
@@ -845,6 +892,34 @@ def pull_holds(state: State) -> list[dict[str, Any]]:
     return out
 
 
+def pull_waits(state: State) -> list[dict[str, Any]]:
+    """The duties held for an interrupted pull, per datastore whose duties may start: what the Run tab says.
+    {"reason": GC_WAITS_FOR_PULL, "ds", "group" (the pull's offsite group), "until" (the hold's end)} for a GC
+    due by its interval; {"reason": VERIFY_WAITS_FOR_PULL, "ds", "group", "until" (the window start)} for a slow
+    datastore with a verify that would start but must not (`_verify_blocks_pull`). The longest-waiting pull."""
+    ctx = _Ctx.build(state)
+    out: list[dict[str, Any]] = []
+    for d in ctx.maintained():
+        waiting = _waiting_pulls(ctx, d.key)
+        if not waiting:
+            continue
+        first, key, _r = waiting[0]
+        if _gc_interval_passed(ctx, d):
+            until = first + timedelta(days=GC_HOLD_FOR_PULL_DAYS)
+            out.append({"reason": GC_WAITS_FOR_PULL, "ds": d.key, "group": key, "until": until})
+        if d.slow and _verify_held_for_pull(ctx, d):
+            out.append({"reason": VERIFY_WAITS_FOR_PULL, "ds": d.key, "group": key,
+                        "until": _next_pull_window(ctx, waiting)})  # fmt: skip
+    return out
+
+
+def _verify_held_for_pull(ctx: _Ctx, d: Datastore) -> bool:
+    """A verify of `d` would start now but for an interrupted pull (`_verify_blocks_pull`)."""
+    if not _verify_may_start(ctx, d):
+        return False
+    return bool(set(_verify_order(ctx, d, pull_hold=False)) - set(_verify_order(ctx, d)))
+
+
 VERIFY_EVERY_SLACK = timedelta(hours=12)  # "every N days" counts from the last verification, less this slack
 
 
@@ -871,7 +946,7 @@ def _backup_day(ctx: _Ctx, d: Datastore) -> tuple[datetime, datetime] | None:
     return (max(starts), min(starts) + timedelta(days=1)) if starts else None
 
 
-def _verify_order(ctx: _Ctx, d: Datastore) -> list[GroupKey]:
+def _verify_order(ctx: _Ctx, d: Datastore, pull_hold: bool = True) -> list[GroupKey]:
     """The groups whose verify may start now, the longest first (its last successful verify's duration,
     `State.verify_est_s`, else VERIFY_DEFAULT_S; ties: the oldest open snapshot, then the group key). A group
     has open snapshots and its turn by the cadence (`_verify_turn`); one being written (backup or pull into
@@ -880,7 +955,9 @@ def _verify_order(ctx: _Ctx, d: Datastore) -> list[GroupKey]:
     Planned anew every cycle, to keep the next night's backups free: the first verify of a backup day (none
     started on `d` since the day began, `State.last_verify_start`) is the longest one, whether it fits or not;
     after it only groups expected to end before the next backup day starts. A verify that runs longer than
-    expected is not aborted - it ends beside the backups."""
+    expected is not aborted - it ends beside the backups. On a slow datastore an interrupted pull into it holds
+    back what would still run when its window opens (`_verify_blocks_pull`; `pull_hold` False: not, for
+    `pull_waits`)."""
     now = ctx.state.now
     found: list[tuple[int, datetime, GroupKey]] = []
     for key, all_snaps in ctx.state.snaps.items():
@@ -894,6 +971,8 @@ def _verify_order(ctx: _Ctx, d: Datastore) -> list[GroupKey]:
             continue
         found.append((-(ctx.state.verify_est_s.get(key) or VERIFY_DEFAULT_S), min(pending), key))
     found.sort()
+    if pull_hold:  # an interrupted pull into a slow `d` waits: no verify that would block its window
+        found = [f for f in found if not _verify_blocks_pull(ctx, d, f[2])]
     day = _backup_day(ctx, d)
     if day is None or not found:
         return [key for _est, _at, key in found]
@@ -902,6 +981,22 @@ def _verify_order(ctx: _Ctx, d: Datastore) -> list[GroupKey]:
     if ctx.state.last_verify_start.get(d.key, _NEVER) < start and found[0][2] not in fitting:
         return [found[0][2], *fitting]  # the day's first verify: the longest, although it will not fit
     return fitting
+
+
+def _verify_blocks_pull(ctx: _Ctx, d: Datastore, key: GroupKey) -> bool:
+    """On a SLOW datastore no pull starts beside a verify, and a running verify is never aborted: while an
+    interrupted pull into `d` waits (`_waiting_pulls`), a verify of `key` starts only when its estimate
+    (`State.verify_est_s`, its last successful verify) ends VERIFY_WAIT_MARGIN before that pull's next window
+    opens (`_next_pull_window`). Without an estimate it does not start (it could block the window)."""
+    if not d.slow:
+        return False
+    waiting = _waiting_pulls(ctx, d.key)
+    if not waiting:
+        return False
+    est = ctx.state.verify_est_s.get(key)
+    if not est:
+        return True
+    return ctx.state.now + timedelta(seconds=est) + VERIFY_WAIT_MARGIN > _next_pull_window(ctx, waiting)
 
 
 def _verify_may_start(ctx: _Ctx, d: Datastore) -> bool:
@@ -1046,12 +1141,19 @@ def _plan_prunes(ctx: _Ctx) -> None:
 # --- garbage collection ---
 
 
-def _gc_due(ctx: _Ctx, d: Datastore) -> bool:
+def _gc_interval_passed(ctx: _Ctx, d: Datastore) -> bool:
     """Due after its interval, unless a failed GC holds it back (`not_before`)."""
     if _held_back(ctx, "gc", (*d.key, "", "")):
         return False
     now = ctx.state.now
     return d.last_gc_end is None or now - d.last_gc_end >= timedelta(days=d.gc_interval_days)
+
+
+def _gc_due(ctx: _Ctx, d: Datastore) -> bool:
+    """Due after its interval (`_gc_interval_passed`) - but not while an interrupted pull into the datastore waits
+    (`_waiting_pulls`, at most GC_HOLD_FOR_PULL_DAYS from its first abort): a GC would delete the chunks it
+    fetched so far. A GC held so is not due anywhere (it holds no verify and no restore test back either)."""
+    return _gc_interval_passed(ctx, d) and not _waiting_pulls(ctx, d.key)
 
 
 def _plan_gcs(ctx: _Ctx) -> None:

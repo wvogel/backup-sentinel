@@ -127,3 +127,30 @@ def test_a_run_of_unknown_source_does_not_count_in_a_namespace_fed_from_several_
     assert last == {}
     last, _failures = observer._sync_history(observer._History(rows), [one], {})
     assert last[one.offsite] == ok
+
+
+def test_an_own_pull_aborted_at_the_window_end_is_interrupted_until_a_pull_completes() -> None:
+    def night(i, **kw):
+        start = NOW - timedelta(days=3 - i, hours=6)
+        return own(id=i, upid=f"UPID:n{i}", started_at=start, **{"ended_at": start + timedelta(hours=8), **kw})
+
+    first = night(1, ok=None, detail="aborted: window_end: interrupted by signal")
+    second = night(2, ok=None, detail="aborted: window_end: interrupted by signal")
+    s = offsite_observe.apply(state([]), [first, second], [], TOKENS, NOW)
+    assert s.interrupted_pulls == {GROUP: first["ended_at"]}  # since the streak's first abort
+    assert (s.last_sync, s.sync_est_s) == ({}, {})
+    done = night(3, ok=True)
+    assert offsite_observe.apply(state([]), [first, second, done], [], TOKENS, NOW).interrupted_pulls == {}
+    # PBS finished it before the abort landed: a completed pull
+    finished = night(2, ok=True, detail="aborted: window_end")
+    assert offsite_observe.apply(state([]), [first, finished], [], TOKENS, NOW).interrupted_pulls == {}
+    # another end after the aborts (failed, stopped) ends the streak too; a new abort starts a new one
+    failed = night(2, ok=False, detail="sync failed")
+    assert offsite_observe.apply(state([]), [first, failed], [], TOKENS, NOW).interrupted_pulls == {}
+    again = night(3, ok=None, detail="aborted: window_end")
+    assert offsite_observe.apply(state([]), [first, failed, again], [], TOKENS, NOW).interrupted_pulls == {
+        GROUP: again["ended_at"]
+    }
+    # an abort sent but not settled yet already counts (no end yet: its start)
+    open_ = own(id=4, upid="UPID:n4", detail="aborted: window_end")
+    assert offsite_observe.apply(state([]), [open_], [], TOKENS, NOW).interrupted_pulls == {GROUP: open_["started_at"]}

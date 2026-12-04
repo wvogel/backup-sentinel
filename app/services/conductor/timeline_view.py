@@ -97,6 +97,8 @@ class Info:
     waits: Mapping[tuple[str, str, str, str], str] = field(default_factory=dict)
     # Active routes with offsite copies missing and why they are not pulled now (engine.last_pull_holds()).
     pulls: Collection[Mapping[str, Any]] = ()
+    # GCs and verifies held for an interrupted pull (engine.last_pull_waits(), `planner.pull_waits`).
+    pull_waits: Collection[Mapping[str, Any]] = ()
     # The cluster's maintenance windows around the shown period (`maintenance.Span`, overlapping ones as one):
     # a shaded band across its node lanes, and the text of a backup held by one.
     maintenance: tuple[Any, ...] = ()
@@ -227,7 +229,16 @@ class _Names:
         return self.names.get(host) or self.names.get(host.lower()) or host
 
     def store(self, host: str, store: str, ns: str = "") -> list[str]:
-        return [self.pbs(host), store + (f"/{ns}" if ns else "")]
+        return [self.pbs(host), store, *([ns] if ns else [])]
+
+
+PATH = " / "  # PBS / datastore / namespace: readable with the blanks (operator decision 2026-12-04)
+# Reasons that only say "it is due": the norm, so the table's reason column stays empty for them.
+PLAIN_REASONS = frozenset({"due_daily", "due_weekly", "due_hourly"})
+
+
+def _table_reason(code: str, text: str) -> str:
+    return "" if not code or code in PLAIN_REASONS else text
 
 
 def _guest(group: str, guest: str | None) -> str:
@@ -239,13 +250,13 @@ def _guest(group: str, guest: str | None) -> str:
 def _where(bar: Mapping[str, Any], words: _Names) -> list[str]:
     """Where it runs, as the names of its places in reading order."""
     if bar["kind"] == "backup":
-        return [bar["node"]] * bool(bar.get("node")) + ["/".join(words.store(bar["host"], bar["store"], bar["ns"]))]
+        return [bar["node"]] * bool(bar.get("node")) + [PATH.join(words.store(bar["host"], bar["store"], bar["ns"]))]
     if bar["kind"] == "sync" and bar.get("src_host"):
         return [
-            "/".join(words.store(bar["src_host"], bar["src_store"])),
-            "/".join(words.store(bar["host"], bar["store"], bar["ns"])),
+            PATH.join(words.store(bar["src_host"], bar["src_store"])),
+            PATH.join(words.store(bar["host"], bar["store"], bar["ns"])),
         ]
-    return ["/".join(words.store(bar["host"], bar["store"], bar["ns"]))]
+    return [PATH.join(words.store(bar["host"], bar["store"], bar["ns"]))]
 
 
 def _duration(start: datetime, end: datetime) -> str:
@@ -304,7 +315,7 @@ def _decision(d: Mapping[str, Any], tz: tzinfo, words: _Names) -> dict[str, Any]
         "guest": d["guest"] or d["group"],
         "group": d["group"] if d["guest"] else "",
         "where": where,
-        "reason": reason,
+        "reason": _table_reason(d["reason"], reason),
         "note": note,
         "aborted": aborted,
         "tip": "\n".join(lines),
@@ -400,7 +411,7 @@ def _active_decision(
     task = d.get("task")
     what = t(f"conductor.rt_kind_{kind}")
     guest = _guest(d["group"], d["guest"])
-    where = _where(d, words) if kind != "abort" else ["/".join(words.store(d["host"], d["store"], d["ns"]))]
+    where = _where(d, words) if kind != "abort" else [PATH.join(words.store(d["host"], d["store"], d["ns"]))]
     reason_line = reason_text(kind, reason, active=True)
     if reason == backup_exec.CLUSTER_MAINTENANCE and (span := _maintenance_at(spans, d["decided_at"])) is not None:
         reason_line = maintenance_text(span, now or d["decided_at"], tz)
@@ -450,7 +461,7 @@ def _active_decision(
         "guest": d["guest"] or d["group"],
         "group": d["group"] if d["guest"] else "",
         "where": where,
-        "reason": reason_line,
+        "reason": _table_reason(reason, reason_line),
         "note": note,
         "aborted": False,
         "tip": "\n".join(lines),
@@ -522,7 +533,7 @@ def _real_place(bar: Mapping[str, Any], words: _Names) -> str:
     """A real task's datastore with its namespace, as a planned bar names it; "" without a namespace."""
     if not bar.get("ns") or not bar.get("host"):
         return ""
-    return "/".join(words.store(bar["host"], bar["store"], bar["ns"]))
+    return PATH.join(words.store(bar["host"], bar["store"], bar["ns"]))
 
 
 def _place(items: list[dict[str, Any]]) -> int:
@@ -653,7 +664,7 @@ def _notes(
                 "text": t(
                     "conductor.rt_note_verify_unchanged",
                     group=group,
-                    name=" / ".join(words.store(host, store, ns)),
+                    name=PATH.join(words.store(host, store, ns)),
                 ),
             }
         )
@@ -662,7 +673,7 @@ def _notes(
             {
                 "cls": "info",
                 "text": t(
-                    f"conductor.rt_note_verify_waits_{why}", group=group, name=" / ".join(words.store(host, store, ns))
+                    f"conductor.rt_note_verify_waits_{why}", group=group, name=PATH.join(words.store(host, store, ns))
                 ),
             }
         )
@@ -671,13 +682,25 @@ def _notes(
             continue
         counts = route["counts"]
         parts = [t(f"conductor.rt_pull_{why}", n=counts[why]) for why in PULL_HOLDS if counts.get(why)]
-        name = " → ".join(words.store(*side)[-1] for side in (route["src"], route["dst"]))  # stores, no PBS names
+        name = " → ".join(
+            PATH.join(words.store(*side)[1:]) for side in (route["src"], route["dst"])
+        )  # stores, no PBS names
         notes.append(
             {
                 "cls": "info",
                 "text": t("conductor.rt_note_pulls", route=name, n=sum(counts.values()), parts="; ".join(parts)),
             }
         )
+    # --- interrupted pulls: a GC / verify held for one (planner.pull_waits) ---
+    for hold in info.pull_waits:
+        if tuple(hold["ds"]) not in shown:
+            continue
+        host, store, ns, group = hold["group"]
+        when = _clock(hold["until"], ZoneInfo(DEFAULT_TIMEZONE), True)
+        name = PATH.join(words.store(host, store, ns))
+        text = t(f"conductor.reason.{hold['reason']}", group=group, name=name, date=when)
+        notes.append({"cls": "info", "text": text})
+    # --- end interrupted pulls ---
     return notes
 
 
@@ -746,7 +769,7 @@ def _with_ns(parts: list[str], r: Mapping[str, Any]) -> list[str]:
     """A datastore lane's name with the task's namespace (as `_Names.store`), a node lane's as it is."""
     if not r.get("ns") or not r["lane"].startswith("ds:"):
         return parts
-    return [*parts[:-1], f"{parts[-1]}/{r['ns']}"]
+    return [*parts, r["ns"]]
 
 
 def _real_jobs(
@@ -798,6 +821,8 @@ def _real_jobs(
                 "foreign": foreign(r),
                 "log": log,
                 "when": _clock(r["start"], tz, True),
+                "kind": kind,
+                "outcome": result,
                 "what": t(f"conductor.rt_kind_{kind}"),
                 "guest": r["guest"] or r["group"],
                 "group": r["group"] if r["guest"] else "",
@@ -836,35 +861,7 @@ def _table(rows: list[dict[str, Any]], tz: tzinfo) -> tuple[list[dict[str, Any]]
     one line per hour, datastore and kind ("23 prunes carried out", the rows inside); at most
     LATEST_DECISIONS lines, newest first - except that held, failed, aborted and unknown rows are never cut (the
     ordinary lines give way to them). Returns the lines and how many were cut."""
-    groups: dict[tuple, list[dict[str, Any]]] = {}
-    lines: list[dict[str, Any]] = []
-    for row in rows:
-        if row["mode"] == "active" and row["kind"] in INSTANT and row["outcome"] == "ok":
-            groups.setdefault((row["kind"], row["host"], row["store"], _hour(row["decided_at"], tz)), []).append(row)
-        else:
-            lines.append(row)
-    for items in groups.values():
-        if len(items) == 1:
-            lines.extend(items)
-            continue
-        items.sort(key=lambda r: (r["decided_at"], r["id"]))
-        first, last = items[0], items[-1]
-        lines.append(
-            {
-                **first,
-                "id": last["id"],
-                "when": f"{first['when']}–{_clock(last['decided_at'], tz)}",
-                "guest": "",
-                "group": "",
-                "reason": "",
-                "note": "",
-                "state": _fold_text(first["kind"], len(items)),
-                "tip": "",
-                "decided_at": last["decided_at"],
-                "log": None,
-                "folded": items,
-            }
-        )
+    lines = list(rows)  # every row on its own: no folding (operator decision 2026-12-04)
 
     def important(r: Mapping[str, Any]) -> bool:  # held, failed, aborted, unknown: never cut
         return r["mode"] == "active" and r["outcome"] in ("held", "failed", "aborted", "unknown")
@@ -1587,6 +1584,7 @@ def load(cluster: Mapping[str, Any], now: datetime | None = None) -> dict[str, A
         unchanged=observer.verify_unchanged(),
         waits=_verify_waits(),
         pulls=_pull_holds(),
+        pull_waits=_pull_waits(),
         maintenance=_maintenance_or_none(cid, now),
     )
     display = pbs_topology.display_names(connections)
@@ -1598,6 +1596,12 @@ def _pull_holds() -> list[dict[str, Any]]:
     from app.services.conductor import engine  # as `_verify_waits`
 
     return engine.last_pull_holds()
+
+
+def _pull_waits() -> list[dict[str, Any]]:
+    from app.services.conductor import engine  # as `_verify_waits`
+
+    return engine.last_pull_waits()
 
 
 def _verify_waits() -> dict[tuple[str, str, str, str], str]:

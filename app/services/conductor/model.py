@@ -231,6 +231,11 @@ class State:
     # datastore -> start of the latest verify there (any group, whoever started it; from the task history with
     # Sentinel's own tasks merged in): whether the backup day's first verify has started (`planner._verify_order`).
     last_verify_start: Mapping[DsKey, datetime] = field(default_factory=dict)
+    # Interrupted pulls: offsite group -> when the current streak of own pulls aborted at the window end began
+    # (the first abort's end, else its start). Only while the group's LATEST own pull is such an abort and none
+    # completed since (`offsite_observe.interrupted`): PBS keeps the chunks already pulled, the next pull skips
+    # them - so these go first, and the destination's GC (and a long verify on a slow one) waits for them.
+    interrupted_pulls: Mapping[GroupKey, datetime] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)

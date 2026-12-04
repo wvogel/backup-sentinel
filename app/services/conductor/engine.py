@@ -30,7 +30,7 @@ from datetime import datetime, timedelta
 from app import db
 from app.services.conductor import dryrun, maintenance, observer
 from app.services.conductor.model import Action, GroupKey, State
-from app.services.conductor.planner import plan, pull_holds, verify_waits
+from app.services.conductor.planner import plan, pull_holds, pull_waits, verify_waits
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +54,9 @@ _last: tuple[observer.Observation, list[Action]] | None = None
 _waits: dict[GroupKey, str] = {}
 # The last tick's active routes with offsite copies missing and why they are not pulled (`planner.pull_holds`).
 _pull_holds: list[dict] = []
+# The last tick's GCs and verifies held for an interrupted pull (`planner.pull_waits`, from the real plan's state:
+# only an own pull is ever interrupted). For the Run tab's notes.
+_pull_waits: list[dict] = []
 _lock_busy_logged = False
 _lock_lost_logged = False
 
@@ -64,6 +67,7 @@ def reset() -> None:
     _set_last(None)
     _set_waits({})
     _set_pull_holds([])
+    _set_pull_waits([])
     _lock_busy_logged = _lock_lost_logged = False
 
 
@@ -77,6 +81,18 @@ def _set_pull_holds(value: list[dict]) -> None:
     global _pull_holds
     with _last_lock:
         _pull_holds = value
+
+
+def _set_pull_waits(value: list[dict]) -> None:
+    global _pull_waits
+    with _last_lock:
+        _pull_waits = value
+
+
+def last_pull_waits() -> list[dict]:
+    """The GCs and verifies held for an interrupted pull in the last tick (see `_pull_waits`)."""
+    with _last_lock:
+        return list(_pull_waits)
 
 
 def last_pull_holds() -> list[dict]:
@@ -181,6 +197,7 @@ def tick(now: datetime, act: Act | None = None) -> None:
                 active = {d.key for d in state.datastores if d.mode == "active"}
                 waits.update((k, why) for k, why in verify_waits(state).items() if k[:2] in active)
                 _set_pull_holds(pull_holds(state))
+                _set_pull_waits(pull_waits(state))
                 if act is not None:
                     if lock.alive():
                         _lock_lost_logged = False

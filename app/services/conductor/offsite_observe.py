@@ -13,7 +13,9 @@ before the hourly task-history sync stored it. This fills that in from Sentinel'
 (e) the duration of the latest successful own pull is the group's estimate (`sync_est_s`);
 (f) an own pull still open (not settled yet, or of unknown outcome) holds its group (`not_before["sync",
     group]` a minute ahead, renewed every observation while it is open): never planned twice. Its line and
-    ends it occupies only while observer._unsettled_own says so (5 minutes after it ended).
+    ends it occupies only while observer._unsettled_own says so (5 minutes after it ended);
+(g) a group whose latest own pull was aborted at the window end, with no pull completed since, is an
+    interrupted pull (`interrupted_pulls`: since the streak's first abort) - the planner resumes it first.
 """
 
 from __future__ import annotations
@@ -27,6 +29,9 @@ from app.services.conductor.model import GroupKey, State, Task
 
 SLACK = timedelta(minutes=2)
 OPEN_HOLD = timedelta(minutes=1)  # (f): renewed every observation while the own pull is open
+# (g) conductor_tasks.detail of an own pull aborted at the window end (executor.ABORT_PREFIX + the planner's reason;
+# literal: the executor imports the observer).
+WINDOW_END_DETAIL = "aborted: window_end"
 
 
 def _key(row: Mapping[str, Any]) -> GroupKey:
@@ -94,4 +99,28 @@ def apply(
         if until is not None:
             current = not_before.get(("sync", key))
             not_before[("sync", key)] = until if current is None else max(current, until)
-    return replace(state, tasks=tuple(tasks), last_sync=last_sync, sync_est_s=sync_est, not_before=not_before)
+    return replace(state, tasks=tuple(tasks), last_sync=last_sync, sync_est_s=sync_est, not_before=not_before,
+                   interrupted_pulls=interrupted(pulls))  # fmt: skip
+
+
+def _window_end_abort(row: Mapping[str, Any]) -> bool:
+    """An own pull Sentinel aborted at the window end that did not end OK after all (PBS may finish it before
+    the abort lands: then it is a completed pull)."""
+    return row["ok"] is not True and str(row.get("detail") or "").startswith(WINDOW_END_DETAIL)
+
+
+def interrupted(pulls: Iterable[Mapping[str, Any]]) -> dict[GroupKey, datetime]:
+    """(g) offsite group -> the first abort (its end, else its start) of the trailing streak of own pulls aborted
+    at the window end: only when the group's LATEST own pull is such an abort. A completed pull - or any other
+    end (failed, aborted otherwise, unknown, still running) - ends the streak. Over the own tasks the observer
+    reads (HISTORY_DAYS); a longer streak counts from the oldest abort seen."""
+    out: dict[GroupKey, datetime] = {}
+    for row in sorted(pulls, key=lambda r: (r["started_at"], r.get("id") or 0)):
+        if not row["grp"]:
+            continue
+        key = _key(row)
+        if _window_end_abort(row):
+            out.setdefault(key, row["ended_at"] or row["started_at"])
+        else:
+            out.pop(key, None)
+    return out

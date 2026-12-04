@@ -120,6 +120,28 @@ class OffsiteDb(unittest.TestCase):
         (listed,) = db.list_own_tasks(T0 - timedelta(days=1))
         self.assertEqual(listed["job_id"], "bs-pull-0123456789abcdef-0")
 
+    def test_an_own_pull_aborted_at_the_window_end_is_interrupted_until_a_pull_completes(self) -> None:
+        from app.services.conductor import offsite_observe
+        from app.services.conductor.model import State
+
+        where = {"pbs_host": "pbs-b", "store": "store-b", "ns": "", "grp": "vm/100", "kind": "sync"}
+        key = ("pbs-b", "store-b", "", "vm/100")
+        night = db.record_own_task(**where, upid="UPID:n1", started_at=T0, route_id=self.route_id)
+        db.note_own_task(night, "aborted: window_end")  # the abort was sent: counts before it settled
+        db.finish_own_task(night, ended_at=T0 + timedelta(hours=8), ok=None,
+                           detail="aborted: window_end: interrupted by signal")  # fmt: skip
+
+        def observed() -> dict:
+            rows = db.list_own_tasks(T0 - timedelta(days=35))
+            return dict(offsite_observe.apply(State(now=T0), rows, [], frozenset(), T0).interrupted_pulls)
+
+        self.assertEqual(observed(), {key: T0 + timedelta(hours=8)})
+        nxt = T0 + timedelta(days=1)
+        done = db.record_own_task(**where, upid="UPID:n2", started_at=nxt, route_id=self.route_id)
+        self.assertEqual(observed(), {})  # resumed: running now
+        db.finish_own_task(done, ended_at=nxt + timedelta(hours=3), ok=True)
+        self.assertEqual(observed(), {})  # completed: no longer interrupted
+
     def test_task_history_keeps_the_job_id(self) -> None:
         db.create_cluster("A", "a", "https://pve-a.example.de:8006", "secret")
         cid = db.get_cluster_by_slug("a")["id"]

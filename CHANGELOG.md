@@ -5,6 +5,17 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.9.0] - 2026-12-04
+
+### Changed
+- **An offsite pull aborted at the window end is resumed first, and its progress is kept.** PBS keeps the chunks a pull fetched and the next pull skips them, so a group too large for one window gets through over several nights. Three things stood in the way:
+  - Such a group started last in every window (no estimate: it never finished). Now a pull that was aborted at the window end goes first in the next window (the one waiting longest first) and takes the whole window.
+  - A garbage collection on the destination could delete the fetched chunks. While such a pull waits, the destination's GC waits, at most 14 days from the first abort; the Run tab says so (*GC waits: the interrupted sync of … is resumed first (at most until …)*), and no *GC overdue* alarm is raised for it.
+  - On a slow destination a verify that would still run when the route's next window opens is not started while such a pull waits (within the same 14 days; a running verify is never aborted). The Run tab says so too.
+- **Run tab tables.** The table of the last 24 hours has the same symbols for kind and status as *Latest decisions*. *Latest decisions* names the guests like that table does (also another cluster's guest on a shared datastore). Every row stands on its own: prunes are no longer folded into "5 prunes carried out". The reason column stays empty where the reason is only "the backup is due".
+- Places read *PBS / datastore / namespace* with blanks around the slashes, in the Run tab, the guests' plan column and tooltips, the offsite and takeover boxes and the readiness list.
+- *aborted by Sentinel: …* is now *aborted: …*.
+
 ## [v4.8.4] - 2026-12-04
 
 ### Fixed
