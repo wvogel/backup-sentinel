@@ -738,14 +738,23 @@ def _notes(
         if route["src"][:2] not in shown and route["dst"][:2] not in shown:
             continue
         counts = route["counts"]
-        parts = [t(f"conductor.rt_pull_{why}", n=counts[why]) for why in PULL_HOLDS if counts.get(why)]
-        name = " → ".join(
-            PATH.join(words.store(*side)[1:]) for side in (route["src"], route["dst"])
-        )  # stores, no PBS names
+        # Short: "21 pulls a → pbs / b / ns: wait" (the destination whole, with its PBS); the reasons in words in
+        # the hover. Reasons with the same short word count together.
+        short: dict[str, int] = {}
+        for why in PULL_HOLDS:
+            if counts.get(why):
+                word = t(f"conductor.rt_pull_short_{why}")
+                short[word] = short.get(word, 0) + counts[why]
+        total = sum(counts.values())
+        said = next(iter(short)) if len(short) == 1 else ", ".join(f"{n} {word}" for word, n in short.items())
+        name = f"{PATH.join(words.store(*route['src'])[1:])} → {PATH.join(words.store(*route['dst']))}"
         notes.append(
             {
                 "cls": "info",
-                "text": t("conductor.rt_note_pulls", route=name, parts="; ".join(parts)),
+                "text": t(
+                    f"conductor.rt_note_pulls_{'one' if total == 1 else 'other'}", n=total, route=name, parts=said
+                ),
+                "tip": "\n".join(t(f"conductor.rt_pull_{why}", n=counts[why]) for why in PULL_HOLDS if counts.get(why)),
             }
         )
     # --- interrupted pulls: a GC / verify held for one (planner.pull_waits) ---

@@ -304,7 +304,7 @@ class RunTabAndLog(ClusterPageCase):
         ):
             box = self.box(VIEWER)
         self.assertIn(
-            "Verify of vm/100 on pbs-a / store-a not started: the last verify of this group failed;"
+            "Verify of vm100 vm/100 on pbs-a / store-a not started: the last verify of this group failed;"
             " nothing has changed since.",
             box,
         )

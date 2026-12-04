@@ -591,9 +591,14 @@ class EmptyStateTests(ViewTestCase):
              "counts": {"next": 1, "busy": 3}},
             {"src": ("other.example.de", "x", ""), "dst": ("off.example.de", "y", ""), "counts": {"next": 2}},
         ]  # fmt: skip
-        texts = [n["text"] for n in build(data(), pulls=pulls)["notes"] if n["text"].startswith("Pulls")]
-        self.assertEqual(len(texts), 1, texts)  # the route of a datastore the diagram does not show: no note
-        self.assertEqual(texts[0], "Pulls store-a → store-c / site: 3 wait, datastore busy; 1 start next.")
+        notes = [n for n in build(data(), pulls=pulls)["notes"] if " pulls " in n["text"]]
+        self.assertEqual(len(notes), 1, notes)  # the route of a datastore the diagram does not show: no note
+        # short, the destination whole (with its PBS); the reasons in words in the hover
+        self.assertEqual(notes[0]["text"], "4 pulls store-a → off.example.de / store-c / site: 3 wait, 1 next")
+        self.assertEqual(notes[0]["tip"], "3 wait, datastore busy\n1 start next")
+        one = [{**pulls[0], "counts": {"line": 2, "busy": 3}}]
+        (note,) = [n for n in build(data(), pulls=one)["notes"] if " pulls " in n["text"]]
+        self.assertEqual(note["text"], "5 pulls store-a → off.example.de / store-c / site: wait")
 
     def test_a_note_names_the_guest_of_its_group(self) -> None:
         waits = {(HOST, "store-a", "", "vm/100"): "backup", (HOST, "store-a", "", "vm/7"): "backup"}

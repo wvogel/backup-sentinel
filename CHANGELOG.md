@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - **Run tab notes name every guest they can.** v4.12.0 named a group's guest only when a task of it stood in the shown period; the name now comes from the namespace the group lies in (whose cluster writes or copies into it), as for the timeline's bars.
+- **Pull notes are short and name the destination whole**, with its PBS: *21 pulls a → pbs / b / ns: wait*; the reasons in words are in the hover.
 
 ## [v4.12.0] - 2026-12-04
 
