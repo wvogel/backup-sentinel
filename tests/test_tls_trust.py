@@ -68,6 +68,9 @@ class _TLSServer(http.server.ThreadingHTTPServer):
         sock, addr = super().get_request()
         return self.context.wrap_socket(sock, server_side=True, do_handshake_on_connect=False), addr
 
+    def handle_error(self, request, client_address) -> None:
+        """A client that refuses the certificate breaks the handshake off: expected here, not worth a traceback."""
+
 
 class _Server:
     """HTTPS server on 127.0.0.1 whose certificate can be swapped while it runs."""

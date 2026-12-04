@@ -21,9 +21,8 @@
 </details>
 {%- endmacro -%}
 <fieldset class="dash-section rt-box" id="dryrun">
-  <legend>{{ run.title }}</legend>
+  <legend>{{ run.title }} <span class="help-dot" tabindex="0" role="img" aria-label="{{ t('conductor.rt_help') }}: {{ run.intro }}" data-tooltip="{{ run.intro }}">?</span></legend>
   <p class="rt-headline">{% for part in run.headline_parts %}<span class="rt-part"><strong>{{ part.text }}</strong>{% if part.since %} <span class="muted">{{ part.since }}</span>{% endif %}</span>{% endfor %}</p>
-  <p class="muted rt-intro">{{ run.intro }}</p>
   {% if run.notes %}
   <ul class="rt-notes">
     {% for note in run.notes %}<li class="is-{{ note.cls }}">{{ note.text }}</li>{% endfor %}

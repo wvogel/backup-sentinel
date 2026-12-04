@@ -170,7 +170,10 @@ def headline(counts: Mapping[str, int]) -> str:
 def own_headline(counts: Mapping[str, int]) -> str:
     """What Sentinel really runs right now (own open tasks on active datastores)."""
     what = running_text(counts)
-    return t("conductor.rt_own_now", what=what) if what else t("conductor.rt_own_none")
+    if not what:
+        return t("conductor.rt_own_none")
+    one = sum(counts.get(kind) or 0 for kind in COUNTED) == 1
+    return t("conductor.rt_own_now_one" if one else "conductor.rt_own_now_other", what=what)
 
 
 def dry_headline(counts: Mapping[str, int]) -> str:
@@ -1400,10 +1403,7 @@ def build(
     # Headline: what Sentinel really runs (active datastores), and what it would run (dry run).
     parts_text: list[dict[str, str]] = []
     if active_lanes or running_text(own_counts):
-        since_text = (
-            t("conductor.rt_active_since", time=_clock(info.active_since, tz, True)) if info.active_since else ""
-        )
-        parts_text.append({"text": own_headline(own_counts), "since": since_text})
+        parts_text.append({"text": own_headline(own_counts), "since": ""})
     dry_since = t("conductor.rt_since", time=_clock(info.since, tz, True)) if info.since else ""
     if dry_on:
         parts_text.append({"text": dry_headline(counts) if active_lanes else headline(counts), "since": dry_since})

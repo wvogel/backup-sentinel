@@ -83,11 +83,11 @@ class DashboardLineTest(ClusterPageCase):
         run = (self.now - timedelta(minutes=5), self.now + timedelta(hours=1))
         db.insert_conductor_decisions([decision(None, "start_verify", *run, node="")])
         line = self.line(self.start_page())
-        self.assertEqual(line, "Dry run: Sentinel would now be running 1 verify run.")
+        self.assertEqual(line, "Dry run: Sentinel would now be running 1 verify.")
         from app.services.conductor import timeline_view
 
         box = timeline_view.load(db.get_cluster_by_slug("a"), self.now)
-        self.assertEqual(box["headline"], "Sentinel would now be running 1 verify run.")  # the same sentence
+        self.assertEqual(box["headline"], "Sentinel would now be running 1 verify.")  # the same sentence
 
     def test_a_cluster_with_only_a_datastore_in_dry_run_has_a_line(self) -> None:
         db.set_conductor_cluster(self.cid, mode="off")
@@ -95,7 +95,7 @@ class DashboardLineTest(ClusterPageCase):
         db.set_conductor_datastore("pbs-a.example.de", "store-a", mode="dry_run")
         run = (self.now - timedelta(minutes=5), self.now + timedelta(hours=1))
         db.insert_conductor_decisions([decision(None, "start_gc", *run, node="", grp="")])
-        self.assertEqual(self.line(self.start_page()), "Dry run: Sentinel would now be running 1 GC run.")
+        self.assertEqual(self.line(self.start_page()), "Dry run: Sentinel would now be running 1 GC.")
 
     def test_a_constant_number_of_queries_however_many_clusters(self) -> None:
         import sys

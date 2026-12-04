@@ -310,7 +310,7 @@ class RunBoxTest(ClusterPageCase):
 
         set_language("de")
         run = self.box()
-        self.assertIn("<legend>Dry-Run</legend>", run)
+        self.assertIn("<legend>Dry-Run <span", run)
         self.assertIn("Im Moment würde Sentinel nichts starten.", run)
         self.assertIn("Jobs heute", run)
 
@@ -330,7 +330,7 @@ class RunBoxTest(ClusterPageCase):
         for headers in (ADMIN, VIEWER):  # the Run tab offers it, and everybody sees it
             self.assertIn("data-run-fragment", self.page(headers))
             box = self.box(headers)
-            self.assertIn("<legend>Activity</legend>", box)
+            self.assertIn("<legend>Activity <span", box)
             self.assertIn("Sentinel is not running anything at the moment.", box)
             self.assertNotIn("rt-chip is-active", box)  # Sentinel conducting is the norm: no chip says so
             self.assertNotIn(">active</span>", box)
@@ -382,9 +382,7 @@ class RunBoxTest(ClusterPageCase):
         self.own_task("verify", self.now - timedelta(minutes=5), None, ok=None)
         from app.services.conductor import timeline_view
 
-        self.assertEqual(
-            timeline_view.lines_by_cluster(self.now), {self.cid: "Sentinel is running right now: 1 verify run."}
-        )
+        self.assertEqual(timeline_view.lines_by_cluster(self.now), {self.cid: "1 verify is running right now."})
 
     def test_the_dashboard_line_of_an_active_cluster_with_its_datastore_in_dry_run(self) -> None:
         # The cluster's backups are real, the datastore's duties a dry run: the line says which is which.
@@ -396,12 +394,10 @@ class RunBoxTest(ClusterPageCase):
                              ns="", grp="vm/100", upid="UPID:pve-node-1:x", started_at=self.now - timedelta(minutes=3))  # fmt: skip
         self.decide(decision(None, "start_verify", self.now - timedelta(minutes=5), self.now + timedelta(hours=1)))
         line = timeline_view.lines_by_cluster(self.now)[self.cid]
-        self.assertEqual(
-            line, "Sentinel is running right now: 1 backup. Dry run: Sentinel would now be running 1 verify run."
-        )
+        self.assertEqual(line, "1 backup is running right now. Dry run: Sentinel would now be running 1 verify.")
         box = self.box()
-        self.assertIn("Sentinel is running right now: 1 backup.", box)
-        # the reverse: the cluster in dry run, its datastore active with an own verify running
+        self.assertIn("1 backup is running right now.", box)
+        # the reverse: the cluster in dry run, its datastore active with an own verifyning
         with db.connect() as conn, conn.cursor() as cur:
             cur.execute("TRUNCATE conductor_decisions, conductor_tasks RESTART IDENTITY")
             conn.commit()
@@ -411,7 +407,7 @@ class RunBoxTest(ClusterPageCase):
         self.decide(decision(self.cid, "start_backup", self.now - timedelta(minutes=5), self.now + timedelta(hours=1)))
         self.assertEqual(
             timeline_view.lines_by_cluster(self.now)[self.cid],
-            "Sentinel is running right now: 1 verify run. Dry run: Sentinel would now be running 1 backup.",
+            "1 verify is running right now. Dry run: Sentinel would now be running 1 backup.",
         )
 
     def test_an_active_cluster_shows_its_night_in_one_line(self) -> None:
@@ -440,7 +436,7 @@ class RunBoxTest(ClusterPageCase):
         self.decide(decision(None, "start_gc", start, start + timedelta(hours=1), grp=""))
         run = self.box()
         self.assertIn("is-virtual", run)
-        self.assertIn("<legend>Dry run</legend>", run)
+        self.assertIn("<legend>Dry run <span", run)
         self.assertNotIn("rt-chip is-active", run)
 
     # --- fix round 1: no row twice, queries bounded ---

@@ -9,8 +9,8 @@
   <p class="{{ 'pve-retention-notice is-ok' if outcome in ('active', 'handed_back') else 'conductor-takeover-warn' }}" role="status">{{ t('conductor_backup.notice_' ~ outcome) }}</p>
   {%- endif %}
   {%- if ca.mode == 'active' %}
-  <p><strong>{{ t('conductor_backup.state_active') }}</strong>{% if ca.active_since %} <span class="muted">{{ t('conductor_backup.since', time=ca.active_since.strftime('%d.%m.%Y %H:%M')) }}</span>{% endif %}</p>
-  <p class="muted conductor-hint">{{ t('conductor_backup.active_hint') }}</p>
+  {%- set active_tip = (t('conductor_backup.active_since_tip', time=ca.active_since.strftime('%d.%m.%Y %H:%M')) ~ '\n' if ca.active_since else '') ~ t('conductor_backup.active_hint') %}
+  <p><strong>{{ t('conductor_backup.state_active') }}</strong> <span class="help-dot" tabindex="0" role="img" aria-label="{{ active_tip }}" data-tooltip="{{ active_tip }}">?</span></p>
   {% include "_conductor_cluster_switch.html" %}
   {%- if ca.refused_guests %}
   <div class="conductor-takeover-warn" role="status">
@@ -67,6 +67,7 @@
     {%- endif %}
     {%- if ca.can_hand_back %}
     <button type="button" class="button-secondary" data-open-dialog="conductor-cluster-handback">{{ t('conductor_backup.hand_back_button') }}</button>
+    <span class="help-dot" tabindex="0" role="img" aria-label="{{ t('conductor_backup.hand_back_intro') }}" data-tooltip="{{ t('conductor_backup.hand_back_intro') }}">?</span>
     {%- endif %}
   </div>
   {%- endif %}

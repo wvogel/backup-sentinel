@@ -5,6 +5,16 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.8.1] - 2026-12-04
+
+### Changed
+- **Run tab: less text, one way to pause.** The cluster's own switch in *Active operation* now has *Pause …* and *Stop …* that open a dialog, exactly like the status line for all clusters (duration 30 minutes to 4 hours or an own number of minutes; the stop dialog lists what it does). Until now it had a minutes list beside the button and a browser confirmation.
+- The describing sentence of *Active operation* and the date since when the cluster is active moved into a **?** beside *Active*; *Hand back …* got a **?** that says what it does.
+- *Activity* / *Dry run*: the explanation of the bars moved into a **?** in the box heading. The headline is short (*1 verify is running right now.* instead of *Sentinel is running right now: 1 verify run.*), and *Conducting since …* is gone.
+
+### Fixed
+- Tests: the local TLS server of the certificate tests no longer prints a traceback when the client refuses a changed certificate (which is what those tests check). The CI log looked like a failure although every test passed.
+
 ## [v4.8.0] - 2026-12-03
 
 ### Changed

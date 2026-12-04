@@ -5021,7 +5021,6 @@ button.topo-gear svg { width: 13px; height: 13px; }
 .rt-box { margin-bottom: var(--gap); }
 .rt-host > .rt-box { margin-bottom: var(--gap); }
 .rt-headline { margin: 0 0 4px; }
-.rt-intro { margin: 0 0 8px; font-size: 0.78rem; }
 .rt-notes { margin: 0 0 10px; padding-left: 18px; font-size: 0.82rem; }
 .rt-notes .is-warn { color: var(--warn); }
 .rt-defs { position: absolute; width: 0; height: 0; }
@@ -5360,7 +5359,7 @@ button.topo-light:hover { transform: none; box-shadow: none; background: var(--p
 .conductor-takeover { margin: var(--gap) 0; box-shadow: none; }
 .conductor-takeover-state { margin: 0 0 4px; font-size: 0.85rem; }
 .conductor-takeover-warn { margin: 0 0 8px; color: var(--warn); font-size: 0.82rem; font-weight: 600; }
-.conductor-takeover-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.conductor-takeover-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .conductor-mode-fixed { display: flex; align-items: center; height: 32px; font-size: 0.85rem; font-weight: 600; }
 .conductor-noprune { margin: 0 0 6px; font-size: 0.8rem; }
 .conductor-keepgrid.is-no-prune { opacity: 0.45; }

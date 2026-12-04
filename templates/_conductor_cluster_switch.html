@@ -1,4 +1,5 @@
-{#- Stage 3: the cluster's own pause / stop / continue (scope `cluster`). `ca.switch` is switch_view.cluster_switch. -#}
+{#- Stage 3: the cluster's own pause / stop / continue (scope `cluster`). `ca.switch` is switch_view.cluster_switch.
+    Same controls as the global switch (_conductor_switch.html): "Pause …" and "Stop …" each open a dialog. -#}
 {%- set sw = ca.switch %}
 {%- if sw %}
 <div class="sw-line sw-{{ sw.state }}">
@@ -7,19 +8,10 @@
   {%- if role == 'admin' %}
   <div class="sw-buttons">
     {%- if sw.state == 'running' %}
-    <form action="/clusters/{{ cluster.slug }}/conductor/pause" method="post" class="sw-inline">
-      <label><span class="sr-only">{{ t('switch.duration') }}</span>
-        <select name="minutes" aria-label="{{ t('switch.duration') }}">
-          {%- for m in (30, 60, 120, 240) %}<option value="{{ m }}"{% if m == 60 %} selected{% endif %}>{{ t('conductor_backup.pause_minutes', minutes=m) }}</option>{% endfor %}
-        </select>
-      </label>
-      <button type="submit" class="button-secondary">{{ t('conductor_backup.pause_button') }}</button>
-    </form>
+    <button type="button" class="button-secondary" data-open-dialog="sw-cluster-pause">{{ t('switch.pause_button') }}</button>
     {%- endif %}
     {%- if sw.state != 'stopped' %}
-    <form action="/clusters/{{ cluster.slug }}/conductor/stop" method="post">
-      <button type="submit" class="button-secondary js-confirm-submit" data-confirm-text="{{ t('conductor_backup.stop_confirm') }}">{{ t('conductor_backup.stop_button') }}</button>
-    </form>
+    <button type="button" class="button-secondary" data-open-dialog="sw-cluster-stop">{{ t('switch.stop_button') }}</button>
     {%- endif %}
     {%- if sw.state != 'running' %}
     <form action="/clusters/{{ cluster.slug }}/conductor/continue" method="post">
@@ -29,4 +21,56 @@
   </div>
   {%- endif %}
 </div>
+{%- if role == 'admin' and sw.state == 'running' %}
+<dialog class="log-dialog conductor-dialog sw-dialog" id="sw-cluster-pause" aria-labelledby="sw-cluster-pause-title">
+  <div class="log-dialog-head">
+    <h3 id="sw-cluster-pause-title">{{ t('conductor_backup.pause_title') }}</h3>
+      <button type="button" class="log-dialog-btn" data-close-dialog title="{{ t('common.close') }}" aria-label="{{ t('common.close') }}">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+  </div>
+  <form action="/clusters/{{ cluster.slug }}/conductor/pause" method="post" class="conductor-dialog-form">
+    <div class="conductor-dialog-body">
+      <p>{{ t('conductor_backup.pause_intro') }}</p>
+      <label>{{ t('switch.duration') }}
+        <select name="minutes" class="js-sw-minutes">
+          {%- for m in (30, 60, 120, 240) %}<option value="{{ m }}"{% if m == 60 %} selected{% endif %}>{{ t('switch.minutes_' ~ m) }}</option>{% endfor %}
+          <option value="custom">{{ t('switch.custom') }}</option>
+        </select>
+      </label>
+      <label class="js-sw-custom">{{ t('switch.custom_minutes') }}
+        <input type="number" name="minutes_custom" min="15" max="1440" step="1" inputmode="numeric" placeholder="15–1440">
+      </label>
+    </div>
+    <div class="conductor-dialog-foot">
+      <button type="button" class="button-secondary" data-close-dialog>{{ t('conductor.cancel') }}</button>
+      <button type="submit" class="button-primary">{{ t('switch.pause_submit') }}</button>
+    </div>
+  </form>
+</dialog>
+{%- endif %}
+{%- if role == 'admin' and sw.state != 'stopped' %}
+<dialog class="log-dialog conductor-dialog sw-dialog" id="sw-cluster-stop" aria-labelledby="sw-cluster-stop-title">
+  <div class="log-dialog-head">
+    <h3 id="sw-cluster-stop-title">{{ t('conductor_backup.stop_title') }}</h3>
+      <button type="button" class="log-dialog-btn" data-close-dialog title="{{ t('common.close') }}" aria-label="{{ t('common.close') }}">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+  </div>
+  <form action="/clusters/{{ cluster.slug }}/conductor/stop" method="post" class="conductor-dialog-form">
+    <div class="conductor-dialog-body">
+      <ul class="conductor-take-list">
+        <li>{{ t('conductor_backup.stop_nothing_new') }}</li>
+        <li>{{ t('conductor_backup.stop_aborts') }}</li>
+        <li>{{ t('conductor_backup.stop_emergency') }}</li>
+      </ul>
+      <p class="muted">{{ t('switch.stop_until') }}</p>
+    </div>
+    <div class="conductor-dialog-foot">
+      <button type="button" class="button-secondary" data-close-dialog>{{ t('conductor.cancel') }}</button>
+      <button type="submit" class="button-danger">{{ t('conductor_backup.stop_submit') }}</button>
+    </div>
+  </form>
+</dialog>
+{%- endif %}
 {%- endif %}

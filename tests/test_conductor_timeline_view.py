@@ -321,7 +321,7 @@ class WordsTests(ViewTestCase):
         self.assertEqual(view["headline"], "Sentinel would now be running 2 backups and 1 sync.")
         self.assertEqual(
             tv.headline({"backup": 1, "sync": 1, "verify": 1}),
-            "Sentinel would now be running 1 backup, 1 sync and 1 verify run.",
+            "Sentinel would now be running 1 backup, 1 sync and 1 verify.",
         )
         self.assertEqual(build(data())["headline"], "At the moment Sentinel would not start anything.")
         self.assertEqual(tv.dashboard_line({"backup": 3}), "Dry run: Sentinel would now be running 3 backups.")
@@ -838,8 +838,8 @@ class ActiveLaneTests(ViewTestCase):
         self.assertEqual(
             [p["text"] for p in view["headline_parts"]],
             [
-                "Sentinel is running right now: 1 verify run and 1 GC run.",
-                "In dry run Sentinel would now be running 1 GC run.",
+                "1 verify and 1 GC are running right now.",
+                "In dry run Sentinel would now be running 1 GC.",
             ],
         )
 
@@ -855,7 +855,7 @@ class ActiveLaneTests(ViewTestCase):
     def test_dry_run_alone_keeps_its_title_and_headline(self) -> None:
         view = build(data(decisions=[decision(1, "gc", NOW - timedelta(hours=1), NOW + timedelta(hours=1))]))
         self.assertEqual(view["title"], "Dry run")
-        self.assertEqual(view["headline"], "Sentinel would now be running 1 GC run.")
+        self.assertEqual(view["headline"], "Sentinel would now be running 1 GC.")
         self.assertEqual(len(view["headline_parts"]), 1)
         self.assertTrue(view["legend_real"])  # lanes in dry run: the scheduled jobs are filled
         self.assertFalse(view["legend_foreign"])
@@ -917,9 +917,9 @@ class ActiveLaneTests(ViewTestCase):
     def test_the_dashboard_line_gains_the_real_part(self) -> None:
         self.assertEqual(
             tv.dashboard_line({"gc": 1}, {"verify": 1}),
-            "Sentinel is running right now: 1 verify run. Dry run: Sentinel would now be running 1 GC run.",
+            "1 verify is running right now. Dry run: Sentinel would now be running 1 GC.",
         )
-        self.assertEqual(tv.dashboard_line(None, {"gc": 1}), "Sentinel is running right now: 1 GC run.")
+        self.assertEqual(tv.dashboard_line(None, {"gc": 1}), "1 GC is running right now.")
         self.assertEqual(tv.dashboard_line({}, {}), "Dry run: at the moment Sentinel would not start anything.")
 
 
