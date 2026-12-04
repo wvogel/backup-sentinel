@@ -482,13 +482,16 @@ window.copyText = copyText;
 
   // One block per line; "• item" lines get a hanging indent so a wrapped
   // item continues under its text, not at the tooltip's left edge.
-  function render(text) {
+  // `head`: the first of several lines is a small headline (opt-in: `data-tooltip-head` on the element or above).
+  function render(text, head) {
+    const lines = text.split("\n");
     tip.replaceChildren(
-      ...text.split("\n").map((line) => {
+      ...lines.map((line, index) => {
         const row = document.createElement("div");
+        if (head && index === 0 && lines.length > 1) row.classList.add("tip-head");
         const item = line.match(/^[\s\u2003]*•\s*(.*)$/);
         if (item) {
-          row.className = "tip-item";
+          row.classList.add("tip-item");
           const mark = document.createElement("span");
           mark.textContent = "•";
           const body = document.createElement("span");
@@ -506,7 +509,12 @@ window.copyText = copyText;
     const text = el.dataset.tooltip;
     if (!text) return;
     current = el;
-    render(text);
+    render(text, Boolean(el.closest("[data-tooltip-head]")));
+    // The headline takes the colour of the bar it describes (a filled SVG shape); else a neutral band.
+    const paint = el instanceof SVGElement ? getComputedStyle(el) : null;
+    const colour = paint && [paint.fill, paint.stroke].find((c) => /^(rgb|#|color)/.test(c) && !/, 0\)$/.test(c));
+    tip.classList.toggle("has-colour", Boolean(colour));
+    tip.style.setProperty("--tip-head-bg", colour || "");
     tip.hidden = false;
     // Inside an open modal dialog the tooltip has to live there too: the
     // dialog is in the top layer and covers everything in the body.

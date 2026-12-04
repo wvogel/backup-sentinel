@@ -5,6 +5,11 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.8.2] - 2026-12-04
+
+### Changed
+- **Timeline: the first line of a bar's tooltip is a headline.** It is bold and sits on a band in the colour of the bar (backup, sync, verify, GC; red for a failed run), so what the bar is reads at a glance. Other tooltips are unchanged.
+
 ## [v4.8.1] - 2026-12-04
 
 ### Changed
