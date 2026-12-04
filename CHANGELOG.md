@@ -5,6 +5,13 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.12.0] - 2026-12-04
+
+### Changed
+- **Run tab: short notes.** Verifies that wait for a write of their group take one line per reason with the count (*9 verifies wait for the offsite pull.*) instead of one sentence per group; the groups per datastore are in its hover, the explanation behind its (?). A route's pull note no longer says the total twice (*Pulls a → b: 21 wait for a free pull slot.*).
+- **Run tab notes name the guest** beside its group (*NAME vm/102*) wherever the box knows it, instead of the bare group.
+- **Run table: the time is from – to** once a task has ended (the end with its date only on another day); a running task and an instant one (a prune) show their start.
+
 ## [v4.11.0] - 2026-12-04
 
 ### Changed

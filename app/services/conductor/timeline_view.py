@@ -118,6 +118,17 @@ def _clock(moment: datetime, tz: tzinfo, with_date: bool = False) -> str:
     return moment.astimezone(tz).strftime("%d.%m. %H:%M" if with_date else "%H:%M")
 
 
+def _span(start: datetime, end: datetime | None, tz: tzinfo) -> str:
+    """The time cell of a table row: from – to (the end with its date only on another day); the start alone while
+    it runs or where both fall into the same minute."""
+    begin = _clock(start, tz, True)
+    if end is None:
+        return begin
+    other_day = end.astimezone(tz).date() != start.astimezone(tz).date()
+    until = _clock(end, tz, other_day)
+    return begin if not other_day and until == _clock(start, tz) else f"{begin} – {until}"
+
+
 def ticks(since: datetime, until: datetime, tz: tzinfo) -> list[dict[str, Any]]:
     """A tick at every third hour of local time inside the window (linear in
     real time: around a clock change two ticks are 2 or 4 hours apart); the
@@ -458,7 +469,9 @@ def _active_decision(
     return {
         "id": d["id"],
         "kind": kind,
-        "when": _clock(d["decided_at"], tz, True),
+        "when": _span(d["start"], task["end"], tz)
+        if task is not None and not held and kind not in INSTANT
+        else _clock(d["decided_at"], tz, True),
         "what": what,
         "guest": d["guest"] or d["group"],
         "group": d["group"] if d["guest"] else "",
@@ -626,10 +639,37 @@ def _ds_lane_ids(data: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     return [lane for lane in data["lanes"] if lane["kind"] == "datastore"]
 
 
+def _guest_namer(data: Mapping[str, Any]) -> Any:
+    """(host, store, group) -> "NAME vm/102": a group never stands alone where the box knows its guest. The names
+    are those the timeline already carries with their evidence (bars and decisions): first one on that datastore's
+    lane, else the only name the group has anywhere in the box; a group with two names or none stays bare."""
+    on_lane: dict[tuple[str, str], str] = {}
+    anywhere: dict[str, set[str]] = {}
+    for item in (*data.get("real", ()), *data.get("virtual", ()), *data.get("decisions", ())):
+        guest, group = item.get("guest"), item.get("group")
+        if not guest or not group:
+            continue
+        anywhere.setdefault(group, set()).add(guest)
+        for lane in (item["lane"],) if item.get("lane") else item.get("lanes", ()):
+            on_lane.setdefault((lane, group), guest)
+    lanes: dict[tuple[str, str], list[str]] = {}
+    for lane in _ds_lane_ids(data):
+        lanes.setdefault((lane["host"], lane["store"]), []).append(lane["id"])
+
+    def named(host: str, store: str, group: str) -> str:
+        found = next((on_lane[(i, group)] for i in lanes.get((host, store), ()) if (i, group) in on_lane), None)
+        if found is None and len(anywhere.get(group, ())) == 1:
+            (found,) = anywhere[group]
+        return f"{found} {group}" if found else group
+
+    return named
+
+
 def _notes(
     data: Mapping[str, Any], info: Info, words: _Names, node_lanes: bool, dry_ds: bool = True, active_ds: bool = False
 ) -> list[dict[str, str]]:
     notes: list[dict[str, str]] = []
+    named = _guest_namer(data)
     hosts = {lane["host"] for lane in _ds_lane_ids(data)}
     nodes = {lane["label"] for lane in data["lanes"] if lane["kind"] == "node"}
     # Sentinel conducting is the norm: a note names only what it does NOT conduct.
@@ -667,18 +707,25 @@ def _notes(
                 "cls": "warn",
                 "text": t(
                     "conductor.rt_note_verify_unchanged",
-                    group=group,
+                    group=named(host, store, group),
                     name=PATH.join(words.store(host, store, ns)),
                 ),
             }
         )
+    # One line per reason with the count: the groups stand in its tooltip, the explanation behind its (?).
+    waiting: dict[str, dict[str, list[str]]] = {}
     for (host, store, ns, group), why in sorted(kv for kv in info.waits.items() if (kv[0][0], kv[0][1]) in shown):
+        waiting.setdefault(why, {}).setdefault(PATH.join(words.store(host, store, ns)), []).append(
+            named(host, store, group)
+        )
+    for why in sorted(waiting):
+        n = sum(len(groups) for groups in waiting[why].values())
         notes.append(
             {
                 "cls": "info",
-                "text": t(
-                    f"conductor.rt_note_verify_waits_{why}", group=group, name=PATH.join(words.store(host, store, ns))
-                ),
+                "text": t(f"conductor.rt_note_verify_waits_{why}_{'one' if n == 1 else 'other'}", n=n),
+                "tip": "\n".join(f"{name}: {', '.join(groups)}" for name, groups in waiting[why].items()),
+                "help": t("conductor.rt_note_verify_waits_help"),
             }
         )
     for route in info.pulls:
@@ -692,7 +739,7 @@ def _notes(
         notes.append(
             {
                 "cls": "info",
-                "text": t("conductor.rt_note_pulls", route=name, n=sum(counts.values()), parts="; ".join(parts)),
+                "text": t("conductor.rt_note_pulls", route=name, parts="; ".join(parts)),
             }
         )
     # --- interrupted pulls: a GC / verify held for one (planner.pull_waits) ---
@@ -702,7 +749,7 @@ def _notes(
         host, store, ns, group = hold["group"]
         when = _clock(hold["until"], ZoneInfo(DEFAULT_TIMEZONE), True)
         name = PATH.join(words.store(host, store, ns))
-        text = t(f"conductor.reason.{hold['reason']}", group=group, name=name, date=when)
+        text = t(f"conductor.reason.{hold['reason']}", group=named(host, store, group), name=name, date=when)
         notes.append({"cls": "info", "text": text})
     # --- end interrupted pulls ---
     return notes
@@ -824,7 +871,7 @@ def _real_jobs(
                 "ours": bool(r.get("ours")),
                 "foreign": foreign(r),
                 "log": log,
-                "when": _clock(r["start"], tz, True),
+                "when": _span(r["start"], None if r["kind"] in INSTANT else r["end"], tz),
                 "kind": kind,
                 "outcome": result,
                 "what": t(f"conductor.rt_kind_{kind}"),

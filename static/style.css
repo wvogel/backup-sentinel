@@ -5026,6 +5026,7 @@ button.topo-gear svg { width: 13px; height: 13px; }
 .rt-headline { margin: 0 0 4px; }
 .rt-notes { margin: 0 0 10px; padding-left: 18px; font-size: 0.82rem; }
 .rt-notes .is-warn { color: var(--warn); }
+.rt-note-tip { cursor: help; }
 .rt-defs { position: absolute; width: 0; height: 0; }
 /* The cluster's maintenance window: a light tint with a fine hatch behind the bars (and in the axis). */
 .rt-maint { fill: url(#rt-hatch-maint); }
@@ -5238,7 +5239,7 @@ button.topo-gear svg { width: 13px; height: 13px; }
 .rt-pager { padding: 10px 0 0; }
 .rt-pager button { cursor: pointer; font-family: inherit; }
 .rt-pager button:disabled { opacity: 0.4; cursor: default; }
-.rt-rows td:last-child { min-width: 180px; }
+.rt-rows td:last-child { min-width: 110px; }
 .rt-state.is-failed { color: var(--critical); }
 /* A failed own task's log excerpt: opens from its status cell; the log's own text, monospace, wrapping, scrolling
    inside its box (never the page). The summary keeps the status colour; the block reads in the ink colour. */

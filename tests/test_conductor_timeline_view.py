@@ -591,26 +591,34 @@ class EmptyStateTests(ViewTestCase):
              "counts": {"next": 1, "busy": 3}},
             {"src": ("other.example.de", "x", ""), "dst": ("off.example.de", "y", ""), "counts": {"next": 2}},
         ]  # fmt: skip
-        texts = [n["text"] for n in build(data(), pulls=pulls)["notes"] if n["text"].startswith("Offsite")]
+        texts = [n["text"] for n in build(data(), pulls=pulls)["notes"] if n["text"].startswith("Pulls")]
         self.assertEqual(len(texts), 1, texts)  # the route of a datastore the diagram does not show: no note
-        self.assertEqual(texts[0], "Offsite store-a → store-c / site: 4 pulls are owed – 3 wait, datastore busy; "
-                                   "1 start next.")  # fmt: skip
+        self.assertEqual(texts[0], "Pulls store-a → store-c / site: 3 wait, datastore busy; 1 start next.")
+
+    def test_a_note_names_the_guest_of_its_group(self) -> None:
+        waits = {(HOST, "store-a", "", "vm/100"): "backup", (HOST, "store-a", "", "vm/7"): "backup"}
+        known = [real("backup", NOW - timedelta(hours=3), NOW - timedelta(hours=2))]  # vm/100 is "vm100" there
+        (note,) = [n for n in build(data(real=known), waits=waits)["notes"] if "tip" in n]
+        self.assertEqual(note["tip"], "pbs-main / store-a: vm100 vm/100, vm/7")  # no name known: the group alone
 
     def test_a_verify_that_waits_for_a_write_of_its_group(self) -> None:
         waits = {
             (HOST, "store-a", "", "vm/100"): "backup",
             (HOST, "store-a", "offsite", "vm/200"): "pull",
+            (HOST, "store-a", "offsite", "vm/201"): "pull",
             ("other.example.de", "x", "", "vm/300"): "backup",  # a datastore the diagram does not show
         }
-        texts = [n["text"] for n in build(data(), waits=waits)["notes"] if "waits for" in n["text"]]
+        notes = [n for n in build(data(), waits=waits)["notes"] if "for" in n["text"] and "verif" in n["text"]]
+        # one line per reason with the count; the groups in the tooltip, the explanation behind the (?)
         self.assertEqual(
-            texts,
+            [(n["text"], n["tip"]) for n in notes],
             [
-                "Verify of vm/100 on pbs-main / store-a waits for tonight's backup: one verify afterwards checks"
-                " the old and the new snapshot in one pass.",
-                "Verify of vm/200 on pbs-main / store-a / offsite waits for the offsite pull: one verify afterwards"
-                " checks the old and the new snapshot in one pass.",
+                ("1 verify waits for tonight's backup.", "pbs-main / store-a: vm/100"),
+                ("2 verifies wait for the offsite pull.", "pbs-main / store-a / offsite: vm/200, vm/201"),
             ],
+        )
+        self.assertEqual(
+            {n["help"] for n in notes}, {"One verify afterwards checks the old and the new snapshot in one pass."}
         )
 
 
@@ -1359,6 +1367,14 @@ class OneTableTests(unittest.TestCase):
         base = {"task_id": 7, "outcome": "ok", "at": NOW, "when": "x", "kind": "sync", "what": "Sync", "guest": "g",
                 "group": "vm/1", "where": ["a", "b"], "foreign": False, "result": "ok", "log": None, "detail": ""}  # fmt: skip
         return {**base, **kw}
+
+    def test_the_time_cell_is_from_to(self) -> None:
+        tz = ZoneInfo("Europe/Berlin")
+        start = datetime(2026, 12, 4, 6, 1, tzinfo=UTC)
+        self.assertEqual(tv._span(start, start + timedelta(hours=8, minutes=19), tz), "04.12. 07:01 – 15:20")
+        self.assertEqual(tv._span(start, start + timedelta(hours=20), tz), "04.12. 07:01 – 05.12. 03:01")
+        self.assertEqual(tv._span(start, None, tz), "04.12. 07:01")  # still running: its start
+        self.assertEqual(tv._span(start, start + timedelta(seconds=20), tz), "04.12. 07:01")  # within the minute
 
     def test_a_task_with_a_decision_stands_once_and_a_done_row_says_nothing(self) -> None:
         rows, more = tv._rows([self.row()], [self.job(), self.job(task_id=None, foreign=True)])
