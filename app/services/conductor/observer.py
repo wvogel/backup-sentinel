@@ -741,11 +741,28 @@ def _snapshots(stored: _Stored, ctx: _SnapContext) -> _Snapshots:
         # Two registrations of one PBS list the same snapshot: see `rank`.
         if at not in seen or rank(row) > rank(seen[at]):
             seen[at] = row
+    # PBS names no namespace in a backup task's id ("store:vm/100" in any namespace). A backup task without one
+    # is the group's in the ONE namespace of its datastore that lists a snapshot of the group at the task's
+    # start; with none or several it stays where PBS put it (the root namespace).
+    listed: dict[tuple[str, str, str], list[GroupKey]] = {}
+    for key in rows:
+        listed.setdefault((key[0], key[1], key[3]), []).append(key)
+
+    def ns_of(host: str, store: str, ns: str, group: str, started: datetime) -> str:
+        if ns:
+            return ns
+        near = [
+            k[2]
+            for k in listed.get((host, store, group), ())
+            if any(abs(at - started) <= _SNAP_TASK_SLACK for at in rows[k])
+        ]
+        return near[0] if len(near) == 1 else ""
+
     running_groups: set[GroupKey] = set()
     for task in ctx.running:
         if task.kind != "backup" or (task.ds[0], task.ds[1]) not in ctx.stores or not task.group:
             continue
-        key = (*task.ds, task.ns, task.group)
+        key = (*task.ds, ns_of(*task.ds, task.ns, task.group, task.started), task.group)
         running_groups.add(key)
         # Limit: a dead unfinished row plus a retry of the same group shows two
         # snapshots in progress until the next sync relists the group.
@@ -778,7 +795,8 @@ def _snapshots(stored: _Stored, ctx: _SnapContext) -> _Snapshots:
     failed_backups: dict[GroupKey, list[Mapping[str, Any]]] = {}
     for row in history.of("backup"):
         if row["ended"] is not None and row["group"]:
-            place = (row["host"], row["store"], row["ns"], row["group"])
+            ns = ns_of(row["host"], row["store"], row["ns"] or "", row["group"], row["started"])
+            place = (row["host"], row["store"], ns, row["group"])
             (backups if row["ok"] else failed_backups).setdefault(place, []).append(row)
     verifies: dict[DsKey, list[Mapping[str, Any]]] = {}
     verify_ends: dict[tuple[str, str], datetime] = {}
@@ -1028,7 +1046,8 @@ def _pbs_task(t: Mapping[str, Any], host: str, routes: list[Mapping[str, Any]]) 
 def _merge_backups(pve: list[Task], pbs: list[Task], guests: list[Guest]) -> list[Task]:
     """One backup is one task. A PVE vzdump of a guest with a known target
     takes the PBS writer of its group on exactly that datastore and namespace
-    that started at or after the vzdump (2 minutes slack); without a known
+    that started at or after the vzdump (2 minutes slack; a writer PBS lists without a namespace counts for
+    a target in one, see below); without a known
     target, any writer of the group. The matched writer is dropped. A vzdump
     with no writer occupies its target datastore (it writes there; the PBS
     may not show it yet) — or none when the target is unknown."""
@@ -1040,15 +1059,21 @@ def _merge_backups(pve: list[Task], pbs: list[Task], guests: list[Guest]) -> lis
         target = targets.get((task.cluster_id, task.group))
         free = [i for i, w in enumerate(writers) if i not in taken and w.group == task.group]
         if target is not None:
+            # PBS names no namespace in a backup task's id ("store:vm/100" in any namespace): a writer without
+            # one on the target's datastore is the target's too, after one that names it.
             free = [
                 i
                 for i in free
-                if (*writers[i].ds, writers[i].ns) == target[:3]
+                if writers[i].ds == target[:2]
+                and writers[i].ns in (target[2], "")
                 and writers[i].started >= task.started - _SNAP_TASK_SLACK
             ]
+            free.sort(key=lambda i: writers[i].ns != target[2])
         if free:
             taken.add(free[0])
             ds, ns = writers[free[0]].ds, writers[free[0]].ns
+            if target is not None:
+                ns = target[2]
         elif target is not None:
             ds, ns = (target[0], target[1]), target[2]
         else:
@@ -1208,7 +1233,8 @@ def _unsettled_own(
             continue
         ns, grp = row["ns"] or "", row["grp"] or ""
         groups.add((*ds, ns, grp))
-        if (ds, ns, grp) in written:  # PBS still lists its writer: counted already
+        if (ds, ns, grp) in written or (ds, "", grp) in written:  # PBS still lists its writer (its id names
+            # no namespace): counted already
             continue
         if fresh and (row["cluster_id"], row["node"] or "") in read_nodes:
             out.append(

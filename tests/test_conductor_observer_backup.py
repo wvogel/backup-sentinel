@@ -295,3 +295,65 @@ class AttemptTests(ObserverBackupCase):
         self.own(ok=False, detail="job errors", ended=NOW - timedelta(minutes=10), upid="UPID:g")
         state = observer.observe(NOW)
         self.assertEqual(state.not_before[("backup", TARGET)], NOW + timedelta(minutes=20))
+
+
+class NamespaceTargetTests(ObserverBackupCase):
+    """PBS names no namespace in a backup task's id: a backup into a namespace is listed as "store:vm/100"."""
+
+    KEY = ("pbs-a.example.de", "store-a", "a", "vm/100")
+
+    def setUp(self) -> None:
+        super().setUp()
+        db.replace_pve_pbs_targets(self.cid, [{"storage_id": "pbs-a", "server": "pbs-a.example.de", "fingerprint": "",
+                                               "datastore": "store-a", "namespace": "a", "pbs_id": self.pbs}])  # fmt: skip
+
+    def listed(self, at: datetime, finished: bool, ns: str = "a") -> None:
+        rows = [{"backup_type": "vm", "backup_id": "100", "backup_time": int(at.timestamp()), "encrypted": True,
+                 "finished": finished}]  # fmt: skip
+        db.replace_pbs_snapshots(self.pbs, {("store-a", ns): rows})
+        observer.invalidate()
+
+    def task(self, at: datetime, ok: bool) -> None:
+        db.upsert_pbs_tasks(self.pbs, [{"upid": "UPID:pbs-a:w", "kind": "backup", "store": "store-a", "ns": "",
+                                        "group": "vm/100", "started": at + timedelta(seconds=20),
+                                        "ended": at + timedelta(minutes=10), "ok": ok}])  # fmt: skip
+        observer.invalidate()
+
+    def test_the_vzdump_takes_the_writer_without_a_namespace(self) -> None:
+        start = NOW - timedelta(minutes=5)
+        self.vzdump = {100: {"node": "pve1", "upid": "UPID:pve1:run", "started_at": start}}
+        self.writers = [{"kind": "backup", "store": "store-a", "ns": "", "group": "vm/100",
+                         "started": start + timedelta(seconds=20), "upid": "UPID:pbs-a:writer"}]  # fmt: skip
+        state = observer.observe(NOW)
+        backups = [(t.ds, t.ns, t.group, t.node) for t in state.tasks if t.kind == "backup"]
+        self.assertEqual(backups, [(self.KEY[:2], "a", "vm/100", "pve1")])  # one task, in its namespace
+
+    def test_a_running_writer_without_a_namespace_keeps_its_snapshot_in_progress(self) -> None:
+        start = NOW - timedelta(minutes=5)
+        self.listed(start, finished=False)
+        self.failed_nodes = {"pve1"}  # the vzdump is not seen: only PBS tells
+        self.writers = [{"kind": "backup", "store": "store-a", "ns": "", "group": "vm/100",
+                         "started": start + timedelta(seconds=20), "upid": "UPID:pbs-a:writer"}]  # fmt: skip
+        state = observer.observe(NOW)
+        self.assertEqual([(s.time, s.ended) for s in state.snaps[self.KEY]], [(start, None)])
+        self.assertNotIn((*self.KEY[:2], "", "vm/100"), state.snaps)  # no group made up in the root namespace
+
+    def test_what_a_failed_backup_left_behind_is_no_backup(self) -> None:
+        start = NOW - timedelta(hours=1)
+        self.listed(start, finished=False)
+        self.task(start, ok=False)
+        self.assertEqual(observer.observe(NOW).snaps.get(self.KEY, ()), ())
+
+    def test_a_finished_backup_ends_with_its_task(self) -> None:
+        start = NOW - timedelta(hours=1)
+        self.listed(start, finished=True)
+        self.task(start, ok=True)
+        self.assertEqual([(s.time, s.ended) for s in observer.observe(NOW).snaps[self.KEY]],
+                         [(start, start + timedelta(minutes=10))])  # fmt: skip
+
+    def test_the_same_time_in_two_namespaces_names_none(self) -> None:
+        start = NOW - timedelta(hours=1)
+        self.listed(start, finished=True)
+        self.listed(start, finished=True, ns="b")
+        self.task(start, ok=True)
+        self.assertEqual([(s.time, s.ended) for s in observer.observe(NOW).snaps[self.KEY]], [(start, start)])

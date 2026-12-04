@@ -5,6 +5,11 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.12.6] - 2026-12-04
+
+### Fixed
+- Conductor: a backup straight into a namespace was not recognised in the PBS task list and history, because PBS writes no namespace into a backup task's id. A running backup held two slots on its datastore, a finished one ended at its start, and in a namespace no sync writes into, the unfinished snapshot a failed backup left behind counted as a backup. A backup task without a namespace now belongs to the running PVE backup of the group on that datastore, else to the one namespace that lists a snapshot of the group at the task's start; with several it stays unassigned.
+
 ## [v4.12.5] - 2026-12-04
 
 ### Fixed
