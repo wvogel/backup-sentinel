@@ -5,6 +5,15 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.10.0] - 2026-12-04
+
+### Changed
+- **The Run box has one table.** *Latest decisions* and the folded *Scheduled jobs of the last 24 hours* are one list, newest first: what Sentinel decided and the real tasks no decision stands for. Columns *Time*, *Action*, *Place*, *Status*; the reason column is gone.
+  - The status is a symbol. Words stand beside it only where they say something (why not started, why failed), on one line; the whole text is in the hover and in the log. A finished row has no hover.
+  - An abort has no row of its own: the aborted task keeps its kind's symbol and carries the abort symbol, its hover says *Abort sent* and why (*End of the sync window*). An abort that was not Sentinel's just says *aborted*.
+  - No cell wraps: time, action and place are as wide as their longest entry; the table scrolls inside its own height (at most 100 rows, rows that need a look are never left out).
+- The tooltip of an aborted bar no longer repeats the raw task text under the sentence that says why.
+
 ## [v4.9.0] - 2026-12-04
 
 ### Changed

@@ -751,7 +751,8 @@ class ActiveLaneTests(ViewTestCase):
             self.assertIn("is-muted", bar["cls"])
             self.assertEqual(bar["mark"], "")
         self.assertIsNotNone(aborted["cut"])  # the cut mark of an abort
-        self.assertIn("aborted on stop", aborted["tip"])
+        self.assertIn("aborted: Stopped by the operator", aborted["tip"])
+        self.assertNotIn("aborted on stop", aborted["tip"])  # the sentence, not the raw text under it
         self.assertIn("outcome unknown", unknown["tip"])
         self.assertTrue(view["legend_muted"])
 
@@ -1339,3 +1340,50 @@ class NightSummaryTests(unittest.TestCase):
         self.assertEqual(active["night"], "Tonight: 1 of 2 due guests backed up, 1 running, 0 open, 0 failed.")
         dry = build(data(), cluster_mode="dry_run", night=night)
         self.assertEqual(dry["night"], "")
+
+
+class OneTableTests(unittest.TestCase):
+    """The one table (operator decision 2026-12-04): decisions and real tasks together, an abort in the hover."""
+
+    def setUp(self) -> None:
+        set_language("en")
+        self.addCleanup(set_language, "de")
+
+    def row(self, **kw: object) -> dict:
+        base = {"id": 1, "kind": "sync", "mode": "active", "outcome": "ok", "decided_at": NOW, "when": "x",
+                "what": "Sync", "guest": "g", "group": "vm/1", "where": ["a / b"], "reason": "", "note": "",
+                "state": "carried out: done", "log": None, "task_id": 7, "detail": ""}  # fmt: skip
+        return {**base, **kw}
+
+    def job(self, **kw: object) -> dict:
+        base = {"task_id": 7, "outcome": "ok", "at": NOW, "when": "x", "kind": "sync", "what": "Sync", "guest": "g",
+                "group": "vm/1", "where": ["a", "b"], "foreign": False, "result": "ok", "log": None, "detail": ""}  # fmt: skip
+        return {**base, **kw}
+
+    def test_a_task_with_a_decision_stands_once_and_a_done_row_says_nothing(self) -> None:
+        rows, more = tv._rows([self.row()], [self.job(), self.job(task_id=None, foreign=True)])
+        self.assertEqual([r["mode"] for r in rows], ["active", "real"])
+        self.assertEqual((rows[0]["key"], rows[0]["text"], rows[0]["tip"]), ("ok", "", ""))
+        self.assertEqual(rows[1]["where"], ["a / b"])
+        self.assertEqual(more, 0)
+
+    def test_an_abort_has_no_row_the_aborted_task_says_it_in_its_hover(self) -> None:
+        aborted = self.row(outcome="aborted", detail="aborted: window_end: sync aborted")
+        rows, _ = tv._rows([aborted, self.row(id=2, kind="abort", task_id=None)], [])
+        (row,) = rows
+        self.assertEqual((row["kind"], row["key"], row["text"]), ("sync", "aborted", ""))
+        self.assertEqual(row["tip"], "Abort sent\nEnd of the sync window")
+        (manual,) = tv._rows([self.row(outcome="aborted", detail="abort requested - aborting task")], [])[0]
+        self.assertEqual(manual["tip"], "aborted")
+
+    def test_a_held_row_says_why_and_is_never_cut(self) -> None:
+        held = self.row(id=0, outcome="held", reason="The window is closed.", state="not started", task_id=None,
+                        decided_at=NOW - timedelta(days=1))  # fmt: skip
+        many = [self.row(id=i, task_id=None) for i in range(1, tv.MAX_ROWS + 5)]
+        rows, more = tv._rows([held, *many], [])
+        self.assertEqual(len(rows), tv.MAX_ROWS)
+        self.assertEqual(more, 5)
+        self.assertEqual(
+            (rows[-1]["key"], rows[-1]["text"], rows[-1]["tip"]),
+            ("held", "The window is closed.", "not started\nThe window is closed."),
+        )

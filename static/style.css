@@ -5129,14 +5129,11 @@ button.topo-gear svg { width: 13px; height: 13px; }
 .rt-lane .rt-bar { height: 10px; rx: 2px; } /* once here, not in every bar's markup */
 .rt-more { display: block; margin: 0; font-size: 0.68rem; color: var(--muted); text-align: right; }
 .rt-loading { margin: 0; }
-.rt-jobs { margin-top: 10px; }
 /* The night's open and failed guests by name (wrap, no cap) and the guests no longer in PVE (v3.43.11). */
 .rt-night { margin: 10px 0 2px; }
 .rt-night-list { margin: 0 0 2px; font-size: 0.82rem; overflow-wrap: anywhere; }
 .rt-gone-intro { margin: 0 0 6px; font-size: 0.78rem; color: var(--muted); }
 .rt-gone-list { margin: 0; padding-left: 18px; font-size: 0.82rem; overflow-wrap: anywhere; }
-.rt-jobs > summary { cursor: pointer; font-size: 0.8rem; font-weight: 600; }
-.rt-jobs .is-failed td:last-child { color: var(--critical); }
 .rt-bar:focus { outline: none; }
 .rt-bar:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .rt-bar.is-real.is-backup,
@@ -5227,13 +5224,19 @@ button.topo-gear svg { width: 13px; height: 13px; }
 .rt-state { white-space: normal; }
 .rt-state summary { cursor: pointer; }
 .rt-fold { margin: 4px 0 0; padding-left: 16px; font-size: 0.74rem; }
-.rt-decisions { table-layout: auto; }
-.rt-decisions .rt-c-when { width: 1%; }
-.rt-decisions .rt-c-state { width: 17%; }
-.rt-decisions .rt-c-what { width: 17%; }
-.rt-decisions .rt-c-where { width: 20%; }
-.rt-decisions .rt-c-reason { width: 34%; min-width: 34%; }
-.rt-state.is-active.is-failed { color: var(--critical); }
+/* The one table of the box: time, action and place are as wide as their longest entry and never wrap; the
+   status takes the rest (a symbol, words only where they say something). It scrolls inside its own height. */
+.rt-rows { table-layout: auto; margin-top: 10px; }
+.rt-rows th, .rt-rows td { white-space: nowrap; padding-right: 22px; }
+.rt-rows th:last-child, .rt-rows td:last-child { width: 100%; max-width: 0; padding-right: 0; }
+/* What a status says in words stays on its line (cut where the column ends, whole in its hover and its log). */
+.rt-rows .rt-txt, .rt-rows .rt-log > summary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rt-rows .rt-txt { display: inline-block; max-width: calc(100% - 24px); vertical-align: top; }
+.rt-rows .rt-log { width: calc(100% - 24px); white-space: normal; }
+.rt-rows td:last-child { min-width: 180px; }
+.rt-rows-scroll { max-height: 70vh; overflow-y: auto; }
+.rt-rows thead th { position: sticky; top: 0; z-index: 1; background: var(--panel); }
+.rt-state.is-failed { color: var(--critical); }
 /* A failed own task's log excerpt: opens from its status cell; the log's own text, monospace, wrapping, scrolling
    inside its box (never the page). The summary keeps the status colour; the block reads in the ink colour. */
 .rt-log > summary { cursor: pointer; overflow-wrap: anywhere; }

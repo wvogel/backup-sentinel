@@ -172,62 +172,29 @@
   {% for line in run.night_lists %}<p class="rt-night-list">{{ line.label }} {% for g in line.guests %}{{ g.name }} ({{ g.vmid }}) – {{ g.reason }}{% if not loop.last %}; {% endif %}{% endfor %}</p>
   {% endfor %}{% endif %}
   {% if run.day %}<p class="rt-night">{{ run.day }}</p>{% endif %}
-  {% if run.decisions %}
-  <h4 class="conductor-sub">{{ t('conductor.rt_decisions') }}</h4>
-  <div class="table-scroll">
-    <table class="rt-table rt-decisions">
+  {% if run.rows %}
+  <div class="table-scroll rt-rows-scroll">
+    <table class="rt-table rt-rows">
       <thead><tr>
-        <th class="rt-c-when">{{ t('conductor.rt_th_when') }}</th><th class="rt-c-what">{{ t('conductor.rt_th_what') }}</th>{% if run.show_state %}<th class="rt-c-state">{{ t('conductor.rt_th_state') }}</th>{% endif %}<th class="rt-c-where">{{ t('conductor.rt_th_where') }}</th><th class="rt-c-reason">{{ t('conductor.rt_th_reason') }}</th>
+        <th>{{ t('conductor.rt_th_time') }}</th><th>{{ t('conductor.rt_th_what') }}</th><th>{{ t('conductor.rt_th_where') }}</th><th class="rt-c-state">{{ t('conductor.rt_th_state') }}</th>
       </tr></thead>
       <tbody>
-        {% for row in run.decisions %}
-        <tr data-decision="{{ row.id }}" data-mode="{{ row.mode }}"{% if row.aborted %} class="is-aborted"{% endif %}>
+        {% for row in run.rows %}
+        <tr{% if row.id != '' %} data-decision="{{ row.id }}"{% endif %} data-mode="{{ row.mode }}">
           <td class="rt-when">{{ row.when }}</td>
-          <td>{{ kind_icon(row.kind, row.what) }}{% if row.guest %} <span class="nb">{{ row.guest }}</span>{% endif %}{% if row.group %} <span class="muted nb">{{ row.group }}</span>{% endif %}</td>
-          {% if run.show_state %}<td class="rt-state is-{{ row.mode }}{% if row.outcome %} is-{{ row.outcome }}{% endif %}">
-            {%- set key = 'virtual' if row.mode == 'virtual' else ('abort' if row.kind == 'abort' else (row.outcome or 'unknown')) %}
-            {%- set quiet = key in ('virtual', 'ok', 'running') and not row.log %}
-            {{- state_icon(key, row.state, quiet) }}
-            {%- if quiet %}<span class="sr-only">{{ row.state }}</span>
-            {%- elif row.log %}{{ log_details(row.log, row.state, 'rt-log-d' ~ row.id) }}
-            {%- else %}{{ row.state }}{% endif -%}
-          </td>{% endif %}
-          <td>{% for place in row.where %}<span class="nb">{{ place }}</span>{% if not loop.last %} → {% endif %}{% endfor %}</td>
-          <td>{{ row.reason }}{% if row.note %}<span class="rt-note">{{ row.note }}</span>{% endif %}</td>
+          <td class="nb">{{ kind_icon(row.kind, row.what) }}{% if row.foreign %} <span class="rt-foreign" aria-hidden="true">{{ t('conductor.rt_foreign_mark') }}</span><span class="sr-only">{{ t('conductor.rt_foreign_tip') }}</span>{% endif %}{% if row.guest %} {{ row.guest }}{% endif %}{% if row.group %} <span class="muted">{{ row.group }}</span>{% endif %}</td>
+          <td class="nb">{{ row.where | join(' → ') }}</td>
+          <td class="rt-state is-{{ row.key }}">
+            {{- state_icon(row.key, row.tip, row.tip) }}
+            {%- if row.log %}{{ log_details(row.log, row.text or t('conductor.rt_log_summary'), 'rt-log-' ~ row.uid) }}
+            {%- elif row.text %}<span class="rt-txt">{{ row.text }}</span>
+            {%- endif %}{% if not row.text %}<span class="sr-only">{{ row.label }}</span>{% endif -%}
+          </td>
         </tr>
         {% endfor %}
       </tbody>
     </table>
   </div>
-  {% if run.decisions_more %}<p class="muted">{{ run.decisions_more }}</p>{% endif %}
-  {% endif %}
-
-  {% if run.jobs %}
-  <details class="rt-jobs" data-keep-open="rt-jobs">
-    <summary>{{ run.jobs_title }} ({{ run.jobs|length }}{% if run.jobs_more %}+{% endif %})</summary>
-    <div class="table-scroll">
-      <table class="rt-table">
-        <thead><tr>
-          <th>{{ t('conductor.rt_th_time') }}</th><th>{{ t('conductor.rt_th_what') }}</th><th>{{ t('conductor.rt_th_where') }}</th><th>{{ t('conductor.rt_th_result') }}</th>
-        </tr></thead>
-        <tbody>
-          {% for job in run.jobs %}
-          <tr{% if job.failed %} class="is-failed"{% endif %}>
-            <td class="rt-when">{{ job.when }}</td>
-            <td>{{ kind_icon(job.kind, job.what) }}{% if job.foreign %} <span class="rt-foreign" aria-hidden="true">{{ t('conductor.rt_foreign_mark') }}</span><span class="sr-only">{{ t('conductor.rt_foreign_tip') }}</span>{% endif %}{% if job.guest %} <span class="nb">{{ job.guest }}</span>{% endif %}{% if job.group %} <span class="muted nb">{{ job.group }}</span>{% endif %}</td>
-            <td>{% for place in job.where %}<span class="nb">{{ place }}</span>{% if not loop.last %} / {% endif %}{% endfor %}</td>
-            <td class="rt-state">
-              {%- set jquiet = job.outcome in ('ok', 'running') and not job.log %}
-              {{- state_icon(job.outcome, job.result, jquiet) }}
-              {%- if jquiet %}<span class="sr-only">{{ job.result }}</span>
-              {%- elif job.log %}{{ log_details(job.log, job.result, 'rt-log-j' ~ job.log.task) }}{% else %}{{ job.result }}{% endif -%}
-            </td>
-          </tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    </div>
-    {% if run.jobs_more %}<p class="muted">{{ run.jobs_more }}</p>{% endif %}
-  </details>
+  {% if run.rows_more %}<p class="muted">{{ run.rows_more }}</p>{% endif %}
   {% endif %}
 </fieldset>

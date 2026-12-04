@@ -174,7 +174,7 @@ class RunBoxTest(ClusterPageCase):
         self.assertEqual(re.findall(r'<tr data-decision="(\d+)"', run), ["2", "3", "1"])  # 2 h, 4 h, 6 h ago
         self.assertIn("The daily backup is due.", run)
 
-    def test_the_table_holds_at_most_30(self) -> None:
+    def test_the_table_holds_at_most_100(self) -> None:
         self.decide(
             *[
                 decision(
@@ -183,11 +183,12 @@ class RunBoxTest(ClusterPageCase):
                     self.now - timedelta(hours=20) + timedelta(minutes=i),
                     self.now + timedelta(hours=1),
                 )
-                for i in range(35)
+                for i in range(105)
             ]
         )
         run = self.box()
-        self.assertEqual(len(re.findall(r'<tr data-decision="', run)), 30)
+        self.assertEqual(len(re.findall(r'<tr data-decision="', run)), 100)
+        self.assertIn("Older entries not shown (5 more).", run)
 
     def test_names_are_escaped_in_tooltips_labels_and_the_table(self) -> None:
         with db.connect() as conn, conn.cursor() as cur:
@@ -289,13 +290,13 @@ class RunBoxTest(ClusterPageCase):
                 "ended": self.now - timedelta(hours=4), "ok": True}],
         )  # fmt: skip
         html = self.box()
-        details = re.search(r'<details class="rt-jobs"[^>]*>.*?</details>', html, re.S).group(0)
-        self.assertIn("Scheduled jobs of the last 24 hours (4)", details)
-        self.assertEqual(len(re.findall(r"<tr", details)), 1 + 4)
+        details = re.search(r'<table class="rt-table rt-rows">.*?</table>', html, re.S).group(0)
+        self.assertEqual(len(re.findall(r'<tr data-mode="real"', details)), 4)  # one table: beside the decisions
+        self.assertNotIn("rt-jobs", html)
         self.assertIn("failed", details)
         self.assertIn("Other", details)  # an unknown task kind has a word of its own
         self.assertNotIn("conductor.rt_kind_", html)
-        self.assertNotIn("<details", self.box().replace(details, ""))
+        self.assertNotIn("<details", html)  # nothing folded away
 
     def test_what_the_observer_could_not_read_is_in_the_box(self) -> None:
         observer._health.down(("pbs", HOST), "PBS", "x: no Sys.Audit on /system/tasks")
@@ -522,7 +523,7 @@ class RunBoxTest(ClusterPageCase):
         legend = run[run.index('class="rt-legend"') :]
         self.assertIn("dashed: not started by Sentinel", legend)
         self.assertIn("rt-swatch is-real is-ink is-foreign", legend)
-        jobs = re.search(r'<details class="rt-jobs"[^>]*>.*?</details>', run, re.S).group(0)
+        jobs = re.search(r'<table class="rt-table rt-rows">.*?</table>', run, re.S).group(0)
         self.assertIn('<span class="rt-foreign" aria-hidden="true">foreign</span>', jobs)
         self.assertIn('<span class="sr-only">Not started by Sentinel</span>', jobs)
         from app.i18n import set_language

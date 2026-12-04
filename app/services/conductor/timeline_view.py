@@ -42,7 +42,8 @@ KINDS = ("backup", "sync", "verify", "gc", "prune")
 KNOWN = (*KINDS, "restore", "protect", "unprotect")
 INSTANT = dryrun.INSTANT  # no duration: drawn as a tick at their moment
 MAX_BARS = 150  # per row of a lane; beyond that the ones nearest to "now" stay
-MAX_JOBS = 100  # real tasks listed in the text alternative
+MAX_JOBS = 100  # real tasks read for the table
+MAX_ROWS = 100  # lines of the one table (decisions and real tasks); what needs a look is never cut
 # What a bar needs of its row: its height, the pitch of stacked bars, the room above and below.
 BAR_H = 10
 PITCH = 14
@@ -472,6 +473,8 @@ def _active_decision(
         "host": d["host"],
         "store": d["store"],
         "log": log,
+        "task_id": (task or {}).get("id"),
+        "detail": str(detail),
     }
 
 
@@ -522,8 +525,8 @@ def _real_tip(
         detail = str(bar.get("detail") or "")
         if outcome in ("failed", "aborted", "unknown"):
             lines.append(_outcome_text(outcome, detail, why=True))
-            if detail and outcome != "failed":
-                lines.append(detail)
+            if detail and outcome != "failed" and not (outcome == "aborted" and _abort_reason(detail)):
+                lines.append(detail)  # the raw text only where there is no sentence for it
     elif bar["ok"] is False:
         lines.append(t("conductor.rt_failed"))
     return "\n".join(lines)
@@ -833,6 +836,9 @@ def _real_jobs(
                 if result in ("ok", "failed", "running")
                 else _outcome_text(result, str(r.get("detail") or ""), why=True),
                 "failed": result == "failed",
+                "at": r["start"],
+                "task_id": r.get("task_id"),
+                "detail": str(r.get("detail") or ""),
             }
         )
     return rows, max(0, len(shown) - MAX_JOBS)
@@ -874,6 +880,77 @@ def _table(rows: list[dict[str, Any]], tz: tzinfo) -> tuple[list[dict[str, Any]]
     kept = first + rest[: max(0, LATEST_DECISIONS - len(first))]
     kept.sort(key=lambda r: (r["decided_at"], r["id"]), reverse=True)
     return kept, len(lines) - len(kept)
+
+
+LOUD = ("held", "failed", "aborted", "unknown")  # a row that needs a look: never cut, its log offered
+
+
+def _abort_tip(detail: str) -> str:
+    """The hover of an aborted row: Sentinel's abort with its reason, else just the word (not Sentinel's)."""
+    reason = _abort_reason(detail)
+    return (
+        "\n".join([t("conductor.rt_state_abort_sent"), reason.rstrip(".")])
+        if reason
+        else t("conductor.rt_exec_aborted")
+    )
+
+
+def _rows(
+    decisions: Iterable[Mapping[str, Any]], jobs: Iterable[Mapping[str, Any]], cut: int = 0
+) -> tuple[list[dict[str, Any]], int]:
+    """The one table of the box (operator decision 2026-12-04): what Sentinel decided (would start, did, held
+    back) and the real tasks no decision stands for, newest first, at most MAX_ROWS (rows that need a look are
+    never cut). An abort has no row of its own: the aborted task says it in its hover. A row's status is a symbol
+    (`key`); `text` beside it only where it adds something (why not started, why failed), `tip` in its hover."""
+    decisions = [d for d in decisions if d["kind"] != "abort"]
+    decided = {d["task_id"] for d in decisions if d.get("task_id")}
+    out: list[dict[str, Any]] = []
+    for d in decisions:
+        outcome = d.get("outcome") or ""
+        extra = [x for x in (d.get("reason"), d.get("note")) if x]
+        text, tip = "", ""
+        if d["mode"] == "virtual":
+            key, tip = "virtual", "\n".join([d["state"], *extra])
+        elif outcome == "held":
+            key, text = "held", d.get("reason") or d["state"]
+            tip = "\n".join(dict.fromkeys([d["state"], text]))  # the whole sentence where the cell cuts it
+        elif outcome == "ok":
+            key, tip = "ok", "\n".join(extra)
+        elif outcome == "running":
+            key, tip = "running", "\n".join([d["state"], *extra])
+        elif outcome == "aborted":
+            key, tip = "aborted", _abort_tip(d.get("detail") or "")
+        elif outcome == "failed":
+            key, text, tip = "failed", d["state"], d["state"]
+        else:
+            key, text, tip = "unknown", d["state"], "\n".join(extra)
+        out.append(
+            {
+                "uid": f"d{d['id']}", "id": d["id"], "mode": d["mode"], "at": d["decided_at"], "when": d["when"],
+                "kind": d["kind"], "what": d["what"], "guest": d["guest"], "group": d["group"],
+                "where": d["where"], "foreign": False, "key": key, "text": text, "tip": tip,
+                "label": d["state"], "log": d.get("log") if key in LOUD else None,
+            }
+        )  # fmt: skip
+    for n, j in enumerate(jobs):
+        if j.get("task_id") and j["task_id"] in decided:
+            continue
+        key = j["outcome"] if j["outcome"] in ("ok", "running", "failed", "aborted") else "unknown"
+        text = j["result"] if key in ("failed", "unknown") else ""
+        tip = _abort_tip(j["detail"]) if key == "aborted" else (j["result"] if key != "ok" else "")
+        out.append(
+            {
+                "uid": f"j{n}", "id": "", "mode": "real", "at": j["at"], "when": j["when"],
+                "kind": j["kind"], "what": j["what"], "guest": j["guest"], "group": j["group"],
+                "where": [PATH.join(j["where"])], "foreign": j["foreign"], "key": key, "text": text, "tip": tip,
+                "label": j["result"], "log": j["log"] if key in LOUD else None,
+            }
+        )  # fmt: skip
+    newest = lambda r: (-r["at"].timestamp(), r["uid"])  # noqa: E731
+    first = sorted((r for r in out if r["key"] in LOUD or r["key"] == "running"), key=newest)
+    rest = sorted((r for r in out if not (r["key"] in LOUD or r["key"] == "running")), key=newest)
+    kept = sorted(first + rest[: max(0, MAX_ROWS - len(first))], key=newest)
+    return kept, cut + len(out) - len(kept)
 
 
 NIGHT_KEYS = ("due", "done", "running", "open", "failed")
@@ -1393,9 +1470,11 @@ def build(
     notes = _notes(data, info, words, node_lanes, bool(dry_lanes), bool(active_lanes))
     if not decisions and not active_rows and (dry_on or active_lanes):
         notes.insert(0, {"cls": "info", "text": t("conductor.rt_empty_new")})
-    table, table_more = _table([*decisions.values(), *active_rows.values(), *restore_rows], tz)
+    every = [*decisions.values(), *active_rows.values(), *restore_rows]
+    table, table_more = _table(every, tz)
     legend_kinds = [k for k in (*KNOWN, "other") if k in KINDS or k in used_kinds]
     jobs, jobs_more = _real_jobs(data["real"], lane_names, tz, foreign)
+    rows, rows_more = _rows(every, jobs, jobs_more)
 
     # Headline: what Sentinel really runs (active datastores), and what it would run (dry run).
     parts_text: list[dict[str, str]] = []
@@ -1445,7 +1524,8 @@ def build(
         "has_bars": bool(used_kinds),
         "jobs": jobs,
         "jobs_more": t("conductor.rt_more_not_shown", count=jobs_more) if jobs_more else "",
-        "jobs_title": t("conductor.rt_jobs_title"),
+        "rows": rows,
+        "rows_more": t("conductor.rt_more_not_shown", count=rows_more) if rows_more else "",
         "span": t(
             "conductor.rt_span", back=int(BACK.total_seconds() // 3600), ahead=int(AHEAD.total_seconds() // 3600)
         ),

@@ -745,7 +745,7 @@ A restore test **waits** while its datastore cannot be read, the conductor is st
 
 **Hourly backups** (every N hours in the day) are backups like any other here. When backups and pulls flow all day on a slow datastore (N = 1, many guests), a scheduled test that has been queued for **12 hours** starts beside them anyway (never beside a verify, a GC, another restore or a prune of its group). Pulls keep their rule: they get the gaps between two slots and after the night's backups.
 
-It shows in three places: the Run box of the cluster page (lane *Restore tests* with "planned / waiting" and "ran", rows in *Latest decisions*), the PBS's maintenance light (a startable test counts as "due", a waiting one is listed without colour) and the restore page under the waiting run ("Waiting for the conductor: GC running on …"). When the conductor holds a scheduled test for 24 hours, a notification is sent (once per run). The queue, its pause, its self-heal and the watchdog are unchanged.
+It shows in three places: the Run box of the cluster page (lane *Restore tests* with "planned / waiting" and "ran", rows in its table), the PBS's maintenance light (a startable test counts as "due", a waiting one is listed without colour) and the restore page under the waiting run ("Waiting for the conductor: GC running on …"). When the conductor holds a scheduled test for 24 hours, a notification is sent (once per run). The queue, its pause, its self-heal and the watchdog are unchanged.
 
 **Note:** the restore host must name the PBS the way Sentinel knows it — as a registered PBS connection or one of its aliases (Settings → connections). Otherwise its tests are not gated by the conductor; the log says so once ("add the restore host's name as an alias").
 

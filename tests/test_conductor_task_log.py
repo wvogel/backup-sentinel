@@ -235,7 +235,7 @@ class RunTabAndLog(ClusterPageCase):
         bad = "verify store-a:vm/100/x failed: <script>alert(1)</script> & more"
         self.failed(f"… 3 …\n{bad}\n{CHUNK}\nTASK ERROR: {FAILED}")
         box = self.box()
-        cell = re.search(r'<td class="rt-state is-active is-failed">.*?</td>', box, re.S).group(0)
+        cell = re.search(r'<td class="rt-state is-failed">.*?</td>', box, re.S).group(0)
         self.assertIn('<details class="rt-log" data-keep-open="rt-log-d', cell)
         summary = re.search(r"<summary>(.*?)</summary>", cell, re.S).group(1)
         self.assertEqual(
@@ -254,11 +254,11 @@ class RunTabAndLog(ClusterPageCase):
         self.failed(f"TASK ERROR: {FAILED}")
         self.assertIn(f"<summary>attempted: failed – {FAILED}</summary>", self.box())
 
-    def test_the_jobs_table_has_it_too(self) -> None:
+    def test_a_failed_task_stands_once_in_the_one_table(self) -> None:
         self.failed(f"{CHUNK}\nTASK ERROR: {FAILED}")
-        jobs = re.search(r'<details class="rt-jobs"[^>]*>.*?</table>', self.box(), re.S).group(0)
-        self.assertIn('data-keep-open="rt-log-j', jobs)
-        self.assertIn(f"<summary>failed – {CHUNK}</summary>", jobs)
+        box = self.box()
+        self.assertEqual(box.count('<details class="rt-log"'), 1)  # its decision's row; no second row for the task
+        self.assertNotIn("rt-jobs", box)
 
     def test_the_whole_log_is_read_live_for_an_admin_as_plain_text(self) -> None:
         upid = self.fake.request("POST", "/api2/json/admin/datastore/store-a/verify",
