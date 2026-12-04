@@ -5,6 +5,12 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.8.3] - 2026-12-04
+
+### Changed
+- **Latest decisions: symbols instead of words.** The kind of a row (backup, sync, verify, GC, prune, …) is a symbol in the kind's colour, and the status is a symbol: a tick for *carried out: done*, a triangle for *running*, a dashed circle for *would start*. Rows that need words keep them beside their symbol (failed with its reason, aborted, not started, unknown, folded lines). The word is the symbol's tooltip and stays readable for screen readers.
+- Timeline tooltips: quieter than in v4.8.2. The tooltip has a border in the bar's colour and its first line is the headline in that colour, no longer a filled band.
+
 ## [v4.8.2] - 2026-12-04
 
 ### Changed

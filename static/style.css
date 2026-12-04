@@ -2752,17 +2752,9 @@ details[open] > .encryption-alert-summary::before {
   pointer-events: none;
 }
 .tooltip-float[hidden] { display: none; }
-.tooltip-float .tip-head {
-  margin: -6px -10px 5px;
-  padding: 5px 10px;
-  border-radius: calc(var(--radius-box) - 1px) calc(var(--radius-box) - 1px) 0 0;
-  font-size: 0.8rem;
-  font-weight: 700;
-  color: #fff;
-  background: var(--tip-head-bg, #334155);
-}
-.tooltip-float:not(.has-colour) .tip-head { background: #334155; }
-.tooltip-float.has-colour .tip-head { color: #0b0f1a; }
+.tooltip-float .tip-head { font-weight: 600; margin-bottom: 2px; }
+.tooltip-float.has-colour { border-color: var(--tip-head-bg); }
+.tooltip-float.has-colour .tip-head { color: color-mix(in srgb, var(--tip-head-bg) 65%, #fff); }
 .tooltip-float .tip-item {
   display: flex;
   gap: 0.45em;
@@ -5286,7 +5278,15 @@ button.topo-gear svg { width: 13px; height: 13px; }
 .rt-table th,
 .rt-table td { vertical-align: top; overflow-wrap: normal; }
 .rt-when { white-space: nowrap; }
-.rt-kind { font-weight: 600; }
+.rt-kind { font-weight: 600; display: inline-flex; margin-right: 6px; vertical-align: -3px; }
+.rt-ico { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.rt-st { display: inline-flex; margin-right: 6px; vertical-align: -3px; color: var(--muted); }
+.rt-st.is-ok { color: var(--ok); }
+.rt-st.is-running { color: var(--running); }
+.rt-st.is-running .rt-ico { fill: currentColor; }
+.rt-st.is-failed { color: var(--critical); }
+.rt-st.is-held { color: var(--warn); }
+.rt-state .rt-log, .rt-state > details { display: inline-block; vertical-align: top; max-width: calc(100% - 24px); }
 .rt-kind.is-backup { color: var(--kind-backup); }
 .rt-kind.is-sync { color: var(--kind-sync); }
 .rt-kind.is-verify { color: var(--kind-verify); }

@@ -20,6 +20,36 @@
   </div>
 </details>
 {%- endmacro -%}
+{#- Symbols of the decisions table: the kind of a row (in the kind's colour, the word as tooltip and for screen
+    readers) and how it ended. Plain 24-unit line icons, drawn with currentColor. -#}
+{%- set KIND_ICONS = {
+  'backup': '<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.7 4 3 9 3s9-1.3 9-3V5"/><path d="M3 12c0 1.7 4 3 9 3s9-1.3 9-3"/>',
+  'sync': '<path d="m16 3 4 4-4 4"/><path d="M20 7H4"/><path d="m8 21-4-4 4-4"/><path d="M4 17h16"/>',
+  'verify': '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/>',
+  'gc': '<path d="M3 6h18"/><path d="m19 6-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>',
+  'prune': '<circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M20 4 8.1 15.9"/><path d="M14.5 14.5 20 20"/><path d="M8.1 8.1 12 12"/>',
+  'restore': '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/>',
+  'protect': '<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+  'unprotect': '<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/>',
+  'abort': '<circle cx="12" cy="12" r="10"/><rect x="9" y="9" width="6" height="6"/>',
+  'other': '<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="1"/>',
+} %}
+{%- set STATE_ICONS = {
+  'virtual': '<circle cx="12" cy="12" r="9" stroke-dasharray="3 4"/>',
+  'ok': '<path d="M20 6 9 17l-5-5"/>',
+  'running': '<path d="M7 4v16l13-8z"/>',
+  'failed': '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+  'aborted': '<circle cx="12" cy="12" r="10"/><path d="m4.9 4.9 14.2 14.2"/>',
+  'held': '<path d="M9 5v14"/><path d="M15 5v14"/>',
+  'abort': '<rect x="6" y="6" width="12" height="12" rx="1"/>',
+  'unknown': '<circle cx="12" cy="12" r="10"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3"/><path d="M12 17h.01"/>',
+} %}
+{%- macro kind_icon(kind, label) -%}
+<span class="rt-kind is-{{ kind }}" data-tooltip="{{ label }}"><svg class="rt-ico" viewBox="0 0 24 24" aria-hidden="true">{{ KIND_ICONS.get(kind, KIND_ICONS['other'])|safe }}</svg><span class="sr-only">{{ label }}</span></span>
+{%- endmacro -%}
+{%- macro state_icon(key, label, tip) -%}
+<span class="rt-st is-{{ key }}"{% if tip %} data-tooltip="{{ label }}"{% endif %}><svg class="rt-ico" viewBox="0 0 24 24" aria-hidden="true">{{ STATE_ICONS.get(key, STATE_ICONS['unknown'])|safe }}</svg></span>
+{%- endmacro -%}
 <fieldset class="dash-section rt-box" id="dryrun">
   <legend>{{ run.title }} <span class="help-dot" tabindex="0" role="img" aria-label="{{ t('conductor.rt_help') }}: {{ run.intro }}" data-tooltip="{{ run.intro }}">?</span></legend>
   <p class="rt-headline">{% for part in run.headline_parts %}<span class="rt-part"><strong>{{ part.text }}</strong>{% if part.since %} <span class="muted">{{ part.since }}</span>{% endif %}</span>{% endfor %}</p>
@@ -150,9 +180,13 @@
         {% for row in run.decisions %}
         <tr data-decision="{{ row.id }}" data-mode="{{ row.mode }}"{% if row.aborted %} class="is-aborted"{% endif %}>
           <td class="rt-when">{{ row.when }}</td>
-          <td><span class="rt-kind is-{{ row.kind }}">{{ row.what }}</span>{% if row.guest %} <span class="nb">{{ row.guest }}</span>{% endif %}{% if row.group %} <span class="muted nb">{{ row.group }}</span>{% endif %}</td>
+          <td>{{ kind_icon(row.kind, row.what) }}{% if row.guest %} <span class="nb">{{ row.guest }}</span>{% endif %}{% if row.group %} <span class="muted nb">{{ row.group }}</span>{% endif %}</td>
           {% if run.show_state %}<td class="rt-state is-{{ row.mode }}{% if row.outcome %} is-{{ row.outcome }}{% endif %}">
-            {%- if row.log %}{{ log_details(row.log, row.state, 'rt-log-d' ~ row.id) }}
+            {%- set key = 'virtual' if row.mode == 'virtual' else ('abort' if row.kind == 'abort' else (row.outcome or 'unknown')) %}
+            {%- set quiet = key in ('virtual', 'ok', 'running') and not row.folded and not row.log %}
+            {{- state_icon(key, row.state, quiet) }}
+            {%- if quiet %}<span class="sr-only">{{ row.state }}</span>
+            {%- elif row.log %}{{ log_details(row.log, row.state, 'rt-log-d' ~ row.id) }}
             {%- elif row.folded %}<details data-keep-open="rt-fold-{{ row.id }}"><summary>{{ row.state }}</summary>
               <ul class="rt-fold">{% for sub in row.folded %}<li><span class="rt-when">{{ sub.when }}</span>{% if sub.guest %} <span class="nb">{{ sub.guest }}</span>{% endif %}{% if sub.group %} <span class="muted nb">{{ sub.group }}</span>{% endif %}{% if sub.note %} <span class="muted">{{ sub.note }}</span>{% endif %}</li>{% endfor %}</ul>
             </details>{% else %}{{ row.state }}{% endif -%}
