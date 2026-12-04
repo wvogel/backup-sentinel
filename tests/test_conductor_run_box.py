@@ -484,6 +484,17 @@ class RunBoxTest(ClusterPageCase):
         self.assertEqual(len(re.findall(r'<rect class="rt-bar[^"]*is-verify', chart)), 1)
         self.assertIn("is-own", chart)
 
+    def test_a_decision_still_shown_knows_the_result_of_a_task_that_ended_before_the_window(self) -> None:
+        # Seen live (v4.8.3): a verify estimated at an hour ended OK after ten minutes; a day later its decision
+        # was still listed (by its estimated end) and read "carried out - result not recorded".
+        self.activate()
+        start = self.now - timedelta(hours=24, minutes=30)
+        task = self.own_task("verify", start, start + timedelta(minutes=10), grp="vm/100")
+        self.decide(decision(None, "start_verify", start, start + timedelta(hours=1), mode="active", task_id=task))
+        box = self.box()
+        self.assertIn("carried out: done", box)
+        self.assertNotIn("result not recorded", box)
+
     def test_own_tasks_are_read_for_the_clusters_stores_only_with_explicit_columns(self) -> None:
         self.activate()
         at = self.now - timedelta(hours=2)

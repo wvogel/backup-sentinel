@@ -5,6 +5,11 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.8.4] - 2026-12-04
+
+### Fixed
+- **Latest decisions: "carried out – result not recorded" for tasks that had ended fine.** A decision is listed by its estimated end, its task was read by its real times. A task that ended earlier than estimated (a verify estimated at an hour, done in ten minutes) left the 24-hour window while its decision was still shown, and the row lost its result. The table now reads the tasks of the decisions it shows by id.
+
 ## [v4.8.3] - 2026-12-04
 
 ### Changed

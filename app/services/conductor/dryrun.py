@@ -603,14 +603,20 @@ def timeline(
             }
         )
     active_decisions: list[dict[str, Any]] = []
-    for row in db.list_conductor_decisions(since, mode=ACTIVE):  # what the executor did or held back
+    active_rows = db.list_conductor_decisions(since, mode=ACTIVE)
+    # A decision is listed by its ESTIMATED end, a task by its real times: a task that ended earlier than
+    # estimated has left the window while its decision is still shown (seen live v4.8.3: "carried out - result
+    # not recorded" for verifies that had ended OK 24 h before). Its result is read by id.
+    missing = {row["task_id"] for row in active_rows if row.get("task_id")} - set(own_by_id)
+    task_of = own_by_id | {t["id"]: t for t in db.list_own_tasks_by_ids(missing)}
+    for row in active_rows:  # what the executor did or held back
         kind = TASK_KIND.get(row["kind"], "abort" if row["kind"] == "abort" else None)
         mine = row["cluster_id"] == cluster_id or (
             row["cluster_id"] is None and (row["pbs_host"], row["store"]) in stores
         )
         if kind is None or not mine:
             continue
-        task = own_by_id.get(row.get("task_id"))
+        task = task_of.get(row.get("task_id"))
         active_decisions.append(
             {
                 "id": row["id"],

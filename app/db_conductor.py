@@ -743,6 +743,15 @@ def list_own_tasks_for_stores(stores: Collection[tuple[str, str]], since: dateti
         return [dict(row) for row in cur.fetchall()]
 
 
+def list_own_tasks_by_ids(ids: Collection[int]) -> list[dict[str, Any]]:
+    """The own tasks with these ids, whenever they ran (the tasks of the decisions a table shows)."""
+    if not ids:
+        return []
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(f"SELECT {_OWN_TASK_COLUMNS} FROM conductor_tasks WHERE id = ANY(%s) ORDER BY id", (sorted(ids),))
+        return [dict(row) for row in cur.fetchall()]
+
+
 def own_tasks_exist(stores: Collection[tuple[str, str]], since: datetime) -> bool:
     """Whether Sentinel started a task on one of the given (pbs_host, store)s at or after `since`."""
     if not stores:
