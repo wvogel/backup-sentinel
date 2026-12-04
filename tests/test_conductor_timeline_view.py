@@ -617,7 +617,7 @@ class EmptyStateTests(ViewTestCase):
             ("other.example.de", "x", "", "vm/300"): "backup",  # a datastore the diagram does not show
         }
         notes = [n for n in build(data(), waits=waits)["notes"] if "for" in n["text"] and "verif" in n["text"]]
-        # one line per reason with the count; the groups in the tooltip, the explanation behind the (?)
+        # one line per reason with the count; the groups in the tooltip
         self.assertEqual(
             [(n["text"], n["tip"]) for n in notes],
             [
@@ -625,9 +625,7 @@ class EmptyStateTests(ViewTestCase):
                 ("2 verifies wait for the offsite pull.", "pbs-main / store-a / offsite: vm/200, vm/201"),
             ],
         )
-        self.assertEqual(
-            {n["help"] for n in notes}, {"One verify afterwards checks the old and the new snapshot in one pass."}
-        )
+        self.assertFalse(any("help" in n for n in notes))  # why they wait needs no explanation
 
 
 # --- the reasons ---

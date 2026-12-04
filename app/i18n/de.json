@@ -1577,7 +1577,6 @@
   "conductor.rt_note_verify_unchanged": "Verify von {group} auf {name} nicht gestartet: Der letzte Verify dieser Gruppe ist fehlgeschlagen; seitdem hat sich nichts geändert.",
   "conductor.rt_note_verify_waits_backup_one": "{n} Verify wartet auf das Backup von heute Nacht.",
   "conductor.rt_note_verify_waits_backup_other": "{n} Verifys warten auf das Backup von heute Nacht.",
-  "conductor.rt_note_verify_waits_help": "Ein Verify danach prüft den alten und den neuen Snapshot in einem Durchgang.",
   "conductor.rt_note_pulls_one": "{n} Pull {route}: {parts}",
   "conductor.rt_note_pulls_other": "{n} Pulls {route}: {parts}",
   "conductor.rt_pull_short_running": "läuft",

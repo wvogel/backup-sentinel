@@ -1577,7 +1577,6 @@
   "conductor.rt_note_verify_unchanged": "Verify of {group} on {name} not started: the last verify of this group failed; nothing has changed since.",
   "conductor.rt_note_verify_waits_backup_one": "{n} verify waits for tonight's backup.",
   "conductor.rt_note_verify_waits_backup_other": "{n} verifies wait for tonight's backup.",
-  "conductor.rt_note_verify_waits_help": "One verify afterwards checks the old and the new snapshot in one pass.",
   "conductor.rt_note_pulls_one": "{n} pull {route}: {parts}",
   "conductor.rt_note_pulls_other": "{n} pulls {route}: {parts}",
   "conductor.rt_pull_short_running": "running",

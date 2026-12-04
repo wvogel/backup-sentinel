@@ -55,7 +55,7 @@
   <p class="rt-headline">{% for part in run.headline_parts %}<span class="rt-part"><strong>{{ part.text }}</strong>{% if part.since %} <span class="muted">{{ part.since }}</span>{% endif %}</span>{% endfor %}</p>
   {% if run.notes %}
   <ul class="rt-notes">
-    {% for note in run.notes %}<li class="is-{{ note.cls }}">{% if note.tip %}<span class="rt-note-tip" tabindex="0" data-tooltip="{{ note.tip }}">{{ note.text }}</span>{% else %}{{ note.text }}{% endif %}{% if note.help %} <span class="help-dot" tabindex="0" role="img" aria-label="{{ t('conductor.rt_help') }}: {{ note.help }}" data-tooltip="{{ note.help }}">?</span>{% endif %}</li>{% endfor %}
+    {% for note in run.notes %}<li class="is-{{ note.cls }}">{% if note.tip %}<span class="rt-note-tip" tabindex="0" data-tooltip="{{ note.tip }}">{{ note.text }}</span>{% else %}{{ note.text }}{% endif %}</li>{% endfor %}
   </ul>
   {% endif %}
 

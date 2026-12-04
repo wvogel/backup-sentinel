@@ -718,7 +718,7 @@ def _notes(
                 ),
             }
         )
-    # One line per reason with the count: the groups stand in its tooltip, the explanation behind its (?).
+    # One line per reason with the count: the groups stand in its tooltip.
     waiting: dict[str, dict[str, list[str]]] = {}
     for (host, store, ns, group), why in sorted(kv for kv in info.waits.items() if (kv[0][0], kv[0][1]) in shown):
         waiting.setdefault(why, {}).setdefault(PATH.join(words.store(host, store, ns)), []).append(
@@ -731,7 +731,6 @@ def _notes(
                 "cls": "info",
                 "text": t(f"conductor.rt_note_verify_waits_{why}_{'one' if n == 1 else 'other'}", n=n),
                 "tip": "\n".join(f"{name}: {', '.join(groups)}" for name, groups in waiting[why].items()),
-                "help": t("conductor.rt_note_verify_waits_help"),
             }
         )
     for route in info.pulls:
