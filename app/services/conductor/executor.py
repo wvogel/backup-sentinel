@@ -225,8 +225,19 @@ def _label(*parts: str) -> str:
     return "/".join(p for p in parts if p)
 
 
+def _guest_of(subject: str) -> str:
+    """The guest of a group subject ("pbs/store[/ns]/vm/100", `_label`), by its place in the last tick."""
+    parts = subject.split("/")
+    if len(parts) < 4 or parts[-2] not in ("vm", "ct", "host"):
+        return ""
+    from app.services.conductor import guest_names
+
+    return guest_names.by_place()((parts[0], parts[1], "/".join(parts[2:-2]), "/".join(parts[-2:]))) or ""
+
+
 def _notify(kind: str, subject: str, detail: str = "", **params: Any) -> None:
     try:
+        params.setdefault("guest", lambda: _guest_of(subject))
         notifications.notify_conductor(kind, subject, detail, **params)
     except Exception:  # a notification never stops the executor
         logger.exception("Conductor: notification %s for %s failed", kind, subject)

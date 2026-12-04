@@ -25,9 +25,8 @@ def setUpModule() -> None:
 class AttentionMark(ClusterPageCase):
     def setUp(self) -> None:
         super().setUp()
-        with db.connect() as conn, conn.cursor() as cur:
-            cur.execute("TRUNCATE conductor_decisions, conductor_tasks RESTART IDENTITY")
-            conn.commit()
+        self.forget()
+        self.addCleanup(self.forget)  # (own tasks left behind switch the Run tab on in later test files)
         observer.reset()
         backup_exec.reset()
         self.addCleanup(backup_exec.reset)
@@ -37,6 +36,11 @@ class AttentionMark(ClusterPageCase):
         self.now = datetime.now(UTC)
         self.night = observer.day_start(self.now, BERLIN, datetime.strptime("18:30", "%H:%M").time())
 
+    def forget(self) -> None:
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute("TRUNCATE conductor_decisions, conductor_tasks RESTART IDENTITY")
+            conn.commit()
+
     def failed(self, vmid: int, start: datetime) -> None:
         task = db.record_own_backup(cluster_id=self.cid, node="node-a", vmid=vmid, pbs_host=HOST, store="store-a",
                                     ns="", grp=f"vm/{vmid}", upid=f"UPID:node-a:{vmid}:{start.timestamp()}",
@@ -44,10 +48,11 @@ class AttentionMark(ClusterPageCase):
         db.finish_own_task(task, ended_at=start + timedelta(minutes=2), ok=False, detail="job errors: disk full")
 
     def test_two_failures_in_one_night_mark_the_guest_until_acknowledged(self) -> None:
-        start = min(self.night + timedelta(minutes=5), self.now - timedelta(minutes=10))
-        self.failed(100, start)
+        # both inside tonight and before now, at any time of day (also in the night's first minutes)
+        since = self.now - self.night
+        self.failed(100, self.night + since / 4)
         self.assertEqual(timeline_view.attention_guests(self.cid, self.now), {})  # one failure: not yet
-        self.failed(100, start + timedelta(minutes=3))
+        self.failed(100, self.night + since / 2)
         marked = timeline_view.attention_guests(self.cid, self.now)
         self.assertIn("failed twice", marked[100])
         self.assertIn('class="conductor-attention"', self.page(ADMIN))

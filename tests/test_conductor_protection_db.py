@@ -76,6 +76,7 @@ class Base(unittest.TestCase):
         self.addCleanup(notify.stop)
 
     def _notify(self, kind: str, subject: str, detail: str = "", **params) -> None:
+        params.pop("guest", None)  # (the name beside the group: tests/test_guest_names.py)
         self.notified.append((kind, subject, detail, params))
 
     def add_connection(self, name: str, host: str) -> int:
@@ -603,7 +604,7 @@ class ReadinessTests(Base):
             cluster={"id": self.cid}, mode="dry_run", nodes=(), pbs=(), pbs_storages=(), fleecing=(), routes=(),
             ds_modes={}, guests=1, problems=(), vmids=frozenset({100}), jobs=(), not_ready=frozenset(),
             protected_no_copy=(("vm100 (100)", 2, T1, "dry_run"), ("vm101 (101)", 1, T2, "active")),
-            protection_ambiguous=(f"{OFF_HOST}/{OFF_STORE}/vm/102",), protection_unknown=(("vm103 (103)", 1),),
+            protection_ambiguous=((f"{OFF_HOST}/{OFF_STORE}/vm/102", f"{OFF_HOST} / {OFF_STORE}: vm102 vm/102"),), protection_unknown=(("vm103 (103)", 1),),
         )  # fmt: skip
         rows = readiness._CHECKS["protected_copy"](ctx, None)
         self.assertEqual([(r.ok, r.info) for r in rows], [(None, True), (False, True), (None, True), (None, True)])

@@ -5,6 +5,7 @@ Built from the cached state only (`pbs_activity.tasks`): no PBS is asked here.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -25,12 +26,30 @@ def _when(moment: datetime, now: datetime) -> str:
     return local.strftime("%H:%M" if local.date() == today else "%d.%m. %H:%M")
 
 
-def _what(task: dict[str, Any]) -> str:
+Namer = Callable[[str, str, str], str | None]  # (store, namespace, group) -> the guest's name
+
+
+def _guest_path(path: str, store: str, name: Namer | None) -> str:
+    """ "[ns/]vm/100[/time]" of a PBS task as "[ns / ]NAME vm/100[/time]": a group never without its guest's
+    name where it is known (by its place on this PBS, never by the bare vmid)."""
+    parts = [p for p in str(path).split("/") if p]
+    at = next((i for i, p in enumerate(parts[:-1]) if p in ("vm", "ct", "host")), None)
+    if at is None or name is None:
+        return path
+    ns, group, rest = "/".join(parts[:at]), "/".join(parts[at : at + 2]), parts[at + 2 :]
+    found = name(store, ns, group)
+    text = "/".join([f"{found} {group}" if found else group, *rest])
+    return f"{ns} / {text}" if ns else text
+
+
+def _what(task: dict[str, Any], name: Namer | None = None) -> str:
     if task["kind"] == "gc":
         return t("activity.gc")
     if task["worker_type"] == "verificationjob":
         return t("activity.verify_job", job=task["target"])
-    return t("activity.verify_target", target=task["target"]) if task["target"] else t("activity.verify")
+    if not task["target"]:
+        return t("activity.verify")
+    return t("activity.verify_target", target=_guest_path(task["target"], task["store"], name))
 
 
 def verify_eta(started: datetime | None, percent: float | None, now: datetime) -> datetime | None:
@@ -49,9 +68,9 @@ def _percent(progress: dict[str, Any]) -> int | None:
     return int(progress["percent"]) if progress.get("percent") is not None else None
 
 
-def task_lines(task: dict[str, Any], now: datetime, with_store: bool) -> list[str]:
+def task_lines(task: dict[str, Any], now: datetime, with_store: bool, name: Namer | None = None) -> list[str]:
     progress, started = task.get("progress") or {}, task.get("started")
-    head = _what(task) + (f" · {task['store']}" if with_store else "")
+    head = _what(task, name) + (f" · {task['store']}" if with_store else "")
     if started:
         duration = format_duration(max(0, int((now - started).total_seconds())))
         head += " · " + t("activity.since", when=_when(started, now), duration=duration)
@@ -62,7 +81,7 @@ def task_lines(task: dict[str, Any], now: datetime, with_store: bool) -> list[st
             key = "activity.verify_snapshots" if progress.get("unit") == "snapshots" else "activity.verify_groups"
             details.append(t(key, pct=percent, done=progress["done"], total=progress["total"]))
         if progress.get("group"):
-            details.append(t("activity.current", group=progress["group"]))
+            details.append(t("activity.current", group=_guest_path(progress["group"], task["store"], name)))
         eta = verify_eta(started, progress.get("percent"), now)
         if eta:
             details.append(t("activity.eta", when=_when(eta, now)))
@@ -89,6 +108,24 @@ def task_lines(task: dict[str, Any], now: datetime, with_store: bool) -> list[st
     return [head, *(f" • {line}" for line in details)]
 
 
+def _namer(pbs_id: int) -> Namer:
+    """The guest of a group on this PBS, from the last tick (read only when a line names a group)."""
+    found: dict[str, Any] = {}
+
+    def name(store: str, ns: str, group: str) -> str | None:
+        try:
+            if not found:
+                from app.services.conductor import guest_names, proposal_store
+
+                found["host"] = proposal_store.pbs_hosts().get(pbs_id)
+                found["name"] = guest_names.by_place()
+            return found["name"]((found["host"], store, ns, group)) if found["host"] else None
+        except Exception:
+            return None
+
+    return name
+
+
 def view(pbs_id: int | None, now: datetime | None = None) -> dict[str, Any] | None:
     """{"kinds": ["gc", "verify"], "tooltip", "stores": {store: {"kinds":
     {"verify": 42, "gc": None}, "tooltip"}}} for a PBS with something running,
@@ -100,10 +137,11 @@ def view(pbs_id: int | None, now: datetime | None = None) -> dict[str, Any] | No
     now = now or datetime.now(UTC)
     stores: dict[str, dict[str, Any]] = {}
     lines: list[str] = []
+    name = _namer(pbs_id)
     for task in tasks:
-        lines += task_lines(task, now, with_store=True)
+        lines += task_lines(task, now, with_store=True, name=name)
         store = stores.setdefault(task["store"], {"kinds": {}, "lines": []})
-        store["lines"] += task_lines(task, now, with_store=False)
+        store["lines"] += task_lines(task, now, with_store=False, name=name)
         percent = _percent(task.get("progress") or {})
         if store["kinds"].get(task["kind"]) is None:
             store["kinds"][task["kind"]] = percent

@@ -161,7 +161,7 @@ class PositionTests(ViewTestCase):
         run = real("verify", NOW - timedelta(hours=3), NOW - timedelta(hours=2)) | {
             "guest": "db-two", "guest_cluster": "pve-two"}  # fmt: skip
         (bar,) = row_bars(build(data(real=[run])), DS, False)
-        self.assertIn("Verify: db-two (vm/100) · pve-two", bar["tip"])
+        self.assertIn("Verify: db-two vm/100 · pve-two", bar["tip"])
 
     def test_a_task_of_a_few_minutes_keeps_a_minimum_width(self) -> None:
         view = build(
@@ -279,7 +279,7 @@ class WordsTests(ViewTestCase):
         self.assertEqual(
             tips[1].split("\n"),
             [
-                "Backup: vm100 (vm/100)",
+                "Backup: vm100 vm/100",
                 "28.11. 15:00 – 16:15 (estimated) · 1 h 15 min",
                 "pve1 → pbs-main / store-a",
                 "Dry run, nothing is started: The daily backup is due.",
@@ -287,7 +287,7 @@ class WordsTests(ViewTestCase):
         )
         self.assertIn("pbs-main / store-b → pbs-main / store-a / berlin", tips[2])
         self.assertIn("The sync is due in this cycle.", tips[2])
-        self.assertIn("Verify: vm100 (vm/100)", tips[3])
+        self.assertIn("Verify: vm100 vm/100", tips[3])
         self.assertTrue(tips[4].startswith("GC\n"))
         self.assertIn("The garbage collection is due.", tips[4])
         self.assertIn("Prune after a new snapshot.", tips[5])
@@ -302,7 +302,7 @@ class WordsTests(ViewTestCase):
         start = NOW - timedelta(hours=2)
         view = build(data(real=[real("verify", start, start + timedelta(minutes=10), ok=False)]))
         (bar,) = row_bars(view, DS, False)
-        self.assertEqual(bar["tip"].split("\n"), ["Verify: vm100 (vm/100)", "28.11. 17:00 – 17:10 · 10 min", "failed"])
+        self.assertEqual(bar["tip"].split("\n"), ["Verify: vm100 vm/100", "28.11. 17:00 – 17:10 · 10 min", "failed"])
         self.assertIn("is-failed", bar["cls"])
 
     def test_the_headline_counts_what_would_run_now(self) -> None:

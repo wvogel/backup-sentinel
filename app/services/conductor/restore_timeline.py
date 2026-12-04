@@ -117,7 +117,7 @@ def shape(
             else:
                 other_day = end.astimezone(tz).date() != start.astimezone(tz).date()
                 times = f"{_clock(start, tz, True)} – {_clock(end, tz, other_day)}"
-            tip = "\n".join([f"{what}: {guest}" + (f" ({group})" if group else ""), times, where, state, reason])
+            tip = "\n".join([f"{what}: {guest}" + (f" {group}" if group else ""), times, where, state, reason])
             if since <= row["decided_at"] < until:
                 held = wait and row["mode"] == "active"
                 table.append(
@@ -179,7 +179,7 @@ def shape(
             same = finished.astimezone(tz).date() == started.astimezone(tz).date()
             times = f"{_clock(started, tz, True)} – {_clock(finished, tz, not same)}"
             result = t("conductor.rt_failed") if ok is False else ""
-        lines = [f"{t('conductor.restore_gate.what')}: {guest}" + (f" ({group})" if group else ""), times]
+        lines = [f"{t('conductor.restore_gate.what')}: {guest}" + (f" {group}" if group else ""), times]
         if run.get("source_datastore"):
             lines.append(f"{run.get('source_pbs') or ''}/{run['source_datastore']}".lstrip("/"))
         if result:

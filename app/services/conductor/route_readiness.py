@@ -21,7 +21,7 @@ from typing import Any
 
 from app import db
 from app.i18n import t
-from app.services.conductor import emergency_sync, engine, executor, offsite_ids, readiness
+from app.services.conductor import emergency_sync, engine, executor, guest_names, offsite_ids, readiness
 from app.services.conductor.model import Copy, Guest
 from app.services.conductor.readiness import Check
 from app.services.conductor.settings import MARK
@@ -365,11 +365,13 @@ def check_route(route_id: int, *, now: datetime | None = None) -> list[Check]:
     # route_owner
     try:
         depth = max((job_depth(j) for j in exact), default=0)
-        groups = [g for _ns, g in _groups_below(conn, route["dst_store"], route["dst_ns"] or "", depth)]
+        groups = list(_groups_below(conn, route["dst_store"], route["dst_ns"] or "", depth))
         owners: dict[str, int] = {}
         failing, differing = [], []
-        for g in groups:
+        label = guest_names.labeller()  # a group never without its guest's name
+        for ns, g in groups:
             name, owner = f"{g.get('backup-type')}/{g.get('backup-id')}", g.get("owner")
+            name = label((route["dst_host"], route["dst_store"], ns or "", name))
             if not isinstance(owner, str) or not owner:
                 failing.append(name)
                 continue
@@ -438,10 +440,24 @@ def check_route(route_id: int, *, now: datetime | None = None) -> list[Check]:
         else:
             missing = uncovered(route, exact, source_groups, guests, copies)
             more = newly_pulled(route, exact, guests)
-            text = "; ".join(f"{g if g != '*' else ''} {t(f'conductor_offsite.why.{why}')}".strip()
+            label = guest_names.labeller()
+            src, base = (route["src_host"], route["src_store"]), route["src_ns"] or ""
+
+            def named(group: str) -> str:  # "sub/vm/100" (relative to the route's source namespace) with its guest
+                sub, _, tail = group.rpartition("/")
+                sub, _, kind = sub.rpartition("/")
+                found = label((*src, "/".join(p for p in (base, sub) if p), f"{kind}/{tail}"))
+                return f"{sub}/{found}" if sub else found
+
+            def pulled(group: str) -> str:  # a group this route pulls: its guest by the route, whatever its namespace
+                mine = {g.target for g in guests if g.target and g.route_id == route["id"] and g.target[3] == group}
+                return label(next(iter(mine))) if len(mine) == 1 else group
+
+            text = "; ".join(f"{named(g) if g != '*' else ''} {t(f'conductor_offsite.why.{why}')}".strip()
                              for g, why in missing[:20])  # fmt: skip
             if more:
-                text = (text + " " if text else "") + t("conductor_offsite.detail.more", groups=", ".join(more[:20]))
+                shown = ", ".join(pulled(g) for g in more[:20])
+                text = (text + " " if text else "") + t("conductor_offsite.detail.more", groups=shown)
             checks.append(_row("route_coverage", not missing, text or t("conductor_offsite.detail.covered"),
                                t("conductor_offsite.fix.coverage") if missing else "",
                                confirm=f"route:{route_id}" if missing else ""))  # fmt: skip

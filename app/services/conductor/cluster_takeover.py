@@ -39,7 +39,7 @@ import psycopg
 from app import db
 from app.services import pve_tasks
 from app.services.api_client import APIError
-from app.services.conductor import emergency_backup, job_options, page, pve_write, readiness
+from app.services.conductor import emergency_backup, guest_names, job_options, page, pve_write, readiness
 from app.services.conductor.engine import CONDUCTOR_LOCK_ID
 from app.services.conductor.readiness import Check
 from app.services.conductor.settings import GuestPlan
@@ -406,9 +406,11 @@ def _take(cluster_id: int, by: str, now: datetime, confirmed: set[str], t: Any) 
     open_pairs = [d for d in cov.dropped if d.token not in confirmed]
     open_changes = [c for c in cov.changes if c.token not in confirmed]
     if open_pairs or open_changes:
-        return TakeResult(refused=[_refusal(f"dropped:{d.token}", t("conductor_backup.take_unconfirmed", guest=d.vmid,
+        return TakeResult(refused=[_refusal(f"dropped:{d.token}", t("conductor_backup.take_unconfirmed",
+                                            guest=guest_names.guest_shown({d.vmid: d.name}, d.vmid),
                                             storage=d.storage)) for d in open_pairs]
-                          + [_refusal(f"changed:{c.token}", t("conductor_backup.take_change_unconfirmed", guest=c.vmid))
+                          + [_refusal(f"changed:{c.token}", t("conductor_backup.take_change_unconfirmed",
+                                      guest=guest_names.guest_shown({c.vmid: c.name}, c.vmid)))
                              for c in open_changes])  # fmt: skip
     ensured = emergency_backup.ensure(cluster_id, now, locked=True, jobs=to_disable(jobs))  # I7: carried from these
     if ensured.failed:
@@ -589,6 +591,7 @@ def page_view(cluster_id: int, now: datetime) -> dict[str, Any]:
     ]
     items = [{"id": r["id"], "job": r["job_id"], "why": (r["original"] or {}).get("skipped")} for r in rows
              if (r["original"] or {}).get("skipped")]  # fmt: skip
+    names = guest_names.of_cluster(cluster_id) if mode == "active" else {}
     return {
         "mode": mode,
         "active_since": settings.get("active_since"),
@@ -602,6 +605,7 @@ def page_view(cluster_id: int, now: datetime) -> dict[str, Any]:
         "held": _backups_held(cluster_id, now) if mode == "active" else None,
         "target_held": _target_held(cluster_id) if mode == "active" else {},
         "refused_guests": _refused_guests(cluster_id, now) if mode == "active" else {},
+        "guest": lambda vmid: guest_names.guest_shown(names, vmid),  # "NAME (100)": never the bare vmid
     }
 
 

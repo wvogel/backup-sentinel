@@ -46,6 +46,7 @@ class LightLine:
     what: str  # "store" / "store/ns/vm/100" / "store ← host/store"
     since: datetime | None  # when it started (running) or is due (due)
     cost_key: str  # what an interruption costs (i18n suffix)
+    key: GroupKey | None = None  # the group `what` ends with (the page puts the guest's name before it)
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,7 +72,8 @@ def _running_line(task: Task, host: str) -> tuple[str, LightLine] | None:
     what = _where(task.ds, task.ns, task.group)
     if task.kind == "sync" and task.src is not None:
         what = f"{task.ds[1]} ← {task.src[0]}/{task.src[1]}"
-    return color, LightLine(task.kind, what, task.started, cost)
+    key = (*task.ds, task.ns or "", task.group) if task.group and what.endswith(task.group) else None
+    return color, LightLine(task.kind, what, task.started, cost, key)
 
 
 def _due_lines(state: State, plan: list[Action], host: str, now: datetime) -> list[LightLine]:
@@ -81,7 +83,8 @@ def _due_lines(state: State, plan: list[Action], host: str, now: datetime) -> li
             continue
         if (a.ds is not None and a.ds[0] == host) or (a.src is not None and a.src[0] == host):
             ds = a.ds if a.ds is not None else a.src
-            lines.append(LightLine("due_" + a.kind.removeprefix("start_"), _where(ds, a.ns, a.group), now, "due"))
+            key = (*ds, a.ns or "", a.group) if a.group else None
+            lines.append(LightLine("due_" + a.kind.removeprefix("start_"), _where(ds, a.ns, a.group), now, "due", key))
     planned_gc = {a.ds for a in plan if a.kind == "start_gc"}
     for d in state.datastores:
         if d.key[0] != host or d.mode == "off" or d.last_gc_end is None or d.key in planned_gc:
@@ -137,9 +140,9 @@ def pbs_light(
             continue
         where = _where((v.group[0], v.group[1]), v.group[2], v.group[3])
         if v.start:
-            due.append(LightLine("due_restore", where, now, "due"))
+            due.append(LightLine("due_restore", where, now, "due", v.group))
         else:
-            waits.append(LightLine("wait_restore", where, now, v.reason))
+            waits.append(LightLine("wait_restore", where, now, v.reason, v.group))
     # --- end restore tests ---
     if due and not colors:
         colors.append("yellow")

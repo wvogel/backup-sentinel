@@ -34,7 +34,7 @@ from app.config import DEFAULT_TIMEZONE
 from app.i18n import get_language, t
 from app.services import job_view, pbs_topology, topology_store
 from app.services.api_client import APIError, quiet_reads
-from app.services.conductor import app_defaults, job_retention, page, proposal_store
+from app.services.conductor import app_defaults, guest_names, job_retention, page, proposal_store
 from app.services.conductor import settings as chain
 from app.services.conductor.settings import MARK
 from app.services.pbs import _pbs_get_payload, may_list_all_tasks
@@ -129,7 +129,7 @@ class Context:
     # switch); offsite groups fed from more than one source; (guest label, copies protected by an own protect
     # of unknown outcome whose source is no longer protected).
     protected_no_copy: tuple[tuple[str, int, datetime, str], ...] = ()
-    protection_ambiguous: tuple[str, ...] = ()
+    protection_ambiguous: tuple[tuple[str, str], ...] = ()
     protection_unknown: tuple[tuple[str, int], ...] = ()
 
 
@@ -602,6 +602,7 @@ def _offsite_route(ctx: Context, rd: _Reader, route: dict[str, Any]) -> Check:
     owner = str(group.get("owner") or "?")
     token = str(conn["api_token_id"])
     where = f"{group['backup-type']}/{group['backup-id']}"
+    where = guest_names.labeller()((pbs.host, route["dst_store"], route["dst_ns"] or "", where))
     if owner == token:
         return Check(key, True, title, t("readiness.offsite_owner_ok", group=where, owner=owner), "")
     # A fact, not a defect: stage 4's own pulls run as each group's owner (the route's checklist checks them).
@@ -869,9 +870,9 @@ def _protected_copy(ctx: Context, rd: _Reader | None) -> list[Check]:
                 info=True,
             )
         )  # fmt: skip
-    for group in sorted(ctx.protection_ambiguous):
+    for group, shown in sorted(ctx.protection_ambiguous):
         rows.append(Check(f"protected_copy:{group}:ambiguous", None, t("readiness.protected_copy_ambiguous",
-                          group=group), t("readiness.protected_copy_ambiguous_detail"), "", info=True))  # fmt: skip
+                          group=shown), t("readiness.protected_copy_ambiguous_detail"), "", info=True))  # fmt: skip
     for label, count in sorted(ctx.protection_unknown):
         rows.append(Check(f"protected_copy:{label}:unknown", None, t("readiness.protected_copy_unknown", guest=label,
                           count=count), t("readiness.protected_copy_unknown_detail"), "", info=True))  # fmt: skip
@@ -892,7 +893,7 @@ def _protection_fields(notes: _Protection) -> dict[str, Any]:
 @dataclass(frozen=True)
 class _Protection:
     no_copy: tuple[tuple[str, int, datetime, str], ...] = ()
-    ambiguous: tuple[str, ...] = ()
+    ambiguous: tuple[tuple[str, str], ...] = ()  # (the group's place as the row's key, the same with the guest)
     unknown: tuple[tuple[str, int], ...] = ()
 
 
@@ -910,6 +911,11 @@ def protection_notes(cluster_id: int, names: Mapping[int, str]) -> _Protection:
         return f"{names[vmid]} ({vmid})" if names.get(vmid) else str(vmid)
 
     mine = [c for c in state.copies if c.cluster_id == cluster_id]
+
+    def guests(key: Any) -> str:  # every guest of this cluster copied into the group, by name
+        found = sorted({names[c.vmid] for c in mine if c.offsite == key and names.get(c.vmid)})
+        return guest_names.shown(", ".join(found) or None, key[3])
+
     return _Protection(
         no_copy=tuple(
             (label(f.copy.vmid), f.count, f.newest, modes.get(f.copy.offsite[:2], "off"))
@@ -917,7 +923,7 @@ def protection_notes(cluster_id: int, names: Mapping[int, str]) -> _Protection:
             if f.copy.cluster_id == cluster_id
         ),
         ambiguous=tuple(
-            "/".join(p for p in key if p)
+            ("/".join(p for p in key if p), " / ".join(p for p in key[:3] if p) + ": " + guests(key))
             for key in planner.ambiguous_offsite(state)
             if any(c.offsite == key for c in mine)
         ),

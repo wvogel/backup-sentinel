@@ -257,7 +257,7 @@ def _table_reason(code: str, text: str) -> str:
 def _guest(group: str, guest: str | None) -> str:
     if not group:
         return ""
-    return f"{guest} ({group})" if guest else group
+    return f"{guest} {group}" if guest else group
 
 
 def _where(bar: Mapping[str, Any], words: _Names) -> list[str]:

@@ -524,8 +524,18 @@ _CONDUCTOR_ONCE_S = 30 * 86400
 _CONDUCTOR_FOREVER = {"protected_no_copy", "restore_held"}
 
 
+def _with_guest(subject: str, guest: str) -> str:
+    """The subject with the guest's name beside its group or vmid: ".../NAME vm/100", "cluster/NAME (100)"."""
+    parts = subject.split("/")
+    if not guest or len(parts) < 2:
+        return subject
+    if parts[-2] in ("vm", "ct", "host"):
+        return "/".join([*parts[:-2], f"{guest} {parts[-2]}/{parts[-1]}"])
+    return "/".join([*parts[:-1], f"{guest} ({parts[-1]})"])
+
+
 def notify_conductor(
-    kind: str, subject: str, detail: str = "", *, log: str = "", task: str = "", **params: Any
+    kind: str, subject: str, detail: str = "", *, log: str = "", task: str = "", guest: Any = "", **params: Any
 ) -> None:
     """One conductor alert: a failed GC, a corrupt snapshot an own verify found (`detail` = the snapshot),
     a verify task that ended with an error, a provenance mismatch, an overdue GC. `subject` names the
@@ -534,7 +544,8 @@ def notify_conductor(
     newest snapshot, for good. `detail` is PBS's text or a time (not translated); `params` fill the texts.
     `task` (an own task's id): once per that task instead (30 days) - a failed own task is announced once each.
     `log`: the error lines of the task's log (task_log_excerpt.notification_lines), appended under the detail;
-    never part of the key."""
+    never part of the key. `guest`: the name of the subject's guest, or a callable giving it (asked only when
+    the alert is sent) - shown beside the group or vmid, never part of the key (a rename sends nothing again)."""
     if kind not in CONDUCTOR_KINDS:
         raise ValueError(f"unknown conductor notification {kind!r}")
     if task:
@@ -548,6 +559,10 @@ def notify_conductor(
     if not claimed:
         return
     prefix = f"conductor_backup.notify_{kind}" if kind in _CONDUCTOR_BACKUP else f"notify.conductor_{kind}"
+    try:
+        subject = _with_guest(subject, str((guest() if callable(guest) else guest) or ""))
+    except Exception:  # the name is a convenience: the alert goes out without it
+        logger.debug("Conductor: guest name for %s unavailable", subject, exc_info=True)
     message = ts(f"{prefix}_message", subject=subject, **params)
     if detail:
         message += "\n" + detail[:500]

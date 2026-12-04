@@ -15,7 +15,7 @@
   {%- if ca.refused_guests %}
   <div class="conductor-takeover-warn" role="status">
     <p><strong>{{ t('conductor_backup.refused_guests_title') }}</strong></p>
-    <ul class="conductor-take-list">{% for vmid, why in ca.refused_guests|dictsort %}<li>{{ t('conductor_backup.refused_guest_row', guest=vmid, reason=why) }}</li>{% endfor %}</ul>
+    <ul class="conductor-take-list">{% for vmid, why in ca.refused_guests|dictsort %}<li>{{ t('conductor_backup.refused_guest_row', guest=ca.guest(vmid), reason=why) }}</li>{% endfor %}</ul>
   </div>
   {%- endif %}
   {%- if ca.target_held %}
@@ -23,7 +23,7 @@
     <p><strong>{{ t('conductor_backup.target_held_title') }}</strong></p>
     <ul class="conductor-take-list">
     {%- for vmid, held in ca.target_held|dictsort %}
-      <li>{{ t('conductor_backup.target_held_row', guest=vmid, target=held[0], before=held[1]|join(', ')) }}
+      <li>{{ t('conductor_backup.target_held_row', guest=ca.guest(vmid), target=held[0], before=held[1]|join(', ')) }}
         {%- if role == 'admin' %}
         <form action="/clusters/{{ cluster.slug }}/conductor/guest/{{ vmid }}/confirm-target" method="post" class="sw-inline">
           <input type="hidden" name="storage" value="{{ held[0] }}">

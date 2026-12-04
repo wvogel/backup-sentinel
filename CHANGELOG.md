@@ -5,6 +5,14 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.12.4] - 2026-12-04
+
+### Changed
+- A backup group is never shown without its guest's name where the name is known, written "NAME vm/100": the tooltips of running verifies (diagram and overview), a PBS's maintenance light, the readiness lists (offsite owner, ambiguous offsite group), an offsite route's checklist (owners, coverage, newly pulled groups), the bar tooltips of the Run tab and the conductor's notifications. A bare vmid gets the name too ("NAME (100)"): the box *Active operation*, the refusals of a takeover and the outdated copies in the diagram. The name comes from the group's place (PBS, datastore, namespace) in the last observation, never from the vmid alone; a notification's repeat key does not contain it.
+
+### Fixed
+- Tests: the attention test no longer depends on the time of day (it failed in the first minutes after the nightly start time) and no longer leaves own tasks behind.
+
 ## [v4.12.3] - 2026-12-04
 
 ### Fixed

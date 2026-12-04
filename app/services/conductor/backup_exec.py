@@ -268,11 +268,20 @@ def settle(now: datetime) -> set[tuple[int, int]]:
     return {(r["cluster_id"], r["vmid"]) for r in rows}
 
 
-def _notify(kind: str, subject: str, detail: str = "", **params: Any) -> None:
+def _notify(kind: str, subject: str, detail: str = "", *, of: tuple[Any, Any] | None = None, **params: Any) -> None:
+    """`of`: (cluster id, vmid) of the subject's guest - its name is shown beside the vmid."""
     try:
+        if of is not None:
+            from app.services.conductor import guest_names
+
+            params["guest"] = lambda: guest_names.of_cluster(int(of[0])).get(int(of[1]), "")
         notifications.notify_conductor(kind, subject, detail, **params)
     except Exception:  # a notification never stops the backups
         logger.exception("Conductor: notification %s for %s failed", kind, subject)
+
+
+def _of(row: Mapping[str, Any]) -> tuple[Any, Any] | None:
+    return (row["cluster_id"], row["vmid"]) if row.get("cluster_id") is not None else None
 
 
 def _subject(cluster: Mapping[str, Any], row: Mapping[str, Any]) -> str:
@@ -288,7 +297,7 @@ def notify_state(obs: Observation, now: datetime) -> None:
     days = {c.id: c.day_start for c in obs.state.clusters}
     for cid, vmid in observer.attention(obs.state):
         if cid in days and next((c.mode for c in obs.state.clusters if c.id == cid), "") == MODE:
-            _notify("backup_failed_twice", f"{names.get(cid, cid)}/{vmid}", f"{days[cid]:%Y-%m-%d}")
+            _notify("backup_failed_twice", f"{names.get(cid, cid)}/{vmid}", f"{days[cid]:%Y-%m-%d}", of=(cid, vmid))
     for c in obs.state.clusters:  # A4: a guest still due when the night ends was not done (carried to tonight)
         if c.mode != MODE or c.night_end is None or now < c.night_end:
             continue
@@ -307,7 +316,8 @@ def notify_state(obs: Observation, now: datetime) -> None:
         for g in guests:
             if g.plan.backup and g.target is not None and not g.needs_attention and \
                     not g.gone and planner_night_due(g, obs.state.snaps.get(g.target), c):  # fmt: skip
-                _notify("backup_missed", f"{names.get(c.id, c.id)}/{g.vmid}", f"{c.day_start:%Y-%m-%d}")
+                _notify("backup_missed", f"{names.get(c.id, c.id)}/{g.vmid}", f"{c.day_start:%Y-%m-%d}",
+                        of=(c.id, g.vmid))  # fmt: skip
     _notify_hourly_missed(obs, now, names)
     _notify_emergency_runs(obs, now, names)
     _notify_foreign_jobs(obs, now, names)
@@ -442,7 +452,7 @@ def _notify_hourly_missed(obs: Observation, now: datetime, names: Mapping[int, s
                 continue
             ended = [s.ended for s in obs.state.snaps.get(g.target, ()) if s.ended is not None]
             if not any(begin <= e <= finish for e in ended):
-                _notify("hourly_missed", f"{names.get(c.id, c.id)}/{g.vmid}", f"{day:%Y-%m-%d}")
+                _notify("hourly_missed", f"{names.get(c.id, c.id)}/{g.vmid}", f"{day:%Y-%m-%d}", of=(c.id, g.vmid))
 
 
 def _settle_one(row: Mapping[str, Any], cluster: Mapping[str, Any], now: datetime) -> None:
@@ -457,7 +467,7 @@ def _settle_one(row: Mapping[str, Any], cluster: Mapping[str, Any], now: datetim
             logger.warning("Conductor: status of own backup %s unreadable for 24 h; settled as lost", upid)
             db.finish_own_task(row["id"], ended_at=now, ok=None,
                                detail=f"{LOST_PREFIX} status unreadable for 24 h: {_short(exc)}"[:_DETAIL_MAX])  # fmt: skip
-            _notify("backup_unknown", _subject(cluster, row), f"{now:%Y-%m-%d}")  # once per guest and day
+            _notify("backup_unknown", _subject(cluster, row), f"{now:%Y-%m-%d}", of=_of(row))  # once per guest and day
         elif first == now:
             logger.warning("Conductor: status of own backup %s unreadable (%s); asked again next tick", upid, exc)
         return
@@ -507,7 +517,7 @@ def _settle_one(row: Mapping[str, Any], cluster: Mapping[str, Any], now: datetim
         log = "\n".join(
             x for x in task_log_excerpt.notification_lines(excerpt).splitlines() if not reason or reason not in x
         )
-        _notify("backup_failed", _subject(cluster, row), f"{row['id']}: {note}", log=log)
+        _notify("backup_failed", _subject(cluster, row), f"{row['id']}: {note}", log=log, of=_of(row))
     level = logging.INFO if ok is not False or detail.startswith(LOCK_DETAIL) else logging.WARNING
     logger.log(level, "Conductor: own backup of guest %s on %s ended: %s", row["vmid"], node, exitstatus)
 
@@ -525,7 +535,7 @@ def _adopt_or_wait(row: Mapping[str, Any], cluster: Mapping[str, Any], now: date
         if now - row["started_at"] >= NO_UPID_LOST_AFTER:  # L5: from the row - a restart does not reset it
             db.finish_own_task(row["id"], ended_at=now, ok=None,
                                detail=f"{LOST_PREFIX} no UPID and the node's tasks unreadable for 2 h: {_short(exc)}"[:_DETAIL_MAX])  # fmt: skip
-            _notify("backup_unknown", _subject(cluster, row), f"{now:%Y-%m-%d}")
+            _notify("backup_unknown", _subject(cluster, row), f"{now:%Y-%m-%d}", of=_of(row))
             logger.warning("Conductor: own backup %s without UPID closed as lost after 2 h", row["id"])
             return
         logger.warning("Conductor: tasks of node %s unreadable (%s); own backup %s waits", row["node"], exc, row["id"])
@@ -557,7 +567,7 @@ def _adopt_or_wait(row: Mapping[str, Any], cluster: Mapping[str, Any], now: date
     if ticks >= UNKNOWN_TICKS:
         _unknown_ticks.pop(row["id"], None)
         db.finish_own_task(row["id"], ended_at=now, ok=False, detail=f"{NOT_STARTED}: {UNKNOWN}")
-        _notify("backup_unknown", _subject(cluster, row), f"{now:%Y-%m-%d}")  # once per guest and day
+        _notify("backup_unknown", _subject(cluster, row), f"{now:%Y-%m-%d}", of=_of(row))  # once per guest and day
         logger.warning("Conductor: own backup of guest %s of unknown outcome: no task seen; closed", row["vmid"])
 
 
@@ -770,7 +780,8 @@ class _Run:
         """A7: a guest PVE keeps locked for more than LOCKED_TOO_LONG in the night is reported (once a day)."""
         first = _locked_since.setdefault((cid, vmid), self.now)
         if self.now - first >= LOCKED_TOO_LONG:
-            _notify("backup_guest_locked", f"{cluster.get('name') or cid}/{vmid}", f"{self.now:%Y-%m-%d}", lock=lock)
+            _notify("backup_guest_locked", f"{cluster.get('name') or cid}/{vmid}", f"{self.now:%Y-%m-%d}", lock=lock,
+                    of=(cid, vmid))  # fmt: skip
 
     def target_differs(self, cid: int, vmid: int, storage: str, all_vmids: set[int]) -> bool:
         """A6: no taken-over job wrote the guest to `storage`, but one wrote it elsewhere: a switch of target (a full

@@ -238,7 +238,10 @@ def _notify_held(run_id: int, group: GroupKey, reason: str) -> None:
 
         subject = "/".join(p for p in group if p)
         words = restore_timeline.reason_words(reason, group[1], group[0], tr=ts)
-        notifications.notify_conductor("restore_held", subject, str(run_id), reason=words)
+        from app.services.conductor import guest_names
+
+        notifications.notify_conductor("restore_held", subject, str(run_id), reason=words,
+                                       guest=lambda: guest_names.by_place()(group) or "")  # fmt: skip
     except Exception:
         _log_once(_errors_logged, "notify", "Conductor: notifying a held restore test failed")
 

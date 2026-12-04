@@ -51,6 +51,20 @@ def sync_job_lines(connections: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def build(cluster_id: int) -> dict[str, Any]:
     connections = db.list_pbs_connections()
+    return _named(cluster_id, _build(cluster_id, connections))
+
+
+def _named(cluster_id: int, topology: dict[str, Any]) -> dict[str, Any]:
+    """Each guest with an outdated copy by name (the tooltip never shows a bare vmid)."""
+    stale = [s for col in topology.get("columns", []) for g in col for ds in g["stores"] for s in ds["stale_vms"]]
+    if stale:
+        names = {vm["vmid"]: vm["name"] for vm in db.list_cluster_guests(cluster_id)}
+        for entry in stale:
+            entry["name"] = names.get(entry["vmid"]) or ""
+    return topology
+
+
+def _build(cluster_id: int, connections: list[dict[str, Any]]) -> dict[str, Any]:
     return build_topology(
         cluster_id,
         db.list_pve_pbs_targets(cluster_id),

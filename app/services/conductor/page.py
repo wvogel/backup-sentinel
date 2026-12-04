@@ -14,7 +14,15 @@ from app import db
 from app.i18n import t
 from app.services import pbs_topology, topology_store
 from app.services.backup_status import format_duration
-from app.services.conductor import app_defaults, light, planner, proposal_store, restore_timeline, switch_view
+from app.services.conductor import (
+    app_defaults,
+    guest_names,
+    light,
+    planner,
+    proposal_store,
+    restore_timeline,
+    switch_view,
+)
 from app.services.conductor import settings as chain
 from app.services.conductor.prefill import KEEP_KEYS
 from app.services.conductor.settings import GuestPlan, resolve_guest
@@ -866,13 +874,18 @@ def _clock(value: datetime) -> str:
     return value.astimezone(APP_TIMEZONE).strftime("%H:%M")
 
 
-def _light_line(line: light.LightLine, now: datetime) -> dict[str, str]:
+def _light_line(line: light.LightLine, now: datetime, label: Any = None) -> dict[str, str]:
+    """`label`: (pbs_host, store, ns, group) -> "NAME vm/100" (`guest_names.labeller`); a line's group is never
+    shown without its guest's name where it is known."""
     kind = line.kind
+    what = line.what
+    if line.key is not None and label is not None and what.endswith(line.key[3]):
+        what = what[: -len(line.key[3])] + label(line.key)
     if kind.startswith("wait_"):  # stage 5: a queued restore test that waits (cost_key: the reason)
         store = line.what.split("/", 1)[0]
         reason = restore_timeline.reason_words(line.cost_key, store, "")
-        return {"text": t("conductor.restore_gate.light_wait", what=line.what, reason=reason), "since": "", "cost": ""}
-    text = t(f"light.line_{kind}", what=line.what)
+        return {"text": t("conductor.restore_gate.light_wait", what=what, reason=reason), "since": "", "cost": ""}
+    text = t(f"light.line_{kind}", what=what)
     if kind.startswith("due_"):
         when = (
             t("light.due_at", time=_clock(line.since)) if kind == "due_gc" and line.since and line.since > now else ""
@@ -924,6 +937,7 @@ def lights(
         return {}
     result: dict[int, dict[str, Any]] = {}
     verdicts = _restore_verdicts(state)  # stage 5: once per request, not per PBS
+    label = guest_names.labeller(state)
     try:
         switches = db.list_switches()
     except Exception:
@@ -949,10 +963,9 @@ def lights(
             color = found.color
             if unread and color == "green":
                 color = "unknown"
-            running = [
-                _light_line(line, state.now) for line in found.lines if not line.kind.startswith(("due_", "wait_"))
-            ]
-            due = [_light_line(line, state.now) for line in found.lines if line.kind.startswith(("due_", "wait_"))]
+            waiting = ("due_", "wait_")
+            running = [_light_line(li, state.now, label) for li in found.lines if not li.kind.startswith(waiting)]
+            due = [_light_line(li, state.now, label) for li in found.lines if li.kind.startswith(waiting)]
             notes = []
             if unread:
                 notes.append(t("light.unread", stores=", ".join(sorted(unread))))

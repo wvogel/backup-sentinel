@@ -722,7 +722,9 @@ class LockInTheLog(ExecCase):
 class LockedTooLong(ExecCase):
     def test_a_guest_locked_for_more_than_two_hours_at_night_is_reported(self) -> None:
         sent = []
-        self.mp.setattr(backup_exec.notifications, "notify_conductor", lambda k, s, d="", **p: sent.append((k, s, p)))
+        self.mp.setattr(
+            backup_exec.notifications, "notify_conductor", lambda k, s, d="", guest="", **p: sent.append((k, s, p))
+        )
         self.fake.guests[100]["lock"] = "backup"
         for minutes in (0, 60, 119):
             self.act(self.action(100), now=NOW + timedelta(minutes=minutes))
