@@ -641,31 +641,18 @@ def _ds_lane_ids(data: Mapping[str, Any]) -> list[Mapping[str, Any]]:
 
 def _guest_namer(data: Mapping[str, Any]) -> Any:
     """(host, store, ns, group) -> "NAME vm/102": a group never stands alone where its guest is known. The name
-    comes from the place (`dryrun.timeline`'s "guest_name": whose namespace it is), else from what the timeline
-    carries with its evidence (bars and decisions): one on that datastore's lane, else the only name the group has
-    anywhere in the box; a group with two names or none stays bare."""
-    on_lane: dict[tuple[str, str], str] = {}
-    anywhere: dict[str, set[str]] = {}
-    for item in (*data.get("real", ()), *data.get("virtual", ()), *data.get("decisions", ())):
-        guest, group = item.get("guest"), item.get("group")
-        if not guest or not group:
-            continue
-        anywhere.setdefault(group, set()).add(guest)
-        for lane in (item["lane"],) if item.get("lane") else item.get("lanes", ()):
-            on_lane.setdefault((lane, group), guest)
-    lanes: dict[tuple[str, str], list[str]] = {}
-    for lane in _ds_lane_ids(data):
-        lanes.setdefault((lane["host"], lane["store"]), []).append(lane["id"])
-
+    comes from the place (`dryrun.timeline`'s "guest_name": whose namespace it is), else from a bar of the group
+    in that very namespace. Never from another namespace or by the bare vmid: two clusters on one datastore have
+    their own vm/113 each (seen live), so a group without that evidence stays bare."""
+    lane_of = {lane["id"]: (lane["host"], lane["store"]) for lane in _ds_lane_ids(data)}
+    seen: dict[tuple[str, str, str, str], str] = {}
+    for item in (*data.get("real", ()), *data.get("virtual", ())):
+        if item.get("guest") and item.get("group") and item.get("ns") is not None and item.get("lane") in lane_of:
+            seen.setdefault((*lane_of[item["lane"]], item["ns"], item["group"]), item["guest"])
     lookup = data.get("guest_name")
 
     def named(host: str, store: str, ns: str, group: str) -> str:
-        found = lookup((host, store, ns), group) if lookup else None
-        found = found or next(
-            (on_lane[(i, group)] for i in lanes.get((host, store), ()) if (i, group) in on_lane), None
-        )
-        if found is None and len(anywhere.get(group, ())) == 1:
-            (found,) = anywhere[group]
+        found = (lookup((host, store, ns), group) if lookup else None) or seen.get((host, store, ns, group))
         return f"{found} {group}" if found else group
 
     return named

@@ -602,9 +602,12 @@ class EmptyStateTests(ViewTestCase):
 
     def test_a_note_names_the_guest_of_its_group(self) -> None:
         waits = {(HOST, "store-a", "", "vm/100"): "backup", (HOST, "store-a", "", "vm/7"): "backup"}
-        known = [real("backup", NOW - timedelta(hours=3), NOW - timedelta(hours=2))]  # vm/100 is "vm100" there
-        (note,) = [n for n in build(data(real=known), waits=waits)["notes"] if "tip" in n]
+        bar = real("backup", NOW - timedelta(hours=3), NOW - timedelta(hours=2))  # vm/100 is "vm100" there
+        (note,) = [n for n in build(data(real=[{**bar, "ns": ""}]), waits=waits)["notes"] if "tip" in n]
         self.assertEqual(note["tip"], "pbs-main / store-a: vm100 vm/100, vm/7")  # no name known: the group alone
+        # a bar of the same group in ANOTHER namespace is another cluster's guest: no name rather than a wrong one
+        (note,) = [n for n in build(data(real=[{**bar, "ns": "other"}]), waits=waits)["notes"] if "tip" in n]
+        self.assertEqual(note["tip"], "pbs-main / store-a: vm/100, vm/7")
         by_place = {**data(), "guest_name": lambda place, group: "seven" if (place[2], group) == ("", "vm/7") else None}
         (note,) = [n for n in build(by_place, waits=waits)["notes"] if "tip" in n]
         self.assertEqual(note["tip"], "pbs-main / store-a: vm/100, seven vm/7")  # named by its place
