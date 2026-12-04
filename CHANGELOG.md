@@ -5,6 +5,11 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.12.8] - 2026-12-04
+
+### Changed
+- Overview: the replication badge of a cluster counts Sentinel's running pulls (its tooltip names each: guest, source, offsite place), not the routes with a running sync - a route runs several pulls at once. Where Sentinel pulls nothing, it counts the running sync jobs as before.
+
 ## [v4.12.7] - 2026-12-04
 
 ### Fixed

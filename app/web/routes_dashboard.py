@@ -85,6 +85,15 @@ def _dry_run_lines(now: datetime) -> dict[int, str]:
         return {}
 
 
+def _own_pulls() -> dict[int, list[str]]:
+    """cluster id → Sentinel's running pulls (none when it cannot be read)."""
+    try:
+        return timeline_view.own_pulls_by_cluster()
+    except Exception:
+        logger.exception("The running pulls of the start page could not be read")
+        return {}
+
+
 def _encryption_total(summaries: list[dict]) -> dict[str, int]:
     """All clusters together, from the per-cluster counts already loaded."""
     total = sum(s["encryption"]["total_backups"] for s in summaries)
@@ -143,6 +152,7 @@ def dashboard(request: Request) -> HTMLResponse:
         pbs_by_cluster.setdefault(conn["cluster_id"], []).append(conn)
     now = datetime.now(UTC)
     dry_run_lines = _dry_run_lines(now)
+    own_pulls = _own_pulls()
     try:  # PVE prunes by itself (task 9c): one line in the cluster's card
         pve_counts = pve_prune.counts()
     except Exception:
@@ -181,7 +191,8 @@ def dashboard(request: Request) -> HTMLResponse:
         ]
         # Replication (PBS sync jobs) running into this cluster's datastores,
         # from the precomputed diagram: one stored row per cluster, no PBS call.
-        summary["running_syncs"] = sync_progress.running_syncs(cid) if cid is not None else []
+        # Where Sentinel pulls, every running pull counts (a route runs several at once), not the route once.
+        summary["running_syncs"] = own_pulls.get(cid) or (sync_progress.running_syncs(cid) if cid is not None else [])
         summary["dry_run_line"] = dry_run_lines.get(cid, "")
         summary["pve_prune_count"] = pve_counts.get(cid, 0)
         summary["conducted"] = cid in conducted

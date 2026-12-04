@@ -25,6 +25,7 @@ from app.services.conductor import (
     backup_exec,
     dryrun,
     executor,
+    guest_names,
     maintenance,
     observer,
     restore_timeline,
@@ -1853,6 +1854,27 @@ def own_counts_by_cluster(now: datetime) -> dict[int, dict[str, int]]:
                 counts[task["kind"]] += not foreign or (task["src_host"], task["src_store"]) in shown
         if any(counts.values()):
             result[cid] = counts
+    return result
+
+
+def own_pulls_by_cluster() -> dict[int, list[str]]:
+    """cluster id → Sentinel's pulls that run right now, one line each ("NAME vm/100: source → offsite / ns"):
+    the start page's replication badge counts pulls, not routes. A pull is the cluster's when its offsite and
+    its source datastore are both in the cluster's diagram (as `own_counts_by_cluster` counts it)."""
+    pulls = [t_ for t_ in db.open_own_tasks() if t_["kind"] == "sync" and t_.get("src_host")]
+    if not pulls:
+        return {}
+    hosts = {c["id"]: job_view.pbs_host(c["api_url"]) for c in db.list_pbs_connections()}
+    label = guest_names.labeller()
+    result: dict[int, list[str]] = {}
+    for cid, topology in sorted(db.list_cluster_topologies().items()):
+        shown = set(dryrun.topology_stores(topology or {}, hosts))
+        for task in pulls:
+            if (task["pbs_host"], task["store"]) in shown and (task["src_host"], task["src_store"]) in shown:
+                ns, group = task.get("ns") or "", task.get("grp") or ""
+                what = label((task["pbs_host"], task["store"], ns, group)) if group else ""
+                where = f"{task['src_store']} → {PATH.join(p_ for p_ in (task['store'], ns) if p_)}"
+                result.setdefault(cid, []).append(f"{what}: {where}" if what else where)
     return result
 
 
