@@ -374,7 +374,7 @@ def for_cluster(
     result = _match(cid, runs, conns, hosts, targets, vm_rows) if runs else {}
     with _lock:
         _cluster_cache[cid] = (oldest, result)
-    return result, pending, any(j.get("running_since") or j.get("running_upid") for j, _s in jobs)
+    return result, pending, _watching(jobs, hosts, targets)
 
 
 def watching(cluster_id: int) -> bool:
@@ -383,7 +383,14 @@ def watching(cluster_id: int) -> bool:
     conns = db.list_pbs_connections()
     hosts = proposal_store.pbs_hosts(conns)
     targets = db.list_pve_pbs_targets(cluster_id)
-    jobs = _pull_jobs(conns, hosts, targets)
+    return _watching(_pull_jobs(conns, hosts, targets), hosts, targets)
+
+
+def _watching(
+    jobs: list[tuple[dict[str, Any], Place]], hosts: Mapping[int, str], targets: list[dict[str, Any]]
+) -> bool:
+    """The one rule of the page's load and of its poll (seen live: the poll left Sentinel's own pulls out and
+    slowed the page down to two minutes while three of them ran)."""
     if any(j.get("running_since") or j.get("running_upid") for j, _s in jobs):
         return True
     # --- stage 4: offsite --- an own pull of a route copying from one of the cluster's datastores is open
@@ -472,9 +479,12 @@ def _runs(
         _trigger(by_id[pbs_id])
         fresh = _fresh_tasks(pbs_id)
         if fresh is None:
+            # Not read yet, or the last good read is too old to show (nobody asked for a while; seen live: the
+            # first poll after a quiet spell said "nothing runs" and the page came back two minutes later): the
+            # read just started answers on the next poll. A PBS that fails is not waited for.
             with _lock:
                 entry = _entries.get(pbs_id)
-                pending = pending or entry is None or (entry.good_at is None and not entry.failing)
+                pending = pending or entry is None or not entry.failing
             continue
         tasks[pbs_id] = fresh
         with _lock:

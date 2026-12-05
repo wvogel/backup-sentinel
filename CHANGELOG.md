@@ -5,6 +5,11 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.12.9] - 2026-12-05
+
+### Fixed
+- Cluster page: the guest list did not mark guests being copied offsite until a reload. After a spell without polls the first answer said "nothing runs" instead of "being read", and the poll left Sentinel's own pulls out of "a sync runs", so the page came back only two minutes later. The first poll now asks to be polled again within seconds, and the page keeps its 30-second pace while an own pull runs.
+
 ## [v4.12.8] - 2026-12-04
 
 ### Changed

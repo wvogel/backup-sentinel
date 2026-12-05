@@ -174,6 +174,22 @@ class OffsiteSyncPage(ClusterPageCase):
         called[0].join(5)
         self.assertEqual(list(self.status()["offsite_sync"]), ["100"])
 
+    def test_after_a_quiet_spell_the_first_poll_asks_to_come_back_soon(self):
+        # Seen live: nobody polled for some minutes, the last good read was too old to show, and the first poll
+        # answered "nothing runs, not pending" - the page then waited two minutes for its next poll.
+        self.assertEqual(list(self.status()["offsite_sync"]), ["100"])
+        with mock.patch.object(offsite_sync, "_run", new=lambda fn, *args: None):  # the read has not answered yet
+            data = self.status(advance=400.0)
+        self.assertEqual(data["offsite_sync"], {})
+        self.assertTrue(data["offsite_pending"])
+
+    def test_the_poll_keeps_the_pace_while_an_own_pull_runs(self):
+        own = {"kind": "sync", "src_host": "pbs-a.example.de", "src_store": "store-a"}
+        self.jobs = []
+        self.assertFalse(self.status()["offsite_watch"])
+        with mock.patch.object(db, "open_own_tasks", new=lambda: [own]):
+            self.assertTrue(self.status()["offsite_watch"])
+
     def test_only_the_pbs_that_pull_from_this_clusters_stores_are_read(self):
         db.replace_pbs_sync_jobs(self.puller, [{**self.job, "remote_store": "store-x"}])
         self.status()
