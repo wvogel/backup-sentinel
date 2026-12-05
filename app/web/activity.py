@@ -12,7 +12,6 @@ from typing import Any
 from app.i18n import t
 from app.services import pbs_activity
 from app.services.backup_status import format_duration
-from app.services.human_format import format_count
 from app.web.common import APP_TIMEZONE, templates
 
 # Below this the share done says too little to extrapolate from.
@@ -86,21 +85,13 @@ def task_lines(task: dict[str, Any], now: datetime, with_store: bool, name: Name
         if eta:
             details.append(t("activity.eta", when=_when(eta, now)))
     else:
-        phase = progress.get("phase")
-        label = t(f"activity.gc_phase_{phase}") if phase in (1, 2, 3) else ""
-        if percent is not None and "total" in progress:
-            figures = t(
-                "activity.gc_marked",
-                pct=percent,
-                done=format_count(progress["done"]),
-                total=format_count(progress["total"]),
-            )
-        elif percent is not None:
-            figures = t("activity.gc_processed", pct=percent, chunks=format_count(progress.get("chunks", 0)))
-        else:
-            figures = ""
-        if label or figures:
-            details.append(" · ".join(part for part in (label, figures) if part))
+        from app.services.conductor.timeline_view import gc_live_line
+
+        if line := gc_live_line(progress):
+            details.append(line)
+        eta = pbs_activity.gc_eta(task)
+        if eta:
+            details.append(t("activity.eta", when=_when(eta, now)))
     if not details:
         details.append(t("activity.no_progress"))
     if task.get("last_seconds"):

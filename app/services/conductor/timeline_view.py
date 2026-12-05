@@ -19,7 +19,7 @@ from zoneinfo import ZoneInfo
 from app import db
 from app.config import DEFAULT_TIMEZONE
 from app.i18n import t
-from app.services import job_view, pbs_topology, task_log_excerpt, topology_store
+from app.services import job_view, pbs_activity, pbs_topology, task_log_excerpt, topology_store
 from app.services.backup_status import format_duration
 from app.services.conductor import (
     backup_exec,
@@ -28,10 +28,12 @@ from app.services.conductor import (
     guest_names,
     maintenance,
     observer,
+    proposal_store,
     restore_timeline,
     sync_exec,  # stage 4: offsite
 )
 from app.services.conductor.planner import PULL_HOLDS
+from app.services.human_format import format_count
 
 BACK = timedelta(hours=24)
 AHEAD = timedelta(hours=12)
@@ -515,9 +517,14 @@ def _real_tip(
     start, end = bar["start"], bar["end"]
     if end is None:
         lines.append(t("conductor.rt_range_running", start=_clock(start, tz, True)))
+        if bar.get("live"):
+            lines.append(bar["live"])
         if (guess := bar.get("expected_end")) is not None:  # an estimate, drawn dotted after the bar
             late = now is not None and guess <= now
-            lines.append(t("conductor.rt_guess_late" if late else "conductor.rt_guess", end=_clock(guess, tz, True)))
+            if bar.get("by_log"):  # the pace of the task's own log, not earlier runs
+                lines.append(t("activity.eta", when=_clock(guess, tz, True)))
+            else:
+                lines.append(t("conductor.rt_guess_late" if late else "conductor.rt_guess", end=_clock(guess, tz, True)))  # fmt: skip
     else:
         same_day = end.astimezone(tz).date() == start.astimezone(tz).date()
         if kind in INSTANT and (end - start) < timedelta(minutes=2):
@@ -545,6 +552,47 @@ def _real_tip(
     elif bar["ok"] is False:
         lines.append(t("conductor.rt_failed"))
     return "\n".join(lines)
+
+
+def gc_live_line(progress: Mapping[str, Any]) -> str:
+    """A running garbage collection's phase and share, as PBS logs them: "Phase 1 (…) · 43 % · 479 of 1,112
+    index files", while sweeping the share alone. "" before PBS has logged anything."""
+    phase, percent = progress.get("phase"), progress.get("percent")
+    parts = [t(f"activity.gc_phase_{phase}")] if phase in (1, 2, 3) else []
+    if percent is not None and "total" in progress:
+        parts.append(
+            t(
+                "activity.gc_marked",
+                pct=int(percent),
+                done=format_count(progress["done"]),
+                total=format_count(progress["total"]),
+            )
+        )
+    elif percent is not None:
+        parts.append(t("activity.gc_processed", pct=int(percent)))
+    return " · ".join(parts)
+
+
+def _with_live_gc(real: Iterable[Mapping[str, Any]], lane_by_id: Mapping[str, Mapping[str, Any]]) -> list[Any]:
+    """The real bars, a running garbage collection with what its log says right now (the last look of an open
+    page, `pbs_activity`): its phase and share as `live`, and the end by the log's pace in place of the
+    estimate from earlier runs. Nothing is asked of a PBS here."""
+    out, ids = [], None
+    for bar in real:
+        lane = lane_by_id.get(bar["lane"])
+        if bar["kind"] == "gc" and bar["end"] is None and lane is not None and lane["kind"] == "datastore":
+            try:
+                if ids is None:
+                    ids = {host: pbs_id for pbs_id, host in proposal_store.pbs_hosts().items()}
+                task = pbs_activity.running_gc(ids[lane["host"]], lane["store"]) if lane["host"] in ids else None
+            except Exception:
+                task = None
+            if task is not None:
+                bar = {**bar, "live": gc_live_line(task.get("progress") or {})}
+                if (eta := pbs_activity.gc_eta(task)) is not None:
+                    bar |= {"expected_end": eta, "by_log": True}
+        out.append(bar)
+    return out
 
 
 def _real_place(bar: Mapping[str, Any], words: _Names) -> str:
@@ -1439,6 +1487,7 @@ def build(
     # The chip "Dry-Run" marks the exception: only in a box that also shows what Sentinel conducts.
     chip_dry = bool(active_lanes) or info.cluster_mode == "active"
 
+    data = {**data, "real": _with_live_gc(data["real"], lane_by_id)}
     lanes = []
     lane_names: dict[str, list[str]] = {}
     used_kinds: set[str] = set()

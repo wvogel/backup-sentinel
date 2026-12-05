@@ -478,6 +478,21 @@ _VERIFY_GROUP_RE = re.compile(r"^verify group [^:\s]+:(\S+) \(\d+ snapshots?\)")
 _GC_PHASE_RE = re.compile(r"Start GC phase(\d)")
 _GC_MARKED_RE = re.compile(r"marked (\d+)% \((\d+) of (\d+) index files\)")
 _GC_PROCESSED_RE = re.compile(r"processed (\d+)% \((\d+) chunks\)")
+# A task log line as the API hands it out: "2026-12-05T15:51:17+01:00: Start GC phase2 ...".
+_LOG_TIME_RE = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:[+-]\d\d:\d\d|Z)): ")
+# A whole GC log's last part: 100 lines of each phase, the phase lines and the summary.
+_GC_LOG_TAIL = 260
+
+
+def _log_time(text: str) -> datetime | None:
+    """When PBS wrote this log line, or None where the line carries no time."""
+    match = _LOG_TIME_RE.match(text)
+    if not match:
+        return None
+    try:
+        return datetime.fromisoformat(match.group(1).replace("Z", "+00:00"))
+    except ValueError:
+        return None
 
 
 def fetch_running_maintenance(conn: dict[str, Any]) -> list[dict[str, Any]]:
@@ -530,7 +545,9 @@ def maintenance_progress(conn: dict[str, Any], upid: str, kind: str) -> dict[str
     gc:     {"phase", "percent", "done", "total"} from "marked 18% (2160 of
             12000 index files)" in phase 1, {"phase", "percent", "chunks"}
             from "processed 40% (1200000 chunks)" while sweeping. Each phase
-            counts from 0 to 100 on its own.
+            counts from 0 to 100 on its own. With the times of the log lines:
+            "phase_started" (the phase's "Start GC phaseN" line) and "at" (the
+            line of the percentage) - the phase's pace so far.
     Plus "finished". Keys PBS has not logged yet are missing.
     """
     texts, finished = _task_log_tail(conn, upid, _SYNC_LOG_TAIL, timeout=MAINTENANCE_TIMEOUT)
@@ -556,29 +573,50 @@ def maintenance_progress(conn: dict[str, Any], upid: str, kind: str) -> dict[str
         phase = _GC_PHASE_RE.search(text)
         if phase:  # a phase that has not logged a percentage yet
             state.setdefault("phase", int(phase.group(1)))
+            if (began := _log_time(text)) is not None and state["phase"] == int(phase.group(1)):
+                state["phase_started"] = began
             break
         marked = _GC_MARKED_RE.search(text)
-        if marked:
+        if marked and "percent" not in state:
             state |= {
                 "phase": 1,
                 "percent": float(marked.group(1)),
                 "done": int(marked.group(2)),
                 "total": int(marked.group(3)),
+                "at": _log_time(text),
             }
-            break
+            continue  # further up: the line that started the phase
         processed = _GC_PROCESSED_RE.search(text)
         if processed and "percent" not in state:
             # Sweeping: phase 2, or phase 3 on an S3 datastore – the phase
             # line further up says which.
-            state |= {"percent": float(processed.group(1)), "chunks": int(processed.group(2))}
+            state |= {"percent": float(processed.group(1)), "chunks": int(processed.group(2)), "at": _log_time(text)}
     if "percent" in state:
         state.setdefault("phase", 2)
+    if state.get("at") is None:
+        state.pop("at", None)
     return state
+
+
+def gc_sweep_seconds(conn: dict[str, Any], upid: str) -> int | None:
+    """How long a finished garbage collection swept (from "Start GC phase2" to its last log line), or None.
+    What a running GC still has ahead of it after marking."""
+    texts, _finished = _task_log_tail(conn, upid, _GC_LOG_TAIL, timeout=MAINTENANCE_TIMEOUT)
+    began = next((_log_time(x) for x in texts if (m := _GC_PHASE_RE.search(x)) and m.group(1) == "2"), None)
+    ended = next((when for x in reversed(texts) if (when := _log_time(x)) is not None), None)
+    if began is None or ended is None or ended < began:
+        return None
+    return int((ended - began).total_seconds())
 
 
 def last_run_seconds(conn: dict[str, Any], worker_type: str, worker_id: str) -> int | None:
     """How long the last finished run of this task took (same type and id:
     the same datastore's GC, the same verification job), or None."""
+    return (last_run(conn, worker_type, worker_id) or {}).get("seconds")
+
+
+def last_run(conn: dict[str, Any], worker_type: str, worker_id: str) -> dict[str, Any] | None:
+    """{"seconds", "upid"} of the last finished run of this task, or None."""
     store = worker_id.partition(":")[0]
     payload = _pbs_get_payload(
         conn,
@@ -597,9 +635,10 @@ def last_run_seconds(conn: dict[str, Any], worker_type: str, worker_id: str) -> 
             and (status == "OK" or status.startswith("WARNINGS"))
         ):
             try:
-                return max(0, int(row["endtime"]) - int(row["starttime"]))
+                seconds = max(0, int(row["endtime"]) - int(row["starttime"]))
             except (KeyError, TypeError, ValueError):
                 return None
+            return {"seconds": seconds, "upid": str(row.get("upid") or "")}
     return None
 
 

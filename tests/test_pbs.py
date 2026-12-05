@@ -439,6 +439,53 @@ class MaintenanceTasksTests(unittest.TestCase):
         markers = self.progress("gc", ["Start GC phase3 (sweep unused chunk markers)", "processed 5% (10 chunks)"])
         self.assertEqual(markers["phase"], 3)
 
+    def test_gc_progress_carries_the_times_of_its_log_lines(self) -> None:
+        # As the task log API hands the lines out: each with the time PBS wrote it.
+        sweeping = self.progress(
+            "gc",
+            [
+                "2026-12-05T15:51:17+01:00: marked 100% (1112 of 1112 index files)",
+                "2026-12-05T15:51:17+01:00: Start GC phase2 (sweep unused chunks)",
+                "2026-12-05T15:51:40+01:00: processed 1% (25514 chunks)",
+                "2026-12-05T15:59:43+01:00: processed 23% (585534 chunks)",
+            ],
+        )
+        self.assertEqual((sweeping["phase"], sweeping["percent"]), (2, 23.0))
+        self.assertEqual(sweeping["phase_started"], datetime(2026, 12, 5, 14, 51, 17, tzinfo=UTC))
+        self.assertEqual(sweeping["at"], datetime(2026, 12, 5, 14, 59, 43, tzinfo=UTC))
+        marking = self.progress(
+            "gc",
+            [
+                "2026-12-05T10:52:54+01:00: starting garbage collection on store store-a",
+                "2026-12-05T10:52:55+01:00: Start GC phase1 (mark used chunks)",
+                "2026-12-05T10:55:46+01:00: marked 1% (12 of 1112 index files)",
+                "2026-12-05T10:57:46+01:00: marked 2% (23 of 1112 index files)",
+            ],
+        )
+        self.assertEqual((marking["phase"], marking["percent"], marking["done"]), (1, 2.0, 23))
+        self.assertEqual(marking["phase_started"], datetime(2026, 12, 5, 9, 52, 55, tzinfo=UTC))
+        self.assertEqual(marking["at"], datetime(2026, 12, 5, 9, 57, 46, tzinfo=UTC))
+
+    def test_the_sweep_of_a_finished_gc_runs_from_phase_2_to_its_last_line(self) -> None:
+        lines = [
+            "2026-12-05T10:52:55+01:00: Start GC phase1 (mark used chunks)",
+            "2026-12-05T15:51:17+01:00: Start GC phase2 (sweep unused chunks)",
+            "2026-12-05T16:27:17+01:00: processed 100% (2545000 chunks)",
+            "2026-12-05T16:28:17+01:00: Removed garbage: 12.5 GiB",
+            "2026-12-05T16:28:17+01:00: TASK OK",
+        ]
+        tail = [{"n": i + 1, "t": text} for i, text in enumerate(lines)]
+
+        def fake(conn, path, **kwargs):
+            if kwargs["query"]["limit"] == "1":
+                return {"total": len(tail), "active": False, "data": tail[:1]}
+            return {"data": tail}
+
+        with mock.patch.object(pbs, "_pbs_get_payload", side_effect=fake):
+            self.assertEqual(pbs.gc_sweep_seconds(CONN, "UPID:old"), 37 * 60)
+        with mock.patch.object(pbs, "_pbs_get_payload", return_value={"total": 1, "data": [{"n": 1, "t": "TASK OK"}]}):
+            self.assertIsNone(pbs.gc_sweep_seconds(CONN, "UPID:old"))
+
     def test_last_run_is_the_same_job_finished_well(self) -> None:
         rows = [
             {"worker_type": "verificationjob", "worker_id": "store-a:v-daily", "starttime": 500},  # running

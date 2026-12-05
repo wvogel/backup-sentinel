@@ -50,7 +50,7 @@ class RefreshTests(unittest.TestCase):
         with (
             mock.patch.object(pbs_activity, "fetch_running_maintenance", return_value=tasks),
             mock.patch.object(pbs_activity, "maintenance_progress", return_value={}) as progress,
-            mock.patch.object(pbs_activity, "last_run_seconds", return_value=None),
+            mock.patch.object(pbs_activity, "last_run", return_value=None),
         ):
             pbs_activity.refresh([CONN])
         self.assertEqual([t["store"] for t in pbs_activity.tasks(7)], ["store-a"])
@@ -60,7 +60,7 @@ class RefreshTests(unittest.TestCase):
         with (
             mock.patch.object(pbs_activity, "fetch_running_maintenance", return_value=[task()]) as fetch,
             mock.patch.object(pbs_activity, "maintenance_progress", return_value={"percent": 42.9, "finished": False}),
-            mock.patch.object(pbs_activity, "last_run_seconds", return_value=7800) as last,
+            mock.patch.object(pbs_activity, "last_run", return_value={"seconds": 7800, "upid": "UPID:old"}) as last,
         ):
             self.assertEqual(pbs_activity.tasks(7), [])  # rendering a page asks no PBS
             fetch.assert_not_called()
@@ -76,7 +76,7 @@ class RefreshTests(unittest.TestCase):
         with (
             mock.patch.object(pbs_activity, "fetch_running_maintenance", return_value=[task()]),
             mock.patch.object(pbs_activity, "maintenance_progress", return_value={}),
-            mock.patch.object(pbs_activity, "last_run_seconds", return_value=None),
+            mock.patch.object(pbs_activity, "last_run", return_value=None),
         ):
             pbs_activity.refresh([CONN])
         self.assertTrue(pbs_activity.tasks(7))
@@ -101,7 +101,7 @@ class RefreshTests(unittest.TestCase):
         with (
             mock.patch.object(pbs_activity, "fetch_running_maintenance", return_value=tasks),
             mock.patch.object(pbs_activity, "maintenance_progress", side_effect=progress),
-            mock.patch.object(pbs_activity, "last_run_seconds", return_value=None),
+            mock.patch.object(pbs_activity, "last_run", return_value=None),
         ):
             pbs_activity.refresh([CONN])
         self.assertEqual([t["kind"] for t in pbs_activity.tasks(7)], ["gc"])  # still shown, without figures
@@ -151,6 +151,55 @@ class ViewTests(unittest.TestCase):
         self.assertEqual(lines[6], " • Phase 1 (mark used chunks) · 18 % · 2,160 of 12,000 index files")
         self.assertIn("Verify job v-daily · store-a · ", view["tooltip"])
         self.assertIn("no progress reported yet", view["stores"]["store-b"]["tooltip"])
+
+    def gc(self, **progress):
+        return task(
+            kind="gc",
+            worker_type="garbage_collection",
+            worker_id="store-a",
+            started=NOW - timedelta(hours=5),
+            progress=progress,
+            last_seconds=None,
+        )
+
+    def test_a_sweeping_gc_ends_by_the_pace_of_its_phase(self) -> None:
+        # 23 % of the sweep in 8 min 26 s: 22 s a percent.
+        began = NOW - timedelta(seconds=506)
+        sweeping = self.gc(phase=2, percent=23.0, chunks=585534, phase_started=began, at=NOW)
+        self.assertEqual(pbs_activity.gc_eta(sweeping), began + timedelta(seconds=506) * (100 / 23.0))
+        lines = self.view([sweeping])["stores"]["store-a"]["tooltip"].split("\n")
+        self.assertEqual(lines[1], " • Phase 2 (remove unused chunks) · 23 %")  # the share, no chunk count
+        self.assertIn("expected to finish around 04:52", lines[2])
+        # Too little of the phase done, or a log without times: no estimate.
+        self.assertIsNone(pbs_activity.gc_eta(self.gc(phase=2, percent=2.0, phase_started=began, at=NOW)))
+        self.assertIsNone(pbs_activity.gc_eta(self.gc(phase=2, percent=23.0, chunks=1)))
+
+    def test_a_marking_gc_adds_the_sweep_of_the_last_run(self) -> None:
+        began = NOW - timedelta(hours=2)
+        marking = self.gc(phase=1, percent=50.0, done=556, total=1112, phase_started=began, at=NOW)
+        self.assertIsNone(pbs_activity.gc_eta(marking))  # no earlier run: marking alone says nothing of the end
+        marking["last_sweep_seconds"] = 2400
+        self.assertEqual(pbs_activity.gc_eta(marking), NOW + timedelta(hours=2, minutes=40))
+
+    def test_the_sweep_of_the_last_gc_is_read_once(self) -> None:
+        running = task(kind="gc", worker_type="garbage_collection", worker_id="store-a")
+        pbs_activity.clear()
+        self.addCleanup(pbs_activity.clear)
+        topology = {"columns": [[{"conn_id": 7, "stores": [{"store": "store-a"}]}]]}
+        with (
+            mock.patch.object(pbs_activity.topology_store, "load", return_value=topology),
+            mock.patch.object(pbs_activity, "fetch_running_maintenance", return_value=[running]),
+            mock.patch.object(pbs_activity, "maintenance_progress", return_value={"finished": False}),
+            mock.patch.object(pbs_activity, "last_run", return_value={"seconds": 20000, "upid": "UPID:old"}),
+            mock.patch.object(pbs_activity, "gc_sweep_seconds", return_value=2200) as sweep,
+        ):
+            pbs_activity.refresh([CONN])
+            pbs_activity._next_look.clear()
+            pbs_activity.refresh([CONN])
+        self.assertEqual(sweep.call_count, 1)
+        self.assertEqual(sweep.call_args.args[1], "UPID:old")
+        found = pbs_activity.tasks(7)[0]
+        self.assertEqual((found["last_seconds"], found["last_sweep_seconds"]), (20000, 2200))
 
     def test_eta_only_with_enough_to_go_on(self) -> None:
         start = NOW - timedelta(minutes=60)

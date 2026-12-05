@@ -966,7 +966,7 @@
   "activity.gc_phase_2": "Phase 2 (unbenutzte Chunks entfernen)",
   "activity.gc_phase_3": "Phase 3 (Chunk-Marker aufräumen)",
   "activity.gc_marked": "{pct} % · {done} von {total} Indexdateien",
-  "activity.gc_processed": "{pct} % · {chunks} Chunks",
+  "activity.gc_processed": "{pct} %",
   "activity.no_progress": "noch kein Fortschritt gemeldet",
   "activity.last_duration": "letzter Lauf dauerte {duration}",
   "jobs.title": "Geplante Jobs",

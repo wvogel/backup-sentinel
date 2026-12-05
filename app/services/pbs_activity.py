@@ -15,10 +15,11 @@ import logging
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta
 from typing import Any
 
 from app.services import topology_store
-from app.services.pbs import fetch_running_maintenance, last_run_seconds, maintenance_progress
+from app.services.pbs import fetch_running_maintenance, gc_sweep_seconds, last_run, maintenance_progress
 
 logger = logging.getLogger(__name__)
 
@@ -36,7 +37,9 @@ _WORKERS = 8
 
 _cache: dict[int, tuple[float, list[dict[str, Any]]]] = {}
 _next_look: dict[int, float] = {}
-_durations: dict[tuple[int, str, str], tuple[float, int | None]] = {}
+_durations: dict[tuple[int, str, str], tuple[float, dict[str, int | None]]] = {}
+# Below this share of a phase its pace says too little to extrapolate from.
+_ETA_MIN_PERCENT = 3.0
 _lock = threading.Lock()
 
 
@@ -56,10 +59,13 @@ def tasks(pbs_id: int, max_age: float = _SHOW_AGE) -> list[dict[str, Any]]:
     return hit[1]
 
 
-def _last_duration(conn: dict[str, Any], task: dict[str, Any]) -> int | None:
+def _last_duration(conn: dict[str, Any], task: dict[str, Any]) -> dict[str, int | None]:
+    """{"seconds", "sweep"} of the task's last finished run: how long it took and, for a garbage collection,
+    how long its sweep (phase 2) took. Both None where there is no earlier run."""
+    found: dict[str, int | None] = {"seconds": None, "sweep": None}
     # A single group or snapshot has no earlier run to compare with.
     if task["worker_type"] not in ("garbage_collection", "verificationjob", "verify"):
-        return None
+        return found
     key = (conn["id"], task["worker_type"], task["worker_id"])
     now = time.monotonic()
     with _lock:
@@ -67,13 +73,35 @@ def _last_duration(conn: dict[str, Any], task: dict[str, Any]) -> int | None:
     if hit and now - hit[0] < _DURATION_TTL:
         return hit[1]
     try:
-        seconds = last_run_seconds(conn, task["worker_type"], task["worker_id"])
+        last = last_run(conn, task["worker_type"], task["worker_id"]) or {}
+        found["seconds"] = last.get("seconds")
+        if task["kind"] == "gc" and last.get("upid"):
+            found["sweep"] = gc_sweep_seconds(conn, last["upid"])
     except Exception as exc:
         logger.debug("Last run of %s on PBS %s unavailable: %s", task["worker_id"], conn.get("name"), exc)
-        seconds = None
     with _lock:
-        _durations[key] = (now, seconds)
-    return seconds
+        _durations[key] = (now, found)
+    return found
+
+
+def gc_eta(task: dict[str, Any]) -> datetime | None:
+    """When a running garbage collection would end, from its log. While sweeping (the last phase): the phase's
+    pace so far, which is even. While marking: the pace so far - uneven, index files differ in size - plus
+    the time the last run's sweep took; without an earlier run there is no estimate."""
+    progress = task.get("progress") or {}
+    began, at, percent = progress.get("phase_started"), progress.get("at"), progress.get("percent")
+    if began is None or at is None or percent is None or not _ETA_MIN_PERCENT <= percent <= 100 or at <= began:
+        return None
+    phase_end = began + (at - began) * (100 / percent)
+    if progress.get("phase") != 1:
+        return phase_end
+    sweep = task.get("last_sweep_seconds")
+    return phase_end + timedelta(seconds=sweep) if sweep is not None else None
+
+
+def running_gc(pbs_id: int, store: str) -> dict[str, Any] | None:
+    """The garbage collection the last look found running on this datastore."""
+    return next((task for task in tasks(pbs_id) if task["kind"] == "gc" and task["store"] == store), None)
 
 
 def relevant_stores(conn: dict[str, Any]) -> set[str]:
@@ -109,7 +137,10 @@ def _look(conn: dict[str, Any]) -> None:
             progress = {}
         if progress.get("finished"):
             continue
-        result.append(task | {"progress": progress, "last_seconds": _last_duration(conn, task)})
+        last = _last_duration(conn, task)
+        result.append(
+            task | {"progress": progress, "last_seconds": last["seconds"], "last_sweep_seconds": last["sweep"]}
+        )
     with _lock:
         _cache[conn["id"]] = (time.monotonic(), result)
 

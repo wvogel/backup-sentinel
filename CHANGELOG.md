@@ -5,6 +5,14 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.14.0] - 2026-12-05
+
+### Added
+- Running garbage collection: its expected end is extrapolated from the times in its task log. While sweeping (phase 2) from that phase's pace; while marking (phase 1) from the pace so far plus the time the last run's sweep took. The tooltip at the PBS symbol and the datastore ring names it, and so does the bar of the running garbage collection in the Run tab, which now also shows phase and percentage and draws its dotted rest to that end.
+
+### Changed
+- Garbage collection tooltip: while sweeping, the percentage alone (no chunk count).
+
 ## [v4.13.0] - 2026-12-05
 
 ### Added
