@@ -5,6 +5,11 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.12.15] - 2026-12-05
+
+### Changed
+- Run tab: the ticks (prune, protect) are a little thicker and show their tooltip within a few pixels around them; they were hard to hit with the pointer.
+
 ## [v4.12.14] - 2026-12-05
 
 ### Fixed

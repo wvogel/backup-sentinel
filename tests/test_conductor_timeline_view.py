@@ -1437,3 +1437,12 @@ class OneTableTests(unittest.TestCase):
 def test_a_bar_without_a_fill_answers_the_pointer_on_its_whole_area() -> None:
     css = (ROOT / "static" / "style.css").read_text()
     assert ".rt-lane .rt-bar,\n.rt-lane .rt-guess { pointer-events: all; }" in css
+
+
+def test_a_tick_has_a_wider_unseen_line_that_catches_the_pointer() -> None:
+    css = (ROOT / "static" / "style.css").read_text()
+    assert ".rt-tick-hit { stroke: transparent; stroke-width: 16; pointer-events: stroke; }" in css
+    page = (ROOT / "templates" / "_conductor_run.html").read_text()
+    hit, bars = page.index('class="rt-tick-hit"'), page.index('<rect class="{{ bar.cls }}"')
+    assert hit < bars  # drawn first: a bar beside the tick stays on top
+    assert 'class="rt-tick-hit" aria-hidden="true"' in page and 'data-tooltip="{{ bar.tip }}"/>' in page[hit:bars]

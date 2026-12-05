@@ -126,6 +126,11 @@
           <svg class="rt-svg" width="100%" height="{{ row.height }}" role="group" aria-label="{{ row.label }}">
             {%- if lane.kind == 'node' %}{% for band in run.maint_bands %}<rect class="rt-maint" x="{{ band.x }}%" y="0" width="{{ band.w }}%" height="100%" role="img" aria-label="{{ band.tip }}" data-tooltip="{{ band.tip }}"/>{% endfor %}{% endif %}
             <use href="#rt-grid"/>
+            {#- A tick is a few pixels wide: an unseen, wider line below everything else catches the pointer
+                around it (below, so it takes nothing from a bar beside it). -#}
+            {%- for bar in row.bars if bar.tick %}
+            <line class="rt-tick-hit" aria-hidden="true" x1="{{ bar.x }}%" x2="{{ bar.x }}%" y1="{{ bar.y - 2 }}" y2="{{ bar.y + bar.h + 2 }}" data-tooltip="{{ bar.tip }}"/>
+            {%- endfor %}
             {%- for bar in row.bars %}
             {%- if bar.tick %}
             <line class="{{ bar.cls }}" x1="{{ bar.x }}%" x2="{{ bar.x }}%" y1="{{ bar.y }}" y2="{{ bar.y + bar.h }}" data-tooltip="{{ bar.tip }}"/>

@@ -5194,7 +5194,8 @@ button.topo-gear svg { width: 13px; height: 13px; }
 .rt-bar.is-virtual.is-ink,
 .rt-swatch.is-virtual.is-ink { fill: url(#rt-hatch-ink); stroke: var(--muted); }
 .rt-bar.is-tick,
-.rt-swatch.is-tick { stroke-width: 3; stroke-linecap: butt; }
+.rt-swatch.is-tick { stroke-width: 4; stroke-linecap: butt; }
+.rt-tick-hit { stroke: transparent; stroke-width: 16; pointer-events: stroke; }
 /* Running right now: the kind's colour under a hatch that moves (the patterns `rt-run-*` of the Run tab). */
 .rt-bar.is-running,
 .rt-swatch.is-running { stroke-dasharray: none; }
@@ -5220,7 +5221,7 @@ button.topo-gear svg { width: 13px; height: 13px; }
    (red when it failed; the tooltip and the aria text open with "Not started by Sentinel"). */
 .rt-bar.is-real.is-foreign,
 .rt-swatch.is-real.is-foreign { fill: none; stroke-width: 2; stroke-dasharray: 4 2; }
-.rt-bar.is-real.is-foreign.is-tick { stroke-width: 3; stroke-dasharray: 3 2; }
+.rt-bar.is-real.is-foreign.is-tick { stroke-width: 4; stroke-dasharray: 3 2; }
 /* Another cluster's task on a datastore both use: the outline alone, in the kind's colour; while it runs,
    the moving hatch without the fill - as for a task that is not Sentinel's (dashed outline). */
 .rt-bar.is-real.is-elsewhere,
