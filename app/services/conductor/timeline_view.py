@@ -520,7 +520,7 @@ def _real_tip(
         if bar.get("live"):
             lines.append(bar["live"])
         if kind == "sync" and bar.get("upid") and (state := pbs_activity.pull(bar["upid"])) is not None:
-            lines += pull_live_lines(state, tz)
+            lines += pull_live_lines(state, tz, now)
         if (guess := bar.get("expected_end")) is not None:  # an estimate, drawn dotted after the bar
             late = now is not None and guess <= now
             if bar.get("by_log"):  # the pace of the task's own log, not earlier runs
@@ -585,14 +585,16 @@ def _disk(archive: str) -> str:
     return name.removeprefix("drive-").removesuffix(".img") if name.startswith("drive-") else name
 
 
-def pull_live_lines(state: Mapping[str, Any], tz: tzinfo) -> list[str]:
+def pull_live_lines(state: Mapping[str, Any], tz: tzinfo, now: datetime | None = None) -> list[str]:
     """A running pull as its log tells it: the disk being pulled and since when (PBS logs nothing while it
     pulls one), then each disk that is through with its size and rate."""
     lines = []
     if state.get("archive") and not str(state["archive"]).endswith(".blob"):
         since = state.get("since")
+        # the time alone only where it is today's
+        dated = since is not None and (now is None or since.astimezone(tz).date() != now.astimezone(tz).date())
         lines.append(
-            t("activity.pull_archive", disk=_disk(state["archive"]), when=_clock(since, tz))
+            t("activity.pull_archive", disk=_disk(state["archive"]), when=_clock(since, tz, dated))
             if since is not None
             else _disk(state["archive"])
         )

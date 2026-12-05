@@ -76,6 +76,9 @@ def test_a_running_pull_tells_its_disks_from_the_last_look() -> None:
         assert "pulling scsi1 · since 04:04" in lines
         assert "✓ scsi0 · 10 GiB · 20 Mb/s" in lines
         assert not any("tpmstate0" in line for line in lines)
+        state["since"] = NOW - timedelta(days=1)  # not today's: with its date
+        with mock.patch.object(timeline_view.pbs_activity, "pull", return_value=state):
+            assert "pulling scsi1 · since 25.11. 04:24" in timeline_view._real_tip(pull, TZ, now=NOW).split("\n")
         # Nothing seen of it (no page polled, or the look is stale): the bar's text as before.
         with mock.patch.object(timeline_view.pbs_activity, "pull", return_value=None):
             assert not any("scsi" in line for line in timeline_view._real_tip(pull, TZ, now=NOW).split("\n"))
