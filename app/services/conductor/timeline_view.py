@@ -721,11 +721,13 @@ def _notes(
                 "tip": "\n".join(f"{name}: {', '.join(groups)}" for name, groups in waiting[why].items()),
             }
         )
-    for route in info.pulls:
+    # This cluster's pulls first; another cluster's into a datastore both use (their source is not in this
+    # diagram) after them, and marked: the offsite datastore carries them, they are not this cluster's data.
+    for route in sorted(info.pulls, key=lambda r: r["src"][:2] not in shown):
         if route["src"][:2] not in shown and route["dst"][:2] not in shown:
             continue
         counts = route["counts"]
-        # Short: "21 pulls a → pbs / b / ns: wait" (the destination whole, with its PBS); the reasons in words in
+        # Short: "21 pulls pbs | a → pbs | b | ns: wait" (both ends whole, with their PBS); the reasons in words in
         # the hover. Reasons with the same short word count together.
         short: dict[str, int] = {}
         for why in PULL_HOLDS:
@@ -735,10 +737,11 @@ def _notes(
                 short[word] = short.get(word, 0) + counts[why]
         total = sum(counts.values())
         said = next(iter(short)) if len(short) == 1 else ", ".join(f"{n} {word}" for word, n in short.items())
-        name = f"{PATH.join(words.store(*route['src'])[1:])} → {PATH.join(words.store(*route['dst']))}"
+        name = f"{PATH.join(words.store(*route['src']))} → {PATH.join(words.store(*route['dst']))}"
         notes.append(
             {
                 "cls": "info",
+                "elsewhere": route["src"][:2] not in shown,
                 "text": t(
                     f"conductor.rt_note_pulls_{'one' if total == 1 else 'other'}", n=total, route=name, parts=said
                 ),

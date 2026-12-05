@@ -5026,6 +5026,8 @@ button.topo-gear svg { width: 13px; height: 13px; }
 .rt-headline { margin: 0 0 4px; }
 .rt-notes { margin: 0 0 10px; padding-left: 18px; font-size: 0.82rem; }
 .rt-notes .is-warn { color: var(--warn); }
+/* Another cluster's pulls into a datastore both use: there, but not this cluster's data. */
+.rt-notes .is-elsewhere { color: var(--muted); }
 .rt-note-tip { cursor: help; }
 .rt-defs { position: absolute; width: 0; height: 0; }
 /* The cluster's maintenance window: a light tint with a fine hatch behind the bars (and in the axis). */

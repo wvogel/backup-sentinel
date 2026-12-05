@@ -613,12 +613,27 @@ class EmptyStateTests(ViewTestCase):
         ]  # fmt: skip
         notes = [n for n in build(data(), pulls=pulls)["notes"] if " pulls " in n["text"]]
         self.assertEqual(len(notes), 1, notes)  # the route of a datastore the diagram does not show: no note
-        # short, the destination whole (with its PBS); the reasons in words in the hover
-        self.assertEqual(notes[0]["text"], "4 pulls store-a → off.example.de | store-c | site: 3 wait, 1 next")
+        # short, both ends whole (with their PBS); the reasons in words in the hover
+        self.assertFalse(notes[0]["elsewhere"])
+        self.assertEqual(
+            notes[0]["text"], "4 pulls pbs-main | store-a → off.example.de | store-c | site: 3 wait, 1 next"
+        )
         self.assertEqual(notes[0]["tip"], "3 wait, datastore busy\n1 start next")
         one = [{**pulls[0], "counts": {"line": 2, "busy": 3}}]
         (note,) = [n for n in build(data(), pulls=one)["notes"] if " pulls " in n["text"]]
-        self.assertEqual(note["text"], "5 pulls store-a → off.example.de | store-c | site: wait")
+        self.assertEqual(note["text"], "5 pulls pbs-main | store-a → off.example.de | store-c | site: wait")
+
+    def test_another_clusters_pulls_into_a_shared_datastore_come_last_and_marked(self) -> None:
+        pulls = [
+            {"src": ("other.example.de", "x", ""), "dst": (HOST, "store-a", "theirs"), "counts": {"running": 2}},
+            {"src": (HOST, "store-a", ""), "dst": ("off.example.de", "store-c", "site"), "counts": {"next": 1}},
+        ]
+        notes = [n for n in build(data(), pulls=pulls)["notes"] if " pull" in n["text"]]
+        self.assertEqual([n["elsewhere"] for n in notes], [False, True])  # this cluster's first
+        self.assertEqual(notes[1]["text"], "2 pulls other.example.de | x → pbs-main | store-a | theirs: running")
+        page = (ROOT / "templates" / "_conductor_run.html").read_text()
+        self.assertIn("{% if note.elsewhere %} is-elsewhere{% endif %}", page)
+        self.assertIn(".rt-notes .is-elsewhere { color: var(--muted); }", (ROOT / "static" / "style.css").read_text())
 
     def test_a_note_names_the_guest_of_its_group(self) -> None:
         waits = {(HOST, "store-a", "", "vm/100"): "backup", (HOST, "store-a", "", "vm/7"): "backup"}
