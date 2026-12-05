@@ -566,7 +566,13 @@ class VmHistoryTests(DbTestCase):
         client = TestClient(app)
         ok = client.get(f"/api/clusters/test/vms/{self.vm_id}/history")
         self.assertEqual(ok.status_code, 200)
-        self.assertEqual(len(ok.json()["events"]), 3)
+        events = ok.json()["events"]
+        # A bar is a day: 30 entries, the days without a backup empty, today's last.
+        self.assertEqual(len(events), 30)
+        self.assertEqual([e["size_bytes"] for e in events if e["status"] != "none"], [1002, 1001, 1000])
+        self.assertEqual(events[-1]["size_bytes"], 1000)
+        empty = next(e for e in events if e["status"] == "none")
+        self.assertEqual((empty["backups"], empty["size_bytes"], empty["full_backup"]), (0, None, None))
         self.assertEqual(client.get("/api/clusters/test/vms/999999/history").status_code, 404)
 
     def test_probe_timeout_is_saved_and_shown_again(self) -> None:

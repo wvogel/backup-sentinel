@@ -49,10 +49,11 @@
       const v = e[spec.key];
       const bar = document.createElement("span");
       bar.className = "vm-history-bar is-" + (e.status === "ok" ? (e.full_backup ? "full" : "ok") : e.status);
-      bar.style.height = v ? Math.max(4, Math.round((v / max) * 100)) + "%" : "4%";
-      bar.dataset.tooltip = e.label + ": " + (v !== null && v !== undefined ? spec.fmt(v) : "–")
+      // A bar is a day: a day without a backup keeps its place, empty.
+      bar.style.height = e.status === "none" ? "100%" : v ? Math.max(4, Math.round((v / max) * 100)) + "%" : "4%";
+      bar.dataset.tooltip = e.label + ": " + (e.status === "none" ? T("spark.none") : v !== null && v !== undefined ? spec.fmt(v) : "–")
         + (e.backups > 1 ? " · " + T("cluster.history_runs").replace("{n}", e.backups) : "")
-        + (e.full_backup ? " · " + T("spark.full") : "") + (e.status !== "ok" ? " · " + T("spark." + e.status) : "");
+        + (e.full_backup ? " · " + T("spark.full") : "") + (e.status !== "ok" && e.status !== "none" ? " · " + T("spark." + e.status) : "");
       bars.append(bar);
     }
     box.append(head, bars);

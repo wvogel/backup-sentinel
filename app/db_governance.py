@@ -393,12 +393,14 @@ def vm_backup_history(vm_id: int, days: int = 30) -> list[dict[str, Any]]:
 
     VMs backed up several times a day would otherwise get hundreds of bars. Like the
     table sparkline, a day is ok/deleted/failed and carries its latest successful
-    backup's values; `backups` counts the runs of that day.
+    backup's values; `backups` counts the runs of that day, `day` is the backup day (a night's
+    backups belong to the day they started on: the day turns at noon).
     """
     with connect() as conn, conn.cursor() as cur:
         cur.execute(
             """
             SELECT
+                ((started_at - make_interval(hours => %s)) AT TIME ZONE %s)::date AS day,
                 MAX(started_at) AS started_at,
                 COUNT(*) AS backups,
                 BOOL_OR(status = 'ok' AND removed_at IS NULL) AS has_ok,
@@ -412,10 +414,10 @@ def vm_backup_history(vm_id: int, days: int = 30) -> list[dict[str, Any]]:
             FROM backup_events
             WHERE vm_id = %s AND started_at >= NOW() - make_interval(days => %s)
               AND (status <> 'ok' OR COALESCE(size_bytes, 0) > 1)
-            GROUP BY ((started_at - make_interval(hours => %s)) AT TIME ZONE %s)::date
+            GROUP BY 1
             ORDER BY 1
             """,
-            (vm_id, days, BACKUP_DAY_OFFSET_HOURS, DEFAULT_TIMEZONE),
+            (BACKUP_DAY_OFFSET_HOURS, DEFAULT_TIMEZONE, vm_id, days),
         )
         rows = list(cur.fetchall())
     for row in rows:

@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import logging
 import time as _time
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
@@ -11,6 +12,7 @@ from pydantic import ValidationError as PydanticValidationError
 from starlette import status
 
 from app import db
+from app.config import BACKUP_DAY_OFFSET_HOURS, DEFAULT_TIMEZONE
 from app.i18n import get_language, t
 from app.models import RestoreTestCreate
 from app.services import job_view, report_archive, sync_progress, topology_store
@@ -226,23 +228,37 @@ def vm_history(cluster_slug: str, vm_id: int) -> dict:
     cluster = db.get_cluster_by_slug(cluster_slug)
     if not cluster or not db.get_vm_for_cluster(cluster["id"], vm_id):
         raise HTTPException(status_code=404, detail="VM not found")
-    events = db.vm_backup_history(vm_id, days=30)
-    return {
-        "events": [
+    return {"events": history_days(db.vm_backup_history(vm_id, days=HISTORY_DAYS), datetime.now(UTC))}
+
+
+HISTORY_DAYS = 30
+_HISTORY_VALUES = ("size_bytes", "duration_seconds", "throughput_bps", "reused_pct", "full_backup")
+
+
+def history_days(events: list[dict[str, Any]], now: datetime, days: int = HISTORY_DAYS) -> list[dict[str, Any]]:
+    """One entry per backup day of the last `days`, oldest first, today last: a bar is a day. A day without a
+    backup is an entry of its own (status "none", no values), so the charts keep their time axis."""
+    by_day = {event["day"]: event for event in events}
+    local = now.astimezone(ZoneInfo(DEFAULT_TIMEZONE)) - timedelta(hours=BACKUP_DAY_OFFSET_HOURS)
+    today: date = local.date()
+    out = []
+    for back in range(days - 1, -1, -1):
+        day = today - timedelta(days=back)
+        event = by_day.get(day)
+        if event is None:
+            out.append({"date": day.isoformat(), "label": day.strftime("%d.%m."), "status": "none", "backups": 0}
+                       | dict.fromkeys(_HISTORY_VALUES))  # fmt: skip
+            continue
+        out.append(
             {
                 "date": event["started_at"].isoformat(),
                 "label": datetime_local(event["started_at"], "%d.%m. %H:%M"),
                 "status": event["status"],
                 "backups": event["backups"],
-                "size_bytes": event["size_bytes"],
-                "duration_seconds": event["duration_seconds"],
-                "throughput_bps": event["throughput_bps"],
-                "reused_pct": event["reused_pct"],
-                "full_backup": event["full_backup"],
             }
-            for event in events
-        ]
-    }
+            | {key: event[key] for key in _HISTORY_VALUES}
+        )
+    return out
 
 
 @router.get("/clusters/{cluster_slug}/vms/{vm_id}/restore-tests", response_class=HTMLResponse)

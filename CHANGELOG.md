@@ -5,6 +5,11 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.14.2] - 2026-12-05
+
+### Changed
+- Backup history of a guest: a bar is a day. The four charts always span the last 30 backup days, today's last; a day without a backup keeps its place and stays empty (its tooltip says so) instead of the bars moving together.
+
 ## [v4.14.1] - 2026-12-05
 
 ### Changed
