@@ -278,7 +278,7 @@ def _names(items: list[str]) -> str:
 
 def _label(ctx: Context, host: str, store: str) -> str:
     name = next((p.name for p in ctx.pbs if p.host == host), host)
-    return f"{name} / {store}"
+    return f"{name} | {store}"
 
 
 # --- the checks: each returns the rows of its kind ------------------------------------------
@@ -923,7 +923,7 @@ def protection_notes(cluster_id: int, names: Mapping[int, str]) -> _Protection:
             if f.copy.cluster_id == cluster_id
         ),
         ambiguous=tuple(
-            ("/".join(p for p in key if p), " / ".join(p for p in key[:3] if p) + ": " + guests(key))
+            ("/".join(p for p in key if p), " | ".join(p for p in key[:3] if p) + ": " + guests(key))
             for key in planner.ambiguous_offsite(state)
             if any(c.offsite == key for c in mine)
         ),

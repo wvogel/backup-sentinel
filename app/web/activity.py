@@ -30,7 +30,7 @@ Namer = Callable[[str, str, str], str | None]  # (store, namespace, group) -> th
 
 
 def _guest_path(path: str, store: str, name: Namer | None) -> str:
-    """ "[ns/]vm/100[/time]" of a PBS task as "[ns / ]NAME vm/100[/time]": a group never without its guest's
+    """ "[ns/]vm/100[/time]" of a PBS task as "[ns | ]NAME vm/100[/time]": a group never without its guest's
     name where it is known (by its place on this PBS, never by the bare vmid)."""
     parts = [p for p in str(path).split("/") if p]
     at = next((i for i, p in enumerate(parts[:-1]) if p in ("vm", "ct", "host")), None)
@@ -39,7 +39,7 @@ def _guest_path(path: str, store: str, name: Namer | None) -> str:
     ns, group, rest = "/".join(parts[:at]), "/".join(parts[at : at + 2]), parts[at + 2 :]
     found = name(store, ns, group)
     text = "/".join([f"{found} {group}" if found else group, *rest])
-    return f"{ns} / {text}" if ns else text
+    return f"{ns} | {text}" if ns else text
 
 
 def _what(task: dict[str, Any], name: Namer | None = None) -> str:

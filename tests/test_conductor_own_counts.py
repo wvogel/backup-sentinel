@@ -63,5 +63,5 @@ def test_the_replication_badge_lists_each_running_pull_of_the_cluster(monkeypatc
     monkeypatch.setattr(timeline_view.guest_names, "labeller",
                         lambda: lambda key: f"{names[tuple(key)]} {key[3]}" if tuple(key) in names else key[3])  # fmt: skip
     found = timeline_view.own_pulls_by_cluster()
-    assert found[1] == ["web vm/100: store-a → store-off / a", "vm/101: store-a → store-off / a"]
+    assert found[1] == ["web vm/100: store-a → store-off | a", "vm/101: store-a → store-off | a"]
     assert len(found[2]) == 1

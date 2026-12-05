@@ -112,7 +112,7 @@ def _title(host: str, store: str) -> str:
     from app import db
 
     name = pbs_topology.display_names(db.list_pbs_connections()).get(host) or host
-    return f"{name} / {store}"
+    return f"{name} | {store}"
 
 
 def preview_of(insp: Inspection, title: str) -> dict[str, Any]:

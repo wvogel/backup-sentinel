@@ -1056,7 +1056,7 @@
   "conductor.keep-monthly": "monthly",
   "conductor.keep-yearly": "yearly",
   "conductor.ds_open": "Run settings",
-  "conductor.ds_title": "Run – {pbs} / {store}",
+  "conductor.ds_title": "Run – {pbs} | {store}",
   "conductor.slow": "Slow datastore (only 1 heavy task at a time)",
   "conductor.gc_days": "GC every … days",
   "conductor.verify_days": "Re-verify after … days",

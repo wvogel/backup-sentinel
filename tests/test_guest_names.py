@@ -66,11 +66,11 @@ class Shown(unittest.TestCase):
         def name(store, ns, group):
             return {("store-a", "one", "vm/100"): "web-one"}.get((store, ns, group))
 
-        self.assertEqual(activity._guest_path("one/vm/100", "store-a", name), "one / web-one vm/100")
+        self.assertEqual(activity._guest_path("one/vm/100", "store-a", name), "one | web-one vm/100")
         self.assertEqual(activity._guest_path("vm/100", "store-a", name), "vm/100")  # another namespace: no name
         self.assertEqual(
             activity._guest_path("one/vm/100/2026-11-28T02:00:00Z", "store-a", name),
-            "one / web-one vm/100/2026-11-28T02:00:00Z",
+            "one | web-one vm/100/2026-11-28T02:00:00Z",
         )
         self.assertEqual(activity._guest_path("job-1", "store-a", name), "job-1")
 

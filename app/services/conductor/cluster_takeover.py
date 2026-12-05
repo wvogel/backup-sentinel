@@ -219,7 +219,7 @@ def _plans(cluster_id: int) -> tuple[list[dict[str, Any]], dict[int, GuestPlan],
     plans, targets = page.load_plans(cluster_id, vm_rows)
     hosts = {c["id"]: c["name"] for c in db.list_pbs_connections()}
     places = {
-        t["storage_id"]: " / ".join(p for p in (hosts.get(t.get("pbs_id")) or t.get("server") or "", t["datastore"],
+        t["storage_id"]: " | ".join(p for p in (hosts.get(t.get("pbs_id")) or t.get("server") or "", t["datastore"],
                                                  t.get("namespace") or "") if p)
         for t in targets
     }  # fmt: skip

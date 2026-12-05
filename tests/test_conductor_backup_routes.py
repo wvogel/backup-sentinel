@@ -131,7 +131,7 @@ class PreviewRender(RoutesCase):
         from app.services.conductor.readiness import Check
 
         cov = cluster_takeover.Coverage(
-            [cluster_takeover.GuestTarget(100, "web", "pbs-a", "pbs-frankfurt / nas-x1-volume1", "daily"),
+            [cluster_takeover.GuestTarget(100, "web", "pbs-a", "pbs-frankfurt | nas-x1-volume1", "daily"),
              cluster_takeover.GuestTarget(101, "tmpl", None, "", "daily")],
             [cluster_takeover.Dropped(100, "web", "pbs-b", "backup-b", "second_target")],
         )  # fmt: skip

@@ -103,7 +103,7 @@ class OffsiteSyncPage(ClusterPageCase):
         self.assertIn("snapshot 20.11. 20:15", info["tip"])  # 19:15 UTC is 20:15 local
         self.assertIn("volume 2 of 2", info["tip"])
         self.assertIn("job 25 %", info["tip"])
-        self.assertIn("pbs-c / store-c", info["since"])
+        self.assertIn("pbs-c | store-c", info["since"])
         states = [(v["key"], v["state"], v["text"]) for v in info["volumes"]]
         self.assertEqual(states, [("scsi0", "done", "offsite ✓"), ("scsi1", "running", "offsite running")])
         self.assertEqual(info["volumes"][0]["tip"], "Copied offsite: 22.703 GiB · 50.481 MiB/s")

@@ -196,6 +196,6 @@ def test_the_run_tab_names_a_gc_and_a_verify_held_for_an_interrupted_pull() -> N
     finally:
         set_language("de")
     assert [x for x in texts if "interrupted" in x] == [
-        "GC waits: the interrupted sync of vm/100 into pbs-b / store-b is resumed first (at most until 10.12. 21:00).",
-        "Verify on pbs-b / store-b waits: the interrupted sync of vm/100 goes first (sync window from 29.11. 01:00).",
+        "GC waits: the interrupted sync of vm/100 into pbs-b | store-b is resumed first (at most until 10.12. 21:00).",
+        "Verify on pbs-b | store-b waits: the interrupted sync of vm/100 goes first (sync window from 29.11. 01:00).",
     ]

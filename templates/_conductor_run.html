@@ -108,7 +108,7 @@
       {% for lane in run.lanes %}
       <div class="rt-lane is-{{ lane.kind }}" data-lane="{{ lane.id }}">
         <div class="rt-name{% if lane.rows|length == 1 %} is-single{% endif %}">
-          <span class="rt-name-text">{% for part in lane.parts %}<span class="nb">{{ part }}</span>{% if not loop.last %} / {% endif %}{% endfor %}</span>
+          <span class="rt-name-text">{% for part in lane.parts %}<span class="nb">{{ part }}</span>{% if not loop.last %} | {% endif %}{% endfor %}</span>
           {% if lane.slow %}<span class="rt-chip">{{ t('conductor.rt_slow') }}</span>{% endif %}
           {% if lane.ds_off %}<span class="rt-chip is-muted">{{ t('conductor.rt_ds_off') }}</span>{% endif %}
           {% if lane.ds_dry %}<span class="rt-chip is-muted">{{ t('conductor.rt_ds_dry') }}</span>{% endif %}

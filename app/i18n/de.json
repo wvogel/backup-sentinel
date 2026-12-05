@@ -1056,7 +1056,7 @@
   "conductor.keep-monthly": "monatliche",
   "conductor.keep-yearly": "jährliche",
   "conductor.ds_open": "Ablauf-Einstellungen",
-  "conductor.ds_title": "Ablauf – {pbs} / {store}",
+  "conductor.ds_title": "Ablauf – {pbs} | {store}",
   "conductor.slow": "Langsamer Datastore (nur 1 schwerer Vorgang gleichzeitig)",
   "conductor.gc_days": "GC alle … Tage",
   "conductor.verify_days": "Verify wiederholen nach … Tagen",

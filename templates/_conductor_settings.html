@@ -86,7 +86,7 @@
       <div class="conductor-ret-list">
         {% for g in conductor.retention %}
         <div class="conductor-ns">
-          <strong class="conductor-ns-name">{% if g.prefix %}{{ g.prefix }} {% endif %}{% for part in g.parts %}<span class="nb">{{ part }}</span>{% if not loop.last %} / {% endif %}{% endfor %}</strong>
+          <strong class="conductor-ns-name">{% if g.prefix %}{{ g.prefix }} {% endif %}{% for part in g.parts %}<span class="nb">{{ part }}</span>{% if not loop.last %} | {% endif %}{% endfor %}</strong>
           {{ namespace_grid(g, loop.index0, conductor.keep_keys) }}
           {%- if g.unplaced %}<p class="muted conductor-hint conductor-ret-unplaced">{{ g.unplaced_text }}</p>{% endif %}
         </div>

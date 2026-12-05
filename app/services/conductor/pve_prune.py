@@ -307,7 +307,7 @@ def sentences(entry: Entry, now: datetime | None = None) -> list[dict[str, str]]
 
 def _place_label(place: Place, names: Mapping[str, str]) -> str:
     host, store, ns = place
-    return f"{names.get(host) or host} / {store}" + (f" / {ns}" if ns else "")
+    return f"{names.get(host) or host} | {store}" + (f" | {ns}" if ns else "")
 
 
 def _guests_text(entry: Entry) -> str:

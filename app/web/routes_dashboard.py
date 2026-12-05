@@ -71,7 +71,7 @@ def _maintenance(cluster_id: int) -> dict | None:
         return None
     if not stores:
         return None
-    missing = [f"{host} / {store}" for host, store in stores if modes.get((host, store)) != "active"]
+    missing = [f"{host} | {store}" for host, store in stores if modes.get((host, store)) != "active"]
     return {"total": len(stores), "active": len(stores) - len(missing), "missing": missing}
 
 

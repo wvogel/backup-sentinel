@@ -116,7 +116,7 @@ class ConductorPageTestCase(unittest.TestCase):
         weekly = self.row(html, 101)
         self.assertIn(
             '<span class="conductor-line">pbs-a&nbsp;·&nbsp;weekly</span>'
-            '<span class="conductor-line">→&nbsp;pbs-c.example.de / store-c</span>',
+            '<span class="conductor-line">→&nbsp;pbs-c.example.de | store-c</span>',
             weekly,
         )
         self.assertIn("no backup", self.row(html, 102))
@@ -139,8 +139,8 @@ class ConductorPageTestCase(unittest.TestCase):
         html = self.page(ADMIN)
         dialogs = html.split('<dialog class="log-dialog conductor-dialog conductor-ds-dialog"')[1:]
         dialog = next(d for d in dialogs if 'name="store" value="store-a"' in d)
-        self.assertIn('aria-label="Run – pbs-a / store-a"', dialog)
-        self.assertRegex(dialog, r'<h3 id="conductor-ds-title-[^"]*">Run – pbs-a / store-a</h3>')
+        self.assertIn('aria-label="Run – pbs-a | store-a"', dialog)
+        self.assertRegex(dialog, r'<h3 id="conductor-ds-title-[^"]*">Run – pbs-a | store-a</h3>')
 
     def test_the_header_and_row_cells_line_up(self) -> None:
         for headers, extra in ((ADMIN, 1), (VIEWER, 0)):
@@ -152,7 +152,7 @@ class ConductorPageTestCase(unittest.TestCase):
     def test_viewer_sees_the_column_read_only_when_the_conductor_is_on(self) -> None:
         html = self.page(VIEWER)
         self.assertIn("Backup → Offsite", html)
-        self.assertIn("pbs-c.example.de / store-c", html)
+        self.assertIn("pbs-c.example.de | store-c", html)
         for hidden in ("conductor-box", "js-conductor-row", "conductor-bulk", "topo-gear", "conductor-ds-dialog"):
             self.assertNotIn(hidden, html)
 
@@ -282,8 +282,8 @@ class ConductorPageTestCase(unittest.TestCase):
     def test_offsite_label_and_tooltip_use_the_pbs_display_name_else_the_host(self) -> None:
         # pbs-c is not registered: the host stands in for its name (the source, pbs-a, shows its name).
         weekly = self.row(self.page(ADMIN), 101)
-        self.assertIn('<span class="conductor-line">→&nbsp;pbs-c.example.de / store-c</span>', weekly)
-        self.assertIn('data-tooltip="Backup: pbs-a · weekly\nOffsite: pbs-c.example.de / store-c"', weekly)
+        self.assertIn('<span class="conductor-line">→&nbsp;pbs-c.example.de | store-c</span>', weekly)
+        self.assertIn('data-tooltip="Backup: pbs-a · weekly\nOffsite: pbs-c.example.de | store-c"', weekly)
         # Registered under a short name, the label and the tooltip show that name.
         db.upsert_pbs_connection(
             self.cid,
@@ -296,15 +296,15 @@ class ConductorPageTestCase(unittest.TestCase):
         )
         html = self.page(ADMIN)
         weekly = self.row(html, 101)
-        self.assertIn('<span class="conductor-line">→&nbsp;offsite-c / store-c</span>', weekly)
-        self.assertIn('data-tooltip="Backup: pbs-a · weekly\nOffsite: offsite-c / store-c"', weekly)
+        self.assertIn('<span class="conductor-line">→&nbsp;offsite-c | store-c</span>', weekly)
+        self.assertIn('data-tooltip="Backup: pbs-a · weekly\nOffsite: offsite-c | store-c"', weekly)
         self.assertNotIn("→&nbsp;pbs-c.example.de", weekly)
         # One route reads the same in the selects and the dialogs.
         self.assertIn(
-            (str(self.route), "pbs-a / store-a → offsite-c / store-c", False), self.options(html, "default_route")
+            (str(self.route), "pbs-a | store-a → offsite-c | store-c", False), self.options(html, "default_route")
         )
-        self.assertIn(f'<option value="route:{self.route}">pbs-a / store-a → offsite-c / store-c</option>', html)
-        self.assertIn('class="conductor-route-label">pbs-a / store-a → offsite-c / store-c</strong>', html)
+        self.assertIn(f'<option value="route:{self.route}">pbs-a | store-a → offsite-c | store-c</option>', html)
+        self.assertIn('class="conductor-route-label">pbs-a | store-a → offsite-c | store-c</strong>', html)
 
     def test_name_spans_carry_the_no_break_class(self) -> None:
         row = self.row(self.page(ADMIN), 100)
@@ -331,8 +331,8 @@ class ConductorPageTestCase(unittest.TestCase):
             self.options(html, "default_route"),
             [
                 ("", "none", False),
-                (str(self.route), "pbs-a / store-a → pbs-c.example.de / store-c", False),
-                (str(other), "pbs-a / store-b / x → pbs-c.example.de / store-d / y", True),
+                (str(self.route), "pbs-a | store-a → pbs-c.example.de | store-c", False),
+                (str(other), "pbs-a | store-b | x → pbs-c.example.de | store-d | y", True),
             ],
         )
         self.assertNotIn("conductor-routes-hint", html)
@@ -429,7 +429,7 @@ class ConductorPageTestCase(unittest.TestCase):
         self.assertIn('<circle cx="18"', with_offsite)  # arrow into a target
         plain = re.search(r'<span class="conductor-mini"[^>]*>(.*?)</svg>', self.row(html, 100), re.S).group(1)
         self.assertIn('<circle cx="12" cy="12" r="3"/>', plain)
-        self.assertIn('data-tooltip="Backup: pbs-a · weekly\nOffsite: pbs-c.example.de / store-c"', self.row(html, 101))
+        self.assertIn('data-tooltip="Backup: pbs-a · weekly\nOffsite: pbs-c.example.de | store-c"', self.row(html, 101))
         self.assertIn('data-tooltip="no backup"', self.row(html, 102))
 
     def test_the_run_tab_marker_comes_from_the_service(self) -> None:
@@ -503,7 +503,7 @@ class ConductorPageTestCase(unittest.TestCase):
             [
                 ("default", "default (= none)"),
                 ("none", "none"),
-                (f"route:{self.route}", "pbs-a / store-a → pbs-c.example.de / store-c"),
+                (f"route:{self.route}", "pbs-a | store-a → pbs-c.example.de | store-c"),
             ],
         )
         self.assertEqual(
@@ -529,7 +529,7 @@ class ConductorPageTestCase(unittest.TestCase):
     def test_the_default_labels_show_the_resolved_defaults(self) -> None:
         db.set_conductor_cluster(self.cid, default_offsite_route=self.route)
         dialog = self.dialog(self.page(ADMIN))
-        self.assertIn("default (= pbs-a / store-a → pbs-c.example.de / store-c)", dialog)
+        self.assertIn("default (= pbs-a | store-a → pbs-c.example.de | store-c)", dialog)
 
     def test_the_bar_offers_no_backup_as_a_target_value(self) -> None:
         html = self.page(ADMIN)
@@ -595,7 +595,7 @@ class ConductorPageTestCase(unittest.TestCase):
         self.assertIn('name="next" value="/clusters/a#run-settings"', block)
         names = re.findall(r'<strong class="conductor-ns-name">(.*?)</strong>', block, re.S)
         plain = [re.sub(r"<[^>]+>", "", n).strip() for n in names]
-        self.assertEqual(plain, ["pbs-a / store-a", "pbs-a / store-b", "Offsite: pbs-c / store-c"])
+        self.assertEqual(plain, ["pbs-a | store-a", "pbs-a | store-b", "Offsite: pbs-c | store-c"])
         # Each grid names its namespace and has its rows; the header (the keep-* names) once per grid.
         self.assertEqual(block.count('name="ns_store"'), 3)
         self.assertEqual(block.count("conductor-keepgrid-head"), 3 * 6)
@@ -931,9 +931,9 @@ class PlanTooltipLines(unittest.TestCase):
         self.addCleanup(set_language, "de")
         self.assertEqual(_plan_tip(self.plan(), None, []), "Backup: pbs-a")
         self.assertEqual(
-            _plan_tip(self.plan(cadence="weekly"), "pbs-c / store-c", []),
-            "Backup: pbs-a · weekly\nOffsite: pbs-c / store-c",
+            _plan_tip(self.plan(cadence="weekly"), "pbs-c | store-c", []),
+            "Backup: pbs-a · weekly\nOffsite: pbs-c | store-c",
         )
         set_language("de")
-        self.assertEqual(_plan_tip(self.plan(), "pbs-c / store-c", []), "Backup: pbs-a\nOffsite: pbs-c / store-c")
+        self.assertEqual(_plan_tip(self.plan(), "pbs-c | store-c", []), "Backup: pbs-a\nOffsite: pbs-c | store-c")
         self.assertEqual(_plan_tip(self.plan(backup=False), None, []), "kein Backup")

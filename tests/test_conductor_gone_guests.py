@@ -320,7 +320,7 @@ class GoneGuestTest(ClusterPageCase):
         self.assertIn(
             last.astimezone(timeline_view.ZoneInfo(timeline_view.DEFAULT_TIMEZONE)).strftime("%d.%m.%Y"), part
         )
-        self.assertIn("pbs-a / store-a", part)
+        self.assertIn("pbs-a | store-a", part)
         self.assertIn("2 snapshots", part)
         self.assertIn("never deletes them", part)
         self.assertIn("remove the backup group in PBS by hand", part)
@@ -337,11 +337,11 @@ class GoneGuestTest(ClusterPageCase):
         self.backup_event(100, self.now - timedelta(days=21))
         self.missing(100)
         (gone,) = timeline_view.load_gone(db.list_cluster_guests(self.cid))
-        self.assertIn("pbs-a / store-a: 1 snapshot", " ".join(gone["where"]))
+        self.assertIn("pbs-a | store-a: 1 snapshot", " ".join(gone["where"]))
         set_language("de")
         self.addCleanup(set_language, "en")
         (gone,) = timeline_view.load_gone(db.list_cluster_guests(self.cid))
-        self.assertIn("pbs-a / store-a: 1 Snapshot", " ".join(gone["where"]))
+        self.assertIn("pbs-a | store-a: 1 Snapshot", " ".join(gone["where"]))
 
     def test_each_tab_shows_the_most_important_boxes_first(self) -> None:
         """Ablauf: active operation, timeline; Einstellungen: the settings; Bereitschaft: readiness, PVE prunes

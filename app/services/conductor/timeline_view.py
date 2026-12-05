@@ -246,7 +246,7 @@ class _Names:
         return [self.pbs(host), store, *([ns] if ns else [])]
 
 
-PATH = " / "  # PBS / datastore / namespace: readable with the blanks (operator decision 2026-12-04)
+PATH = " | "  # PBS | datastore | namespace: a bar, so it never reads like the slash of vm/100 (operator decision 2026-12-05)
 # Reasons that only say "it is due": the norm, so the table's reason column stays empty for them.
 PLAIN_REASONS = frozenset({"due_daily", "due_weekly", "due_hourly"})
 
@@ -633,7 +633,7 @@ def _lane_label(lane: Mapping[str, Any], words: _Names) -> tuple[str, list[str]]
     if lane["kind"] == "node":
         return lane["label"], [lane["label"]]
     parts = [words.pbs(lane["host"]), lane["store"]]
-    return " / ".join(parts), parts
+    return PATH.join(parts), parts
 
 
 def _ds_lane_ids(data: Mapping[str, Any]) -> list[Mapping[str, Any]]:
@@ -693,7 +693,7 @@ def _notes(
     shown = {(lane["host"], lane["store"]) for lane in _ds_lane_ids(data)}
     for host, store in sorted(set(info.not_ready) & shown):
         notes.append(
-            {"cls": "info", "text": t("conductor.rt_note_not_ready", name=" / ".join([words.pbs(host), store]))}
+            {"cls": "info", "text": t("conductor.rt_note_not_ready", name=PATH.join([words.pbs(host), store]))}
         )
     for host, store, ns, group in sorted(k for k in info.unchanged if (k[0], k[1]) in shown):
         notes.append(
@@ -1313,7 +1313,7 @@ def _backup_place(place: str) -> tuple[str, str, str, str]:
     if place.startswith("pbs:"):
         server, _, rest = place[4:].partition("/")
         store, _, ns = rest.partition("/")
-        return " / ".join(p for p in (server, store, ns) if p), server, store, ns
+        return PATH.join(p for p in (server, store, ns) if p), server, store, ns
     return place.removeprefix("pve:") or "–", "", "", ""
 
 
@@ -1858,7 +1858,7 @@ def own_counts_by_cluster(now: datetime) -> dict[int, dict[str, int]]:
 
 
 def own_pulls_by_cluster() -> dict[int, list[str]]:
-    """cluster id → Sentinel's pulls that run right now, one line each ("NAME vm/100: source → offsite / ns"):
+    """cluster id → Sentinel's pulls that run right now, one line each ("NAME vm/100: source → offsite | ns"):
     the start page's replication badge counts pulls, not routes. A pull is the cluster's when its offsite and
     its source datastore are both in the cluster's diagram (as `own_counts_by_cluster` counts it)."""
     pulls = [t_ for t_ in db.open_own_tasks() if t_["kind"] == "sync" and t_.get("src_host")]

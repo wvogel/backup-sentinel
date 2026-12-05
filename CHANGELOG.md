@@ -5,6 +5,11 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.12.10] - 2026-12-05
+
+### Changed
+- Places are written with a bar between PBS, datastore and namespace ("pbs | store | namespace") instead of a slash, everywhere: Run tab (lanes, notes, tooltips, table), guest settings, retention grids, takeover checklists, readiness checks, the offsite marker of the guest list and the activity tooltip of a PBS. A slash now only stands inside a group (vm/100).
+
 ## [v4.12.9] - 2026-12-05
 
 ### Fixed

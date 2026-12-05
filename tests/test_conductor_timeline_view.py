@@ -281,11 +281,11 @@ class WordsTests(ViewTestCase):
             [
                 "Backup: vm100 vm/100",
                 "28.11. 15:00 – 16:15 (estimated) · 1 h 15 min",
-                "pve1 → pbs-main / store-a",
+                "pve1 → pbs-main | store-a",
                 "Dry run, nothing is started: The daily backup is due.",
             ],
         )
-        self.assertIn("pbs-main / store-b → pbs-main / store-a / berlin", tips[2])
+        self.assertIn("pbs-main | store-b → pbs-main | store-a | berlin", tips[2])
         self.assertIn("The sync is due in this cycle.", tips[2])
         self.assertIn("Verify: vm100 vm/100", tips[3])
         self.assertTrue(tips[4].startswith("GC\n"))
@@ -344,7 +344,7 @@ class WordsTests(ViewTestCase):
 class LaneTests(ViewTestCase):
     def test_nodes_first_then_datastores_named_like_the_diagram(self) -> None:
         view = build(data(), ds_modes={(HOST, "store-a"): "dry_run"})
-        self.assertEqual([lane["label"] for lane in view["lanes"]], ["pve1", "pve2", "pbs-main / store-a"])
+        self.assertEqual([lane["label"] for lane in view["lanes"]], ["pve1", "pve2", "pbs-main | store-a"])
         self.assertEqual(view["lanes"][2]["parts"], ["pbs-main", "store-a"])
         for lane in view["lanes"]:
             self.assertEqual([r["caption"] for r in lane["rows"]], ["Jobs today", "Sentinel"])
@@ -366,7 +366,7 @@ class LaneTests(ViewTestCase):
         for lane in ("node:pve1", DS):
             (bar,) = row_bars(view, lane, True)
             self.assertIs(bar["row"], table_row)
-        self.assertEqual(table_row["where"], ["pve1", "pbs-main / store-a"])
+        self.assertEqual(table_row["where"], ["pve1", "pbs-main | store-a"])
 
     def test_the_table_lists_the_latest_30_newest_first(self) -> None:
         decisions = [
@@ -569,7 +569,7 @@ class EmptyStateTests(ViewTestCase):
     def test_verify_state_not_read_yet(self) -> None:
         view = build(data(), not_ready={(HOST, "store-a"), ("other.example.de", "x")})
         self.assertIn(
-            {"cls": "info", "text": "pbs-main / store-a: verify state not read yet – after the next sync."},
+            {"cls": "info", "text": "pbs-main | store-a: verify state not read yet – after the next sync."},
             view["notes"],
         )
         self.assertEqual(len([n for n in view["notes"] if "verify state" in n["text"]]), 1)
@@ -580,7 +580,7 @@ class EmptyStateTests(ViewTestCase):
         at_root = real("gc", start, start + timedelta(hours=1), group="") | {"host": HOST, "store": "store-a", "ns": ""}
         view = build(data(real=[at_ns, at_root]))
         tips = [bar["tip"] for bar in row_bars(view, DS, False)]
-        self.assertIn("pbs-main / store-a / b", next(tip for tip in tips if tip.startswith("Verify")).split("\n"))
+        self.assertIn("pbs-main | store-a | b", next(tip for tip in tips if tip.startswith("Verify")).split("\n"))
         self.assertFalse(any("pbs-main/store-a" in tip for tip in tips if tip.startswith("GC")), tips)
         where = {job["what"]: job["where"] for job in view["jobs"]}
         self.assertEqual(where, {"Verify": ["pbs-main", "store-a", "b"], "GC": ["pbs-main", "store-a"]})
@@ -594,23 +594,23 @@ class EmptyStateTests(ViewTestCase):
         notes = [n for n in build(data(), pulls=pulls)["notes"] if " pulls " in n["text"]]
         self.assertEqual(len(notes), 1, notes)  # the route of a datastore the diagram does not show: no note
         # short, the destination whole (with its PBS); the reasons in words in the hover
-        self.assertEqual(notes[0]["text"], "4 pulls store-a → off.example.de / store-c / site: 3 wait, 1 next")
+        self.assertEqual(notes[0]["text"], "4 pulls store-a → off.example.de | store-c | site: 3 wait, 1 next")
         self.assertEqual(notes[0]["tip"], "3 wait, datastore busy\n1 start next")
         one = [{**pulls[0], "counts": {"line": 2, "busy": 3}}]
         (note,) = [n for n in build(data(), pulls=one)["notes"] if " pulls " in n["text"]]
-        self.assertEqual(note["text"], "5 pulls store-a → off.example.de / store-c / site: wait")
+        self.assertEqual(note["text"], "5 pulls store-a → off.example.de | store-c | site: wait")
 
     def test_a_note_names_the_guest_of_its_group(self) -> None:
         waits = {(HOST, "store-a", "", "vm/100"): "backup", (HOST, "store-a", "", "vm/7"): "backup"}
         bar = real("backup", NOW - timedelta(hours=3), NOW - timedelta(hours=2))  # vm/100 is "vm100" there
         (note,) = [n for n in build(data(real=[{**bar, "ns": ""}]), waits=waits)["notes"] if "tip" in n]
-        self.assertEqual(note["tip"], "pbs-main / store-a: vm100 vm/100, vm/7")  # no name known: the group alone
+        self.assertEqual(note["tip"], "pbs-main | store-a: vm100 vm/100, vm/7")  # no name known: the group alone
         # a bar of the same group in ANOTHER namespace is another cluster's guest: no name rather than a wrong one
         (note,) = [n for n in build(data(real=[{**bar, "ns": "other"}]), waits=waits)["notes"] if "tip" in n]
-        self.assertEqual(note["tip"], "pbs-main / store-a: vm/100, vm/7")
+        self.assertEqual(note["tip"], "pbs-main | store-a: vm/100, vm/7")
         by_place = {**data(), "guest_name": lambda place, group: "seven" if (place[2], group) == ("", "vm/7") else None}
         (note,) = [n for n in build(by_place, waits=waits)["notes"] if "tip" in n]
-        self.assertEqual(note["tip"], "pbs-main / store-a: vm/100, seven vm/7")  # named by its place
+        self.assertEqual(note["tip"], "pbs-main | store-a: vm/100, seven vm/7")  # named by its place
 
     def test_a_verify_that_waits_for_a_write_of_its_group(self) -> None:
         waits = {
@@ -624,8 +624,8 @@ class EmptyStateTests(ViewTestCase):
         self.assertEqual(
             [(n["text"], n["tip"]) for n in notes],
             [
-                ("1 verify waits for tonight's backup.", "pbs-main / store-a: vm/100"),
-                ("2 verifies wait for the offsite pull.", "pbs-main / store-a / offsite: vm/200, vm/201"),
+                ("1 verify waits for tonight's backup.", "pbs-main | store-a: vm/100"),
+                ("2 verifies wait for the offsite pull.", "pbs-main | store-a | offsite: vm/200, vm/201"),
             ],
         )
         self.assertFalse(any("help" in n for n in notes))  # why they wait needs no explanation
@@ -1368,7 +1368,7 @@ class OneTableTests(unittest.TestCase):
 
     def row(self, **kw: object) -> dict:
         base = {"id": 1, "kind": "sync", "mode": "active", "outcome": "ok", "decided_at": NOW, "when": "x",
-                "what": "Sync", "guest": "g", "group": "vm/1", "where": ["a / b"], "reason": "", "note": "",
+                "what": "Sync", "guest": "g", "group": "vm/1", "where": ["a | b"], "reason": "", "note": "",
                 "state": "carried out: done", "log": None, "task_id": 7, "detail": ""}  # fmt: skip
         return {**base, **kw}
 
@@ -1389,7 +1389,7 @@ class OneTableTests(unittest.TestCase):
         rows, more = tv._rows([self.row()], [self.job(), self.job(task_id=None, foreign=True)])
         self.assertEqual([r["mode"] for r in rows], ["active", "real"])
         self.assertEqual((rows[0]["key"], rows[0]["text"], rows[0]["tip"]), ("ok", "", ""))
-        self.assertEqual(rows[1]["where"], ["a / b"])
+        self.assertEqual(rows[1]["where"], ["a | b"])
         self.assertEqual(more, 0)
 
     def test_an_abort_has_no_row_the_aborted_task_says_it_in_its_hover(self) -> None:
