@@ -5,6 +5,11 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.15.0] - 2026-12-05
+
+### Added
+- Running pull in the Run tab: the bar's tooltip names the disk being pulled and since when, and each disk that is through with its size and rate, read from the pull's task log while a page is open. PBS logs nothing within a disk, so there is no percentage.
+
 ## [v4.14.2] - 2026-12-05
 
 ### Changed

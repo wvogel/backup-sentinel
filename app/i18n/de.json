@@ -967,6 +967,8 @@
   "activity.gc_phase_3": "Phase 3 (Chunk-Marker aufräumen)",
   "activity.gc_marked": "{pct} % · {done} von {total} Indexdateien",
   "activity.gc_processed": "{pct} %",
+  "activity.pull_archive": "zieht {disk} · seit {when}",
+  "activity.pull_done": "✓ {disk} · {size} · {rate}",
   "activity.no_progress": "noch kein Fortschritt gemeldet",
   "activity.last_duration": "letzter Lauf dauerte {duration}",
   "jobs.title": "Geplante Jobs",

@@ -181,6 +181,20 @@ class ViewTests(unittest.TestCase):
         marking["last_sweep_seconds"] = 2400
         self.assertEqual(pbs_activity.gc_eta(marking), NOW + timedelta(hours=2, minutes=40))
 
+    def test_running_pulls_are_read_with_the_look_and_found_by_their_upid(self) -> None:
+        state = {"finished": False, "archive": "drive-scsi0.img.fidx", "done": []}
+        jobs = [{"upid": "UPID:p", "job_id": "bs-pull-0123-0"}, {"upid": "UPID:q", "job_id": "bs-pull-0123-1"}]
+        with (
+            mock.patch.object(pbs_activity, "fetch_running_maintenance", return_value=[]),
+            mock.patch.object(pbs_activity, "fetch_running_sync_jobs", return_value=jobs),
+            mock.patch.object(pbs_activity, "pull_state", side_effect=[state, {"finished": True, "done": []}]),
+        ):
+            self.assertIsNone(pbs_activity.pull("UPID:p"))  # rendering asks no PBS
+            pbs_activity.refresh([CONN])
+        self.assertEqual(pbs_activity.pull("UPID:p"), state)
+        self.assertIsNone(pbs_activity.pull("UPID:q"))  # over
+        self.assertIsNone(pbs_activity.pull("UPID:p", max_age=0))  # stale
+
     def test_the_sweep_of_the_last_gc_is_read_once(self) -> None:
         running = task(kind="gc", worker_type="garbage_collection", worker_id="store-a")
         pbs_activity.clear()

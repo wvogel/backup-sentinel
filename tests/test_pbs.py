@@ -486,6 +486,48 @@ class MaintenanceTasksTests(unittest.TestCase):
         with mock.patch.object(pbs, "_pbs_get_payload", return_value={"total": 1, "data": [{"n": 1, "t": "TASK OK"}]}):
             self.assertIsNone(pbs.gc_sweep_seconds(CONN, "UPID:old"))
 
+    PULL = (
+        "2026-12-05T11:00:01+01:00: Starting datastore sync job 'pbs-b:store-a:store-off:site-a:bs-pull-0123-0'",
+        "2026-12-05T11:00:01+01:00: Found 1 groups to sync (out of 25 total)",
+        "2026-12-05T11:00:01+01:00: [vm/109]: re-sync snapshot 2026-11-27T18:01:01Z",
+        "2026-12-05T11:00:03+01:00: [vm/109]: 2026-11-27T18:01:01Z: no data changes",
+        "2026-12-05T11:00:03+01:00: [vm/109]: percentage done: 50.00% (1/2 snapshots)",
+        "2026-12-05T11:00:04+01:00: [vm/109]: 2026-12-04T18:05:00Z: start sync",
+        "2026-12-05T11:00:04+01:00: [vm/109]: 2026-12-04T18:05:00Z/qemu-server.conf.blob: sync archive",
+        "2026-12-05T11:00:04+01:00: [vm/109]: 2026-12-04T18:05:00Z/drive-tpmstate0-backup.img.fidx: sync archive",
+        "2026-12-05T11:00:05+01:00: [vm/109]: 2026-12-04T18:05:00Z/drive-tpmstate0-backup.img.fidx: downloaded 8.265 KiB (11.751 KiB/s)",
+        "2026-12-05T11:00:05+01:00: [vm/109]: 2026-12-04T18:05:00Z/drive-scsi0.img.fidx: sync archive",
+        "2026-12-05T12:04:16+01:00: [vm/109]: 2026-12-04T18:05:00Z/drive-scsi0.img.fidx: downloaded 9.341 GiB (2.484 MiB/s)",
+        "2026-12-05T12:04:16+01:00: [vm/109]: 2026-12-04T18:05:00Z/drive-efidisk0.img.fidx: sync archive",
+    )  # fmt: skip
+
+    def pull(self, lines):
+        tail = [{"n": i + 1, "t": text} for i, text in enumerate(lines)]
+
+        def fake(conn, path, **kwargs):
+            if kwargs["query"]["limit"] == "1":
+                return {"data": tail[:1], "total": len(tail), "active": True}
+            return {"data": tail}
+
+        with mock.patch.object(pbs, "_pbs_get_payload", side_effect=fake):
+            return pbs.pull_state(CONN, "UPID:p")
+
+    def test_a_running_pull_names_the_disk_it_is_on_and_the_ones_through(self) -> None:
+        # PBS logs nothing while it pulls a disk: its start, and what it fetched once it is through.
+        on_disk = self.pull(self.PULL[:10])
+        self.assertEqual(on_disk["archive"], "drive-scsi0.img.fidx")
+        self.assertEqual(on_disk["since"], datetime(2026, 12, 5, 10, 0, 5, tzinfo=UTC))
+        self.assertEqual(
+            on_disk["done"], [{"archive": "drive-tpmstate0-backup.img.fidx", "bytes": 8463, "rate": 12033}]
+        )
+        later = self.pull(self.PULL)
+        self.assertEqual(later["archive"], "drive-efidisk0.img.fidx")
+        self.assertEqual(later["done"][1], {"archive": "drive-scsi0.img.fidx", "bytes": 10029822377, "rate": 2604662})
+        # Between two archives or snapshots nothing is being pulled.
+        self.assertNotIn("archive", self.pull(self.PULL[:9]))
+        self.assertNotIn("archive", self.pull(self.PULL[:6]))
+        self.assertEqual(self.pull([]), {"finished": False, "done": []})
+
     def test_last_run_is_the_same_job_finished_well(self) -> None:
         rows = [
             {"worker_type": "verificationjob", "worker_id": "store-a:v-daily", "starttime": 500},  # running

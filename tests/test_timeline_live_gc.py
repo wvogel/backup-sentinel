@@ -55,3 +55,29 @@ def test_other_bars_and_a_gc_nothing_was_seen_of_stay_as_they_are() -> None:
     task = {"kind": "gc", "store": "store-b", "progress": {"phase": 2, "percent": 50.0}}
     assert live([ended, verify, bar()], task) == [ended, verify, bar()]
     assert live([bar()], None) == [bar()]
+
+
+def test_a_running_pull_tells_its_disks_from_the_last_look() -> None:
+    set_language("en")
+    try:
+        pull = bar(kind="sync", group="vm/109", guest="app01", upid="UPID:p", expected_end=None)
+        state = {
+            "finished": False,
+            "archive": "drive-scsi1.img.fidx",
+            "since": NOW - timedelta(minutes=20),
+            "done": [
+                {"archive": "drive-tpmstate0-backup.img.fidx", "bytes": 8463, "rate": 12033},  # too small to tell
+                {"archive": "drive-scsi0.img.fidx", "bytes": 10 * 1024**3, "rate": 2_500_000},
+            ],
+        }
+        with mock.patch.object(timeline_view.pbs_activity, "pull", return_value=state) as seen:
+            lines = timeline_view._real_tip(pull, TZ, now=NOW).split("\n")
+        seen.assert_called_once_with("UPID:p")
+        assert "pulling scsi1 · since 04:04" in lines
+        assert "✓ scsi0 · 10 GiB · 20 Mb/s" in lines
+        assert not any("tpmstate0" in line for line in lines)
+        # Nothing seen of it (no page polled, or the look is stale): the bar's text as before.
+        with mock.patch.object(timeline_view.pbs_activity, "pull", return_value=None):
+            assert not any("scsi" in line for line in timeline_view._real_tip(pull, TZ, now=NOW).split("\n"))
+    finally:
+        set_language(DEFAULT_LANGUAGE)

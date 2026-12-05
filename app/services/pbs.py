@@ -460,6 +460,38 @@ def sync_task_state(conn: dict[str, Any], upid: str) -> tuple[float | None, bool
     return None, finished
 
 
+_PULL_ARCHIVE_RE = re.compile(r"\]: \S+/(\S+): sync archive\s*$")
+_PULL_DONE_RE = re.compile(
+    r"\]: \S+/(\S+): downloaded ([\d.]+) (B|KiB|MiB|GiB|TiB|PiB) \(([\d.]+) (B|KiB|MiB|GiB|TiB|PiB)/s\)"
+)
+_BINARY = {"B": 1, "KiB": 1024, "MiB": 1024**2, "GiB": 1024**3, "TiB": 1024**4, "PiB": 1024**5}
+
+
+def pull_state(conn: dict[str, Any], upid: str) -> dict[str, Any]:
+    """Where a running pull is, from the end of its task log. PBS logs nothing while it pulls an archive: only
+    its start ("...Z/drive-scsi0.img.fidx: sync archive") and, when it is through, what it fetched
+    ("... downloaded 9.341 GiB (2.484 MiB/s)"). So: {"finished", "archive" (the one being pulled now, absent
+    between two), "since" (when it started), "done": [{"archive", "bytes", "rate"}, ...] in the log's order}."""
+    texts, finished = _task_log_tail(conn, upid, _SYNC_LOG_TAIL, timeout=MAINTENANCE_TIMEOUT)
+    state: dict[str, Any] = {"finished": finished, "done": []}
+    for text in texts:
+        if started := _PULL_ARCHIVE_RE.search(text):
+            state |= {"archive": started.group(1), "since": _log_time(text)}
+        elif done := _PULL_DONE_RE.search(text):
+            state["done"].append(
+                {
+                    "archive": done.group(1),
+                    "bytes": int(float(done.group(2)) * _BINARY[done.group(3)]),
+                    "rate": int(float(done.group(4)) * _BINARY[done.group(5)]),
+                }
+            )
+            if state.get("archive") == done.group(1):
+                state.pop("archive"), state.pop("since")
+        elif ": sync done" in text or ": start sync" in text:  # between two snapshots: nothing is being pulled
+            state.pop("archive", None), state.pop("since", None)
+    return state
+
+
 # Garbage collection and verification, as PBS names the tasks.
 MAINTENANCE_TYPES = {
     "garbage_collection": "gc",

@@ -967,6 +967,8 @@
   "activity.gc_phase_3": "Phase 3 (clean up chunk markers)",
   "activity.gc_marked": "{pct} % · {done} of {total} index files",
   "activity.gc_processed": "{pct} %",
+  "activity.pull_archive": "pulling {disk} · since {when}",
+  "activity.pull_done": "✓ {disk} · {size} · {rate}",
   "activity.no_progress": "no progress reported yet",
   "activity.last_duration": "last run took {duration}",
   "jobs.title": "Scheduled jobs",

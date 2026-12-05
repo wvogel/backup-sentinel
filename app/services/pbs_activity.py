@@ -19,7 +19,14 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from app.services import topology_store
-from app.services.pbs import fetch_running_maintenance, gc_sweep_seconds, last_run, maintenance_progress
+from app.services.pbs import (
+    fetch_running_maintenance,
+    fetch_running_sync_jobs,
+    gc_sweep_seconds,
+    last_run,
+    maintenance_progress,
+    pull_state,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +45,8 @@ _WORKERS = 8
 _cache: dict[int, tuple[float, list[dict[str, Any]]]] = {}
 _next_look: dict[int, float] = {}
 _durations: dict[tuple[int, str, str], tuple[float, dict[str, int | None]]] = {}
+# The pulls running on a PBS at its last look: upid -> where the pull is (`pbs.pull_state`).
+_pulls: dict[int, tuple[float, dict[str, dict[str, Any]]]] = {}
 # Below this share of a phase its pace says too little to extrapolate from.
 _ETA_MIN_PERCENT = 3.0
 _lock = threading.Lock()
@@ -48,6 +57,7 @@ def clear() -> None:
         _cache.clear()
         _next_look.clear()
         _durations.clear()
+        _pulls.clear()
 
 
 def tasks(pbs_id: int, max_age: float = _SHOW_AGE) -> list[dict[str, Any]]:
@@ -104,6 +114,36 @@ def running_gc(pbs_id: int, store: str) -> dict[str, Any] | None:
     return next((task for task in tasks(pbs_id) if task["kind"] == "gc" and task["store"] == store), None)
 
 
+def pull(upid: str, max_age: float = _SHOW_AGE) -> dict[str, Any] | None:
+    """Where the running pull with this UPID was at the last look of its PBS; None once that is stale."""
+    now = time.monotonic()
+    with _lock:
+        for seen, pulls in _pulls.values():
+            if upid in pulls and now - seen < max_age:
+                return pulls[upid]
+    return None
+
+
+def _look_pulls(conn: dict[str, Any]) -> None:
+    """The pulls running on this PBS (it is the target), each with the end of its log. A failure leaves the
+    last state to age out: the garbage collections and verifications of this look are kept."""
+    found: dict[str, dict[str, Any]] = {}
+    try:
+        for job in fetch_running_sync_jobs(conn)[:_MAX_TASKS]:
+            try:
+                state = pull_state(conn, job["upid"])
+            except Exception as exc:
+                logger.debug("Pull %s unreadable: %s", job["upid"], exc)
+                continue
+            if not state.get("finished"):
+                found[job["upid"]] = state
+    except Exception as exc:
+        logger.debug("Running pulls of PBS %s unavailable: %s", conn.get("name"), exc)
+        return
+    with _lock:
+        _pulls[conn["id"]] = (time.monotonic(), found)
+
+
 def relevant_stores(conn: dict[str, Any]) -> set[str]:
     """This PBS's datastores in its cluster's diagram: the ones PVE backs up
     to and the ones holding synced copies of those backups."""
@@ -143,6 +183,7 @@ def _look(conn: dict[str, Any]) -> None:
         )
     with _lock:
         _cache[conn["id"]] = (time.monotonic(), result)
+    _look_pulls(conn)
 
 
 def refresh(conns: list[dict[str, Any]]) -> None:

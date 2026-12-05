@@ -33,7 +33,7 @@ from app.services.conductor import (
     sync_exec,  # stage 4: offsite
 )
 from app.services.conductor.planner import PULL_HOLDS
-from app.services.human_format import format_count
+from app.services.human_format import format_bitrate, format_count, format_size
 
 BACK = timedelta(hours=24)
 AHEAD = timedelta(hours=12)
@@ -519,6 +519,8 @@ def _real_tip(
         lines.append(t("conductor.rt_range_running", start=_clock(start, tz, True)))
         if bar.get("live"):
             lines.append(bar["live"])
+        if kind == "sync" and bar.get("upid") and (state := pbs_activity.pull(bar["upid"])) is not None:
+            lines += pull_live_lines(state, tz)
         if (guess := bar.get("expected_end")) is not None:  # an estimate, drawn dotted after the bar
             late = now is not None and guess <= now
             if bar.get("by_log"):  # the pace of the task's own log, not earlier runs
@@ -571,6 +573,40 @@ def gc_live_line(progress: Mapping[str, Any]) -> str:
     elif percent is not None:
         parts.append(t("activity.gc_processed", pct=int(percent)))
     return " · ".join(parts)
+
+
+# A finished archive smaller than this says nothing of the pull (the config, a TPM state, an EFI disk).
+_PULL_SMALL = 1024**2
+
+
+def _disk(archive: str) -> str:
+    """ "drive-scsi0.img.fidx" as "scsi0"; any other archive under its own name without the index suffix."""
+    name = archive.removesuffix(".fidx").removesuffix(".didx").removesuffix(".blob")
+    return name.removeprefix("drive-").removesuffix(".img") if name.startswith("drive-") else name
+
+
+def pull_live_lines(state: Mapping[str, Any], tz: tzinfo) -> list[str]:
+    """A running pull as its log tells it: the disk being pulled and since when (PBS logs nothing while it
+    pulls one), then each disk that is through with its size and rate."""
+    lines = []
+    if state.get("archive") and not str(state["archive"]).endswith(".blob"):
+        since = state.get("since")
+        lines.append(
+            t("activity.pull_archive", disk=_disk(state["archive"]), when=_clock(since, tz))
+            if since is not None
+            else _disk(state["archive"])
+        )
+    for done in state.get("done") or ():
+        if done["bytes"] >= _PULL_SMALL:
+            lines.append(
+                t(
+                    "activity.pull_done",
+                    disk=_disk(done["archive"]),
+                    size=format_size(done["bytes"]),
+                    rate=format_bitrate(done["rate"]),
+                )
+            )
+    return lines
 
 
 def _with_live_gc(real: Iterable[Mapping[str, Any]], lane_by_id: Mapping[str, Mapping[str, Any]]) -> list[Any]:
