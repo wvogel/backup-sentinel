@@ -5,6 +5,11 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.12.19] - 2026-12-05
+
+### Changed
+- Emergency jobs of an active cluster: an emergency prune job is listed only for a namespace the cluster backs up to or copies into. The prune jobs a shared PBS holds for other clusters are no longer shown.
+
 ## [v4.12.18] - 2026-12-05
 
 ### Fixed

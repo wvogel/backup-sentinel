@@ -142,6 +142,7 @@ def _stub_db(monkeypatch, jobs, tasks=()):
     calls = {}
     monkeypatch.setattr(db, "list_scheduled_jobs", lambda cid: jobs)
     monkeypatch.setattr(job_view, "own_emergency_jobs", lambda cid: [])
+    monkeypatch.setattr(job_view, "own_places", lambda cid: None)
     monkeypatch.setattr(
         db,
         "pbs_connection_labels",
@@ -317,3 +318,40 @@ def test_the_backup_jobs_schedule_is_the_text_last_seen_on_it():
         assert emergency_backup.last_schedule(2, "bs-emg-d-0123456789") == ""
     finally:
         emergency_backup.reset()
+
+
+def test_the_emergency_view_lists_prune_jobs_of_the_clusters_own_namespaces_only():
+    # One PBS serves several clusters: its emergency prune jobs for the others' namespaces are not this cluster's.
+    mine = dict(_jobs()[2], job_id="bs-emg-0123456789abcdef01234567", schedule="2026-11-22 03:00")
+    other = dict(mine, job_id="bs-emg-fedcba9876543210fedcba98", ns="other")
+    backup = dict(_jobs()[0], job_id="bs-emg-d-0123456789")
+    args = ([*_jobs(), mine, other, backup], [], "pve-a", {7: "pbs-a"}, {7: "pbs-a.example"})
+    targets = lambda view: [j["target"] for g in view["emergency"] for j in g["jobs"]]  # noqa: E731
+    assert targets(job_view.build_view(*args)) == ["pbs-a", "store-a | ns1", "store-a | other"]  # no filter
+    places = {("pbs-a.example", "store-a", "ns1")}
+    assert targets(job_view.build_view(*args, places=places)) == ["pbs-a", "store-a | ns1"]
+    assert targets(job_view.build_view(*args, places={("pbs-b.example", "store-a", "ns1")})) == ["pbs-a"]
+
+
+def test_own_places_are_the_backup_targets_and_the_route_destinations(monkeypatch):
+    from app import db
+    from app.services.conductor import proposal_store
+
+    monkeypatch.setattr(
+        db, "list_pbs_connections", lambda: [{"id": 7, "api_url": "https://pbs-a.example:8007"}], raising=False
+    )
+    monkeypatch.setattr(
+        db,
+        "list_pve_pbs_targets",
+        lambda cid: [{"pbs_id": 7, "server": "x", "datastore": "store-a", "namespace": "ns1"}],
+        raising=False,
+    )
+    route = {"id": 4, "dst_host": "pbs-b.example", "dst_store": "store-off", "dst_ns": "a"}
+    monkeypatch.setattr(proposal_store, "cluster_routes", lambda cid, *a: [route])
+    assert job_view.own_places(1) == {("pbs-a.example", "store-a", "ns1"), ("pbs-b.example", "store-off", "a")}
+
+    def boom():
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(db, "list_pbs_connections", boom, raising=False)
+    assert job_view.own_places(1) is None  # unreadable: the list is not filtered

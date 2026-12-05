@@ -35,6 +35,7 @@ def _job_row(job: dict[str, Any]) -> dict[str, Any]:
         "schedule": job.get("schedule") or "",
         "enabled": bool(job.get("enabled", True)),
         "emergency": str(job.get("job_id") or "").startswith(EMERGENCY_PREFIXES),
+        "place": (store, job.get("ns") or ""),
     }
 
 
@@ -58,8 +59,18 @@ def _groups(
             if (same := (row["kind"], row["target"], row["schedule"])) not in seen:
                 seen.add(same)
                 rows.append(row)
-        groups.append({"title": pbs_names.get(ids[0]) or f"PBS {ids[0]}", "jobs": rows})
+        groups.append(
+            {"title": pbs_names.get(ids[0]) or f"PBS {ids[0]}", "jobs": rows, "host": hosts.get(ids[0], ids[0])}
+        )
     return groups
+
+
+def _here(group: dict[str, Any], row: dict[str, Any], places: set[tuple[Hashable, str, str]] | None) -> bool:
+    """Whether an emergency job concerns this cluster: its own backup and sync jobs always, a prune job when its
+    namespace is one the cluster backs up to or copies into."""
+    if places is None or row["kind"] != "prune":
+        return True
+    return (group.get("host"), *row["place"]) in places
 
 
 def build_view(
@@ -69,13 +80,16 @@ def build_view(
     pbs_names: dict[int, str],
     hosts: dict[int, Hashable] | None = None,
     own: list[dict[str, Any]] | None = None,
+    places: set[tuple[Hashable, str, str]] | None = None,
 ) -> dict[str, Any] | None:
     """Jobs grouped PVE first, then one group per PBS host (`hosts`: PBS id -> host; one PBS registered twice -
     one token per cluster - is listed once, its identical rows once); collisions newest first.
     `emergency`: the same groups with Sentinel's emergency jobs only (what the page lists while the cluster is
     active: its former jobs are switched off then). `own`: Sentinel's emergency backup and sync jobs, which the
     job inventory leaves out on purpose (rows of the same shape, from Sentinel's own records): they are listed
-    in `emergency` only. None when there is nothing scheduled to show."""
+    in `emergency` only. `places`: the (PBS host, datastore, namespace) this cluster's backups and offsite copies
+    live in - `emergency` then lists an emergency prune job only for one of them (a PBS serves other clusters
+    too); None: no filter. None when there is nothing scheduled to show."""
     if not jobs and not own:
         return None
     hosts = hosts or {}
@@ -95,7 +109,9 @@ def build_view(
         for c in sorted(collisions, key=lambda c: c.start, reverse=True)
     ]
     emergency = [
-        {"title": g["title"], "jobs": mine} for g in with_own if (mine := [j for j in g["jobs"] if j["emergency"]])
+        {"title": g["title"], "jobs": mine}
+        for g in with_own
+        if (mine := [j for j in g["jobs"] if j["emergency"] and _here(g, j, places)])
     ]
     return {"groups": groups, "emergency": emergency, "collisions": rows}
 
@@ -129,7 +145,29 @@ def load(cluster: dict[str, Any], now: datetime) -> dict[str, Any] | None:
         now,
         same_pbs=lambda pbs_id: hosts.get(pbs_id, pbs_id),
     )
-    return build_view(jobs, collisions, cluster["name"], {i: v["name"] for i, v in labels.items()}, hosts, own)
+    names = {i: v["name"] for i, v in labels.items()}
+    return build_view(jobs, collisions, cluster["name"], names, hosts, own, own_places(cluster["id"]))
+
+
+def own_places(cluster_id: int) -> set[tuple[Hashable, str, str]] | None:
+    """(PBS host, datastore, namespace) of the cluster's backup targets and of the destinations of its offsite
+    routes. None when they cannot be read (the list is then not filtered)."""
+    from app import db
+    from app.services.conductor import proposal_store
+
+    try:
+        connections = db.list_pbs_connections()
+        targets = db.list_pve_pbs_targets(cluster_id)
+        hosts = proposal_store.pbs_hosts(connections)
+        places: set[tuple[Hashable, str, str]] = {
+            (proposal_store.target_host(t, hosts), t["datastore"], t.get("namespace") or "") for t in targets
+        }
+        for route in proposal_store.cluster_routes(cluster_id, (), connections, targets):
+            places.add((route["dst_host"], route["dst_store"], route["dst_ns"] or ""))
+        return places
+    except Exception:
+        logger.exception("The datastores of cluster %s could not be read", cluster_id)
+        return None
 
 
 def own_emergency_jobs(cluster_id: int) -> list[dict[str, Any]]:
