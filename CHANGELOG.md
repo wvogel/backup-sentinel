@@ -5,6 +5,11 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.14.1] - 2026-12-05
+
+### Changed
+- Backup history of a guest: each of the four charts sits in a tile of its own (border and a light background), so they no longer run into each other.
+
 ## [v4.14.0] - 2026-12-05
 
 ### Added

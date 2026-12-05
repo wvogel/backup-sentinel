@@ -3622,9 +3622,12 @@ html[data-theme="dark"] .space-dialog {
 #vm-table tbody tr.is-expanded > td { border-bottom-color: transparent; }
 /* Beats the cell padding of the table and phone-card rules below. */
 #vm-table tr.vm-detail-row > td { position: relative; padding: 10px 12px 16px; background-color: var(--row-hover); }
-.vm-history { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px 20px; }
-.vm-history-chart { min-width: 0; }
-.vm-history-head { display: flex; justify-content: space-between; gap: 8px; font-size: 0.8rem; color: var(--muted); margin-bottom: 6px; }
+.vm-history { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+/* Each chart a tile of its own: four in a row otherwise run into each other. */
+.vm-history-chart { min-width: 0; padding: 8px 10px 10px; border: 1px solid var(--line); border-radius: 8px; background: color-mix(in srgb, var(--ink) 4%, transparent); display: flex; flex-direction: column; }
+.vm-history-chart .vm-history-bars { margin-top: auto; }
+.vm-history-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 8px; font-size: 0.8rem; color: var(--muted); margin-bottom: 6px; }
+.vm-history-head span { min-width: 0; overflow-wrap: anywhere; }
 .vm-history-head strong { color: var(--ink); }
 .vm-history-bars { display: flex; align-items: flex-end; gap: 2px; height: 56px; border-bottom: 1px solid var(--line); overflow: hidden; }
 .vm-history-bar { flex: 1 1 0; min-width: 2px; max-width: 14px; border-radius: 2px 2px 0 0; background: var(--running); }
