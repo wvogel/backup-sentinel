@@ -5136,6 +5136,10 @@ button.topo-gear svg { width: 13px; height: 13px; }
 .rt-bar,
 .rt-swatch { stroke-width: 2; cursor: default; }
 .rt-lane .rt-bar { height: 10px; rx: 2px; } /* once here, not in every bar's markup */
+/* The whole bar answers the pointer, also one drawn without a fill (another cluster's, not Sentinel's, the
+   estimate): by default an unfilled shape reacts on its outline only. */
+.rt-lane .rt-bar,
+.rt-lane .rt-guess { pointer-events: all; }
 .rt-more { display: block; margin: 0; font-size: 0.68rem; color: var(--muted); text-align: right; }
 .rt-loading { margin: 0; }
 /* The night's open and failed guests by name (wrap, no cap) and the guests no longer in PVE (v3.43.11). */

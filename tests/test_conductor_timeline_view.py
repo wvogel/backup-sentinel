@@ -1432,3 +1432,8 @@ class OneTableTests(unittest.TestCase):
             (rows[-1]["key"], rows[-1]["text"], rows[-1]["tip"]),
             ("held", "The window is closed.", "not started\nThe window is closed."),
         )
+
+
+def test_a_bar_without_a_fill_answers_the_pointer_on_its_whole_area() -> None:
+    css = (ROOT / "static" / "style.css").read_text()
+    assert ".rt-lane .rt-bar,\n.rt-lane .rt-guess { pointer-events: all; }" in css

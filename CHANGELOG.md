@@ -5,6 +5,11 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.12.14] - 2026-12-05
+
+### Fixed
+- Run tab: a bar drawn without a fill (another cluster's task, a task not started by Sentinel, the estimate of a running task) shows its tooltip on its whole area, not only on its outline.
+
 ## [v4.12.13] - 2026-12-05
 
 ### Fixed
