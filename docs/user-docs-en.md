@@ -60,7 +60,7 @@ At the top, the hero section shows:
 
 ### Scheduled Jobs
 
-While the cluster is not switched to active, the *Scheduled jobs* box in the *Jobs* tab lists every scheduled job: the cluster's PVE backup jobs (with the number of guests each covers) and, per PBS in the diagram, its sync, prune, verify and garbage collection (GC) jobs. A job that is switched off is marked *disabled*; an empty schedule shows a dash. Once the cluster is active its former jobs are switched off and no longer listed; the tab *Operation* then has the box *Emergency jobs* with the jobs Sentinel creates and keeps pushing on (they only fire when Sentinel fails).
+While the cluster is not switched to active, the *Scheduled jobs* box in the *Jobs* tab lists every scheduled job: the cluster's PVE backup jobs (with the number of guests each covers) and, per PBS in the diagram, its sync, prune, verify and garbage collection (GC) jobs. A job that is switched off is marked *disabled*; an empty schedule shows a dash. Once the cluster is active its former jobs are switched off and no longer listed; the tab *Operation* then has the box *Emergency jobs* with the jobs Sentinel creates and keeps pushing on (they only fire when Sentinel fails): the emergency backup jobs in PVE, the emergency prune jobs and the emergency sync jobs of the cluster's offsite routes.
 
 *Collisions of the last 7 days* names where jobs really overlapped, newest first (the first 20, the rest behind *Show all*): GC and verify at the same time, a prune started during a GC, more nodes writing to one datastore at once than it should take, or a node that ran in two passes to different targets. Times are local.
 

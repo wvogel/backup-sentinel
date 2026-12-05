@@ -141,6 +141,7 @@ def _stub_db(monkeypatch, jobs, tasks=()):
 
     calls = {}
     monkeypatch.setattr(db, "list_scheduled_jobs", lambda cid: jobs)
+    monkeypatch.setattr(job_view, "own_emergency_jobs", lambda cid: [])
     monkeypatch.setattr(
         db,
         "pbs_connection_labels",
@@ -235,3 +236,84 @@ def test_without_emergency_jobs_the_emergency_view_says_so():
     assert view["emergency"] == []
     html = templates.env.get_template("_scheduled_jobs.html").render(jobs_view=view, jobs_emergency=True)
     assert "jobs-table" not in html and "jobs.emergency_none" not in html
+
+
+def _stub_own_records(monkeypatch):
+    from app import db
+    from app.services.conductor import emergency_backup, proposal_store
+
+    monkeypatch.setattr(
+        db,
+        "list_cluster_takeover",
+        lambda cid, kind=None: [
+            {"job_id": "bs-emg-d-0123456789", "original": {"storage": "pbs-b", "cadence": "daily"}}
+        ],
+        raising=False,
+    )
+    monkeypatch.setattr(emergency_backup, "last_schedule", lambda cid, jid: "2026-11-20..30 20:30")
+    route = {"id": 4, "dst_host": "pbs-a.example", "dst_store": "store-off", "dst_ns": "a"}
+    monkeypatch.setattr(proposal_store, "cluster_routes", lambda cid: [route])
+    monkeypatch.setattr(
+        db, "list_pbs_connections", lambda: [{"id": 7, "api_url": "https://pbs-a.example:8007"}], raising=False
+    )
+    monkeypatch.setattr(
+        db,
+        "list_route_jobs",
+        lambda route_id, kind=None: [{"job_id": "bs-esync-abc", "original": {"schedule": "2026-11-27 01:00"}}],
+        raising=False,
+    )
+
+
+def test_sentinels_own_backup_and_sync_jobs_come_from_its_records(monkeypatch):
+    # The inventory leaves Sentinel's own PVE jobs and sync jobs out: the list takes them from the takeover rows
+    # and the route jobs (an active cluster showed only the emergency prune jobs).
+    _stub_own_records(monkeypatch)
+    own = job_view.own_emergency_jobs(1)
+    assert [(j["owner_kind"], j["owner_id"], j["kind"], j["job_id"]) for j in own] == [
+        ("cluster", 1, "backup", "bs-emg-d-0123456789"),
+        ("pbs", 7, "sync", "bs-esync-abc"),
+    ]
+    view = job_view.build_view(_jobs(), [], "pve-a", {7: "pbs-a"}, own=own)
+    assert [j["target"] for g in view["groups"] for j in g["jobs"]] == ["pbs-a", "store-a | ns1", "store-a"]
+    assert [(g["title"], [(j["kind"], j["target"], j["schedule"]) for j in g["jobs"]]) for g in view["emergency"]] == [
+        ("pve-a", [("backup", "pbs-b", "2026-11-20..30 20:30")]),
+        ("pbs-a", [("sync", "store-off | a", "2026-11-27 01:00")]),
+    ]
+    assert view["emergency"][0]["jobs"][0]["guests"] is None  # the job selects its guests itself: no count
+
+
+def test_load_lists_the_own_jobs_even_without_inventoried_jobs(monkeypatch):
+    _stub_db(monkeypatch, [])
+    _stub_own_records(monkeypatch)
+    monkeypatch.setattr(job_view, "own_emergency_jobs", lambda cid: OWN(cid))
+    view = job_view.load({"id": 1, "name": "pve-a"}, NOW)
+    assert view["groups"] == []
+    assert [g["title"] for g in view["emergency"]] == ["pve-a", "pbs-a"]
+
+
+def test_a_failure_reading_the_own_records_lists_none(monkeypatch, caplog):
+    from app import db
+
+    def boom(cid, kind=None):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(db, "list_cluster_takeover", boom, raising=False)
+    assert job_view.own_emergency_jobs(1) == []
+    assert "Emergency jobs of cluster 1 could not be listed" in caplog.text
+
+
+OWN = job_view.own_emergency_jobs
+
+
+def test_the_backup_jobs_schedule_is_the_text_last_seen_on_it():
+    from app.services.conductor import emergency_backup
+
+    emergency_backup.reset()
+    try:
+        assert emergency_backup.last_schedule(1, "bs-emg-d-0123456789") == ""  # before the first tick
+        emergency_backup._remember_text(1, "bs-emg-d-0123456789", "2026-11-20..30 20:30", NOW - timedelta(hours=1))
+        emergency_backup._remember_text(1, "bs-emg-d-0123456789", "2026-11-20..30 21:00", NOW)
+        assert emergency_backup.last_schedule(1, "bs-emg-d-0123456789") == "2026-11-20..30 21:00"
+        assert emergency_backup.last_schedule(2, "bs-emg-d-0123456789") == ""
+    finally:
+        emergency_backup.reset()

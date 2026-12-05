@@ -5,6 +5,11 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.12.18] - 2026-12-05
+
+### Fixed
+- Emergency jobs of an active cluster: the list showed only the emergency prune jobs. Sentinel's emergency backup jobs in PVE and the emergency sync jobs of the cluster's offsite routes were missing, because the job inventory leaves Sentinel's own PVE jobs and sync jobs out on purpose. They are now listed from Sentinel's own records (the backup job's schedule is the text last seen on the job, empty until the first tick after a start).
+
 ## [v4.12.17] - 2026-12-05
 
 ### Changed

@@ -31,27 +31,16 @@ def _job_row(job: dict[str, Any]) -> dict[str, Any]:
     return {
         "kind": job["kind"],
         "target": target,
-        "guests": len(job.get("vmids") or []) if job["kind"] == "backup" else None,
+        "guests": len(job["vmids"] or []) if job["kind"] == "backup" and job.get("vmids") is not None else None,
         "schedule": job.get("schedule") or "",
         "enabled": bool(job.get("enabled", True)),
         "emergency": str(job.get("job_id") or "").startswith(EMERGENCY_PREFIXES),
     }
 
 
-def build_view(
-    jobs: list[dict[str, Any]],
-    collisions: list[Collision],
-    cluster_name: str,
-    pbs_names: dict[int, str],
-    hosts: dict[int, Hashable] | None = None,
-) -> dict[str, Any] | None:
-    """Jobs grouped PVE first, then one group per PBS host (`hosts`: PBS id -> host; one PBS registered twice -
-    one token per cluster - is listed once, its identical rows once); collisions newest first.
-    `emergency`: the same groups with Sentinel's emergency jobs only (what the page lists while the cluster is
-    active: its former jobs are switched off then). None when there is nothing scheduled to show."""
-    if not jobs:
-        return None
-    hosts = hosts or {}
+def _groups(
+    jobs: list[dict[str, Any]], cluster_name: str, pbs_names: dict[int, str], hosts: dict[int, Hashable]
+) -> list[dict[str, Any]]:
     ordered = sorted(jobs, key=lambda j: (KIND_ORDER.get(j["kind"], 9), j["job_id"]))
     groups: list[dict[str, Any]] = []
     pve = [_job_row(j) for j in ordered if j["owner_kind"] == "cluster"]
@@ -70,6 +59,28 @@ def build_view(
                 seen.add(same)
                 rows.append(row)
         groups.append({"title": pbs_names.get(ids[0]) or f"PBS {ids[0]}", "jobs": rows})
+    return groups
+
+
+def build_view(
+    jobs: list[dict[str, Any]],
+    collisions: list[Collision],
+    cluster_name: str,
+    pbs_names: dict[int, str],
+    hosts: dict[int, Hashable] | None = None,
+    own: list[dict[str, Any]] | None = None,
+) -> dict[str, Any] | None:
+    """Jobs grouped PVE first, then one group per PBS host (`hosts`: PBS id -> host; one PBS registered twice -
+    one token per cluster - is listed once, its identical rows once); collisions newest first.
+    `emergency`: the same groups with Sentinel's emergency jobs only (what the page lists while the cluster is
+    active: its former jobs are switched off then). `own`: Sentinel's emergency backup and sync jobs, which the
+    job inventory leaves out on purpose (rows of the same shape, from Sentinel's own records): they are listed
+    in `emergency` only. None when there is nothing scheduled to show."""
+    if not jobs and not own:
+        return None
+    hosts = hosts or {}
+    groups = _groups(jobs, cluster_name, pbs_names, hosts)
+    with_own = _groups([*jobs, *(own or [])], cluster_name, pbs_names, hosts) if own else groups
     rows = [
         {
             "kind": c.kind,
@@ -84,7 +95,7 @@ def build_view(
         for c in sorted(collisions, key=lambda c: c.start, reverse=True)
     ]
     emergency = [
-        {"title": g["title"], "jobs": own} for g in groups if (own := [j for j in g["jobs"] if j["emergency"]])
+        {"title": g["title"], "jobs": mine} for g in with_own if (mine := [j for j in g["jobs"] if j["emergency"]])
     ]
     return {"groups": groups, "emergency": emergency, "collisions": rows}
 
@@ -103,9 +114,10 @@ def load(cluster: dict[str, Any], now: datetime) -> dict[str, Any] | None:
     from app import db
 
     jobs = db.list_scheduled_jobs(cluster["id"])
-    if not jobs:
+    own = own_emergency_jobs(cluster["id"])
+    if not jobs and not own:
         return None
-    pbs_ids = sorted({j["owner_id"] for j in jobs if j["owner_kind"] == "pbs"})
+    pbs_ids = sorted({j["owner_id"] for j in [*jobs, *own] if j["owner_kind"] == "pbs"})
     labels = db.pbs_connection_labels(pbs_ids)
     since = now - WINDOW
     # A PBS without a URL cannot be matched to another registration: it stays its own id (never merged).
@@ -117,7 +129,57 @@ def load(cluster: dict[str, Any], now: datetime) -> dict[str, Any] | None:
         now,
         same_pbs=lambda pbs_id: hosts.get(pbs_id, pbs_id),
     )
-    return build_view(jobs, collisions, cluster["name"], {i: v["name"] for i, v in labels.items()}, hosts)
+    return build_view(jobs, collisions, cluster["name"], {i: v["name"] for i, v in labels.items()}, hosts, own)
+
+
+def own_emergency_jobs(cluster_id: int) -> list[dict[str, Any]]:
+    """Sentinel's emergency backup jobs in PVE and the emergency sync jobs of the cluster's offsite routes, as
+    job rows. The inventory (`scheduled_jobs`) leaves Sentinel's own PVE jobs and sync jobs out on purpose - they
+    are no jobs to take over or to plan around -, so they come from Sentinel's own records: the open takeover
+    rows and the route jobs. The backup job's schedule is the text last seen on the job ("" until the first tick
+    after a start). A failure lists none."""
+    from app import db
+    from app.services.conductor import emergency_backup, proposal_store
+
+    rows: list[dict[str, Any]] = []
+    try:
+        for row in db.list_cluster_takeover(cluster_id, kind=emergency_backup.KIND):
+            rows.append(
+                {
+                    "owner_kind": "cluster",
+                    "owner_id": cluster_id,
+                    "kind": "backup",
+                    "job_id": row["job_id"],
+                    "storage": str((row.get("original") or {}).get("storage") or ""),
+                    "schedule": emergency_backup.last_schedule(cluster_id, row["job_id"]),
+                    "enabled": True,
+                    "vmids": None,  # the guests are chosen in the job itself (all but ..., or a list)
+                }
+            )
+        routes = proposal_store.cluster_routes(cluster_id)
+        ids = {pbs_host(c.get("api_url") or ""): c["id"] for c in reversed(db.list_pbs_connections())} if routes else {}
+        for route in routes:
+            owner = ids.get(route["dst_host"])
+            if owner is None:
+                continue
+            for row in db.list_route_jobs(route["id"], kind="emergency_sync"):
+                rows.append(
+                    {
+                        "owner_kind": "pbs",
+                        "owner_id": owner,
+                        "kind": "sync",
+                        "job_id": row["job_id"],
+                        "store": route["dst_store"],
+                        "ns": route["dst_ns"] or "",
+                        "schedule": str((row.get("original") or {}).get("schedule") or ""),
+                        "enabled": True,
+                        "vmids": [],
+                    }
+                )
+    except Exception:
+        logger.exception("Emergency jobs of cluster %s could not be listed", cluster_id)
+        return []
+    return rows
 
 
 def _never_slow(pbs_id: int, store: str) -> bool:

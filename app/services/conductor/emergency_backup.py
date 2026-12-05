@@ -309,6 +309,14 @@ def _remember_text(cid: int, jid: str, text: str, at: datetime) -> None:
             del texts[old]
 
 
+def last_schedule(cluster_id: int, job_id: str) -> str:
+    """The schedule text last seen on (or written to) an own job, "" before the first tick after a start
+    (the page's list of emergency jobs)."""
+    with _mem:
+        texts = _texts.get((cluster_id, job_id)) or {}
+        return max(texts, key=lambda text: texts[text]) if texts else ""
+
+
 def unconfirmed(cluster_id: int) -> dict[str, str]:
     """job id -> the schedule text PVE did not confirm (readiness)."""
     with _mem:
