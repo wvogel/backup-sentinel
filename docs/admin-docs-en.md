@@ -575,7 +575,7 @@ The repository includes a `.gitlab-ci.yml` with three stages.
 | Stage | Job |
 |-------|-----|
 | `lint` | `ruff check` and `ruff format --check` on `app`, `tests` and `scripts`. |
-| `test` | `pytest tests/` against a `postgres:18` service. `BSENTINEL_DB_TESTS=1` is set, so the database tests (which truncate tables) run as well. |
+| `test` | The tests in eight fixed shards side by side (`python scripts/run_tests_parallel.py`, each shard with a database of its own; the split is in `tests/shard_weights.json`) against a `postgres:18` service. `BSENTINEL_DB_TESTS=1` is set, so the database tests (which truncate tables) run as well. |
 | `test` (job `audit`) | `pip-audit` checks the dependencies in `requirements.txt` for known vulnerabilities. The job reports but does not block. |
 | `deploy` | Release tags `vX.Y.Z` only: sends a `POST` to the URL of every CI/CD variable whose name starts with `DEPLOY_WEBHOOK`. A push to `main` without a tag deploys nothing. |
 

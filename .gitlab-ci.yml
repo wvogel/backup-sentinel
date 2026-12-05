@@ -1,3 +1,11 @@
+# A release pushes its commit to main and its tag at once: the tag's pipeline tests that very commit (and
+# deploys), so the branch pipeline of a release commit would only run the same tests a second time beside it.
+workflow:
+  rules:
+    - if: '$CI_COMMIT_BRANCH && $CI_COMMIT_MESSAGE =~ /^release: v\d+\.\d+\.\d+/'
+      when: never
+    - when: always
+
 stages:
   - lint
   - test
@@ -31,7 +39,8 @@ test:
     - apt-get update -qq && apt-get install -y -qq --no-install-recommends libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0 fonts-inter fonts-dejavu-core >/dev/null
     - pip install --quiet -r requirements.txt pytest httpx
   script:
-    - pytest tests/ -v
+    # eight fixed shards, each with a database of its own (scripts/run_tests_parallel.py)
+    - python scripts/run_tests_parallel.py
 
 # Known vulnerabilities in the pinned dependencies (PyPI advisory database).
 # Reported, not blocking: a new advisory must not stop an urgent fix from shipping.

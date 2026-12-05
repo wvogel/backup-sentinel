@@ -126,7 +126,7 @@ The `/restore` page also shows **live host capacity**: rings for RAM and each ta
 | Stage | What it does |
 |-------|--------------|
 | `lint` | `ruff check` and `ruff format --check` on `app`, `tests`, `scripts` |
-| `test` | `pytest` against a `postgres:18` service (`BSENTINEL_DB_TESTS=1`, so the DB tests run too) |
+| `test` | the tests in eight parallel shards (`scripts/run_tests_parallel.py`) against a `postgres:18` service (`BSENTINEL_DB_TESTS=1`, so the DB tests run too) |
 | `deploy` | Only on `main`: sends a `POST` to every CI/CD variable whose name starts with `DEPLOY_WEBHOOK` (e.g. `DEPLOY_WEBHOOK_PROD`) |
 
 There is no SSH step: the webhook endpoint on your server decides what happens, typically running [`deploy.sh`](deploy.sh) (see the [Admin Guide](docs/admin-docs-en.md#updating)). The version is set by hand in `APP_VERSION` in `app/config.py` (`vMAJOR.MINOR.PATCH`).
