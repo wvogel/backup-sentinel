@@ -5,6 +5,17 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.12.12] - 2026-12-05
+
+### Changed
+- Delivery: stylesheets, scripts and JSON leave the app compressed (a proxy in front often compresses HTML only), and a static file linked with the deploy's cache-buster is kept by the browser for good instead of being asked for again on every page. The translations are a script of their own (`/i18n/<lang>.js`, kept for good as well) instead of about 170 kB inside every page.
+- Tests: the suite runs in eight fixed shards, each with a database of its own (`scripts/run_tests_parallel.py`, the split in `tests/shard_weights.json`); a release commit on main gets one pipeline (the tag's), not two.
+
+### Fixed
+- Conductor: where two namespaces of one datastore back up the same vmid, a backup whose PBS task names no namespace is paired with the task started nearest to it, not with the first one listed (a vzdump with its PBS writer, an own backup with its history row); a PBS writer without a namespace stands for an unsettled own backup only if it started with it or later.
+- Conductor: finding the namespace of a backup task no longer scans every snapshot of the group for every task of the history.
+- Run tab: a running task that is not Sentinel's keeps its dashed outline without a fill (since v4.12.11 it was drawn filled while running).
+
 ## [v4.12.11] - 2026-12-05
 
 ### Changed

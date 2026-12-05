@@ -1,8 +1,9 @@
 # A release pushes its commit to main and its tag at once: the tag's pipeline tests that very commit (and
-# deploys), so the branch pipeline of a release commit would only run the same tests a second time beside it.
+# deploys), so main's pipeline of a release commit would only run the same tests a second time beside it.
+# Only main: a release commit on any other branch has no tag, so its branch pipeline is its only test.
 workflow:
   rules:
-    - if: '$CI_COMMIT_BRANCH && $CI_COMMIT_MESSAGE =~ /^release: v\d+\.\d+\.\d+/'
+    - if: '$CI_COMMIT_BRANCH == "main" && $CI_COMMIT_MESSAGE =~ /^release: v\d+\.\d+\.\d+/'
       when: never
     - when: always
 

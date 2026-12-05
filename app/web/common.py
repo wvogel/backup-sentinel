@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -281,12 +282,24 @@ templates.env.globals["pve_sync_state"] = lambda cluster: pve_sync_state(
 )
 templates.env.globals["pbs_sync_state"] = lambda conn: pbs_sync_state(conn, datetime.now(UTC), SYNC_INTERVAL_MINUTES)
 templates.env.globals["get_language"] = get_language
-# Language and translations for the scripts, rendered as a JSON data block (base.html).
-templates.env.globals["i18n_payload"] = lambda: {
-    "lang": get_language(),
-    "languages": SUPPORTED_LANGUAGES,
-    "translations": get_translations(),
-}
+
+
+def i18n_script(lang: str) -> str:
+    """Language and translations for the scripts as a script of its own (`var BSENTINEL_I18N = {...};`, linked
+    by base.html, cached for good). `<`, `>` and `&` are escaped, so no text can end the script or open a tag."""
+    payload = {"lang": lang, "languages": SUPPORTED_LANGUAGES, "translations": get_translations(lang)}
+    text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    for char, safe in (
+        ("<", "\\u003c"),
+        (">", "\\u003e"),
+        ("&", "\\u0026"),
+        ("\u2028", "\\u2028"),
+        ("\u2029", "\\u2029"),
+    ):
+        text = text.replace(char, safe)
+    return f"var BSENTINEL_I18N = {text};\n"
+
+
 templates.env.globals["supported_languages"] = SUPPORTED_LANGUAGES
 
 

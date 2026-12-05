@@ -20,6 +20,7 @@ import statistics
 import threading
 import time as _time
 import urllib.error
+from bisect import bisect_left
 from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta
@@ -748,14 +749,18 @@ def _snapshots(stored: _Stored, ctx: _SnapContext) -> _Snapshots:
     for key in rows:
         listed.setdefault((key[0], key[1], key[3]), []).append(key)
 
+    times: dict[GroupKey, list[datetime]] = {}  # a group's snapshot times in order, sorted when first asked
+
     def ns_of(host: str, store: str, ns: str, group: str, started: datetime) -> str:
         if ns:
             return ns
-        near = [
-            k[2]
-            for k in listed.get((host, store, group), ())
-            if any(abs(at - started) <= _SNAP_TASK_SLACK for at in rows[k])
-        ]
+        near = []
+        for k in listed.get((host, store, group), ()):
+            if k not in times:
+                times[k] = sorted(rows[k])
+            at = bisect_left(times[k], started - _SNAP_TASK_SLACK)  # asked for every backup of the history
+            if at < len(times[k]) and times[k][at] <= started + _SNAP_TASK_SLACK:
+                near.append(k[2])
         return near[0] if len(near) == 1 else ""
 
     running_groups: set[GroupKey] = set()
@@ -1068,7 +1073,9 @@ def _merge_backups(pve: list[Task], pbs: list[Task], guests: list[Guest]) -> lis
                 and writers[i].ns in (target[2], "")
                 and writers[i].started >= task.started - _SNAP_TASK_SLACK
             ]
-            free.sort(key=lambda i: writers[i].ns != target[2])
+            # the one that names the namespace first, then the one started nearest to the vzdump (two
+            # namespaces of one datastore may back up the same vmid: never the other one's by list order)
+            free.sort(key=lambda i: (writers[i].ns != target[2], abs(writers[i].started - task.started)))
         if free:
             taken.add(free[0])
             ds, ns = writers[free[0]].ds, writers[free[0]].ns
@@ -1138,13 +1145,16 @@ def match_own(
             places = [(row["host"], row["store"], row["ns"], row["group"])]
             if ns_unnamed and row["ns"]:
                 places.append((row["host"], row["store"], "", row["group"]))
-            near = [
-                i
-                for place in places
-                for i in by_group.get(place, ())
-                if i not in taken and abs(history_rows[i]["started"] - row["started"]) <= _SNAP_TASK_SLACK
-            ]
-            same = near[0] if near else None
+            same = None
+            for place in places:  # the rows that name the namespace first; of several, the nearest in time
+                near = [
+                    i
+                    for i in by_group.get(place, ())
+                    if i not in taken and abs(history_rows[i]["started"] - row["started"]) <= _SNAP_TASK_SLACK
+                ]
+                if near:
+                    same = min(near, key=lambda i: abs(history_rows[i]["started"] - row["started"]))
+                    break
         if same is not None:
             taken.add(same)
         matches.append(same)
@@ -1202,6 +1212,11 @@ def _unsettled_own(
     Returns the occupying tasks and those groups."""
     seen = {t.upid for t in tasks if t.upid}
     written = {(t.ds, t.ns, t.group) for t in tasks if t.kind == "backup" and t.group}
+    # PBS names no namespace in a writer's id: one without is this backup's only if it started with it or later
+    unnamed: dict[tuple, list[datetime]] = {}
+    for t in tasks:
+        if t.kind == "backup" and t.group and not t.ns:
+            unnamed.setdefault((t.ds, t.group), []).append(t.started)
     open_ids = {row["id"] for row in own_rows if row["ended_at"] is None}
     for task_id in [i for i in _unsettled_since if i not in open_ids]:
         del _unsettled_since[task_id]
@@ -1233,8 +1248,9 @@ def _unsettled_own(
             continue
         ns, grp = row["ns"] or "", row["grp"] or ""
         groups.add((*ds, ns, grp))
-        if (ds, ns, grp) in written or (ds, "", grp) in written:  # PBS still lists its writer (its id names
-            # no namespace): counted already
+        if (ds, ns, grp) in written or any(
+            at >= row["started_at"] - _SNAP_TASK_SLACK for at in unnamed.get((ds, grp), ())
+        ):  # PBS still lists its writer (its id names no namespace): counted already
             continue
         if fresh and (row["cluster_id"], row["node"] or "") in read_nodes:
             out.append(

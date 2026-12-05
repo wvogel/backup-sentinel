@@ -90,7 +90,9 @@
         </div>
       </div>
     </div>
-    <script type="application/json" id="bsentinel-i18n">{{ i18n_payload()|tojson }}</script>
+    {#- Language and translations: a script of their own, cached for good (its address changes with a deploy),
+        instead of 170 kB inside every page. -#}
+    <script src="/i18n/{{ get_language() }}.js?v={{ v }}"></script>
     <script src="/static/js/i18n.js?v={{ v }}"></script>
     <script src="/static/js/common.js?v={{ v }}"></script>
     <script src="/static/js/bootstrap.js?v={{ v }}"></script>

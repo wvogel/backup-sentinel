@@ -5218,15 +5218,22 @@ button.topo-gear svg { width: 13px; height: 13px; }
 .rt-swatch.is-real.is-foreign { fill: none; stroke-width: 2; stroke-dasharray: 4 2; }
 .rt-bar.is-real.is-foreign.is-tick { stroke-width: 3; stroke-dasharray: 3 2; }
 /* Another cluster's task on a datastore both use: the outline alone, in the kind's colour; while it runs,
-   the moving hatch without the fill. */
+   the moving hatch without the fill - as for a task that is not Sentinel's (dashed outline). */
 .rt-bar.is-real.is-elsewhere,
 .rt-swatch.is-real.is-elsewhere { fill: none; stroke-width: 1.5; }
+.rt-bar.is-real.is-foreign.is-running.is-backup,
 .rt-bar.is-real.is-elsewhere.is-running.is-backup { fill: url(#rt-runo-backup); }
+.rt-bar.is-real.is-foreign.is-running.is-sync,
 .rt-bar.is-real.is-elsewhere.is-running.is-sync { fill: url(#rt-runo-sync); }
+.rt-bar.is-real.is-foreign.is-running.is-verify,
 .rt-bar.is-real.is-elsewhere.is-running.is-verify { fill: url(#rt-runo-verify); }
+.rt-bar.is-real.is-foreign.is-running.is-gc,
 .rt-bar.is-real.is-elsewhere.is-running.is-gc { fill: url(#rt-runo-gc); }
+.rt-bar.is-real.is-foreign.is-running.is-restore,
 .rt-bar.is-real.is-elsewhere.is-running.is-restore { fill: url(#rt-runo-restore); }
+.rt-bar.is-real.is-foreign.is-running.is-other,
 .rt-bar.is-real.is-elsewhere.is-running.is-other { fill: url(#rt-runo-other); }
+.rt-bar.is-real.is-foreign.is-running.is-ink,
 .rt-bar.is-real.is-elsewhere.is-running.is-ink { fill: url(#rt-runo-ink); }
 @media (prefers-reduced-motion: reduce) {
   .rt-bar.is-real.is-running.is-backup { fill: url(#rt-run-backup-still); }
@@ -5237,12 +5244,19 @@ button.topo-gear svg { width: 13px; height: 13px; }
   .rt-bar.is-real.is-running.is-other { fill: url(#rt-run-other-still); }
   .rt-bar.is-real.is-running.is-ink,
   .rt-swatch.is-real.is-running.is-ink { fill: url(#rt-run-ink-still); }
+  .rt-bar.is-real.is-foreign.is-running.is-backup,
   .rt-bar.is-real.is-elsewhere.is-running.is-backup { fill: url(#rt-runo-backup-still); }
+  .rt-bar.is-real.is-foreign.is-running.is-sync,
   .rt-bar.is-real.is-elsewhere.is-running.is-sync { fill: url(#rt-runo-sync-still); }
+  .rt-bar.is-real.is-foreign.is-running.is-verify,
   .rt-bar.is-real.is-elsewhere.is-running.is-verify { fill: url(#rt-runo-verify-still); }
+  .rt-bar.is-real.is-foreign.is-running.is-gc,
   .rt-bar.is-real.is-elsewhere.is-running.is-gc { fill: url(#rt-runo-gc-still); }
+  .rt-bar.is-real.is-foreign.is-running.is-restore,
   .rt-bar.is-real.is-elsewhere.is-running.is-restore { fill: url(#rt-runo-restore-still); }
+  .rt-bar.is-real.is-foreign.is-running.is-other,
   .rt-bar.is-real.is-elsewhere.is-running.is-other { fill: url(#rt-runo-other-still); }
+  .rt-bar.is-real.is-foreign.is-running.is-ink,
   .rt-bar.is-real.is-elsewhere.is-running.is-ink { fill: url(#rt-runo-ink-still); }
 }
 /* The count of an aggregate tick ("×n"). */

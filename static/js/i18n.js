@@ -1,7 +1,8 @@
 // Language and theme. The server hands over language and translations as a
-// JSON data block (#bsentinel-i18n): the page carries no inline script, so the
-// Content-Security-Policy can forbid them.
-var BSENTINEL_I18N = JSON.parse(document.getElementById("bsentinel-i18n").textContent);
+// script of their own (/i18n/<lang>.js defines BSENTINEL_I18N, loaded just before
+// this one): the page carries no inline script, so the Content-Security-Policy
+// can forbid them, and the browser keeps the catalogue instead of reading it
+// with every page.
 var BSENTINEL_LANG = BSENTINEL_I18N.lang;
 var BSENTINEL_TRANSLATIONS = BSENTINEL_I18N.translations;
 function T(key) { return BSENTINEL_TRANSLATIONS[key] || key; }

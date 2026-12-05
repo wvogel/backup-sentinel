@@ -328,6 +328,32 @@ class NamespaceTargetTests(ObserverBackupCase):
         backups = [(t.ds, t.ns, t.group, t.node) for t in state.tasks if t.kind == "backup"]
         self.assertEqual(backups, [(self.KEY[:2], "a", "vm/100", "pve1")])  # one task, in its namespace
 
+    def test_of_two_writers_without_a_namespace_the_vzdump_takes_the_one_started_with_it(self) -> None:
+        """Two namespaces of one datastore back up the same vmid: the other one's writer stays a task."""
+        start = NOW - timedelta(minutes=50)
+        self.vzdump = {100: {"node": "pve1", "upid": "UPID:pve1:run", "started_at": start}}
+        self.writers = [
+            {"kind": "backup", "store": "store-a", "ns": "", "group": "vm/100",
+             "started": start + timedelta(minutes=40), "upid": "UPID:pbs-a:other"},
+            {"kind": "backup", "store": "store-a", "ns": "", "group": "vm/100",
+             "started": start + timedelta(seconds=20), "upid": "UPID:pbs-a:mine"},
+        ]  # fmt: skip
+        backups = sorted((t.ns, t.node, t.upid) for t in observer.observe(NOW).tasks if t.kind == "backup")
+        self.assertEqual(backups, [("", "", "UPID:pbs-a:other"), ("a", "pve1", "UPID:pve1:run")])
+
+    def test_an_own_backup_without_a_upid_is_the_row_nearest_in_time(self) -> None:
+        at = NOW - timedelta(hours=1)
+        row = {"host": "pbs-a.example.de", "store": "store-a", "group": "vm/100"}
+        history = [
+            {**row, "ns": "", "upid": "UPID:far", "started": at + timedelta(seconds=100)},
+            {**row, "ns": "", "upid": "UPID:near", "started": at + timedelta(seconds=15)},
+            {**row, "ns": "a", "upid": "UPID:named", "started": at + timedelta(seconds=110)},
+        ]
+        own = [{**row, "ns": "a", "upid": "", "started": at}]
+        self.assertEqual(observer.match_own(history, own, ns_unnamed=True), [2])  # the one naming the namespace
+        self.assertEqual(observer.match_own(history[:2], own, ns_unnamed=True), [1])  # else the nearest
+        self.assertEqual(observer.match_own(history[:2], own), [None])
+
     def test_a_running_writer_without_a_namespace_keeps_its_snapshot_in_progress(self) -> None:
         start = NOW - timedelta(minutes=5)
         self.listed(start, finished=False)

@@ -5,6 +5,7 @@ import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -146,6 +147,10 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         # cache-buster after a deploy). Static assets stay cacheable (busted by ?v=).
         if response.headers.get("content-type", "").startswith("text/html"):
             response.headers["Cache-Control"] = "no-store"
+        elif request.url.path.startswith("/static/") and "v" in request.query_params and response.status_code == 200:
+            # linked with the deploy's cache-buster: the address changes when the file does, so the browser may
+            # keep it without asking again on every page (before: one conditional request per file and page)
+            response.headers["Cache-Control"] = "private, max-age=31536000, immutable"
         return response
 
 
@@ -167,6 +172,8 @@ app.add_middleware(RoleMiddleware)
 app.add_middleware(OriginCheckMiddleware)
 app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(RequestIDMiddleware)
+# Outermost: stylesheets, scripts and JSON leave compressed (a proxy in front often compresses HTML only).
+app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)
 app.mount("/static", StaticFiles(directory="static"), name="static")
 
 app.include_router(dashboard_router)

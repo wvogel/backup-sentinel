@@ -3,18 +3,19 @@ from __future__ import annotations
 import logging
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 
 from app import db
 from app.config import SYNC_INTERVAL_MINUTES
+from app.i18n import SUPPORTED_LANGUAGES
 from app.services import pbs_activity, pbs_space, sync_progress
 from app.services.backup_status import pbs_sync_state, sync_freshness
 from app.services.conductor import pve_prune, switch_view, timeline_view
 from app.services.human_format import format_size_coarse
 from app.services.proxmox_progress import cached_running_backups
 from app.services.reporting import build_compliance_summary
-from app.web import activity
+from app.web import activity, common
 from app.web.common import common_context, templates, theme_css
 from app.web.sync import refresh_sync_job_states_soon
 
@@ -103,6 +104,19 @@ def _encryption_total(summaries: list[dict]) -> dict[str, int]:
         "encrypted_backups": encrypted,
         "pct_encrypted": round(encrypted / total * 100) if total else 100,
     }
+
+
+@router.get("/i18n/{lang}.js")
+def i18n_catalogue(lang: str) -> Response:
+    """Language and translations for the scripts. The pages link it with the deploy's cache-buster, hence the
+    long cache time; it holds the catalogue only, nothing of the instance."""
+    if lang not in SUPPORTED_LANGUAGES:
+        raise HTTPException(status_code=404)
+    return Response(
+        common.i18n_script(lang),
+        media_type="text/javascript",
+        headers={"Cache-Control": "private, max-age=31536000, immutable"},
+    )
 
 
 @router.get("/theme.css")

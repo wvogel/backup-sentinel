@@ -87,6 +87,13 @@ def main() -> int:
     dealt = deal([path.name for path in (ROOT / "tests").glob("test_*.py")], shards)
     files = {shard: [f"tests/{name}" for name in names] for shard, names in dealt.items()}
     url = os.environ.get("BSENTINEL_DATABASE_URL")
+    if url and not (urlsplit(url).scheme.startswith("postgres") and urlsplit(url).path.strip("/")):
+        print("BSENTINEL_DATABASE_URL must be a postgresql:// URL that names a database (the shards' are derived)")
+        return 2
+    if not url and os.environ.get("BSENTINEL_DB_TESTS"):
+        # the DB tests truncate tables: all shards in the one default database would trample each other
+        print("BSENTINEL_DB_TESTS is set without BSENTINEL_DATABASE_URL: set the URL, or run plain pytest")
+        return 2
     started = time.monotonic()
     running = []
     for shard, names in sorted(files.items()):
