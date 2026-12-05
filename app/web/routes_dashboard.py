@@ -76,20 +76,29 @@ def _maintenance(cluster_id: int) -> dict | None:
     return {"total": len(stores), "active": len(stores) - len(missing), "missing": missing}
 
 
-def _dry_run_lines(now: datetime) -> dict[int, str]:
+def _own_running() -> timeline_view.OwnRunning | None:
+    """Sentinel's open own tasks, read once for the lines and the pulls of this page (None: each reads itself
+    and reports its own failure)."""
+    try:
+        return timeline_view.OwnRunning()
+    except Exception:
+        return None
+
+
+def _dry_run_lines(now: datetime, running: timeline_view.OwnRunning | None = None) -> dict[int, str]:
     """cluster id → the muted line for the start page, for every cluster in dry
     run (one grouped query for all clusters; none when it cannot be read)."""
     try:
-        return timeline_view.lines_by_cluster(now)
+        return timeline_view.lines_by_cluster(now, running)
     except Exception:
         logger.exception("The dry-run lines of the start page could not be read")
         return {}
 
 
-def _own_pulls() -> dict[int, list[str]]:
+def _own_pulls(running: timeline_view.OwnRunning | None = None) -> dict[int, list[str]]:
     """cluster id → Sentinel's running pulls (none when it cannot be read)."""
     try:
-        return timeline_view.own_pulls_by_cluster()
+        return timeline_view.own_pulls_by_cluster(running)
     except Exception:
         logger.exception("The running pulls of the start page could not be read")
         return {}
@@ -165,8 +174,9 @@ def dashboard(request: Request) -> HTMLResponse:
     for conn in db.list_pbs_connections():
         pbs_by_cluster.setdefault(conn["cluster_id"], []).append(conn)
     now = datetime.now(UTC)
-    dry_run_lines = _dry_run_lines(now)
-    own_pulls = _own_pulls()
+    own_running = _own_running()  # read once for both
+    dry_run_lines = _dry_run_lines(now, own_running)
+    own_pulls = _own_pulls(own_running)
     try:  # PVE prunes by itself (task 9c): one line in the cluster's card
         pve_counts = pve_prune.counts()
     except Exception:

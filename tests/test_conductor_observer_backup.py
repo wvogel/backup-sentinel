@@ -377,6 +377,27 @@ class NamespaceTargetTests(ObserverBackupCase):
         self.assertEqual([(s.time, s.ended) for s in observer.observe(NOW).snaps[self.KEY]],
                          [(start, start + timedelta(minutes=10))])  # fmt: skip
 
+    def test_a_copy_in_a_namespace_a_pull_writes_into_names_nothing(self) -> None:
+        """The source pruned the snapshot, its pulled copy (same time) is the only one left: not its place."""
+        start = NOW - timedelta(hours=1)
+        self.listed(start, finished=True, ns="b")
+        self.task(start, ok=True)
+        copy = ("pbs-a.example.de", "store-a", "b")
+        with mock.patch.object(observer, "pull_namespaces", return_value={copy}):
+            snaps = observer.observe(NOW).snaps
+        self.assertEqual([(s.time, s.ended) for s in snaps[(*copy, "vm/100")]], [(start, start)])  # not the task's end
+
+    def test_the_original_beside_its_pulled_copy_is_the_backups_place(self) -> None:
+        start = NOW - timedelta(hours=1)
+        db.replace_pbs_snapshots(self.pbs, {("store-a", ns): [
+            {"backup_type": "vm", "backup_id": "100", "backup_time": int(start.timestamp()), "encrypted": True,
+             "finished": True}] for ns in ("a", "b")})  # fmt: skip
+        self.task(start, ok=True)
+        copy = ("pbs-a.example.de", "store-a", "b")
+        with mock.patch.object(observer, "pull_namespaces", return_value={copy}):
+            snaps = observer.observe(NOW).snaps
+        self.assertEqual([(s.time, s.ended) for s in snaps[self.KEY]], [(start, start + timedelta(minutes=10))])
+
     def test_the_same_time_in_two_namespaces_names_none(self) -> None:
         start = NOW - timedelta(hours=1)
         self.listed(start, finished=True)

@@ -5,6 +5,14 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.12.13] - 2026-12-05
+
+### Fixed
+- Conductor: a backup task whose PBS id names no namespace is no longer placed in a namespace a pull writes into. A pulled copy carries the original's time and outlives it once the source prunes; alone, it passed for the place the backup wrote to. Beside its copy in the same datastore, the original is now found (before: two candidates, none taken).
+
+### Changed
+- Overview: Sentinel's open own tasks, the PBS connections and the diagrams are read once per page for the cluster lines and the replication badge (before: twice), the latter two only when a task is open.
+
 ## [v4.12.12] - 2026-12-05
 
 ### Changed

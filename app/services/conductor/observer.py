@@ -744,7 +744,9 @@ def _snapshots(stored: _Stored, ctx: _SnapContext) -> _Snapshots:
             seen[at] = row
     # PBS names no namespace in a backup task's id ("store:vm/100" in any namespace). A backup task without one
     # is the group's in the ONE namespace of its datastore that lists a snapshot of the group at the task's
-    # start; with none or several it stays where PBS put it (the root namespace).
+    # start; with none or several it stays where PBS put it (the root namespace). A namespace a pull writes into
+    # is not asked: its snapshot is a copy with the original's time, and it outlives the original once the
+    # source prunes - the copy alone would then pass for the place the backup wrote to.
     listed: dict[tuple[str, str, str], list[GroupKey]] = {}
     for key in rows:
         listed.setdefault((key[0], key[1], key[3]), []).append(key)
@@ -756,6 +758,8 @@ def _snapshots(stored: _Stored, ctx: _SnapContext) -> _Snapshots:
             return ns
         near = []
         for k in listed.get((host, store, group), ()):
+            if k[:3] in ctx.pulled_from:
+                continue
             if k not in times:
                 times[k] = sorted(rows[k])
             at = bisect_left(times[k], started - _SNAP_TASK_SLACK)  # asked for every backup of the history

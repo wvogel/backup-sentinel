@@ -1840,17 +1840,41 @@ def gone_box(cluster_id: int) -> list[dict[str, Any]]:
         return []
 
 
-def own_counts_by_cluster(now: datetime) -> dict[int, dict[str, int]]:
+class OwnRunning:
+    """Sentinel's open own tasks with what places them in a cluster's diagram, read once for one page: the
+    start page asks for the counts and for the pulls (before: the same three tables twice). The PBS
+    connections and the diagrams are read only when asked - without an open task nobody asks."""
+
+    def __init__(self) -> None:
+        self.tasks: list[dict[str, Any]] = list(db.open_own_tasks())
+        self._hosts: dict[int, str] | None = None
+        self._topologies: dict[int, Any] | None = None
+
+    @property
+    def hosts(self) -> dict[int, str]:
+        if self._hosts is None:
+            self._hosts = {c["id"]: job_view.pbs_host(c["api_url"]) for c in db.list_pbs_connections()}
+        return self._hosts
+
+    @property
+    def topologies(self) -> dict[int, Any]:
+        if self._topologies is None:
+            self._topologies = dict(db.list_cluster_topologies())
+        return self._topologies
+
+
+def own_counts_by_cluster(now: datetime, running: OwnRunning | None = None) -> dict[int, dict[str, int]]:
     """cluster id → what Sentinel really runs right now: its own backups of the cluster, and its own tasks on the
-    active datastores of the cluster's diagram - a pull only when its source is in the diagram too (one query for the open own tasks; only clusters where something
-    runs)."""
-    open_tasks = [t_ for t_ in db.open_own_tasks() if t_["kind"] in COUNTED]
+    active datastores of the cluster's diagram - a pull only when its source is in the diagram too (only
+    clusters where something runs). `running`: the open own tasks already read for this page."""
+    running = running or OwnRunning()
+    open_tasks = [t_ for t_ in running.tasks if t_["kind"] in COUNTED]
     if not open_tasks:
         return {}
     modes = {(d["pbs_host"], d["store"]): d["mode"] for d in db.list_conductor_datastores()}
-    hosts = {c["id"]: job_view.pbs_host(c["api_url"]) for c in db.list_pbs_connections()}
+    hosts = running.hosts
     result: dict[int, dict[str, int]] = {}
-    topologies = db.list_cluster_topologies()
+    topologies = running.topologies
     backing_up = {t_["cluster_id"] for t_ in open_tasks if t_["kind"] == "backup" and t_.get("cluster_id") is not None}
     for cid in sorted(set(topologies) | backing_up):
         shown = set(dryrun.topology_stores(topologies.get(cid) or {}, hosts))
@@ -1870,17 +1894,18 @@ def own_counts_by_cluster(now: datetime) -> dict[int, dict[str, int]]:
     return result
 
 
-def own_pulls_by_cluster() -> dict[int, list[str]]:
+def own_pulls_by_cluster(running: OwnRunning | None = None) -> dict[int, list[str]]:
     """cluster id → Sentinel's pulls that run right now, one line each ("NAME vm/100: source → offsite | ns"):
     the start page's replication badge counts pulls, not routes. A pull is the cluster's when its offsite and
     its source datastore are both in the cluster's diagram (as `own_counts_by_cluster` counts it)."""
-    pulls = [t_ for t_ in db.open_own_tasks() if t_["kind"] == "sync" and t_.get("src_host")]
+    running = running or OwnRunning()
+    pulls = [t_ for t_ in running.tasks if t_["kind"] == "sync" and t_.get("src_host")]
     if not pulls:
         return {}
-    hosts = {c["id"]: job_view.pbs_host(c["api_url"]) for c in db.list_pbs_connections()}
+    hosts = running.hosts
     label = guest_names.labeller()
     result: dict[int, list[str]] = {}
-    for cid, topology in sorted(db.list_cluster_topologies().items()):
+    for cid, topology in sorted(running.topologies.items()):
         shown = set(dryrun.topology_stores(topology or {}, hosts))
         for task in pulls:
             if (task["pbs_host"], task["store"]) in shown and (task["src_host"], task["src_store"]) in shown:
@@ -1891,10 +1916,10 @@ def own_pulls_by_cluster() -> dict[int, list[str]]:
     return result
 
 
-def lines_by_cluster(now: datetime) -> dict[int, str]:
+def lines_by_cluster(now: datetime, running: OwnRunning | None = None) -> dict[int, str]:
     """The start page's line per cluster: the dry run's part and/or what Sentinel really runs."""
     dry = counts_by_cluster(now)
-    own = own_counts_by_cluster(now)
+    own = own_counts_by_cluster(now, running)
     return {cid: dashboard_line(dry.get(cid), own.get(cid)) for cid in sorted(set(dry) | set(own))}
 
 

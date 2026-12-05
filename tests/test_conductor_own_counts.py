@@ -65,3 +65,40 @@ def test_the_replication_badge_lists_each_running_pull_of_the_cluster(monkeypatc
     found = timeline_view.own_pulls_by_cluster()
     assert found[1] == ["web vm/100: store-a → store-off | a", "vm/101: store-a → store-off | a"]
     assert len(found[2]) == 1
+
+
+def test_one_page_reads_the_open_own_tasks_the_connections_and_the_diagrams_once(monkeypatch) -> None:
+    asked = {"tasks": 0, "conns": 0, "topologies": 0}
+
+    def counted(name: str, value):
+        def read():
+            asked[name] += 1
+            return value
+
+        return read
+
+    pull = {"kind": "sync", "pbs_host": OFFSITE[0], "store": OFFSITE[1], "ns": "a", "grp": "vm/100",
+            "src_host": "pbs-a.example.de", "src_store": "store-a"}  # fmt: skip
+    conns = [{"id": 1, "api_url": "https://pbs-a.example.de:8007"}, {"id": 3, "api_url": f"https://{OFFSITE[0]}:8007"}]
+    diagram = {"columns": [[{"conn_id": 1, "stores": [{"id": "s", "store": "store-a"}]}],
+                           [{"conn_id": 3, "stores": [{"id": "o", "store": OFFSITE[1]}]}]]}  # fmt: skip
+    monkeypatch.setattr(db, "open_own_tasks", counted("tasks", [pull]))
+    monkeypatch.setattr(db, "list_pbs_connections", counted("conns", conns))
+    monkeypatch.setattr(db, "list_cluster_topologies", counted("topologies", {1: diagram}))
+    monkeypatch.setattr(db, "list_conductor_datastores",
+                        lambda: [{"pbs_host": OFFSITE[0], "store": OFFSITE[1], "mode": "active"}])  # fmt: skip
+    monkeypatch.setattr(timeline_view.guest_names, "labeller", lambda: lambda key: key[3])
+    running = timeline_view.OwnRunning()
+    counts = timeline_view.own_counts_by_cluster(NOW, running)
+    pulls = timeline_view.own_pulls_by_cluster(running)
+    assert counts[1]["sync"] == 1 and pulls[1] == ["vm/100: store-a → store-off | a"]
+    assert asked == {"tasks": 1, "conns": 1, "topologies": 1}
+
+
+def test_without_an_open_own_task_nothing_else_is_read(monkeypatch) -> None:
+    monkeypatch.setattr(db, "open_own_tasks", lambda: [])
+    monkeypatch.setattr(db, "list_pbs_connections", lambda: 1 / 0)
+    monkeypatch.setattr(db, "list_cluster_topologies", lambda: 1 / 0)
+    running = timeline_view.OwnRunning()
+    assert timeline_view.own_counts_by_cluster(NOW, running) == {}
+    assert timeline_view.own_pulls_by_cluster(running) == {}
