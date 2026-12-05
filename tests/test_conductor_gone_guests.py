@@ -311,7 +311,7 @@ class GoneGuestTest(ClusterPageCase):
         self.backup_event(100, last)
         self.missing(100)
         self.active()
-        run = panel(self.page(ADMIN), "run-readiness")
+        run = panel(self.page(ADMIN), "run-ops")
         self.assertIn('<fieldset class="dash-section rt-gone" id="gone-guests">', run)
         self.assertIn("<legend>No longer in PVE</legend>", run)
         part = run[run.index('id="gone-guests"') :]
@@ -344,8 +344,8 @@ class GoneGuestTest(ClusterPageCase):
         self.assertIn("pbs-a | store-a: 1 Snapshot", " ".join(gone["where"]))
 
     def test_each_tab_shows_the_most_important_boxes_first(self) -> None:
-        """Ablauf: active operation, timeline; Einstellungen: the settings; Bereitschaft: readiness, PVE prunes
-        itself, gone guests; Jobs: the old jobs and their collisions."""
+        """Active cluster. Ablauf: the switches, the timeline; Einstellungen: the settings; Betrieb: active
+        operation, readiness, PVE prunes itself, gone guests, the emergency jobs."""
         from app.services import proxmox
 
         db.replace_pve_storages(
@@ -356,16 +356,17 @@ class GoneGuestTest(ClusterPageCase):
         self.active()
         html = self.page(ADMIN)
         for key, order in (
-            ("run", ['id="cluster-active"', 'id="dryrun"']),
+            ("run", ['class="sw-row', 'id="dryrun"']),
             ("run-settings", ['id="conductor"']),
-            ("run-readiness", ['id="readiness"', 'id="pve-prune"', 'id="gone-guests"']),
-            ("run-jobs", ["jobs-box", "jobs-collisions-title"]),
+            ("run-ops", ['id="cluster-active"', "jobs-box", 'id="pve-prune"', 'id="gone-guests"', 'id="readiness"']),
         ):
             tab = panel(html, key)
             positions = [tab.index(marker) for marker in order]
             self.assertEqual(positions, sorted(positions), key)
-        tabs = [html.index(f'id="panel-{key}"') for key in ("run", "run-settings", "run-readiness", "run-jobs")]
+        tabs = [html.index(f'id="panel-{key}"') for key in ("run", "run-settings", "run-ops")]
         self.assertEqual(tabs, sorted(tabs))
+        self.assertNotIn('id="panel-run-readiness"', html)  # active: no tabs of their own
+        self.assertNotIn('id="panel-run-jobs"', html)
 
 
 if __name__ == "__main__":

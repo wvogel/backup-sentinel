@@ -52,7 +52,7 @@ class RestoreLaneRunTabTest(ClusterPageCase):
         db.set_conductor_datastore(HOST, "store-a", mode="active")
         self.held()
         run = panel(self.page(ADMIN), "run")
-        order = ['id="cluster-active"', 'id="dryrun"']  # the settings, readiness and jobs have tabs of their own
+        order = ['class="sw-row', 'id="dryrun"']  # settings and operation (readiness, jobs) have tabs of their own
         positions = [run.index(marker) for marker in order]
         self.assertEqual(positions, sorted(positions))
         # the timeline box is a placeholder in the page, filled in place by the run fragment

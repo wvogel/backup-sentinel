@@ -1,4 +1,4 @@
-"""The cluster page's tabs: Overview, Run, Settings, Readiness, Jobs (gated: database tests truncate tables)."""
+"""The cluster page's tabs: Overview, Run, Maintenance, Settings, Readiness, Jobs, Operation (gated: database tests truncate tables)."""
 
 import os
 import re
@@ -36,20 +36,75 @@ class ClusterTabsTest(ClusterPageCase):
             self.assertRegex(html, rf'<div class="settings-tab-panel"[^>]*id="panel-{key}"[^>]*role="tabpanel"')
         return [key for key, _, _ in keys]
 
-    def test_six_tabs_for_an_admin_in_the_settings_markup_with_stable_ids(self) -> None:
-        html = self.page(ADMIN)
+    def test_seven_tabs_for_an_admin_in_the_settings_markup_with_stable_ids(self) -> None:
+        html = self.page(ADMIN)  # dry run: readiness and jobs are tabs, "Operation" (the takeover) comes last
         self.assertEqual(
-            self.tabs(html), ["overview", "run", "run-maintenance", "run-settings", "run-readiness", "run-jobs"]
+            self.tabs(html),
+            ["overview", "run", "run-maintenance", "run-settings", "run-readiness", "run-jobs", "run-ops"],
         )
         bar = re.search(r'role="tablist".*?</div>', html, re.S).group(0)
-        for label in (">Overview<", ">Run<", ">Maintenance<", ">Settings<", ">Readiness<", ">Jobs<"):
+        for label in (">Overview<", ">Run<", ">Maintenance<", ">Settings<", ">Readiness<", ">Jobs<", ">Operation<"):
             self.assertIn(label, bar)
         self.assertNotIn("Restore", bar)
-        self.assertEqual(html.count('role="tabpanel"'), 6)
+        self.assertEqual(html.count('role="tabpanel"'), 7)
+
+    def test_an_active_cluster_has_five_tabs_with_operation_last(self) -> None:
+        db.set_conductor_cluster(self.cid, mode="active")
+        html = self.page(ADMIN)
+        self.assertEqual(self.tabs(html), ["overview", "run", "run-maintenance", "run-settings", "run-ops"])
+        run, ops = panel(html, "run"), panel(html, "run-ops")
+        # Run: the switches in one row, then the timeline - no box "Aktiver Betrieb".
+        self.assertIn('<div class="sw-row', run)
+        self.assertEqual(run.count('class="sw-line'), 2 if "sw-row-two" in run else 1)
+        self.assertIn("/clusters/a/conductor/stop", run)  # the cluster's own switch
+        self.assertNotIn('id="cluster-active"', run)
+        self.assertEqual(html.count('id="sw-cluster-stop"'), 1)  # the cluster's switch (and its dialogs) once
+        # Operation: active operation (hand back), the emergency jobs, the long checklist last.
+        order = [ops.index(m) for m in ('id="cluster-active"', 'id="jobs"', 'id="readiness"')]
+        self.assertEqual(order, sorted(order))
+        self.assertNotIn('class="sw-line', ops)
+        self.assertIn('data-open-dialog="conductor-cluster-handback"', ops)
+        self.assertIn('data-readiness-eager="tab-run-ops"', ops)  # a failed check marks the tab
+
+    def test_an_active_cluster_lists_only_the_emergency_jobs(self) -> None:
+        db.set_conductor_cluster(self.cid, mode="active")
+        ops = panel(self.page(ADMIN), "run-ops")
+        box = ops[ops.index('id="jobs"') :].split("</fieldset>")[0]
+        self.assertIn("Emergency jobs", box)
+        self.assertIn("No emergency jobs in place.", box)  # the fixture's jobs are the cluster's former ones
+        self.assertNotIn("jobs-table", box)
+        self.assertNotIn("jobs-collisions-title", box)
+        db.replace_scheduled_jobs(
+            ("cluster", self.cid),
+            [
+                {"kind": "backup", "job_id": "backup-old", "storage": "pbs-a", "schedule": "21:00", "enabled": False},
+                {"kind": "backup", "job_id": "bs-emg-d-0123456789", "storage": "pbs-b", "schedule": "sat 03:00"},
+            ],
+        )
+        ops = panel(self.page(ADMIN), "run-ops")
+        box = ops[ops.index('id="jobs"') :].split("</fieldset>")[0]
+        self.assertIn("pbs-b", box)
+        self.assertIn("sat 03:00", box)
+        self.assertNotIn("21:00", box)
+        self.assertNotIn("jobs-collisions-title", box)
+
+    def test_the_operation_tab_is_marked_for_what_the_box_warns_about(self) -> None:
+        from app.services import proxmox
+
+        db.set_conductor_cluster(self.cid, mode="active")
+        bar = re.search(r'role="tablist".*?</div>', self.page(ADMIN), re.S).group(0)
+        self.assertNotIn("tab-marker-pve", bar)
+        db.replace_pve_storages(
+            self.cid, proxmox.pve_storages([{"storage": "pbs-a", "type": "pbs", "prune-backups": "keep-last=3"}])
+        )  # PVE prunes by itself: its box is in "Operation" now
+        html = self.page(ADMIN)
+        bar = re.search(r'role="tablist".*?</div>', html, re.S).group(0)
+        self.assertRegex(bar, r'data-tab="run-ops"[^>]*>[^<]*<span class="tab-marker tab-marker-pve"')
+        self.assertIn('id="pve-prune"', panel(html, "run-ops"))
 
     def test_a_viewer_gets_only_the_tabs_with_something_in_them(self) -> None:
         # No settings box, no readiness checklist, no "PVE prunt selbst" box, no gone guests for a viewer.
-        self.assertEqual(self.tabs(self.page(VIEWER)), ["overview", "run", "run-jobs"])
+        self.assertEqual(self.tabs(self.page(VIEWER)), ["overview", "run", "run-jobs", "run-ops"])
 
     def test_without_jobs_and_without_a_conductor_a_viewer_has_only_the_overview(self) -> None:
         db.set_conductor_cluster(self.cid, mode="off")
@@ -84,9 +139,10 @@ class ClusterTabsTest(ClusterPageCase):
         )  # PVE prunes by itself: its box
         html = self.page(ADMIN)
         run, settings = panel(html, "run"), panel(html, "run-settings")
-        readiness, jobs = panel(html, "run-readiness"), panel(html, "run-jobs")
+        readiness, jobs, ops = panel(html, "run-readiness"), panel(html, "run-jobs"), panel(html, "run-ops")
         places = {
-            "run": ('class="sw-line', 'id="cluster-active"', 'id="dryrun"', "data-run-fragment"),
+            "run": ('class="sw-line', 'id="dryrun"', "data-run-fragment"),
+            "run-ops": ('id="cluster-active"', "data-takeover-open"),
             "run-settings": (
                 'class="dash-section conductor-box" id="conductor"',
                 'class="conductor-form"',
@@ -97,7 +153,7 @@ class ClusterTabsTest(ClusterPageCase):
             "run-readiness": ('id="readiness"', "data-readiness-fragment", 'id="pve-prune"'),
             "run-jobs": ("jobs-box", "jobs-collisions-title"),
         }
-        panels = {"run": run, "run-settings": settings, "run-readiness": readiness, "run-jobs": jobs}
+        panels = {"run": run, "run-settings": settings, "run-readiness": readiness, "run-jobs": jobs, "run-ops": ops}
         for home, needles in places.items():
             for needle in needles:
                 self.assertIn(needle, panels[home], (home, needle))
@@ -129,10 +185,11 @@ class ClusterTabsTest(ClusterPageCase):
         self.assertIn("{%- set back = '/clusters/' ~ cluster.slug ~ '#pve-prune' %}", source)
         self.assertEqual(source.count('name="next" value="{{ back }}"'), 2)
 
-    def test_the_run_tab_has_the_switch_then_the_active_operation_then_the_timeline(self) -> None:
+    def test_the_run_tab_has_the_switch_then_the_timeline(self) -> None:
         run = panel(self.page(ADMIN), "run")
-        positions = [run.index(m) for m in ('class="sw-line', 'id="cluster-active"', 'id="dryrun"')]
+        positions = [run.index(m) for m in ('class="sw-row', 'class="sw-line', 'id="dryrun"')]
         self.assertEqual(positions, sorted(positions))
+        self.assertNotIn('id="cluster-active"', run)  # take over / hand back: the tab "Betrieb"
 
     def test_the_guest_dialog_stays_outside_the_tabs(self) -> None:
         html = self.page(ADMIN)
@@ -246,6 +303,12 @@ class TabScriptTest(unittest.TestCase):
             script = (ROOT / "static" / "js" / name).read_text()
             self.assertIn("host.closest('[role=\"tabpanel\"]')", script, name)
             self.assertIn("!panel.hidden", script, name)
+
+    def test_a_failed_readiness_check_marks_the_operation_tab(self) -> None:
+        script = (ROOT / "static" / "js" / "readiness-box.js").read_text()
+        self.assertIn("host.dataset.readinessEager", script)
+        self.assertIn('host.querySelector(".rd-row.is-missing")', script)
+        self.assertIn("if (tab) setTimeout(", script)  # one background fetch, only where the page asks for it
 
     def test_the_readiness_list_keeps_a_box_the_hash_points_at_in_view(self) -> None:
         script = (ROOT / "static" / "js" / "readiness-box.js").read_text()

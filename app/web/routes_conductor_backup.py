@@ -43,10 +43,12 @@ def _audit(request: Request, event: str, target: str, details: str) -> None:
         logger.exception("Audit entry %s for %s could not be written", event, target)
 
 
-def _back(slug: str, **params: str) -> RedirectResponse:
+def _back(slug: str, tab: str = "run", **params: str) -> RedirectResponse:
+    """Back to the cluster page: the Run tab (pause, stop, continue) or, with `tab="cluster-active"`, the box
+    "Aktiver Betrieb" in the tab "Betrieb" (take over, hand back, what they left to decide)."""
     query = "&".join(f"{k}={v}" for k, v in params.items())
     return RedirectResponse(
-        url=f"/clusters/{slug}{'?' + query if query else ''}#run", status_code=status.HTTP_303_SEE_OTHER
+        url=f"/clusters/{slug}{'?' + query if query else ''}#{tab}", status_code=status.HTTP_303_SEE_OTHER
     )
 
 
@@ -84,7 +86,7 @@ async def activate(request: Request, cluster_slug: str) -> RedirectResponse:
         if result.error in ("busy", "tick_busy"):
             raise HTTPException(status_code=409, detail=t("conductor_backup.busy"))
         outcome = "active" if result.done else ("stopped" if result.error else "refused")
-        return _back(cluster_slug, cluster_takeover="" + outcome)
+        return _back(cluster_slug, "cluster-active", cluster_takeover=outcome)
 
     return await _run(handle)
 
@@ -97,7 +99,7 @@ async def hand_back(request: Request, cluster_slug: str) -> RedirectResponse:
         if result.error in ("busy", "tick_busy"):
             raise HTTPException(status_code=409, detail=t("conductor_backup.busy"))
         outcome = "handed_back" if result.done else "handed_back_partial"
-        return _back(cluster_slug, cluster_takeover=outcome)
+        return _back(cluster_slug, "cluster-active", cluster_takeover=outcome)
 
     return await _run(handle)
 
@@ -175,7 +177,7 @@ async def confirm_target(request: Request, cluster_slug: str, vmid: int) -> Redi
         storage = validate.storage_name(str(form.get("storage") or ""), "storage")
         backup_exec.confirm_target(cluster["id"], vmid, storage)
         _audit(request, "conductor.backup_target_confirmed", cluster_slug, f"guest {vmid} -> {storage}")
-        return _back(cluster_slug)
+        return _back(cluster_slug, "cluster-active")
 
     return await _run(handle)
 
@@ -216,7 +218,7 @@ async def takeover_item(request: Request, cluster_slug: str) -> RedirectResponse
         why = cluster_takeover.resolve_item(cluster["id"], row_id, action, settings_actor(request), datetime.now(UTC))
         if why:
             raise Invalid(f"takeover_id: {why}")
-        return _back(cluster_slug)
+        return _back(cluster_slug, "cluster-active")
 
     return await _run(handle)
 

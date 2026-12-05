@@ -64,22 +64,33 @@
   </div>
 </section>
 
-{#- The tabs: overview (where the backups go, the guests), run (what happens: the switch, the active operation,
-    the timeline), run settings, readiness (the checklist, "PVE prunt selbst", the guests no longer in PVE) and the
-    scheduled jobs. Same markup and script as the settings page (static/js/tabs.js). A tab with nothing in it for
-    this cluster and role is not shown; the boxes keep the visibility they had on the one Run tab. -#}
+{#- The tabs: overview (where the backups go, the guests), run (what happens: pause / stop in one row, the
+    timeline), maintenance, run settings and - last, nobody needs it day to day - operation ("Betrieb": the box
+    "Aktiver Betrieb" with take over / hand back). While the cluster is ACTIVE, operation also holds what used to
+    be tabs of their own: the readiness checklist, "PVE prunt selbst", the guests no longer in PVE and Sentinel's
+    emergency jobs (the cluster's former jobs are switched off and not listed). Before a takeover and after a
+    hand-back, readiness and the scheduled jobs are tabs again. Same markup and script as the settings page
+    (static/js/tabs.js). A tab with nothing in it for this cluster and role is not shown. -#}
 {%- set admin_conductor = conductor and conductor.admin %}
 {%- set mode_line = conductor and not conductor.admin and conductor.settings.mode != 'off' %}
 {%- set show_active = cluster_active and cluster_active.mode != 'off' %}
+{%- set is_active = show_active and cluster_active.mode == 'active' %}
 {%- set has_run = switch or show_active or mode_line or run or maint_status %}
 {%- set has_maintenance = maint_box %}
 {%- set has_settings = admin_conductor %}
-{%- set has_readiness = admin_conductor or pve_box or pve_notice or pve_count or gone_box %}
-{%- set has_jobs = jobs_view %}
+{%- set has_readiness_boxes = admin_conductor or pve_box or pve_notice or pve_count or gone_box %}
+{%- set has_readiness = has_readiness_boxes and not is_active %}
+{%- set has_jobs = jobs_view and not is_active %}
+{%- set has_ops = show_active %}
 {#- Open decisions of the proposal and conflicting targets (admins): both live in the settings box. -#}
 {%- set settings_marker = conductor and conductor.run_attention %}
 {#- PVE prunes by itself (task 9c): a marker for every role, the box for admins and operators. -#}
 {%- set pve_marker = pve_count %}
+{#- Operation: what the box "Aktiver Betrieb" warns about; while active also "PVE prunt selbst". A failed
+    readiness check adds the marker from the browser (static/js/readiness-box.js). -#}
+{%- set ops_notes = [] %}
+{%- if has_ops and (cluster_active.refused_guests or cluster_active.target_held or cluster_active.held or cluster_active.refused or cluster_active.skipped) %}{% set _ = ops_notes.append(t('cluster.tab_ops_attention')) %}{% endif %}
+{%- if is_active and pve_count %}{% set _ = ops_notes.append(t('pve_prune.marker')) %}{% endif %}
 <div class="node-filter-bar settings-tabs" role="tablist" data-scroll-target aria-label="{{ t('cluster.tabs') }}">
   <button type="button" class="node-filter-button" role="tab" id="tab-overview" data-tab="overview" aria-controls="panel-overview">{{ t('cluster.tab_overview') }}</button>
   {%- if has_run %}
@@ -96,6 +107,9 @@
   {%- endif %}
   {%- if has_jobs %}
   <button type="button" class="node-filter-button" role="tab" id="tab-run-jobs" data-tab="run-jobs" aria-controls="panel-run-jobs">{{ t('cluster.tab_jobs') }}</button>
+  {%- endif %}
+  {%- if has_ops %}
+  <button type="button" class="node-filter-button" role="tab" id="tab-run-ops" data-tab="run-ops" aria-controls="panel-run-ops">{{ t('cluster.tab_ops') }}{% if ops_notes %}<span class="tab-marker tab-marker-pve" role="img" aria-label="{{ ops_notes|join(' · ') }}" data-tooltip="{{ ops_notes|join(' · ') }}">!</span>{% endif %}</button>
   {%- endif %}
 </div>
 
@@ -389,11 +403,16 @@
 
 {%- if has_run %}
 <div class="settings-tab-panel" id="panel-run" role="tabpanel" aria-labelledby="tab-run">
-{#- The operator's switch (every role sees the state, admins the buttons): not tied to the dry-run box below. -#}
+{#- Pause / stop (every role sees the state, admins the buttons): the global switch and, while the cluster is
+    active, its own - side by side in one row. Take over / hand back live in the tab "Betrieb". -#}
+{%- set ca = cluster_active %}
+{%- set own_switch = is_active and ca.switch %}
+{% if switch or own_switch %}<div class="sw-row{% if switch and own_switch %} sw-row-two{% endif %}">
 {% if switch %}{% from "_conductor_switch.html" import line as switch_line with context %}{{ switch_line(switch, '/clusters/' ~ cluster.slug ~ '#run') }}{% endif %}
+{% if own_switch %}{% include "_conductor_cluster_switch.html" %}{% endif %}
+</div>{% endif %}
 {#- A maintenance window of the cluster holds: its line (every role; admins can end it). -#}
 {% if maint_status %}{% set maint_tab = 'run' %}{% include "_conductor_maintenance_line.html" %}{% endif %}
-{% if show_active %}{% include "_conductor_cluster_active.html" %}{% endif %}{#- stage 3 -#}
 {#- Viewers and operators: the mode in one line (admins set it in the tab "Einstellungen"). -#}
 {% if mode_line %}<p class="muted conductor-mode-line">{{ t('conductor.mode_line', mode=t('conductor.mode_' ~ conductor.settings.mode)) }}</p>{% endif %}
 {#- The dry run (read-only, every role): refreshed by static/js/run-box.js while the tab is open. -#}
@@ -417,22 +436,26 @@
 
 {%- if has_readiness %}
 <div class="settings-tab-panel" id="panel-run-readiness" role="tabpanel" aria-labelledby="tab-run-readiness">
-{#- The readiness checklist (admins only, read-only): loaded by static/js/readiness-box.js when the tab opens. -#}
-{% if admin_conductor %}<div class="rt-host" data-readiness-fragment="/clusters/{{ cluster.slug }}/conductor/readiness-fragment"><fieldset class="dash-section rd-box" id="readiness"><legend>{{ t('readiness.title') }}</legend><p class="muted rd-loading" data-failed="{{ t('readiness.load_failed') }}">{{ t('readiness.loading') }}</p><noscript><p class="muted">{{ t('readiness.needs_js') }}</p></noscript></fieldset></div>{% endif %}
-{#- "PVE prunt selbst": the box for admins and operators; a viewer gets the start page card's line (so the tab's
-    "!" has something to point at). -#}
-{% if pve_box %}{% include "_pve_prune.html" %}
-{%- elif pve_notice or pve_count %}<div id="pve-prune">
-  {%- if pve_notice %}<p class="pve-retention-notice {{ 'is-ok' if pve_notice.ok else 'is-bad' }}" role="status">{{ pve_notice.text }}</p>{% endif %}
-  {%- if pve_count %}<p class="cluster-pve-prune pve-prune-line"><span class="pve-prune-mark" aria-hidden="true">!</span> {{ t('pve_prune.card_line_one') if pve_count == 1 else t('pve_prune.card_line_other', count=pve_count) }}</p>{% endif %}
-</div>{% endif %}
-{% if gone_box %}{% include "_conductor_gone.html" %}{% endif %}
+{% include "_cluster_readiness_boxes.html" %}
 </div>
 {%- endif %}
 
 {%- if has_jobs %}
 <div class="settings-tab-panel" id="panel-run-jobs" role="tabpanel" aria-labelledby="tab-run-jobs">
 {% include "_scheduled_jobs.html" %}
+</div>
+{%- endif %}
+
+{%- if has_ops %}
+<div class="settings-tab-panel" id="panel-run-ops" role="tabpanel" aria-labelledby="tab-run-ops">
+{% include "_conductor_cluster_active.html" %}{#- stage 3 -#}
+{%- if is_active %}
+{#- Short boxes first, the long checklist last. -#}
+{% if jobs_view %}{% set jobs_emergency = true %}{% include "_scheduled_jobs.html" %}{% endif %}
+{% if has_readiness_boxes %}{% set readiness_eager = 'tab-run-ops' %}
+{% set readiness_part = 'boxes' %}{% include "_cluster_readiness_boxes.html" %}
+{% set readiness_part = 'list' %}{% include "_cluster_readiness_boxes.html" %}{% endif %}
+{%- endif %}
 </div>
 {%- endif %}
 

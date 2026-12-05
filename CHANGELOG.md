@@ -5,6 +5,17 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.12.17] - 2026-12-05
+
+### Changed
+- Cluster page: a new last tab *Operation* holds the box *Active operation* (switch to active, hand back) - it is no longer in the Run tab. While a cluster is active the page has five tabs: the readiness checklist, *PVE prunes by itself* and the guests no longer in PVE move into *Operation* as well, and the tab gets a "!" for open points of the box, for PVE pruning by itself and (admins, checked once in the background) for a readiness check that is not met. Before a takeover and after a hand-back, *Readiness* and *Jobs* are tabs of their own as before.
+- Run tab: pause and stop are one slim row - the global switch and, while the cluster is active, its own side by side.
+- An active cluster lists only Sentinel's emergency jobs (box *Emergency jobs* in *Operation*); its former, switched-off jobs and their collisions are not shown.
+- Job list: store and namespace are written with a bar ("store | namespace").
+
+### Fixed
+- Run tab: the count beside folded ticks ("×12") shows the tick's tooltip.
+
 ## [v4.12.16] - 2026-12-05
 
 ### Changed

@@ -60,22 +60,23 @@ Im oberen Bereich zeigt die Hero-Sektion:
 
 ### Geplante Jobs
 
-Im Reiter *Jobs* listet die Box *Geplante Jobs* alle geplanten Jobs: die PVE-Backup-Jobs des Clusters (mit der Zahl der erfassten Gäste) und je PBS im Schaubild dessen Sync-, Prune-, Verify- und Garbage-Collection-Jobs (GC). Ein abgeschalteter Job ist als *deaktiviert* markiert; ein leerer Zeitplan zeigt einen Strich.
+Solange der Cluster nicht aktiv geschaltet ist, listet im Reiter *Jobs* die Box *Geplante Jobs* alle geplanten Jobs: die PVE-Backup-Jobs des Clusters (mit der Zahl der erfassten Gäste) und je PBS im Schaubild dessen Sync-, Prune-, Verify- und Garbage-Collection-Jobs (GC). Ein abgeschalteter Job ist als *deaktiviert* markiert; ein leerer Zeitplan zeigt einen Strich. Ist der Cluster aktiv, sind seine früheren Jobs abgeschaltet und werden nicht mehr gelistet; im Reiter *Betrieb* steht dann der Kasten *Notfall-Jobs* mit den Jobs, die Sentinel selbst anlegt und laufend weiterschiebt (sie greifen nur, wenn Sentinel ausfällt).
 
 *Kollisionen der letzten 7 Tage* nennt, wo sich Jobs wirklich überschnitten haben, neueste zuerst (die ersten 20, der Rest hinter *Alle anzeigen*): GC und Verify gleichzeitig, ein Prune während eines GC, mehr Nodes gleichzeitig auf einem Datastore als er vertragen soll, oder ein Node, der in zwei Durchgängen auf verschiedene Ziele lief. Die Zeiten sind Ortszeit.
 
 ### Reiter
 
-Unter der Überschrift und den Kennzahlen hat die Seite bis zu sechs Reiter, gebaut wie die Reiter der Einstellungen:
+Unter der Überschrift und den Kennzahlen hat die Seite bis zu sieben Reiter (im aktiven Betrieb fünf), gebaut wie die Reiter der Einstellungen:
 
 - *Übersicht*: das Schaubild *Backup-Ziele und Replikation*, der Hinweis auf unverschlüsselte Gäste und die Gäste-Tabelle.
-- *Ablauf*: was gerade geschieht – die Statuszeile (*Pause …*, *Stopp …*), der Kasten *Aktiver Betrieb* und der Kasten *Verlauf* bzw. *Dry-Run* mit Zeitleiste und Entscheidungen. Wer die Einstellungen nicht ändern darf, sieht hier den Modus als eine Zeile.
+- *Ablauf*: was gerade geschieht – eine schmale Zeile mit den Schaltern (*Pause …*, *Stopp …*: links für alle Cluster, rechts – im aktiven Betrieb – nur für diesen) und der Kasten *Verlauf* bzw. *Dry-Run* mit Zeitleiste und Entscheidungen. Wer die Einstellungen nicht ändern darf, sieht hier den Modus als eine Zeile.
 - *Wartung* (nur Admins): die Wartungsfenster des Clusters; läuft eine Wartung, steht oben die Wartungszeile mit *Verlängern um* und *Wartung beenden*, und am Reiter ein Schraubenschlüssel.
 - *Einstellungen* (nur Admins): der Kasten *Ablauf* mit Modus, Zeiten, stündlichem Fenster und Standards, darin *Aufbewahrung*, der Vorschlag aus den Jobs und die Konflikte.
-- *Bereitschaft*: die Checkliste *Bereitschaft* (Admins), *PVE prunt selbst* (Admins und Operatoren; Viewer sehen eine Zeile wie auf der Startseite) und *In PVE nicht mehr vorhanden*.
-- *Jobs*: *Geplante Jobs* mit den *Kollisionen der letzten 7 Tage*.
+- *Bereitschaft* (nicht im aktiven Betrieb): die Checkliste *Bereitschaft* (Admins), *PVE prunt selbst* (Admins und Operatoren; Viewer sehen eine Zeile wie auf der Startseite) und *In PVE nicht mehr vorhanden*.
+- *Jobs* (nicht im aktiven Betrieb): *Geplante Jobs* mit den *Kollisionen der letzten 7 Tage*.
+- *Betrieb* (ganz hinten): der Kasten *Aktiver Betrieb* mit *Aktiv schalten …* bzw. *Zurückgeben …*. Im aktiven Betrieb stehen hier auch, was sonst eigene Reiter hat: *Notfall-Jobs*, *PVE prunt selbst*, *In PVE nicht mehr vorhanden* und zuletzt die Checkliste *Bereitschaft*. Ein „!“ am Reiter heißt: Der Kasten *Aktiver Betrieb* hat offene Punkte, PVE prunt selbst, oder (Admins) eine Prüfung der Bereitschaft ist nicht erfüllt. Nach einer Rückgabe sind *Bereitschaft* und *Jobs* wieder eigene Reiter.
 
-Ein Reiter, in dem für diesen Cluster und die eigene Rolle nichts steht, wird nicht gezeigt. Der Reiter steht in der Adresse (`#overview`, `#run`, `#run-maintenance`, `#run-settings`, `#run-readiness`, `#run-jobs`): ein Link oder ein Neuladen öffnet denselben Reiter, und nach dem Speichern eines Formulars geht es zurück in den Reiter, aus dem man kam. Ein Link auf einen Kasten (`#dryrun`, `#readiness`, `#pve-prune`, `#gone-guests`) öffnet dessen Reiter und rollt zum Kasten. Ein kleiner Punkt am Reiter *Einstellungen* heißt: hier gibt es etwas zu tun – der Vorschlag aus den Jobs hat offene Gäste oder Konflikte (Admins). Ein „!“ am Reiter *Bereitschaft* heißt: PVE prunt selbst. Restore-Tests haben hier keinen Reiter; sie werden im Restore-Bereich (`/restore`) dokumentiert und aufgelistet.
+Ein Reiter, in dem für diesen Cluster und die eigene Rolle nichts steht, wird nicht gezeigt. Der Reiter steht in der Adresse (`#overview`, `#run`, `#run-maintenance`, `#run-settings`, `#run-readiness`, `#run-jobs`, `#run-ops`): ein Link oder ein Neuladen öffnet denselben Reiter, und nach dem Speichern eines Formulars geht es zurück in den Reiter, aus dem man kam. Ein Link auf einen Kasten (`#dryrun`, `#readiness`, `#pve-prune`, `#gone-guests`) öffnet dessen Reiter und rollt zum Kasten. Ein kleiner Punkt am Reiter *Einstellungen* heißt: hier gibt es etwas zu tun – der Vorschlag aus den Jobs hat offene Gäste oder Konflikte (Admins). Ein „!“ am Reiter *Bereitschaft* heißt: PVE prunt selbst. Restore-Tests haben hier keinen Reiter; sie werden im Restore-Bereich (`/restore`) dokumentiert und aufgelistet.
 
 ### Ablauf (Einstellungen für den Backup-Conductor)
 
@@ -107,12 +108,12 @@ Der Dry-Run vergleicht sich laufend mit der Wirklichkeit: Was er gestartet hätt
 
 ### Bereitschaft (was für den Dry-Run und den aktiven Betrieb fehlt)
 
-Admins sehen im Reiter *Bereitschaft* ganz oben den Kasten *Bereitschaft*. Er schaut (nur lesend) bei PVE und PBS nach, was bereit ist und was fehlt, und zeigt es als Liste. Jede Zeile hat eine Marke mit einem Wort (*Bereit*, *Fehlt*, *Unbekannt*), einen Titel, was gefunden wurde und bei *Fehlt*, was zu tun ist. Oben steht eine Zeile wie *Dry-Run: 5 von 6 bereit · Aktiver Betrieb: 2 von 6 bereit*.
+Admins sehen im Reiter *Bereitschaft* ganz oben den Kasten *Bereitschaft* (im aktiven Betrieb: unten im Reiter *Betrieb*). Er schaut (nur lesend) bei PVE und PBS nach, was bereit ist und was fehlt, und zeigt es als Liste. Jede Zeile hat eine Marke mit einem Wort (*Bereit*, *Fehlt*, *Unbekannt*), einen Titel, was gefunden wurde und bei *Fehlt*, was zu tun ist. Oben steht eine Zeile wie *Dry-Run: 5 von 6 bereit · Aktiver Betrieb: 2 von 6 bereit*.
 
 - **Für den Dry-Run:** ist jedes PBS erreichbar, darf sein Token alle Aufgaben sehen (sonst plant der Dry-Run dessen Datastores nicht), lassen sich die laufenden Backups aller Online-Nodes lesen, hat jeder Gast ein Ziel oder *kein Backup*, stehen Cluster und Datastores im Dry-Run und ist der Verify-Stand der Snapshots gelistet (wartet auf den nächsten Sync).
 - **Für den aktiven Betrieb:** Versionen (PVE ab 8.2, PBS ab 3.4), die Rechte der Tokens (jedes fehlende Recht wird mit Pfad genannt; auf einem PBS vergibt der Dirigent-Modus des Bootstrap-Skripts die nötige Rolle auf den genannten Datastores), PBS-Storages mit Aufbewahrungsgrenze (sie würden einzelne Backups scheitern lassen), je Offsite-Route der Remote und der Besitzer der Backup-Gruppen im Ziel (eine Tatsache, kein Fehler: Sentinels eigene Pulls laufen als der Besitzer der Gruppe) und wie viele Jobs noch über PVE/PBS laufen (das ist heute normal; sie werden beim Umschalten deaktiviert). Neu: *Fremde Aufgaben der Datenspeicher* nennt je Datastore im Dry-Run oder aktiv die aktivierten Prune- und Verify-Jobs mit Zeitplan und den GC-Zeitplan, die nicht Sentinels Kennzeichnung „backup-sentinel“ im Kommentar tragen. Im Dry-Run ist das nur eine Information (*Vor dem aktiven Betrieb muss das weg.*), bei einem aktiven Datastore steht die Zeile auf *Fehlt* (Sentinel und der Job würden doppelt arbeiten); abhelfen: den Job oder GC-Zeitplan am PBS abschalten. Informationszeilen zählen in der Zusammenfassung „N von M bereit“ nicht mit.
 
-Die Liste wird beim Öffnen des Reiters *Bereitschaft* geladen, nicht gespeichert und eine Minute lang wiederverwendet; der Reiter trägt deshalb keine Marke für fehlende Punkte; *Erneut prüfen* fragt die Server noch einmal. Ein *Unbekannt* heißt, dass genau diese Abfrage nicht beantwortet wurde (der Grund steht dabei); der Rest der Liste bleibt gültig.
+Die Liste wird beim Öffnen des Reiters *Bereitschaft* geladen, nicht gespeichert und eine Minute lang wiederverwendet; der Reiter *Bereitschaft* trägt deshalb keine Marke für fehlende Punkte (im aktiven Betrieb wird die Liste einmal im Hintergrund geladen, und eine nicht erfüllte Prüfung setzt ein „!“ an den Reiter *Betrieb*); *Erneut prüfen* fragt die Server noch einmal. Ein *Unbekannt* heißt, dass genau diese Abfrage nicht beantwortet wurde (der Grund steht dabei); der Rest der Liste bleibt gültig.
 
 ### Aktiver Betrieb (was Sentinel von allein tut, und wie man es liest)
 

@@ -1,4 +1,5 @@
-{#- Stage 3: the box "Aktiver Betrieb" of a cluster on its Run tab. `cluster_active` is
+{#- Stage 3: the box "Aktiver Betrieb" of a cluster in its tab "Betrieb" (the cluster's own pause / stop is in
+    the Run tab, templates/cluster.html). `cluster_active` is
     cluster_takeover.page_view. Every role sees the state; admins the buttons. Switch to active opens a confirm
     box whose content (the fresh checklist, what is switched off, the targets) is loaded when it opens. -#}
 {%- set ca = cluster_active %}
@@ -11,7 +12,6 @@
   {%- if ca.mode == 'active' %}
   {%- set active_tip = (t('conductor_backup.active_since_tip', time=ca.active_since.strftime('%d.%m.%Y %H:%M')) ~ '\n' if ca.active_since else '') ~ t('conductor_backup.active_hint') %}
   <p><strong>{{ t('conductor_backup.state_active') }}</strong> <span class="help-dot" tabindex="0" role="img" aria-label="{{ active_tip }}" data-tooltip="{{ active_tip }}">?</span></p>
-  {% include "_conductor_cluster_switch.html" %}
   {%- if ca.refused_guests %}
   <div class="conductor-takeover-warn" role="status">
     <p><strong>{{ t('conductor_backup.refused_guests_title') }}</strong></p>

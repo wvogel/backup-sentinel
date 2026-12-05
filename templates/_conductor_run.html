@@ -138,7 +138,7 @@
             <rect class="{{ bar.cls }}" x="{{ bar.x }}%" y="{{ bar.y }}" width="{{ bar.w }}%" data-tooltip="{{ bar.tip }}"/>
             {%- endif %}
             {%- if bar.guess_w %}<rect class="rt-guess is-{{ bar.kind }}" x="{{ bar.guess_x }}%" y="{{ bar.y }}" width="{{ bar.guess_w }}%" data-tooltip="{{ bar.tip }}"/>{% endif %}
-            {%- if bar.mark %}<text class="rt-mark" x="{{ bar.mark_x }}%" y="{{ bar.y + bar.h - 1 }}" dx="{{ -3 if bar.mark_end else 3 }}" text-anchor="{{ 'end' if bar.mark_end else 'start' }}" aria-hidden="true">{{ bar.mark }}</text>{% endif %}
+            {%- if bar.mark %}<text class="rt-mark" x="{{ bar.mark_x }}%" y="{{ bar.y + bar.h - 1 }}" dx="{{ -3 if bar.mark_end else 3 }}" text-anchor="{{ 'end' if bar.mark_end else 'start' }}" aria-hidden="true" data-tooltip="{{ bar.tip }}">{{ bar.mark }}</text>{% endif %}
             {%- if bar.cut %}<line class="rt-cut" x1="{{ bar.cut }}%" x2="{{ bar.cut }}%" y1="{{ bar.y - 2 }}" y2="{{ bar.y + bar.h + 2 }}"/>{% endif %}
             {%- endfor %}
           </svg>

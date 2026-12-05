@@ -60,22 +60,23 @@ At the top, the hero section shows:
 
 ### Scheduled Jobs
 
-In the *Jobs* tab, the *Scheduled jobs* box lists every scheduled job: the cluster's PVE backup jobs (with the number of guests each covers) and, per PBS in the diagram, its sync, prune, verify and garbage collection (GC) jobs. A job that is switched off is marked *disabled*; an empty schedule shows a dash.
+While the cluster is not switched to active, the *Scheduled jobs* box in the *Jobs* tab lists every scheduled job: the cluster's PVE backup jobs (with the number of guests each covers) and, per PBS in the diagram, its sync, prune, verify and garbage collection (GC) jobs. A job that is switched off is marked *disabled*; an empty schedule shows a dash. Once the cluster is active its former jobs are switched off and no longer listed; the tab *Operation* then has the box *Emergency jobs* with the jobs Sentinel creates and keeps pushing on (they only fire when Sentinel fails).
 
 *Collisions of the last 7 days* names where jobs really overlapped, newest first (the first 20, the rest behind *Show all*): GC and verify at the same time, a prune started during a GC, more nodes writing to one datastore at once than it should take, or a node that ran in two passes to different targets. Times are local.
 
 ### Tabs
 
-The page has up to six tabs below the heading and the stat tiles, built like the tabs of the settings page:
+The page has up to seven tabs (five while the cluster is active) below the heading and the stat tiles, built like the tabs of the settings page:
 
 - *Overview*: the diagram *Backup targets and replication*, the alert about unencrypted guests and the guest table.
-- *Run*: what is happening – the status line (*Pause …*, *Stop …*), the box *Active operation* and the box *Activity* or *Dry run* with the timeline and the decisions. Who may not change the settings sees the mode here as one line.
+- *Run*: what is happening – one slim row with the switches (*Pause …*, *Stop …*: left for all clusters, right – while active – for this one only) and the box *Activity* or *Dry run* with the timeline and the decisions. Who may not change the settings sees the mode here as one line.
 - *Maintenance* (admins only): the cluster's maintenance windows; while a maintenance holds, the maintenance line with *Extend by* and *End maintenance* is on top, and a wrench marks the tab.
 - *Settings* (admins only): the box *Run* with mode, times, hourly window and defaults, in it *Retention*, the proposal from the jobs and the conflicts.
-- *Readiness*: the checklist *Readiness* (admins), *PVE prunes by itself* (admins and operators; viewers see one line as on the start page) and *No longer in PVE*.
-- *Jobs*: *Scheduled jobs* with the *collisions of the last 7 days*.
+- *Readiness* (not while active): the checklist *Readiness* (admins), *PVE prunes by itself* (admins and operators; viewers see one line as on the start page) and *No longer in PVE*.
+- *Jobs* (not while active): *Scheduled jobs* with the *collisions of the last 7 days*.
+- *Operation* (last): the box *Active operation* with *Switch to active …* or *Hand back …*. While the cluster is active it also holds what otherwise has tabs of its own: *Emergency jobs*, *PVE prunes by itself*, *No longer in PVE* and, last, the checklist *Readiness*. A "!" on the tab means: the box *Active operation* has open points, PVE prunes by itself, or (admins) a readiness check is not met. After a hand-back, *Readiness* and *Jobs* are tabs again.
 
-A tab with nothing in it for this cluster and your role is not shown. The tab is in the address (`#overview`, `#run`, `#run-maintenance`, `#run-settings`, `#run-readiness`, `#run-jobs`), so a link or a reload opens the same tab, and saving a form returns to the tab it came from. A link to a box (`#dryrun`, `#readiness`, `#pve-prune`, `#gone-guests`) opens its tab and scrolls to the box. A small dot on the *Settings* tab means it needs attention: the proposal from the jobs has open guests or conflicts (admins). A “!” on the *Readiness* tab means: PVE prunes by itself. Restore tests have no tab here; they are documented and listed in the Restore area (`/restore`).
+A tab with nothing in it for this cluster and your role is not shown. The tab is in the address (`#overview`, `#run`, `#run-maintenance`, `#run-settings`, `#run-readiness`, `#run-jobs`, `#run-ops`), so a link or a reload opens the same tab, and saving a form returns to the tab it came from. A link to a box (`#dryrun`, `#readiness`, `#pve-prune`, `#gone-guests`) opens its tab and scrolls to the box. A small dot on the *Settings* tab means it needs attention: the proposal from the jobs has open guests or conflicts (admins). A “!” on the *Readiness* tab means: PVE prunes by itself. Restore tests have no tab here; they are documented and listed in the Restore area (`/restore`).
 
 ### Run (settings for the backup conductor)
 
@@ -107,12 +108,12 @@ The dry run compares with reality as it goes: what it would have started is coun
 
 ### Readiness (what is missing for the dry run and for active operation)
 
-Admins see the box *Readiness* at the top of the *Readiness* tab. It looks (read-only) at PVE and PBS for what is ready and what is missing, and shows it as a list. Each row has a mark with a word (*Ready*, *Missing*, *Unknown*), a title, what was found and, for *Missing*, what to do. A line on top reads like *Dry run: 5 of 6 ready · Active operation: 2 of 6 ready*.
+Admins see the box *Readiness* at the top of the *Readiness* tab (while the cluster is active: at the bottom of the tab *Operation*). It looks (read-only) at PVE and PBS for what is ready and what is missing, and shows it as a list. Each row has a mark with a word (*Ready*, *Missing*, *Unknown*), a title, what was found and, for *Missing*, what to do. A line on top reads like *Dry run: 5 of 6 ready · Active operation: 2 of 6 ready*.
 
 - **For the dry run:** is every PBS reachable, may its token see all tasks (otherwise the dry run does not plan its datastores), can the running backups of every online node be read, does every guest have a target or *no backup*, are the cluster and its datastores in dry run, and is the snapshots' verify state listed (waiting for the next sync).
 - **For active operation:** versions (PVE from 8.2, PBS from 3.4), the tokens' rights (every missing right is named with its path; on a PBS the bootstrap script's conductor mode grants the role needed on the datastores named), PBS storages with a keep limit (they would make single backups fail), per offsite route the remote and the owner of the backup groups in the target (a fact, not a defect: Sentinel's own pulls run as the group's owner), and how many jobs still run through PVE/PBS (normal today; they are disabled when switching). New: *Foreign duties on the datastores* names, per datastore in dry run or active, the enabled prune and verify jobs with a schedule and the GC schedule that do not carry Sentinel's mark "backup-sentinel" in their comment. In dry run this is information only (*It has to go before active operation.*); once a datastore is active the row is *Missing* (Sentinel and the job would both work); the fix is to switch the job or GC schedule off on the PBS. Information rows do not count in the summary "N of M ready".
 
-The list is loaded when the *Readiness* tab opens, not stored and reused for a minute, so the tab carries no marker for missing items; *Check again* asks the servers once more. *Unknown* means that exactly that request was not answered (the reason is shown); the rest of the list stays valid.
+The list is loaded when the *Readiness* tab opens, not stored and reused for a minute, so the *Readiness* tab carries no marker for missing items (while the cluster is active the list is fetched once in the background, and a check that is not met puts a "!" on the tab *Operation*); *Check again* asks the servers once more. *Unknown* means that exactly that request was not answered (the reason is shown); the rest of the list stays valid.
 
 ### Active operation (what Sentinel does by itself, and how to read it)
 

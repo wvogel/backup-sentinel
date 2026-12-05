@@ -82,7 +82,7 @@ def test_groups_pve_first_then_pbs():
     assert [g["title"] for g in view["groups"]] == ["pve-a", "pbs-a"]
     assert [j["kind"] for j in view["groups"][1]["jobs"]] == ["prune", "gc"]
     assert view["groups"][0]["jobs"][0]["guests"] == 2
-    assert view["groups"][1]["jobs"][0]["target"] == "store-a/ns1"
+    assert view["groups"][1]["jobs"][0]["target"] == "store-a | ns1"  # places are written with a bar
 
 
 def test_box_lists_jobs_with_marker_and_collision():
@@ -203,3 +203,35 @@ def test_a_pbs_registered_twice_is_listed_once():
     assert [g["title"] for g in view["groups"]] == ["pve-a", "pbs-a", "pbs-b"]
     assert [r["kind"] for r in view["groups"][1]["jobs"]] == ["prune", "gc"]
     assert len(view["groups"][2]["jobs"]) == 1
+
+
+def test_the_emergency_view_keeps_only_sentinels_emergency_jobs():
+    jobs = [
+        *_jobs(),
+        dict(_jobs()[0], job_id="bs-emg-d-0123456789", storage="pbs-b", schedule="sat 03:00"),
+        dict(_jobs()[2], job_id="bs-emg-0123456789abcdef01234567", schedule="2026-11-22 03:00"),
+        dict(_jobs()[2], kind="sync", job_id="bs-esync-abc", ns="off", schedule="2026-11-23 01:00"),
+        dict(_jobs()[2], kind="sync", job_id="bs-pull-abc-1", ns="off", schedule=""),  # on demand: no emergency job
+    ]
+    view = job_view.build_view(jobs, [_collision()], "pve-a", {7: "pbs-a"})
+    assert [(g["title"], [j["kind"] for j in g["jobs"]]) for g in view["emergency"]] == [
+        ("pve-a", ["backup"]),
+        ("pbs-a", ["sync", "prune"]),
+    ]
+    saved = get_language()
+    set_language("en")
+    try:
+        html = templates.env.get_template("_scheduled_jobs.html").render(jobs_view=view, jobs_emergency=True)
+    finally:
+        set_language(saved)
+    assert "<legend>Emergency jobs" in html and "Scheduled jobs" not in html
+    assert "sat 03:00" in html and "2026-11-23 01:00" in html
+    assert "21:00" not in html and "daily" not in html  # the former jobs
+    assert "jobs-collisions-title" not in html  # nothing scheduled runs: nothing collides
+
+
+def test_without_emergency_jobs_the_emergency_view_says_so():
+    view = _view([])
+    assert view["emergency"] == []
+    html = templates.env.get_template("_scheduled_jobs.html").render(jobs_view=view, jobs_emergency=True)
+    assert "jobs-table" not in html and "jobs.emergency_none" not in html

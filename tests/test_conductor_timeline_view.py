@@ -1461,3 +1461,12 @@ def test_a_tick_has_a_wider_unseen_line_that_catches_the_pointer() -> None:
     hit, bars = page.index('class="rt-tick-hit"'), page.index('<rect class="{{ bar.cls }}"')
     assert hit < bars  # drawn first: a bar beside the tick stays on top
     assert 'class="rt-tick-hit" aria-hidden="true"' in page and 'data-tooltip="{{ bar.tip }}"/>' in page[hit:bars]
+
+
+def test_the_count_beside_an_aggregate_tick_shows_the_ticks_tooltip() -> None:
+    page = (ROOT / "templates" / "_conductor_run.html").read_text()
+    mark = page[page.index('<text class="rt-mark"') :].split("</text>")[0]
+    assert 'data-tooltip="{{ bar.tip }}"' in mark
+    css = (ROOT / "static" / "style.css").read_text()
+    rule = css[css.index(".rt-mark {") :].split("}")[0]
+    assert "pointer-events: all;" in rule and "pointer-events: none" not in rule

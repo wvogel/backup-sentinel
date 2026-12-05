@@ -14,6 +14,10 @@ from app.services.job_collisions import Collision, find_collisions
 logger = logging.getLogger(__name__)
 WINDOW = timedelta(days=7)
 KIND_ORDER = {"backup": 0, "sync": 1, "prune": 2, "verify": 3, "gc": 4}
+# Sentinel's safety net: the emergency backup and prune jobs (`bs-emg-…`) and the emergency sync job of an offsite
+# route (`bs-esync-…`). They fire only when Sentinel stops pushing them on. Its on-demand pull jobs (`bs-pull-…`,
+# no schedule) are not among them.
+EMERGENCY_PREFIXES = ("bs-emg-", "bs-esync-")
 
 
 def pbs_host(api_url: str) -> str:
@@ -23,13 +27,14 @@ def pbs_host(api_url: str) -> str:
 
 def _job_row(job: dict[str, Any]) -> dict[str, Any]:
     store = job.get("store") or ""
-    target = job.get("storage") or (f"{store}/{job['ns']}" if store and job.get("ns") else store)
+    target = job.get("storage") or (f"{store} | {job['ns']}" if store and job.get("ns") else store)
     return {
         "kind": job["kind"],
         "target": target,
         "guests": len(job.get("vmids") or []) if job["kind"] == "backup" else None,
         "schedule": job.get("schedule") or "",
         "enabled": bool(job.get("enabled", True)),
+        "emergency": str(job.get("job_id") or "").startswith(EMERGENCY_PREFIXES),
     }
 
 
@@ -42,7 +47,8 @@ def build_view(
 ) -> dict[str, Any] | None:
     """Jobs grouped PVE first, then one group per PBS host (`hosts`: PBS id -> host; one PBS registered twice -
     one token per cluster - is listed once, its identical rows once); collisions newest first.
-    None when there is nothing scheduled to show."""
+    `emergency`: the same groups with Sentinel's emergency jobs only (what the page lists while the cluster is
+    active: its former jobs are switched off then). None when there is nothing scheduled to show."""
     if not jobs:
         return None
     hosts = hosts or {}
@@ -77,7 +83,10 @@ def build_view(
         }
         for c in sorted(collisions, key=lambda c: c.start, reverse=True)
     ]
-    return {"groups": groups, "collisions": rows}
+    emergency = [
+        {"title": g["title"], "jobs": own} for g in groups if (own := [j for j in g["jobs"] if j["emergency"]])
+    ]
+    return {"groups": groups, "emergency": emergency, "collisions": rows}
 
 
 def load_safe(cluster: dict[str, Any], now: datetime) -> dict[str, Any] | None:

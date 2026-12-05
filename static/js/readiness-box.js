@@ -6,7 +6,12 @@
 // through the button "Check again" (`?fresh=1`); the server reuses a result
 // for a minute anyway. Read-only: GET requests.
 //
-// The checklist stands above the other boxes of the tab: when it arrives, a
+// While the cluster is active the checklist sits in the tab "Betrieb"
+// (`data-readiness-eager` = that tab's id): it is then fetched once shortly
+// after the page has loaded, tab open or not, and a check that is not met
+// puts a "!" on the tab - nobody opens that tab day to day.
+//
+// Where the checklist stands above the other boxes of its tab: when it arrives, a
 // box the hash points at (#pve-prune, #gone-guests) is scrolled back into view
 // once, as tabs.js did before the list pushed it down - unless the reader has
 // scrolled, clicked or typed in the meantime.
@@ -19,6 +24,24 @@
   let failedAt = 0;
 
   const visible = () => !document.hidden && (!panel || !panel.hidden);
+  const tab = host.dataset.readinessEager ? document.getElementById(host.dataset.readinessEager) : null;
+
+  // The tab's "!" while a check is not met; a marker the page itself has set (other open points) stays.
+  function mark() {
+    if (!tab) return;
+    const own = tab.querySelector(".tab-marker[data-readiness]");
+    const open = !!host.querySelector(".rd-row.is-missing");
+    if (!open) return void own?.remove();
+    if (own || tab.querySelector(".tab-marker")) return;
+    const marker = document.createElement("span");
+    marker.className = "tab-marker tab-marker-pve";
+    marker.dataset.readiness = "";
+    marker.setAttribute("role", "img");
+    marker.setAttribute("aria-label", host.dataset.readinessMarker || "");
+    marker.dataset.tooltip = host.dataset.readinessMarker || "";
+    marker.textContent = "!";
+    tab.appendChild(marker);
+  }
 
   let moved = false;
   for (const kind of ["wheel", "touchmove", "keydown", "mousedown"]) {
@@ -55,6 +78,7 @@
         host.innerHTML = await response.text();
         if (!loaded) keepHashTarget();
         loaded = true;
+        mark();
       } else {
         failedAt = Date.now();
         failed();
@@ -79,6 +103,8 @@
   });
 
   first();
+  // The background fetch for the tab's marker: once, after the page's own work.
+  if (tab) setTimeout(() => !loaded && !busy && !document.hidden && load(false), 1500);
   setInterval(first, 5000);
   document.addEventListener("visibilitychange", first);
   window.addEventListener("resize", first); // tabs.js sends one after switching tabs

@@ -1,10 +1,10 @@
 {#- Stage 3: the cluster's own pause / stop / continue (scope `cluster`). `ca.switch` is switch_view.cluster_switch.
-    Same controls as the global switch (_conductor_switch.html): "Pause …" and "Stop …" each open a dialog. -#}
+    Shown beside the global switch in the Run tab's row (templates/cluster.html); its text names the cluster,
+    so no scope note. Same controls as the global switch (_conductor_switch.html): "Pause …" and "Stop …" each open a dialog. -#}
 {%- set sw = ca.switch %}
 {%- if sw %}
 <div class="sw-line sw-{{ sw.state }}">
-  <p class="sw-state"><span class="sw-mark" aria-hidden="true"></span><strong>{{ sw.text }}</strong>{% if sw.by %} <span class="muted">{{ t('switch.by', user=sw.by) }}</span>{% endif %}
-    <span class="muted sw-scope">{{ t('conductor_backup.switch_scope') }}</span></p>
+  <p class="sw-state"><span class="sw-mark" aria-hidden="true"></span><strong>{{ sw.text }}</strong>{% if sw.by %} <span class="muted">{{ t('switch.by', user=sw.by) }}</span>{% endif %}</p>
   {%- if role == 'admin' %}
   <div class="sw-buttons">
     {%- if sw.state == 'running' %}

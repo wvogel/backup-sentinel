@@ -1,0 +1,16 @@
+{#- The boxes of readiness: the checklist, "PVE prunt selbst", the guests no longer in PVE. Their own tab before a
+    takeover and after a hand-back, part of the tab "Betrieb" while the cluster is active (templates/cluster.html).
+    `readiness_part`: only the checklist ('list') or only the other boxes ('boxes') - the tab "Betrieb" puts the
+    long checklist last. `readiness_eager`: the checklist is fetched once in the background, so that a failed check marks the tab. -#}
+{#- The readiness checklist (admins only, read-only): loaded by static/js/readiness-box.js when the tab opens. -#}
+{% if admin_conductor and readiness_part != 'boxes' %}<div class="rt-host"{% if readiness_eager %} data-readiness-eager="{{ readiness_eager }}" data-readiness-marker="{{ t('cluster.tab_ops_readiness') }}"{% endif %} data-readiness-fragment="/clusters/{{ cluster.slug }}/conductor/readiness-fragment"><fieldset class="dash-section rd-box" id="readiness"><legend>{{ t('readiness.title') }}</legend><p class="muted rd-loading" data-failed="{{ t('readiness.load_failed') }}">{{ t('readiness.loading') }}</p><noscript><p class="muted">{{ t('readiness.needs_js') }}</p></noscript></fieldset></div>{% endif %}
+{%- if readiness_part != 'list' %}
+{#- "PVE prunt selbst": the box for admins and operators; a viewer gets the start page card's line (so the tab's
+    "!" has something to point at). -#}
+{% if pve_box %}{% include "_pve_prune.html" %}
+{%- elif pve_notice or pve_count %}<div id="pve-prune">
+  {%- if pve_notice %}<p class="pve-retention-notice {{ 'is-ok' if pve_notice.ok else 'is-bad' }}" role="status">{{ pve_notice.text }}</p>{% endif %}
+  {%- if pve_count %}<p class="cluster-pve-prune pve-prune-line"><span class="pve-prune-mark" aria-hidden="true">!</span> {{ t('pve_prune.card_line_one') if pve_count == 1 else t('pve_prune.card_line_other', count=pve_count) }}</p>{% endif %}
+</div>{% endif %}
+{% if gone_box %}{% include "_conductor_gone.html" %}{% endif %}
+{%- endif %}

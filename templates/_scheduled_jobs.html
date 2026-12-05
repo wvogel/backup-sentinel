@@ -1,5 +1,7 @@
 {#- Scheduled jobs of the cluster (PVE backup jobs, PBS jobs) and where they collided
-    in the last 7 days. `jobs_view` comes from app/services/job_view.py. -#}
+    in the last 7 days. `jobs_view` comes from app/services/job_view.py. With `jobs_emergency` (the cluster is
+    active, tab "Betrieb"): only Sentinel's emergency jobs - the former jobs are switched off and of no interest,
+    and nothing scheduled can collide. -#}
 {% macro line(c) -%}
   {%- set same_day = (c.start|datetime_local('%d.%m.')) == (c.end|datetime_local('%d.%m.')) -%}
   {%- set start = c.start|datetime_local('%d.%m. %H:%M') -%}
@@ -7,8 +9,12 @@
   <li class="job-collision">{{ t('jobs.collision_' ~ c.kind, store=c.store, node=c.node, stores=c.stores, writers=c.writers, limit=c.limit, start=start, end=end) }}</li>
 {%- endmacro %}
 {% if jobs_view %}
-<fieldset class="dash-section jobs-box">
-  <legend>{{ t('jobs.title') }}</legend>
+{%- set job_groups = jobs_view.emergency if jobs_emergency else jobs_view.groups %}
+<fieldset class="dash-section jobs-box" id="jobs">
+  <legend>{{ t('jobs.emergency_title' if jobs_emergency else 'jobs.title') }}{% if jobs_emergency %} <span class="help-dot" tabindex="0" role="img" aria-label="{{ t('jobs.emergency_help') }}" data-tooltip="{{ t('jobs.emergency_help') }}">?</span>{% endif %}</legend>
+  {%- if not job_groups %}
+  <p class="muted">{{ t('jobs.emergency_none') }}</p>
+  {%- else %}
   <div class="table-scroll">
   <table class="jobs-table">
     <thead><tr>
@@ -16,7 +22,7 @@
       <th>{{ t('jobs.col_schedule') }}</th>
     </tr></thead>
     <tbody>
-    {%- for group in jobs_view.groups %}{% for job in group.jobs %}
+    {%- for group in job_groups %}{% for job in group.jobs %}
       <tr class="{% if loop.first %}jobs-group-start{% endif %}{% if not job.enabled %} is-disabled{% endif %}">
         <td>{% if loop.first %}<strong>{{ group.title }}</strong>{% endif %}</td>
         <td>{{ t('jobs.kind_' ~ job.kind) }}</td>
@@ -27,6 +33,8 @@
     </tbody>
   </table>
   </div>
+  {%- endif %}
+  {%- if not jobs_emergency %}
   <h4 class="jobs-collisions-title">{{ t('jobs.collisions_title') }}</h4>
   {%- set rows = jobs_view.collisions %}
   {%- if not rows %}
@@ -42,6 +50,7 @@
       {%- for c in rows[20:] %}{{ line(c) }}{% endfor %}
     </ul>
   </details>
+  {%- endif %}
   {%- endif %}
   {%- endif %}
 </fieldset>

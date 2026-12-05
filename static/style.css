@@ -5266,7 +5266,7 @@ button.topo-gear svg { width: 13px; height: 13px; }
   .rt-bar.is-real.is-foreign.is-running.is-ink,
   .rt-bar.is-real.is-elsewhere.is-running.is-ink { fill: url(#rt-runo-ink-still); }
 }
-/* The count of an aggregate tick ("×n"). */
+/* The count of an aggregate tick ("×n"): it answers the pointer like its tick (same tooltip). */
 .rt-mark {
   fill: var(--ink);
   font-size: 10px;
@@ -5275,7 +5275,8 @@ button.topo-gear svg { width: 13px; height: 13px; }
   stroke: var(--panel);
   stroke-width: 3px;
   stroke-linejoin: round;
-  pointer-events: none;
+  pointer-events: all;
+  cursor: default;
 }
 .rt-bar.is-real.is-muted,
 .rt-swatch.is-real.is-muted { fill-opacity: 0.3; stroke-opacity: 0.55; }
@@ -5490,6 +5491,12 @@ button.topo-light:hover { transform: none; box-shadow: none; background: var(--p
   border: 1px solid var(--line);
   border-radius: var(--radius-box);
 }
+/* The Run tab's switches in one slim row: the global one and, while the cluster is active, its own side by side
+   (stacked below 900px). */
+.sw-row { display: grid; gap: 8px var(--gap, 12px); margin: 0 0 var(--gap, 12px); }
+.sw-row .sw-line { margin: 0; padding: 4px 6px 4px 12px; min-height: 40px; }
+.sw-row .sw-buttons .button-secondary, .sw-row .sw-buttons .button-primary, .sw-row .sw-buttons .button-danger { padding: 4px 12px; font-size: 0.85rem; }
+@media (min-width: 900px) { .sw-row-two { grid-template-columns: 1fr 1fr; } }
 .sw-state { margin: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; min-width: 0; }
 .sw-mark { display: inline-block; width: 10px; height: 10px; align-self: center; background: var(--ok); border-radius: 50%; }
 .sw-paused .sw-mark { background: linear-gradient(90deg, var(--warn) 0 3px, transparent 3px 7px, var(--warn) 7px 10px); border-radius: 0; }
