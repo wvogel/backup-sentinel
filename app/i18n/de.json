@@ -1615,6 +1615,8 @@
   "conductor.rt_state_abort_sent": "Abbruch gesendet",
   "conductor.rt_switched_back": "Sentinel führt hier nicht mehr aus – Verlauf der letzten {days} Tage",
   "conductor.rt_intro_real": "Gefüllt ist, was wirklich lief. Was nicht Sentinel gestartet hat, obwohl Sentinel diese Aufgabe dort ausführt, ist nur gestrichelt umrandet.",
+  "conductor.rt_legend_running": "bewegt: läuft gerade",
+  "conductor.rt_legend_elsewhere": "Umriss: anderer Cluster",
   "conductor.rt_legend_agg": "×n: n gleiche Läufe innerhalb einer Stunde",
   "conductor.rt_note_ds_active": "Der Cluster ist aus: seine Backups laufen über die Backup-Jobs von PVE.",
   "conductor.rt_note_ds_dry": "Prune, GC und Verify auf den Datastores im Dry-Run werden nur geplant.",

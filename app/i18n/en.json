@@ -1615,6 +1615,8 @@
   "conductor.rt_state_abort_sent": "Abort sent",
   "conductor.rt_switched_back": "Sentinel no longer conducts here – activity of the last {days} days",
   "conductor.rt_intro_real": "The filled bars are what really ran. What Sentinel did not start although it runs that task there is only outlined, dashed.",
+  "conductor.rt_legend_running": "moving: running now",
+  "conductor.rt_legend_elsewhere": "outline: another cluster",
   "conductor.rt_legend_agg": "×n: n identical runs within one hour",
   "conductor.rt_note_ds_active": "The cluster is off: its backups run through PVE's backup jobs.",
   "conductor.rt_note_ds_dry": "Prune, GC and verify on the datastores in dry run are only planned.",

@@ -163,6 +163,26 @@ class PositionTests(ViewTestCase):
         (bar,) = row_bars(build(data(real=[run])), DS, False)
         self.assertIn("Verify: db-two vm/100 · pve-two", bar["tip"])
 
+    def test_another_clusters_task_is_drawn_as_an_outline(self) -> None:
+        mine = real("verify", NOW - timedelta(hours=5), NOW - timedelta(hours=4))
+        theirs = real("verify", NOW - timedelta(hours=3), NOW - timedelta(hours=2)) | {
+            "guest": "db-two", "guest_cluster": "pve-two"}  # fmt: skip
+        pulled = real("sync", NOW - timedelta(hours=1), None) | {
+            "ours": True, "src_host": "pbs-other", "src_store": "store-z"}  # fmt: skip
+        view = build(data(real=[mine, theirs, pulled]))
+        first, second, third = row_bars(view, DS, False)
+        self.assertNotIn("is-elsewhere", first["cls"])
+        self.assertIn("is-elsewhere", second["cls"])
+        self.assertIn("is-elsewhere", third["cls"])  # a pull from a datastore outside this diagram
+        self.assertIn("is-running", third["cls"])
+        self.assertTrue(view["legend_elsewhere"])
+        self.assertTrue(view["legend_running"])
+
+    def test_the_legend_is_silent_without_running_or_other_clusters_tasks(self) -> None:
+        view = build(data(real=[real("verify", NOW - timedelta(hours=5), NOW - timedelta(hours=4))]))
+        self.assertFalse(view["legend_elsewhere"])
+        self.assertFalse(view["legend_running"])
+
     def test_a_task_of_a_few_minutes_keeps_a_minimum_width(self) -> None:
         view = build(
             data(real=[real("gc", NOW - timedelta(hours=3), NOW - timedelta(hours=3) + timedelta(seconds=40))])

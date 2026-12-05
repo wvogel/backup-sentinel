@@ -1439,7 +1439,7 @@ def build(
     lanes = []
     lane_names: dict[str, list[str]] = {}
     used_kinds: set[str] = set()
-    used_muted = used_foreign = used_plain = used_agg = used_guess = False
+    used_muted = used_foreign = used_plain = used_agg = used_guess = used_running = used_elsewhere = False
     order = 0
     for lane in data["lanes"]:
         if lane["kind"] == "node" and not node_lanes:
@@ -1470,6 +1470,17 @@ def build(
                     note = bool(src.get("ours")) and not conducted(src)
                     if other:
                         bar["cls"] += " is-foreign"
+                    # another cluster's task on a datastore both use: its outline only (operator decision
+                    # 2026-12-05). Its guest belongs to another cluster, or it pulls from a datastore that is
+                    # not in this diagram.
+                    if src.get("guest_cluster") or (
+                        src["kind"] == "sync"
+                        and src.get("src_host")
+                        and f"ds:{src['src_host']}/{src['src_store']}" not in lane_by_id
+                    ):
+                        bar["cls"] += " is-elsewhere"
+                        used_elsewhere = True
+                    used_running = used_running or "is-running" in bar["cls"]
                     bar.update(
                         row=None,
                         foreign=other,
@@ -1575,6 +1586,8 @@ def build(
         "legend_real": plain_lanes or used_plain,
         "legend_foreign": used_foreign,
         "legend_muted": used_muted,
+        "legend_running": used_running,
+        "legend_elsewhere": used_elsewhere,
         "legend_agg": used_agg,
         "legend_guess": used_guess,
         # the cluster's maintenance windows: a band behind the bars of its node lanes (legend only when drawn)

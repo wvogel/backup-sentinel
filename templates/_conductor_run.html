@@ -72,6 +72,12 @@
       {% for kind in ['backup', 'sync', 'verify', 'gc', 'prune', 'restore', 'other', 'ink'] %}
       <pattern id="rt-hatch-{{ kind }}" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line class="rt-hatch-line is-{{ kind }}" x1="0" y1="0" x2="0" y2="6"/></pattern>
       {% endfor %}
+      {#- Running right now: the kind's colour with a hatch that moves (`rt-run-*`), on another cluster's task the
+          hatch alone (`rt-runo-*`); the `-still` twins stand for prefers-reduced-motion. -#}
+      {% for kind in ['backup', 'sync', 'verify', 'gc', 'restore', 'other', 'ink'] %}{% for still in ['', '-still'] %}
+      <pattern id="rt-run-{{ kind }}{{ still }}" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect class="rt-run-fill is-{{ kind }}" x="0" y="0" width="8" height="8"/><line class="rt-run-line" x1="2" y1="0" x2="2" y2="8"/>{% if not still %}<animateTransform attributeName="patternTransform" type="translate" from="0 0" to="8 0" dur="0.9s" repeatCount="indefinite" additive="sum"/>{% endif %}</pattern>
+      <pattern id="rt-runo-{{ kind }}{{ still }}" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line class="rt-hatch-line is-{{ kind }}" x1="2" y1="0" x2="2" y2="8"/>{% if not still %}<animateTransform attributeName="patternTransform" type="translate" from="0 0" to="8 0" dur="0.9s" repeatCount="indefinite" additive="sum"/>{% endif %}</pattern>
+      {% endfor %}{% endfor %}
       {#- The cluster's maintenance windows: a light tint with a fine hatch behind the bars. -#}
       <pattern id="rt-hatch-maint" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(-45)"><rect class="rt-maint-tint" x="0" y="0" width="6" height="6"/><line class="rt-maint-line" x1="0" y1="0" x2="0" y2="6"/></pattern>
     </defs>
@@ -151,6 +157,12 @@
     {% endif %}
     {% if run.legend_agg %}
     <li><svg width="16" height="12" aria-hidden="true"><line class="rt-bar is-real is-prune is-tick" x1="8" x2="8" y1="1" y2="11"/></svg>{{ t('conductor.rt_legend_agg') }}</li>
+    {% endif %}
+    {% if run.legend_running %}
+    <li><svg width="16" height="10" aria-hidden="true"><rect aria-hidden="true" class="rt-swatch is-real is-ink is-running" x="1" y="1" width="14" height="8" rx="2"/></svg>{{ t('conductor.rt_legend_running') }}</li>
+    {% endif %}
+    {% if run.legend_elsewhere %}
+    <li><svg width="16" height="10" aria-hidden="true"><rect aria-hidden="true" class="rt-swatch is-real is-ink is-elsewhere" x="1" y="1" width="14" height="8" rx="2"/></svg>{{ t('conductor.rt_legend_elsewhere') }}</li>
     {% endif %}
     {% if run.legend_muted %}
     <li><svg width="16" height="10" aria-hidden="true"><rect aria-hidden="true" class="rt-swatch is-real is-ink is-muted" x="1" y="1" width="14" height="8" rx="2"/></svg>{{ t('conductor.rt_legend_muted') }}</li>

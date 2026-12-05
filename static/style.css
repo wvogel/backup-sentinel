@@ -5035,6 +5035,14 @@ button.topo-gear svg { width: 13px; height: 13px; }
 .rt-maint-tint { fill: var(--muted); fill-opacity: 0.1; }
 .rt-maint-line { stroke: var(--muted); stroke-opacity: 0.35; stroke-width: 1.2; }
 .rt-hatch-line { stroke-width: 2.4; }
+.rt-run-line { stroke: var(--panel); stroke-opacity: 0.55; stroke-width: 3; }
+.rt-run-fill.is-backup { fill: var(--kind-backup); }
+.rt-run-fill.is-sync { fill: var(--kind-sync); }
+.rt-run-fill.is-verify { fill: var(--kind-verify); }
+.rt-run-fill.is-gc { fill: var(--kind-gc); }
+.rt-run-fill.is-ink { fill: var(--muted); }
+.rt-run-fill.is-restore,
+.rt-run-fill.is-other { fill: var(--unknown); }
 .rt-hatch-line.is-backup { stroke: var(--kind-backup); }
 .rt-hatch-line.is-sync { stroke: var(--kind-sync); }
 .rt-hatch-line.is-verify { stroke: var(--kind-verify); }
@@ -5183,8 +5191,17 @@ button.topo-gear svg { width: 13px; height: 13px; }
 .rt-swatch.is-virtual.is-ink { fill: url(#rt-hatch-ink); stroke: var(--muted); }
 .rt-bar.is-tick,
 .rt-swatch.is-tick { stroke-width: 3; stroke-linecap: butt; }
+/* Running right now: the kind's colour under a hatch that moves (the patterns `rt-run-*` of the Run tab). */
 .rt-bar.is-running,
-.rt-swatch.is-running { stroke-dasharray: none; fill-opacity: 0.8; }
+.rt-swatch.is-running { stroke-dasharray: none; }
+.rt-bar.is-real.is-running.is-backup { fill: url(#rt-run-backup); }
+.rt-bar.is-real.is-running.is-sync { fill: url(#rt-run-sync); }
+.rt-bar.is-real.is-running.is-verify { fill: url(#rt-run-verify); }
+.rt-bar.is-real.is-running.is-gc { fill: url(#rt-run-gc); }
+.rt-bar.is-real.is-running.is-restore { fill: url(#rt-run-restore); }
+.rt-bar.is-real.is-running.is-other { fill: url(#rt-run-other); }
+.rt-bar.is-real.is-running.is-ink,
+.rt-swatch.is-real.is-running.is-ink { fill: url(#rt-run-ink); }
 .rt-cut { stroke: var(--critical); stroke-width: 2; }
 /* A guess: how long a task still running will probably take - dashed, without a fill, from now to its
    estimated end, in the kind's colour. */
@@ -5200,6 +5217,34 @@ button.topo-gear svg { width: 13px; height: 13px; }
 .rt-bar.is-real.is-foreign,
 .rt-swatch.is-real.is-foreign { fill: none; stroke-width: 2; stroke-dasharray: 4 2; }
 .rt-bar.is-real.is-foreign.is-tick { stroke-width: 3; stroke-dasharray: 3 2; }
+/* Another cluster's task on a datastore both use: the outline alone, in the kind's colour; while it runs,
+   the moving hatch without the fill. */
+.rt-bar.is-real.is-elsewhere,
+.rt-swatch.is-real.is-elsewhere { fill: none; stroke-width: 1.5; }
+.rt-bar.is-real.is-elsewhere.is-running.is-backup { fill: url(#rt-runo-backup); }
+.rt-bar.is-real.is-elsewhere.is-running.is-sync { fill: url(#rt-runo-sync); }
+.rt-bar.is-real.is-elsewhere.is-running.is-verify { fill: url(#rt-runo-verify); }
+.rt-bar.is-real.is-elsewhere.is-running.is-gc { fill: url(#rt-runo-gc); }
+.rt-bar.is-real.is-elsewhere.is-running.is-restore { fill: url(#rt-runo-restore); }
+.rt-bar.is-real.is-elsewhere.is-running.is-other { fill: url(#rt-runo-other); }
+.rt-bar.is-real.is-elsewhere.is-running.is-ink { fill: url(#rt-runo-ink); }
+@media (prefers-reduced-motion: reduce) {
+  .rt-bar.is-real.is-running.is-backup { fill: url(#rt-run-backup-still); }
+  .rt-bar.is-real.is-running.is-sync { fill: url(#rt-run-sync-still); }
+  .rt-bar.is-real.is-running.is-verify { fill: url(#rt-run-verify-still); }
+  .rt-bar.is-real.is-running.is-gc { fill: url(#rt-run-gc-still); }
+  .rt-bar.is-real.is-running.is-restore { fill: url(#rt-run-restore-still); }
+  .rt-bar.is-real.is-running.is-other { fill: url(#rt-run-other-still); }
+  .rt-bar.is-real.is-running.is-ink,
+  .rt-swatch.is-real.is-running.is-ink { fill: url(#rt-run-ink-still); }
+  .rt-bar.is-real.is-elsewhere.is-running.is-backup { fill: url(#rt-runo-backup-still); }
+  .rt-bar.is-real.is-elsewhere.is-running.is-sync { fill: url(#rt-runo-sync-still); }
+  .rt-bar.is-real.is-elsewhere.is-running.is-verify { fill: url(#rt-runo-verify-still); }
+  .rt-bar.is-real.is-elsewhere.is-running.is-gc { fill: url(#rt-runo-gc-still); }
+  .rt-bar.is-real.is-elsewhere.is-running.is-restore { fill: url(#rt-runo-restore-still); }
+  .rt-bar.is-real.is-elsewhere.is-running.is-other { fill: url(#rt-runo-other-still); }
+  .rt-bar.is-real.is-elsewhere.is-running.is-ink { fill: url(#rt-runo-ink-still); }
+}
 /* The count of an aggregate tick ("×n"). */
 .rt-mark {
   fill: var(--ink);

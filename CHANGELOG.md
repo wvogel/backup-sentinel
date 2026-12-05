@@ -5,6 +5,11 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.12.11] - 2026-12-05
+
+### Changed
+- Run tab: a task that is running right now is drawn in its kind's colour under a hatch that moves (backup, sync, verify, GC, restore test), instead of a slightly paler fill. A task of another cluster on a datastore both use is drawn as an outline without a fill (its guest belongs to another cluster, or the pull comes from a datastore outside this diagram); while it runs, the hatch moves inside the outline. The legend names both only when drawn. The hatch stands still under prefers-reduced-motion.
+
 ## [v4.12.10] - 2026-12-05
 
 ### Changed
