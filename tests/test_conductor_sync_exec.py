@@ -204,6 +204,34 @@ def test_two_slots_pull_two_groups_and_never_one_group_twice(w2) -> None:
     assert len(w2.runs()) == 2
 
 
+def test_the_limit_per_link_holds_the_second_pull_until_the_first_ended(monkeypatch) -> None:
+    world = OffsiteWorld(monkeypatch, pulls=2, link=1)
+    try:
+        world.tick(NOW)
+        assert [r["grp"] for r in syncs(world)] == ["vm/100"]
+        world.tick(NOW + timedelta(minutes=1))  # the first still runs: nothing beside it on this link
+        assert len(world.runs()) == 1
+    finally:
+        world.close()
+
+
+def test_the_limit_per_link_is_rechecked_by_the_executor(monkeypatch) -> None:
+    # The planner is taken out (as if the limit was set after the plan): the executor alone holds the second pull,
+    # in the same tick by its own count and in the next one by the pull it sees running.
+    from app.services.conductor import planner
+
+    monkeypatch.setattr(planner, "_line_free", lambda ctx, src, dst: True)
+    world = OffsiteWorld(monkeypatch, pulls=2, link=1)
+    try:
+        world.tick(NOW)
+        assert len(syncs(world)) == 1
+        assert executor.GUARD_ONE_START in reasons(world)
+        world.tick(NOW + timedelta(minutes=1))
+        assert len(world.runs()) == 1
+    finally:
+        world.close()
+
+
 def test_idle_slot_jobs_of_a_route_no_longer_active_are_deleted(w) -> None:
     w.tick(NOW)
     (own,) = syncs(w)

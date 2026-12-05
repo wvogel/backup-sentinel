@@ -221,6 +221,7 @@ class _Occupancy:
     busy_nodes: set[tuple[int | None, str]] = field(default_factory=set)
     pulls_into: dict[str, int] = field(default_factory=dict)  # pbs_host -> syncs it pulls
     pulls_out_of: dict[str, int] = field(default_factory=dict)  # pbs_host -> syncs reading it
+    pulls_on_link: dict[tuple[str, str], int] = field(default_factory=dict)  # (source host, target host) -> syncs
     chosen_on_ds: dict[DsKey, set[str]] = field(default_factory=dict)  # task kinds chosen in this plan
 
     @classmethod
@@ -252,6 +253,8 @@ class _Occupancy:
             if src is not None:
                 self._count(src, kind)
                 self.pulls_out_of[src[0]] = self.pulls_out_of.get(src[0], 0) + 1
+                link = (src[0], ds[0])
+                self.pulls_on_link[link] = self.pulls_on_link.get(link, 0) + 1
 
     def _count(self, ds: DsKey, kind: str) -> None:
         on_ds = self.kinds_on_ds.setdefault(ds, {})
@@ -663,8 +666,13 @@ def _sync_end_ok(ctx: _Ctx, d: DsKey) -> bool:
 
 
 def _line_free(ctx: _Ctx, src: DsKey, dst: DsKey) -> bool:
-    """Per PBS at most N pulls into it and N out of it; directions are independent."""
+    """Per PBS at most N pulls into it and N out of it; directions are independent. Per link (this source PBS
+    into this target PBS) at most the target's `pulls_per_link`, where one is set: so several sources share a
+    target instead of the first one taking every place."""
     limits = ctx.state.pulls_per_direction
+    on_link = ctx.state.pulls_per_link.get(dst[0])
+    if on_link is not None and ctx.occ.pulls_on_link.get((src[0], dst[0]), 0) >= on_link:
+        return False
     return ctx.occ.pulls_into.get(dst[0], 0) < limits.get(dst[0], 1) and ctx.occ.pulls_out_of.get(
         src[0], 0
     ) < limits.get(src[0], 1)

@@ -187,6 +187,9 @@ def test_gc_verify_and_pulls_follow_datastore_pbs_app_builtin():
     assert chain.resolve_pulls({"pulls_per_direction": 2}, {"pulls_per_direction": 3}) == chain.Resolved(2, "pbs")
     assert chain.resolve_pulls(None, {"pulls_per_direction": 3}) == chain.Resolved(3, "app")
     assert chain.resolve_pulls(None, None) == chain.Resolved(1, "builtin")
+    assert chain.resolve_link_pulls({"pulls_per_link": 2}, {"pulls_per_link": 3}) == chain.Resolved(2, "pbs")
+    assert chain.resolve_link_pulls(None, {"pulls_per_link": 3}) == chain.Resolved(3, "app")
+    assert chain.resolve_link_pulls(None, None) == chain.Resolved(8, "builtin")
 
 
 def test_cluster_times_and_weekday_zero_is_a_value():

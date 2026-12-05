@@ -50,6 +50,9 @@ START_TIME = "18:30"  # the backup day starts
 NIGHT_END = "07:00"  # the night ends, the working day starts
 WEEKLY_DAY = 4  # Friday
 PULLS_PER_DIRECTION = 1
+# Per link (one source PBS -> one target PBS), set at the target PBS: at most this many pulls at once, beside the
+# limit per PBS. The built-in is the largest value: no limit of its own.
+PULLS_PER_LINK = 8
 # The daytime window of the hourly cadence (per cluster; stage 3, D1) and N when a guest has none stored.
 HOURLY_START = "07:00"
 HOURLY_END = "19:00"
@@ -143,6 +146,7 @@ BUILTINS: dict[str, Any] = {
     "windows": DEFAULT_WINDOWS,
     "cycle_start": DEFAULT_CYCLE,
     "pulls_per_direction": PULLS_PER_DIRECTION,
+    "pulls_per_link": PULLS_PER_LINK,
     "hourly_start": HOURLY_START,  # per cluster only (no app default): `resolve_cluster_value`
     "hourly_end": HOURLY_END,
 }
@@ -183,6 +187,7 @@ _APP_PARSERS: dict[str, Callable[[str], Any]] = {
     "windows": _parse_windows,
     "cycle_start": _parse_cycle,
     "pulls_per_direction": lambda text: validate.number(text, 1, 8, "pulls_per_direction"),
+    "pulls_per_link": lambda text: validate.number(text, 1, 8, "pulls_per_link"),
 }
 APP_FIELDS = tuple(_APP_PARSERS)
 
@@ -249,6 +254,11 @@ def resolve_verify_every(ds_row: Mapping | None, pbs_row: Mapping | None, app: M
 
 def resolve_pulls(pbs_row: Mapping | None, app: Mapping | None) -> Resolved:
     return resolve_value("pulls_per_direction", [(PBS, pbs_row)], app)
+
+
+def resolve_link_pulls(pbs_row: Mapping | None, app: Mapping | None) -> Resolved:
+    """Pulls at once from ONE source PBS into this (target) PBS."""
+    return resolve_value("pulls_per_link", [(PBS, pbs_row)], app)
 
 
 def resolve_cluster_value(field: str, cluster_row: Mapping | None, app: Mapping | None) -> Resolved:

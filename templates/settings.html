@@ -481,6 +481,7 @@
             </span>
           </label>
           <label><span>{{ t('conductor.pulls') }}</span><input type="number" name="pulls_per_direction" min="1" max="8" value="{{ cv.pulls_per_direction }}" required></label>
+          <label><span>{{ t('conductor.link_pulls') }} <span class="help-dot" tabindex="0" role="img" aria-label="{{ t('conductor.link_pulls_help') }}" data-tooltip="{{ t('conductor.link_pulls_help') }}">?</span></span><input type="number" name="pulls_per_link" min="1" max="8" value="{{ cv.pulls_per_link }}" required></label>
         </div>
         <div class="form-actions">
           <button type="submit" class="settings-action-btn button-primary">{{ t('common.save') }}</button>

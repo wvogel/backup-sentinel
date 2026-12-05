@@ -614,6 +614,12 @@ MIGRATIONS: list[tuple[int, str, list[str]]] = [
             "ALTER TABLE conductor_pbs ADD COLUMN IF NOT EXISTS verify_every_days INTEGER",
         ],
     ),
+    (
+        45,
+        "Conductor: pulls at once per link (one source PBS into this PBS)",
+        # NULL = inherit (app default, built-in 8 = no limit beside the one per PBS). Additive.
+        ["ALTER TABLE conductor_pbs ADD COLUMN IF NOT EXISTS pulls_per_link INTEGER"],
+    ),
 ]
 
 

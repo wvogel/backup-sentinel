@@ -32,7 +32,14 @@ OLD_JOB = "s-1234abcd-0001"
 
 
 class OffsiteWorld:
-    def __init__(self, monkeypatch: pytest.MonkeyPatch, *, pulls: int = 1, vmids: tuple[int, ...] = (100, 101)):
+    def __init__(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        *,
+        pulls: int = 1,
+        link: int | None = None,
+        vmids: tuple[int, ...] = (100, 101),
+    ):
         observer.reset()
         engine.reset()
         executor.reset()
@@ -66,6 +73,7 @@ class OffsiteWorld:
         )
         db.set_route_mode(self.route_id, "active")
         self.pulls = pulls
+        self.link = link
         self.window_open = True
         self.vmids = vmids
         for vmid in vmids:
@@ -205,6 +213,7 @@ class OffsiteWorld:
             tasks=tuple(tasks),
             pbs_maintenance=maintenance,
             pulls_per_direction={SRC: self.pulls, DST: self.pulls},
+            pulls_per_link={} if self.link is None else {DST: self.link},
             global_pause_until=pause,
             global_stopped=stopped,
         )

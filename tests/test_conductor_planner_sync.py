@@ -105,6 +105,24 @@ def test_one_pull_per_direction_per_pbs():
     )
 
 
+def test_the_limit_per_link_shares_a_target_between_two_sources():
+    a1, a2 = sguest(100, "pve-node-1", src=DS_A, route_id=1), sguest(101, "pve-node-1", src=DS_A, route_id=1)
+    c = sguest(102, "pve-node-2", src=DS_C, route_id=2)
+    routes = [route(1, src=DS_A), route(2, src=DS_C)]
+    wide = {"pbs-a": 4, "pbs-b": 2, "pbs-c": 4}
+    # Without a limit per link the first source takes both places of the target.
+    assert sorted(syncs(plan(sstate([a1, a2, c], routes=routes, pulls_per_direction=wide)))) == ["vm/100", "vm/101"]
+    # One per link: one pull from each source.
+    shared = sstate([a1, a2, c], routes=routes, pulls_per_direction=wide, pulls_per_link={"pbs-b": 1})
+    assert sorted(syncs(plan(shared))) == ["vm/100", "vm/102"]
+    # The limit per PBS still holds beside it.
+    tight = sstate([a1, a2, c], routes=routes, pulls_per_direction=wide | {"pbs-b": 1}, pulls_per_link={"pbs-b": 2})
+    assert len(syncs(plan(tight))) == 1
+    # A pull already running on the link counts.
+    busy = sstate([a2, c], routes=routes, tasks=[sync_task(100)], pulls_per_direction=wide, pulls_per_link={"pbs-b": 1})
+    assert syncs(plan(busy)) == ["vm/102"]
+
+
 def test_two_pulls_out_of_one_pbs_also_limited():
     a = sguest(100, "pve-node-1", dst=DS_B, route_id=1)
     c = sguest(101, "pve-node-2", dst=DS_C, route_id=2)

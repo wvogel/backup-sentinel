@@ -489,7 +489,14 @@ def update_conductor_route(route_id: int, **fields: Any) -> None:
 
 
 _PBS_JSON = {"retention_daily", "retention_weekly", "retention_offsite"}
-_PBS_FIELDS = {"pulls_per_direction", "gc_interval_days", "verify_recheck_days", "verify_every_days", *_PBS_JSON}
+_PBS_FIELDS = {
+    "pulls_per_direction",
+    "pulls_per_link",
+    "gc_interval_days",
+    "verify_recheck_days",
+    "verify_every_days",
+    *_PBS_JSON,
+}
 _PBS_DEFAULTS: dict[str, Any] = dict.fromkeys(sorted(_PBS_FIELDS))  # every value empty = inherit
 
 

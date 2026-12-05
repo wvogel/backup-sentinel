@@ -1083,6 +1083,8 @@
   "conductor.pbs_hint": "Applies to all datastores of this PBS that set nothing of their own. Empty fields use the app default (shown in grey).",
   "conductor.pbs_ret_hint": "For namespaces without a retention of their own: daily and weekly guests and offsite copies (namespaces a sync writes into).",
   "conductor.pulls": "Concurrent pulls per PBS (in, and out)",
+  "conductor.link_pulls": "Concurrent pulls per link",
+  "conductor.link_pulls_help": "Link = one source PBS into this PBS. Several sources then share the target's places. Applies beside the limit per PBS; 8 = no limit of its own.",
   "conductor.windows_inherit": "Use the default windows",
   "conductor.routes_title": "Offsite routes",
   "conductor.routes_none": "No route at this datastore.",

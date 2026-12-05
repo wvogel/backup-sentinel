@@ -254,6 +254,7 @@ class World:
         self.datastores: dict[DsKey, SimDatastore] = {}
         self.routes: dict[int, SimRoute] = {}
         self.pulls_per_direction: dict[str, int] = {}
+        self.pulls_per_link: dict[str, int] = {}
         self.snaps: dict[GroupKey, list[SimSnap]] = {}  # finished snapshots as stored
         self.no_retention: set[GroupKey] = set()  # groups the observer resolves no retention for
         self.corrupted: dict[tuple[GroupKey, datetime], int] = {}  # snapshot -> verifications left to fail
@@ -534,6 +535,7 @@ class World:
             tasks=tasks,
             pbs_maintenance=dict(self.pbs_maintenance),
             pulls_per_direction=dict(self.pulls_per_direction),
+            pulls_per_link=dict(self.pulls_per_link),
             sync_est_s=sync_est,
             global_pause_until=self.global_pause_until,
             global_stopped=self.global_stopped,

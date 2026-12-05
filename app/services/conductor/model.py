@@ -186,6 +186,8 @@ class State:
     tasks: tuple[Task, ...] = ()
     pbs_maintenance: Mapping[str, datetime] = field(default_factory=dict)  # pbs_host -> until
     pulls_per_direction: Mapping[str, int] = field(default_factory=dict)  # pbs_host -> limit
+    # target pbs_host -> pulls at once from ONE source PBS into it (missing: no limit beside the one per PBS)
+    pulls_per_link: Mapping[str, int] = field(default_factory=dict)
     sync_est_s: Mapping[GroupKey, int] = field(default_factory=dict)  # offsite group -> seconds
     global_pause_until: datetime | None = None
     global_stopped: bool = False

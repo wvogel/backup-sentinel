@@ -2397,6 +2397,10 @@ def _observe(now: datetime) -> Observation:
             host: int(chain.resolve_pulls(pbs_rows.get(host), app).value)
             for host in {*pbs_rows, *hosts.values(), *(k[0] for k in relevant)}
         },
+        pulls_per_link={
+            host: int(chain.resolve_link_pulls(pbs_rows.get(host), app).value)
+            for host in {*pbs_rows, *hosts.values(), *(k[0] for k in relevant)}
+        },
         # Accepted approximation: PBS records a pull per namespace (the sync
         # job's worker id names no group), so no duration per group exists.
         sync_est_s={},

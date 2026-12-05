@@ -15,7 +15,7 @@ GROUPS: dict[str, tuple[str, ...]] = {
     "retention": ("retention_daily", "retention_weekly", "retention_offsite"),
     "maintenance": ("gc_interval_days", "verify_recheck_days", "verify_every_days"),
     "day": ("start_time", "night_end", "weekly_day"),
-    "sync": ("windows", "cycle_start", "pulls_per_direction"),
+    "sync": ("windows", "cycle_start", "pulls_per_direction", "pulls_per_link"),
 }
 
 

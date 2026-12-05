@@ -185,6 +185,7 @@ def _group_values(group: str, form) -> dict:
         "windows": validate.windows(rows) if rows else None,
         "cycle_start": validate.cycle_start(str(form.get("cycle_day") or ""), str(form.get("cycle_time") or "")),
         "pulls_per_direction": _optional_number(form, "pulls_per_direction", 1, 8),
+        "pulls_per_link": _optional_number(form, "pulls_per_link", 1, 8),
     }
 
 

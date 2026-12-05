@@ -553,6 +553,7 @@ def init_db() -> None:
                 CREATE TABLE IF NOT EXISTS conductor_pbs (
                     pbs_host TEXT PRIMARY KEY,
                     pulls_per_direction INTEGER,
+                    pulls_per_link INTEGER,
                     gc_interval_days INTEGER,
                     verify_recheck_days INTEGER,
                     retention_daily JSONB,

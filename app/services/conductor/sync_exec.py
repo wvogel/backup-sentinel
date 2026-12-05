@@ -12,7 +12,8 @@ A start, in this order - any "no" leaves one decision row with its reason and no
    that names no group into the group's namespace or above it → `offsite_namespace_pull_running`;
 4. a slow end (source or offsite datastore) with a backup or verify running (fresh read of that end) →
    `offsite_end_busy`;
-5. at most `pulls_per_direction` pulls into the offsite PBS and out of the source PBS, counting what runs
+5. at most `pulls_per_direction` pulls into the offsite PBS and out of the source PBS (and at most the target's
+   `pulls_per_link` own pulls from this one source PBS, where set), counting what runs
    and what this tick started (`guard_one_start`);
 6. a free slot `0 … min(pulls_per_direction, MAX_SLOTS) − 1`: its job neither running nor named by an open
    own pull → else `offsite_no_free_slot`; a slot job that does not exist yet is created (row first); a job
@@ -123,6 +124,7 @@ class _Tick:
     jobs: dict[str, dict[str, dict[str, Any]] | None] = field(default_factory=dict)  # host -> sync job configs
     started_into: dict[str, int] = field(default_factory=dict)
     started_out_of: dict[str, int] = field(default_factory=dict)
+    started_on_link: dict[tuple[str, str], int] = field(default_factory=dict)  # (source host, target host)
     used_slots: set[str] = field(default_factory=set)
 
 
@@ -399,6 +401,18 @@ def _start(run: Any, action: Action) -> None:
         run._guard(("pull", host), f"more pulls into {host} than allowed in one tick held back")
         run.row(action, reason=executor.GUARD_ONE_START)
         return
+    if action.src and (on_link := run.obs.state.pulls_per_link.get(host)) is not None:
+        # The limit per link, counted live: Sentinel's own pulls from this source (their slot job names the route).
+        from_src = {r["id"] for r in db.list_conductor_routes() if r["src_host"] == action.src[0]}
+        link = (action.src[0], host)
+        live = sum(
+            1 for t in running
+            if t["kind"] == "sync" and (slots.get(t.get("job_id") or "") or {}).get("route_id") in from_src
+        )  # fmt: skip
+        if live + tick.started_on_link.get(link, 0) >= on_link:
+            run._guard(("pull-link", link), f"more pulls from {action.src[0]} into {host} than allowed held back")
+            run.row(action, reason=executor.GUARD_ONE_START)
+            return
     if _switches_hold(run, action):  # read again before the first write (a slot job may be created next)
         return
     try:
@@ -440,6 +454,8 @@ def _start(run: Any, action: Action) -> None:
     tick.started_into[host] = tick.started_into.get(host, 0) + 1
     if action.src:
         tick.started_out_of[action.src[0]] = tick.started_out_of.get(action.src[0], 0) + 1
+        link = (action.src[0], host)
+        tick.started_on_link[link] = tick.started_on_link.get(link, 0) + 1
     snapshot = _newest_pullable(run.obs.state, (*action.src, action.src_ns, action.group)) if action.src else None
     try:
         upid = pbs_write.run_pull(conn, job_id, expect={

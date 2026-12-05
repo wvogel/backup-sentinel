@@ -5,6 +5,11 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.13.0] - 2026-12-05
+
+### Added
+- Concurrent pulls per link: beside the limit per PBS, a PBS (and the app default) can limit how many pulls run at once from one source PBS into it. Several sources then share the target's places instead of the first one taking them all. Built-in 8 = no limit of its own; the limit only holds back starts and aborts nothing.
+
 ## [v4.12.19] - 2026-12-05
 
 ### Changed

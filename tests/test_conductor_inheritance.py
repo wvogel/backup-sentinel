@@ -252,7 +252,8 @@ class SettingsTabTestCase(unittest.TestCase):
             "retention": {"ret.daily.keep-daily": "14", "ret.weekly.keep-weekly": "3", "ret.offsite.keep-last": "2"},
             "maintenance": {"gc_interval_days": "3", "verify_recheck_days": "20", "verify_every_days": "7"},
             "day": {"start_time": "19:00", "night_end": "06:00", "weekly_day": "0"},
-            "sync": windows | {"cycle_day": "3", "cycle_time": "09:00", "pulls_per_direction": "2"},
+            "sync": windows
+            | {"cycle_day": "3", "cycle_time": "09:00", "pulls_per_direction": "2", "pulls_per_link": "1"},
         }
         for group, data in posts.items():
             response = self.post(group, data)
@@ -276,6 +277,7 @@ class SettingsTabTestCase(unittest.TestCase):
                 ],
                 "cycle_start": [3, "09:00"],
                 "pulls_per_direction": 2,
+                "pulls_per_link": 1,
             },
         )
         audited = {e["key"] for e in db.list_settings_audit_entries(60) if e["key"] in APP_KEYS}

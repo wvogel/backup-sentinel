@@ -1134,6 +1134,7 @@ class ConductorRoutesTestCase(unittest.TestCase):
         data = {
             "pbs_host": self.HOST,
             "pulls_per_direction": "2",
+            "pulls_per_link": "1",
             "gc_interval_days": "5",
             "verify_recheck_days": "20",
             "pbs.daily.keep-daily": "40",
@@ -1145,6 +1146,7 @@ class ConductorRoutesTestCase(unittest.TestCase):
         self.assertEqual((response.status_code, response.headers["location"]), (303, "/clusters/a"))
         row = db.get_conductor_pbs(self.HOST)
         self.assertEqual((row["pulls_per_direction"], row["gc_interval_days"], row["verify_recheck_days"]), (2, 5, 20))
+        self.assertEqual(row["pulls_per_link"], 1)
         self.assertEqual(
             (row["retention_daily"], row["retention_weekly"], row["retention_offsite"]),
             ({"keep-daily": 40, "keep-monthly": 3}, None, {"keep-last": 6}),
@@ -1185,6 +1187,8 @@ class ConductorRoutesTestCase(unittest.TestCase):
             (base | {"verify_recheck_days": "366"}, 400),
             (base | {"pulls_per_direction": "0"}, 400),
             (base | {"pulls_per_direction": "9"}, 400),
+            (base | {"pulls_per_link": "0"}, 400),
+            (base | {"pulls_per_link": "9"}, 400),
             (base | {"pbs.daily.keep-daily": "1000"}, 400),
             (base | {"pbs.weekly.keep-nope": "1"}, 400),
             ({"pbs_host": self.HOST}, 400),  # nothing to change
