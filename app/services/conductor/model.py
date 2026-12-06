@@ -196,6 +196,7 @@ class State:
     verify_est_bytes: Mapping[GroupKey, int] = field(default_factory=dict)  # what `verify_est_s` assumed
     # offsite group -> (bytes, bit/s) a FIRST pull's estimate assumed (a group pulled before: its last duration)
     sync_est_basis: Mapping[GroupKey, tuple[int, int]] = field(default_factory=dict)
+    pull_factor: Mapping[DsKey, float] = field(default_factory=dict)  # target datastore -> `estimates.pull_factors`
     global_pause_until: datetime | None = None
     global_stopped: bool = False
     # offsite group -> end of its last successful pull. "Pulled this cycle"

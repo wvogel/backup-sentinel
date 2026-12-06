@@ -116,7 +116,7 @@ def apply(
             current = not_before.get(("sync", key))
             not_before[("sync", key)] = until if current is None else max(current, until)
     return replace(state, tasks=tuple(tasks), last_sync=last_sync, sync_est_s=sync_est, not_before=not_before,
-                   sync_est_basis=basis,
+                   sync_est_basis=basis, pull_factor=factors,
                    interrupted_pulls=interrupted(pulls))  # fmt: skip
 
 

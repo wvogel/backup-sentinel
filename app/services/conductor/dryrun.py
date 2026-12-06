@@ -27,6 +27,7 @@ from app.services import job_view, topology_store
 from app.services.conductor import estimates, observer
 from app.services.conductor.model import Action, GroupKey, Snap, State, Task
 from app.services.conductor.planner import expected_backup_s, plan, verify_waits
+from app.services.conductor.settings import LINE_MBIT
 
 logger = logging.getLogger(__name__)
 
@@ -205,6 +206,47 @@ def verify_estimate(action: Action, state: State) -> tuple[int | None, int | Non
         size = state.verify_est_bytes.get(group)
     seconds = estimates.verify_seconds(size, estimates.verify_rate(state.verify_rate, action.ds))
     return seconds, size
+
+
+def running_end(bar: Mapping[str, Any], state: State) -> datetime | None:
+    """When a RUNNING verify or first pull is guessed to end by size, from the state as it is now - whatever
+    was guessed when it started (a flat hour before v4.19.0; the line's share changes as pulls end). A pull
+    of a group pulled before, and anything without a size, keeps what it has (None)."""
+    key = (bar["host"], bar["store"], bar["ns"], bar["group"])
+    if bar["kind"] == "verify":
+        at = bar.get("snapshot_time")
+        action = Action(kind="start_verify", ds=key[:2], ns=key[2], group=key[3],
+                        snapshots=(at,) if at is not None else ())  # fmt: skip
+        seconds = verify_estimate(action, state)[0]
+    elif bar["kind"] == "sync" and bar.get("src_host") and key in state.sync_est_basis:
+        size = state.sync_est_basis[key][0]
+        # the pull is among the running tasks itself: the line is shared by those, not by one more
+        own = {h: -1 for h in (key[0], bar["src_host"])}
+        bps = estimates.line_share(state.tasks, state.line_mbit, key[0], bar["src_host"], LINE_MBIT, own)
+        seconds = estimates.pull_seconds(size, bps, state.pull_factor.get(key[:2]))
+    else:
+        return None
+    return bar["start"] + timedelta(seconds=seconds) if seconds else None
+
+
+def _guess_running(real: list[dict[str, Any]]) -> None:
+    """Every running verify and first pull gets its expected end by size as of now (`running_end`); where
+    that is not known, the end its decision row gave it stays."""
+    waiting = [b for b in real if b["kind"] in ("verify", "sync") and b["end"] is None and b.get("group")]
+    if not waiting:
+        return
+    try:
+        from app.services.conductor import engine  # the engine imports this module
+
+        last = engine.last()
+        state = last[0].state if last is not None else None
+        if state is None:
+            return
+        for bar in waiting:
+            if (end := running_end(bar, state)) is not None:
+                bar["expected_end"] = end
+    except Exception:  # a guess never takes the timeline down
+        logger.debug("Running tasks could not be guessed", exc_info=True)
 
 
 def expected_seconds(action: Action, state: State, obs: observer.Observation) -> int:
@@ -584,8 +626,10 @@ def timeline(
                 "host": own["pbs_host"],
                 "store": own["store"],
                 "ns": own["ns"] or "",
+                "snapshot_time": own.get("snapshot_time"),
             }
         )
+    _guess_running(real)
 
     virtual: list[dict[str, Any]] = []
     decisions: list[dict[str, Any]] = []

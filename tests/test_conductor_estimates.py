@@ -125,3 +125,28 @@ def test_a_running_verify_without_a_pace_in_its_log_shows_the_guess_by_size(monk
     late = task | {"started": NOW - timedelta(hours=3)}
     assert "takes longer than estimated" in activity.task_lines(late, NOW, False, guess=activity._guesser(5))[1]
     assert activity.task_lines(task, NOW, False)[1:] == [" • no progress reported yet"]  # nothing to guess from
+
+
+def test_every_running_verify_and_first_pull_is_guessed_again_by_size(monkeypatch) -> None:
+    """Seen live: tasks started before the rule kept their flat hour ("takes longer than estimated")."""
+    from app.services.conductor import engine
+
+    start = NOW - timedelta(minutes=30)
+    pulls = (Task("sync", DS_B, "", "vm/100", "", DS_A, start, True), Task("sync", DS_B, "", "vm/7", "", DS_A, start, True))  # fmt: skip
+    s = state([], tasks=pulls, verify_rate={DS_A: 10 / GB}, verify_est_bytes={GROUP_A: 720 * GB},
+              line_mbit={"pbs-a": 600, "pbs-b": 600}, sync_est_basis={GROUP_B: (90 * GB, 200_000_000)},
+              pull_factor={DS_B: 0.5})  # fmt: skip
+    monkeypatch.setattr(engine, "last", lambda: (type("O", (), {"state": s})(), []))
+    verify = {"kind": "verify", "end": None, "group": "vm/100", "host": DS_A[0], "store": DS_A[1], "ns": "",
+              "start": start, "expected_end": start + timedelta(hours=1)}  # fmt: skip
+    pull_ = {"kind": "sync", "end": None, "group": "vm/100", "host": DS_B[0], "store": DS_B[1], "ns": "",
+             "start": start, "src_host": DS_A[0], "expected_end": start + timedelta(hours=1)}  # fmt: skip
+    again = pull_ | {"group": "vm/5"}  # pulled before: its last duration stays
+    unknown = verify | {"group": "vm/8"}  # no size: what it has stays
+    done = verify | {"end": NOW}
+    real = [verify, pull_, again, unknown, done]
+    dryrun._guess_running(real)
+    assert verify["expected_end"] == start + timedelta(seconds=7200)
+    # two pulls share 600 Mbit/s (itself among them): 90 GB at 300 Mbit/s, half of that by experience
+    assert pull_["expected_end"] == start + timedelta(seconds=int(90 * GB * 8 / 300_000_000 * 0.5))
+    assert [b["expected_end"] for b in (again, unknown, done)] == [start + timedelta(hours=1)] * 3

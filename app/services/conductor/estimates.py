@@ -107,12 +107,12 @@ def line_share(
 ) -> int:
     """The bit/s a NEW pull from `src` into `dst` gets: each PBS's line split evenly over the pulls that run
     at it (as target or source) and this one; the smaller of both ends. `extra`: pbs_host -> pulls started
-    beside it that `tasks` does not show yet."""
+    beside it that `tasks` does not show yet (-1: the pull asked about is itself among `tasks`)."""
     tasks = list(tasks)
 
     def share(host: str) -> float:
         running = sum(1 for t in tasks if t.kind == "sync" and host in (t.ds[0], t.src[0] if t.src else None))
-        return int(lines.get(host) or default) * 1_000_000 / (running + max(0, (extra or {}).get(host, 0)) + 1)
+        return int(lines.get(host) or default) * 1_000_000 / max(1, running + (extra or {}).get(host, 0) + 1)
 
     return int(min(share(dst), share(src)))
 
