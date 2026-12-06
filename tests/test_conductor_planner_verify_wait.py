@@ -227,6 +227,15 @@ def test_offsite_verify_waits_for_a_snapshot_not_pulled_yet_inside_the_window():
     assert planner.verify_waits(st)[OFF_KEY] == "pull"
 
 
+def test_offsite_verify_waits_for_a_pull_whose_aborted_attempt_left_an_unfinished_snapshot():
+    # the unfinished snapshot an aborted pull left behind is no copy: the snapshot is still to be pulled
+    new = Snap(TODAY_1830 + timedelta(minutes=6), TODAY_1830 + timedelta(minutes=50), None, True)
+    st = _offsite_state(TODAY_1830 + timedelta(hours=1), window_open=True, snaps=_snaps(new))
+    st = replace(st, snaps={**st.snaps, OFF_KEY: (*st.snaps[OFF_KEY], replace(new, ended=None))})
+    assert _verifies(st, OFF_KEY) == []
+    assert planner.verify_waits(st)[OFF_KEY] == "pull"
+
+
 def test_offsite_verify_does_not_wait_for_a_route_that_is_off():
     st = _offsite_state(AT_1724, mode="off")
     assert len(_verifies(st, OFF_KEY)) == 1

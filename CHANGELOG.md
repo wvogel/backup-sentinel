@@ -5,6 +5,11 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.15.2] - 2026-12-06
+
+### Fixed
+- Offsite pulls: the unfinished snapshot an aborted or failed pull leaves behind no longer counts as "already offsite". Until now the pull was not resumed before a newer source snapshot was verified, the Run tab did not list it as waiting, it was not reported as overdue, and on a slow destination the verifies waited for a pull that never started.
+
 ## [v4.15.1] - 2026-12-05
 
 ### Fixed

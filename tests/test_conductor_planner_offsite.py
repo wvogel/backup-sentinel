@@ -112,6 +112,21 @@ def test_nothing_new_to_copy_is_no_pull() -> None:
     assert pulls(plan(real_state(sstate([g], routes=(route(mode="active"),), snaps=snaps)))) == []
 
 
+def test_what_an_aborted_pull_left_behind_is_no_copy_the_pull_is_still_owed() -> None:
+    # Seen live: a pull aborted at the window end left an unfinished snapshot (a directory without a manifest)
+    # of the newest pullable source snapshot. It counted as "already offsite": the pull never resumed, the Run
+    # tab did not list it as waiting, and the destination's verifies waited for it.
+    g = sguest(100)
+    newest = vsnap(DONE - timedelta(days=1))
+    left_behind = replace(newest, ended=None, verified=None)
+    snaps = {g.target: (newest, vsnap(DONE, verified=None)), g.offsite: (left_behind,)}
+    s = real_state(sstate([g], routes=(route(mode="active"),), snaps=snaps))
+    assert pulls(plan(s)) == ["vm/100"]
+    from app.services.conductor.planner import pull_holds
+
+    assert [h["counts"] for h in pull_holds(s)] == [{"next": 1}]
+
+
 def test_a_running_job_into_the_namespace_holds_the_groups_pull() -> None:
     g = sguest(100)
     s = sstate([g], routes=(route(mode="active"),), tasks=[task("sync", ds_key=DS_B, ns="", src=DS_A, ours=False)])

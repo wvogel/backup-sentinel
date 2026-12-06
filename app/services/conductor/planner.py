@@ -577,9 +577,11 @@ def _newest_pullable(snaps: Iterable[Snap] | None) -> Snap | None:
 
 
 def _nothing_new(ctx: _Ctx, g: Guest) -> bool:
-    """The newest pullable source snapshot already has a copy (same time) offsite: a pull would copy nothing."""
+    """The newest pullable source snapshot already has a FINISHED copy (same time) offsite: a pull would copy
+    nothing. What an aborted or failed pull left behind (an unfinished snapshot of that time) is no copy: the
+    pull is still owed and PBS resumes it there."""
     newest = _newest_pullable(ctx.state.snaps.get(g.target))
-    return newest is not None and any(s.time == newest.time for s in ctx.state.snaps.get(g.offsite, ()))
+    return newest is not None and any(s.time == newest.time for s in finished(ctx.state.snaps.get(g.offsite)))
 
 
 # --- end stage 4 ---
@@ -801,7 +803,7 @@ def _next_pull(ctx: _Ctx, g: Guest) -> datetime | None:
         return None
     if _held_back(ctx, "sync", g.offsite):
         return None
-    copied = max((s.time for s in state.snaps.get(g.offsite, ())), default=None)
+    copied = max((s.time for s in finished(state.snaps.get(g.offsite))), default=None)  # unfinished: no copy
     new = [s for s in finished(state.snaps.get(g.target)) if s.encrypted and (copied is None or s.time > copied)]
     writes = []
     if new and now - max(s.ended for s in new) < VERIFY_WAIT_MAX:

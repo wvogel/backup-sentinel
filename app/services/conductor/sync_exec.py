@@ -549,7 +549,7 @@ def overdue_groups(state: State) -> list[GroupKey]:
         if r is None or g.offsite is None or g.target is None:
             continue
         newest = _newest_pullable(state, g.target)
-        if newest is None or any(s.time == newest for s in state.snaps.get(g.offsite, ())):
+        if newest is None or any(s.time == newest and s.ended is not None for s in state.snaps.get(g.offsite, ())):
             continue
         last = state.last_sync.get(g.offsite)
         if last is None or last < r.cycle_start - OVERDUE_AFTER:

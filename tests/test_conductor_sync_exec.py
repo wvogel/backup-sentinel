@@ -279,6 +279,9 @@ def test_overdue_groups_after_a_missed_cycle() -> None:
     assert sync_exec.overdue_groups(replace(s, routes=(replace(r, mode="dry_run"),))) == []
     copied = replace(s, snaps={**snaps, g.offsite: snaps[g.target]})
     assert sync_exec.overdue_groups(copied) == []
+    # what an aborted pull left behind (unfinished) is no copy: still overdue
+    left = replace(s, snaps={**snaps, g.offsite: (replace(snaps[g.target][0], ended=None, verified=None),)})
+    assert sync_exec.overdue_groups(left) == [g.offsite]
 
 
 def test_reasons_have_texts_in_both_languages() -> None:
