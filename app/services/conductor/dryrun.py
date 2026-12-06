@@ -330,6 +330,25 @@ def _guess_running(real: list[dict[str, Any]]) -> None:
             logger.debug("A running task could not be guessed", exc_info=True)
 
 
+def _measure_backups(real: list[dict[str, Any]], cluster_id: int) -> None:
+    """A running backup of this cluster ends when its own log says (the progress last read of PVE: its pace,
+    its size), not when its earlier runs did: what is measured now beats the guess. Nothing is asked here."""
+    waiting = [b for b in real if b["kind"] == "backup" and b["end"] is None and b["lane"].startswith("node:")]
+    if not waiting:
+        return
+    try:
+        from app.services import proxmox_progress
+
+        progress = proxmox_progress.cached_progress(cluster_id)
+        for bar in waiting:
+            vmid = str(bar.get("group") or "").partition("/")[2]
+            eta = (progress.get(int(vmid)) or {}).get("eta") if vmid.isdigit() else None
+            if eta is not None:
+                bar["expected_end"], bar["by_log"] = eta, True
+    except Exception:  # a guess never takes the timeline down
+        logger.debug("Running backups could not be measured", exc_info=True)
+
+
 def expected_seconds(action: Action, state: State, obs: observer.Observation) -> int:
     """How long the task an action starts will take (a prune: no time): the virtual task's length here,
     the expected end of a real one in the executor's decision row (one estimate for both)."""
@@ -713,6 +732,7 @@ def timeline(
             }
         )
     _guess_running(real)
+    _measure_backups(real, cluster_id)
 
     virtual: list[dict[str, Any]] = []
     decisions: list[dict[str, Any]] = []

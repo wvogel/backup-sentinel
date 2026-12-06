@@ -288,3 +288,27 @@ def test_a_guess_holds_while_a_tick_observes_and_none_is_made_up_before_the_firs
         assert stale["expected_end"] is None and verify["expected_end"] == start + timedelta(hours=1)
     finally:
         engine.reset()
+
+
+def test_a_running_backup_ends_when_its_own_log_says(monkeypatch) -> None:
+    """Seen live: the guest's tile said "until tomorrow 05:03" from the backup's log (a full read, far slower
+    than usual), the Run tab's bar "≈ until 19:17" from the earlier runs."""
+    import time
+
+    from app.services import proxmox_progress
+
+    start, eta = NOW - timedelta(minutes=30), NOW + timedelta(hours=10)
+    monkeypatch.setattr(proxmox_progress, "_cache", {7: (time.monotonic(), {103: {"percent": 4, "eta": eta}}, True)})
+    bar = {"kind": "backup", "end": None, "lane": "node:n1", "group": "vm/103", "start": start,
+           "expected_end": start + timedelta(minutes=43)}  # fmt: skip
+    no_pace = bar | {"group": "vm/104"}  # nothing read of it yet: the guess stays
+    other = bar | {"lane": "ds:pbs-a:tank"}  # another cluster's backup on a shared datastore: not this vm/103
+    done = bar | {"end": NOW}
+    real = [bar, no_pace, other, done]
+    dryrun._measure_backups(real, 7)
+    assert bar["expected_end"] == eta and bar["by_log"] is True
+    assert all(b["expected_end"] == start + timedelta(minutes=43) and "by_log" not in b for b in (no_pace, other, done))
+    # read too long ago: nothing is claimed from it
+    monkeypatch.setattr(proxmox_progress, "_cache", {7: (time.monotonic() - 9999, {104: {"eta": eta}}, True)})
+    dryrun._measure_backups([no_pace], 7)
+    assert "by_log" not in no_pace

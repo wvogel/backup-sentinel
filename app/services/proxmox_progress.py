@@ -690,6 +690,16 @@ def running_backups(cluster: dict[str, Any], nodes: list[str]) -> tuple[dict[int
     return progress, (set(nodes) if failed is None else failed & set(nodes))
 
 
+def cached_progress(cluster_id: Any) -> dict[int, dict[str, Any]]:
+    """The cluster's running backups by VMID as last read (not older than `_PEEK_MAX_AGE`), unlocalized; {}
+    when nothing recent is cached. Asks nothing of PVE and starts no refresh."""
+    with _cache_lock:
+        hit = _cache.get(cluster_id)
+        if hit and time.monotonic() - hit[0] < _PEEK_MAX_AGE:
+            return dict(hit[1])
+    return {}
+
+
 def running_backup_progress_peek(
     cluster: dict[str, Any], nodes: list[str]
 ) -> tuple[dict[int, dict[str, Any]] | None, bool]:

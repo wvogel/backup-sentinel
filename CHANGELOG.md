@@ -5,6 +5,11 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.19.7] - 2026-12-06
+
+### Fixed
+- The Run tab's bar of a running backup showed the end guessed from the guest's earlier runs while the guest's tile showed the end measured from the backup's log (a full read can take many times longer). The bar takes the measured end now ("expected to finish around …").
+
 ## [v4.19.6] - 2026-12-06
 
 ### Fixed
