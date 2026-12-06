@@ -975,8 +975,6 @@
   "jobs.emergency_title": "Notfall-Jobs",
   "jobs.emergency_help": "Sentinel legt sie an und schiebt sie laufend weiter. Sie greifen nur, wenn Sentinel ausfällt. Die früheren Jobs sind deaktiviert und kommen bei einer Rückgabe zurück.",
   "jobs.emergency_help_closed": "Greifen nur, wenn Sentinel ausfällt. Sentinel legt sie an und schiebt sie laufend weiter.",
-  "jobs.emergency_fold_one": "1 Notfall-Job",
-  "jobs.emergency_fold_other": "{count} Notfall-Jobs",
   "jobs.emergency_none": "Keine Notfall-Jobs angelegt.",
   "jobs.col_where": "Wo",
   "jobs.col_kind": "Art",

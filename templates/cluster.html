@@ -113,7 +113,7 @@
   <button type="button" class="node-filter-button" role="tab" id="tab-run-jobs" data-tab="run-jobs" aria-controls="panel-run-jobs">{{ t('cluster.tab_jobs') }}</button>
   {%- endif %}
   {%- if has_ops %}
-  <button type="button" class="node-filter-button" role="tab" id="tab-run-ops" data-tab="run-ops" aria-controls="panel-run-ops">{{ t('cluster.tab_ops') }}{% if ops_notes %}<span class="tab-marker tab-marker-pve" role="img" aria-label="{{ ops_notes|join(' · ') }}" data-tooltip="{{ ops_notes|join(' · ') }}">!</span>{% endif %}</button>
+  <button type="button" class="node-filter-button" role="tab" id="tab-run-ops" data-tab="run-ops" aria-controls="panel-run-ops">{{ t('jobs.emergency_title') if no_return else t('cluster.tab_ops') }}{% if ops_notes %}<span class="tab-marker tab-marker-pve" role="img" aria-label="{{ ops_notes|join(' · ') }}" data-tooltip="{{ ops_notes|join(' · ') }}">!</span>{% endif %}</button>
   {%- endif %}
 </div>
 
@@ -452,10 +452,13 @@
 
 {%- if has_ops %}
 <div class="settings-tab-panel" id="panel-run-ops" role="tabpanel" aria-labelledby="tab-run-ops">
-{% include "_conductor_cluster_active.html" %}{#- stage 3 -#}
+{#- After "Kein Zurück" the tab is called "Notfall-Jobs" and is just that: the box "Aktiver Betrieb" shows only
+    while it holds an open point the operator has to decide (a refused guest, a held target). -#}
+{%- set ca_says = cluster_active and (cluster_active.refused_guests or cluster_active.target_held or cluster_active.held or cluster_active.refused or cluster_active.skipped) %}
+{% if not no_return or ca_says %}{% include "_conductor_cluster_active.html" %}{% endif %}{#- stage 3 -#}
 {%- if is_active %}
 {#- Short boxes first, the long checklist last. -#}
-{% if jobs_view %}{% set jobs_emergency = true %}{% set jobs_folded = no_return %}{% include "_scheduled_jobs.html" %}{% endif %}
+{% if jobs_view %}{% set jobs_emergency = true %}{% set jobs_own = no_return %}{% include "_scheduled_jobs.html" %}{% endif %}
 {% if has_readiness_boxes %}{% set readiness_eager = 'tab-run-ops' %}
 {% set readiness_part = 'boxes' %}{% include "_cluster_readiness_boxes.html" %}
 {% if not no_return %}{% set readiness_part = 'list' %}{% include "_cluster_readiness_boxes.html" %}{% endif %}{% endif %}

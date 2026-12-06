@@ -5398,8 +5398,6 @@ button.topo-gear svg { width: 13px; height: 13px; }
 .rd-detail { color: var(--muted); }
 .rd-fix { color: var(--ink); }
 .rd-state.is-info { color: var(--muted); }
-.jobs-fold > summary { cursor: pointer; font-size: 0.88rem; font-weight: 600; }
-.jobs-fold[open] > summary { margin-bottom: 8px; }
 .rd-done { margin-top: 4px; }
 .rd-done > summary { cursor: pointer; font-size: 0.82rem; font-weight: 600; color: var(--ok); }
 .rd-done[open] > summary { margin-bottom: 4px; }

@@ -11,7 +11,7 @@
 {% if jobs_view %}
 {%- set job_groups = jobs_view.emergency if jobs_emergency else jobs_view.groups %}
 <fieldset class="dash-section jobs-box" id="jobs">
-  <legend>{{ t('jobs.emergency_title' if jobs_emergency else 'jobs.title') }}{% if jobs_emergency %} <span class="help-dot" tabindex="0" role="img" aria-label="{{ t('jobs.emergency_help_closed' if jobs_folded else 'jobs.emergency_help') }}" data-tooltip="{{ t('jobs.emergency_help_closed' if jobs_folded else 'jobs.emergency_help') }}">?</span>{% endif %}</legend>
+  <legend>{{ t('jobs.emergency_title' if jobs_emergency else 'jobs.title') }}{% if jobs_emergency %} <span class="help-dot" tabindex="0" role="img" aria-label="{{ t('jobs.emergency_help_closed' if jobs_own else 'jobs.emergency_help') }}" data-tooltip="{{ t('jobs.emergency_help_closed' if jobs_own else 'jobs.emergency_help') }}">?</span>{% endif %}</legend>
   {%- if jobs_emergency and ops_problems %}
   <div class="conductor-takeover-warn" role="status">
     <ul class="conductor-take-list">{% for p in ops_problems %}{% set why = p.detail ~ (' ' ~ p.fix if p.fix else '') %}<li>{{ p.title }} <span class="help-dot" tabindex="0" role="img" aria-label="{{ why }}" data-tooltip="{{ why }}">?</span></li>{% endfor %}</ul>
@@ -20,9 +20,6 @@
   {%- if not job_groups %}
   <p class="muted">{{ t('jobs.emergency_none') }}</p>
   {%- else %}
-  {%- if jobs_folded %}{% set job_count = job_groups|map(attribute='jobs')|map('length')|sum %}
-  <details class="jobs-fold"><summary>{{ t('jobs.emergency_fold_one') if job_count == 1 else t('jobs.emergency_fold_other', count=job_count) }}</summary>
-  {%- endif %}
   <div class="table-scroll">
   <table class="jobs-table">
     <thead><tr>
@@ -41,7 +38,6 @@
     </tbody>
   </table>
   </div>
-  {%- if jobs_folded %}</details>{% endif %}
   {%- endif %}
   {%- if not jobs_emergency %}
   <h4 class="jobs-collisions-title">{{ t('jobs.collisions_title') }}</h4>

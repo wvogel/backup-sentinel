@@ -975,8 +975,6 @@
   "jobs.emergency_title": "Emergency jobs",
   "jobs.emergency_help": "Sentinel creates them and keeps pushing them on. They only fire when Sentinel fails. The former jobs are switched off and come back with a hand-back.",
   "jobs.emergency_help_closed": "They only fire when Sentinel is down. Sentinel creates them and keeps pushing them forward.",
-  "jobs.emergency_fold_one": "1 emergency job",
-  "jobs.emergency_fold_other": "{count} emergency jobs",
   "jobs.emergency_none": "No emergency jobs in place.",
   "jobs.col_where": "Where",
   "jobs.col_kind": "Kind",
