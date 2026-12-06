@@ -1009,7 +1009,7 @@ def _own_counts(
         if r["kind"] == "backup" and r.get("cluster_id") is not None:
             mine = r["cluster_id"] == cluster_id
         else:
-            mine = r["lane"] in lanes
+            mine = r["lane"] in lanes and not r.get("anothers")  # another cluster's namespace: its verify
             if mine and r["kind"] == "sync" and r.get("src_host") and shown is not None:
                 mine = f"ds:{r['src_host']}/{r['src_store']}" in shown
         if mine:
@@ -1967,6 +1967,20 @@ def own_counts_by_cluster(now: datetime, running: OwnRunning | None = None) -> d
     result: dict[int, dict[str, int]] = {}
     topologies = running.topologies
     backing_up = {t_["cluster_id"] for t_ in open_tasks if t_["kind"] == "backup" and t_.get("cluster_id") is not None}
+    places: dict[int, set] = {}  # read only when a group's task asks: most ticks have none
+
+    def anothers(task: Mapping[str, Any], cid: int) -> bool:
+        """A task on a group in a namespace only another cluster writes or copies into (a shared datastore)."""
+        if not task.get("grp") or task["kind"] == "gc":
+            return False
+        if not places:
+            routes = db.list_conductor_routes()
+            places.update({c["id"]: observer._cluster_places(c["id"], hosts, routes) for c in db.list_clusters()})
+        place = (task["pbs_host"], task["store"], task.get("ns") or "")
+        if place in places.get(cid, ()):
+            return False
+        return any(place in found for other, found in places.items() if other != cid)
+
     for cid in sorted(set(topologies) | backing_up):
         shown = set(dryrun.topology_stores(topologies.get(cid) or {}, hosts))
         stores = {k for k in shown if modes.get(k) == "active"}
@@ -1976,7 +1990,7 @@ def own_counts_by_cluster(now: datetime, running: OwnRunning | None = None) -> d
                 # an own backup is the cluster's, whatever the mode of its target (seen live: an active cluster
                 # backing up to a datastore in dry run showed only the dry run's part)
                 counts["backup"] += task["cluster_id"] == cid
-            elif (task["pbs_host"], task["store"]) in stores:
+            elif (task["pbs_host"], task["store"]) in stores and not anothers(task, cid):
                 # a pull from a datastore outside this diagram is another cluster's (a shared offsite datastore)
                 foreign = task["kind"] == "sync" and task.get("src_host")
                 counts[task["kind"]] += not foreign or (task["src_host"], task["src_store"]) in shown

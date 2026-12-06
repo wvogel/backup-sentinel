@@ -179,6 +179,12 @@ class SharedDatastoreTimelineTests(unittest.TestCase):
             data = dryrun.timeline(cid, NOW - timedelta(hours=24), NOW + timedelta(hours=12), now=NOW)
             self.assertEqual({r["ns"]: r["anothers"] for r in data["real"] if r["kind"] == "verify"},
                              {"a": ns != "a", "b": ns != "b"})  # fmt: skip
+        # a pull into the other cluster's namespace is the other cluster's too (seen live: most such rows)
+        db.record_own_task(pbs_host=HOST, store="store-a", ns="b", grp="vm/100", kind="sync", upid="UPID:pbs:pull",
+                           started_at=two, ended_at=two + timedelta(minutes=5), ok=True)  # fmt: skip
+        for cid, foreign in zip(self.cids, (True, False), strict=True):
+            data = dryrun.timeline(cid, NOW - timedelta(hours=24), NOW + timedelta(hours=12), now=NOW)
+            self.assertEqual([r["anothers"] for r in data["real"] if r["kind"] == "sync"], [foreign])
         self.targets("", "")
         self.assertEqual(self.own_verifies(self.cids[0]), [(one, None, "a"), (two, None, "b")])  # no evidence
 

@@ -5,6 +5,14 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.18.5] - 2026-12-06
+
+### Fixed
+- The start page showed a verify at every cluster whose PBS symbol or diagram holds the datastore, not only at the cluster whose namespace is read: the page asked for the PBS activity without the cluster (the key was `<pbs>@`), so nothing was left out. It now asks per cluster.
+- A cluster with no place of its own on a datastore (its PBS, another cluster's offsite copies) no longer shows a group's verify in a namespace another cluster uses; it is shown at that cluster. Garbage collections and verifies of the whole datastore are shown as before.
+- The Run tab's table still listed another cluster's pulls into its namespace of a shared offsite datastore (v4.18.4 left out prunes and verifies only).
+- "1 verify running" on the start page and in the Run tab no longer counts Sentinel's verify of a group in another cluster's namespace.
+
 ## [v4.18.4] - 2026-12-06
 
 ### Fixed

@@ -100,9 +100,9 @@
           {%- for pbs in cluster.pbs_syncs %}
           {#- Garbage collection / verify running on it: the symbol moves and
               gets a tooltip of its own (static/js/pbs-activity.js keeps it current). #}
-          {%- set act = pbs_activity(pbs.id, cluster_id=cluster.id) %}
+          {%- set act = pbs_activity(pbs.id, cluster_id=cluster.cluster_id) %}
           {%- set pbs_line %}{% if pbs.ok is none %}{{ t('dashboard.pbs_sync_never', name=pbs.name) }}{% elif pbs.ok %}{{ t('dashboard.pbs_sync_ok', name=pbs.name, time=pbs.at|datetime_local) }}{% else %}{{ t('dashboard.pbs_sync_failed', name=pbs.name, time=pbs.at|datetime_local) }}{% endif %}{% endset %}
-          <span class="sync-icon-wrap{% for kind in act.kinds if act %} is-{{ kind }}{% endfor %}" data-pbs-activity="{{ pbs.id }}@{{ cluster.id }}" data-tooltip-busy="{{ pbs_line }}"
+          <span class="sync-icon-wrap{% for kind in act.kinds if act %} is-{{ kind }}{% endfor %}" data-pbs-activity="{{ pbs.id }}@{{ cluster.cluster_id }}" data-tooltip-busy="{{ pbs_line }}"
                 {%- if act %} data-tooltip="{{ pbs_line }}&#10;{{ act.tooltip }}"{% endif %}>{{ dots.pbs_svg('sync-icon sync-fresh-' ~ pbs.state) }}</span>
           {%- endfor %}
         </span>

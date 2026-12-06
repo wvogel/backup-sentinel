@@ -418,10 +418,11 @@ def timeline(
     elsewhere = _other_guests(cluster_id, host_of)
 
     def anothers_task(kind: str, place: tuple[str, str, str], group: str) -> bool:
-        """A datastore task (prune, verify, protect) on a group in a namespace only ANOTHER cluster writes or
-        copies into: on a shared datastore that is the other cluster's business - drawn as an outline, not
-        listed in this cluster's table. The table's rows are the real tasks, not only the decisions."""
-        return bool(group) and kind not in ("backup", "sync", "gc") and place not in places[0] and place in places[1]
+        """A datastore task (prune, verify, protect, a pull) on a group in a namespace only ANOTHER cluster
+        writes or copies into: on a shared datastore that is the other cluster's business - drawn as an
+        outline, not listed in this cluster's table. The table's rows are the real tasks, not only the
+        decisions; seen live, most of them were the other cluster's pulls."""
+        return bool(group) and kind not in ("backup", "gc") and place not in places[0] and place in places[1]
 
     def guest_name_of(place: tuple[str, str, str], group: str) -> str | None:
         if place in places[0] and place not in places[1]:

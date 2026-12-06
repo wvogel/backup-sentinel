@@ -150,9 +150,10 @@ def _namer(pbs_id: int) -> Namer:
     return name
 
 
-def cluster_places(cluster_id: int, state: Any = None) -> set[tuple[str, str, str]] | None:
+def cluster_places(cluster_id: int, state: Any = None, others: bool = False) -> set[tuple[str, str, str]] | None:
     """(pbs_host, store, namespace) of every place the cluster's guests back up to or are copied to, from the
-    last tick; None when that is not known (then nothing is left out)."""
+    last tick; None when that is not known (then nothing is left out). `others`: the places of every OTHER
+    cluster instead."""
     if state is None:
         from app.services.conductor import engine
 
@@ -162,22 +163,28 @@ def cluster_places(cluster_id: int, state: Any = None) -> set[tuple[str, str, st
         return None
     places = set()
     for g in (*getattr(state, "guests", ()), *getattr(state, "copies", ())):
-        if g.cluster_id == cluster_id:
+        if (g.cluster_id == cluster_id) != others:
             places |= {(k[0], k[1], k[2] or "") for k in (g.target, g.offsite) if k is not None}
     return places
 
 
-def concerns(task: dict[str, Any], host: str | None, places: set[tuple[str, str, str]] | None) -> bool:
+def concerns(
+    task: dict[str, Any],
+    host: str | None,
+    places: set[tuple[str, str, str]] | None,
+    others: set[tuple[str, str, str]] | None = None,
+) -> bool:
     """Whether a running task concerns a cluster with these places: a GC always (it works on the whole
     datastore), a verify when it reads a namespace the cluster uses - of a group: exactly that namespace; of a
-    namespace or the whole datastore: that namespace or one below it. Unknown places, or none on this datastore
-    (it is in the diagram for another reason): nothing is left out."""
+    namespace or the whole datastore: that namespace or one below it. Unknown places: nothing is left out. No
+    place on this datastore (it is in the diagram for another reason): only a group's verify in a namespace
+    ANOTHER cluster uses (`others`) is left out - it is shown at that cluster."""
     if task["kind"] != "verify" or places is None or host is None or task.get("worker_type") == "verificationjob":
         return True
     mine = {ns for h, store, ns in places if (h, store) == (host, task["store"])}
-    if not mine:
-        return True
     ns, grouped = _namespace(task.get("target") or "")
+    if not mine:
+        return not (grouped and others and (host, task["store"], ns) in others)
     if grouped:
         return ns in mine
     return any(ns == "" or own == ns or own.startswith(ns + "/") for own in mine)
@@ -195,7 +202,8 @@ def view(pbs_id: int | None, now: datetime | None = None, cluster_id: int | None
             from app.services.conductor import proposal_store
 
             host, places = proposal_store.pbs_hosts().get(pbs_id), cluster_places(cluster_id)
-            tasks = [task for task in tasks if concerns(task, host, places)]
+            others = cluster_places(cluster_id, others=True)
+            tasks = [task for task in tasks if concerns(task, host, places, others)]
         except Exception:  # the display never fails for the filter: show all
             pass
     if not tasks:

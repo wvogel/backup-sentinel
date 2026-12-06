@@ -98,6 +98,22 @@ class Shown(unittest.TestCase):
         self.assertTrue(concerns(task("", kind="gc")))  # a GC works on the whole datastore
         self.assertTrue(concerns(task("ns/two/vm/100", store="store-x")))  # no place of the cluster there: shown
         self.assertTrue(activity.concerns(task("ns/two/vm/100"), "pbs-b", None))  # places unknown: shown
+        # no place of the cluster on that datastore, but ANOTHER cluster's namespace: shown there, not here
+        others = {("pbs-b", "store-x", "two")}
+        self.assertFalse(activity.concerns(task("ns/two/vm/100", store="store-x"), "pbs-b", places, others))
+        self.assertTrue(activity.concerns(task("ns/three/vm/100", store="store-x"), "pbs-b", places, others))
+        self.assertTrue(activity.concerns(task("", store="store-x"), "pbs-b", places, others))  # whole datastore
+
+    def test_the_places_of_the_other_clusters(self) -> None:
+        found = state(guest(1, 100, ("pbs-a", "store-a", "one", "vm/100")),
+                      guest(2, 100, ("pbs-a", "store-a", "two", "vm/100")))  # fmt: skip
+        self.assertEqual(activity.cluster_places(1, found), {("pbs-a", "store-a", "one")})
+        self.assertEqual(activity.cluster_places(1, found, others=True), {("pbs-a", "store-a", "two")})
+
+    def test_the_start_page_asks_for_each_clusters_own_activity(self) -> None:
+        html = open("templates/dashboard.html", encoding="utf-8").read()
+        self.assertIn('data-pbs-activity="{{ pbs.id }}@{{ cluster.cluster_id }}"', html)
+        self.assertNotIn("cluster.id", html)  # a summary has no `id`: the key was "<pbs>@", unfiltered
 
     def test_the_light_names_the_guest(self) -> None:
         line = LightLine("verify", "store-a/one/vm/100", NOW, "verify", A)

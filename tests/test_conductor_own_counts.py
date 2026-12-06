@@ -43,6 +43,31 @@ def test_the_overview_counts_only_pulls_from_its_own_diagram(monkeypatch) -> Non
     assert {cid: c["sync"] for cid, c in found.items()} == {1: 2, 2: 1}
 
 
+def test_the_overview_counts_a_verify_only_for_the_cluster_whose_namespace_it_reads(monkeypatch) -> None:
+    """Seen live: a verify of one cluster's copy on a shared offsite datastore was "1 verify running" at every
+    cluster with that datastore in its diagram."""
+    diagram = {"columns": [[{"conn_id": 3, "stores": [{"id": "o", "store": OFFSITE[1]}]}]]}
+    verify = {"kind": "verify", "pbs_host": OFFSITE[0], "store": OFFSITE[1], "ns": "two", "grp": "vm/100",
+              "cluster_id": None}  # fmt: skip
+    monkeypatch.setattr(db, "open_own_tasks", lambda: [verify])
+    monkeypatch.setattr(db, "list_conductor_datastores", lambda: [{"pbs_host": OFFSITE[0], "store": OFFSITE[1],
+                                                                   "mode": "active"}])  # fmt: skip
+    monkeypatch.setattr(db, "list_pbs_connections", lambda: [{"id": 3, "api_url": f"https://{OFFSITE[0]}:8007"}])
+    monkeypatch.setattr(db, "list_cluster_topologies", lambda: {1: diagram, 2: diagram, 3: diagram})
+    monkeypatch.setattr(db, "list_conductor_routes", lambda: [])
+    monkeypatch.setattr(db, "list_clusters", lambda: [{"id": 1}, {"id": 2}, {"id": 3}])
+    places = {1: {(OFFSITE[0], OFFSITE[1], "one")}, 2: {(OFFSITE[0], OFFSITE[1], "two")}, 3: set()}
+    monkeypatch.setattr(timeline_view.observer, "_cluster_places", lambda cid, hosts, routes: places[cid])
+    found = timeline_view.own_counts_by_cluster(NOW)
+    assert {cid: c["verify"] for cid, c in found.items()} == {2: 1}  # not cluster 1, not cluster 3 (no place there)
+
+
+def test_the_run_tab_does_not_count_a_verify_in_another_clusters_namespace() -> None:
+    lane = f"ds:{OFFSITE[0]}/{OFFSITE[1]}"
+    verify = {"ours": True, "end": None, "kind": "verify", "lane": lane}
+    assert timeline_view._own_counts([verify, verify | {"anothers": True}], {lane}, 1)["verify"] == 1
+
+
 def test_the_replication_badge_lists_each_running_pull_of_the_cluster(monkeypatch) -> None:
     def topology(conn_id: int, store: str) -> dict:
         return {"columns": [[{"conn_id": conn_id, "stores": [{"id": "s", "store": store}]}],

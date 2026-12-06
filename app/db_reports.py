@@ -74,6 +74,7 @@ def cluster_summaries(
         overdue_restore_count = sum(int(vm["restore_due_status"] in RESTORE_DUE_STATUSES) for vm in vms)
         summaries.append(
             {
+                "cluster_id": cid,
                 "cluster_name": cluster["name"],
                 "cluster_slug": cluster["slug"],
                 "api_url": cluster["api_url"],
