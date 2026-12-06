@@ -5,6 +5,11 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.19.8] - 2026-12-06
+
+### Fixed
+- v4.19.7 gave the measured end only to a running backup drawn on its node's lane. Sentinel's own running backup is drawn on its datastore's lane and kept the old guess ("takes longer than estimated"); it takes the measured end now too.
+
 ## [v4.19.7] - 2026-12-06
 
 ### Fixed

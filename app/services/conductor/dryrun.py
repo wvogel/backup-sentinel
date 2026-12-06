@@ -333,7 +333,10 @@ def _guess_running(real: list[dict[str, Any]]) -> None:
 def _measure_backups(real: list[dict[str, Any]], cluster_id: int) -> None:
     """A running backup of this cluster ends when its own log says (the progress last read of PVE: its pace,
     its size), not when its earlier runs did: what is measured now beats the guess. Nothing is asked here."""
-    waiting = [b for b in real if b["kind"] == "backup" and b["end"] is None and b["lane"].startswith("node:")]
+    # on its node's lane, or Sentinel's own backup of this cluster on its datastore's lane (another cluster's
+    # vm/103 on a shared datastore is not this cluster's)
+    waiting = [b for b in real if b["kind"] == "backup" and b["end"] is None
+               and (b["lane"].startswith("node:") or b.get("cluster_id") == cluster_id)]  # fmt: skip
     if not waiting:
         return
     try:

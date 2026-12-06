@@ -302,11 +302,14 @@ def test_a_running_backup_ends_when_its_own_log_says(monkeypatch) -> None:
     bar = {"kind": "backup", "end": None, "lane": "node:n1", "group": "vm/103", "start": start,
            "expected_end": start + timedelta(minutes=43)}  # fmt: skip
     no_pace = bar | {"group": "vm/104"}  # nothing read of it yet: the guess stays
-    other = bar | {"lane": "ds:pbs-a:tank"}  # another cluster's backup on a shared datastore: not this vm/103
+    other = bar | {"lane": "ds:pbs-a:tank", "cluster_id": 8}  # another cluster's on a shared datastore: not this vm/103
     done = bar | {"end": NOW}
-    real = [bar, no_pace, other, done]
+    # Seen live: Sentinel's own running backup is drawn on its datastore's lane and kept the old guess
+    own = bar | {"lane": "ds:pbs-a:tank", "cluster_id": 7}
+    real = [bar, no_pace, other, done, own]
     dryrun._measure_backups(real, 7)
     assert bar["expected_end"] == eta and bar["by_log"] is True
+    assert own["expected_end"] == eta and own["by_log"] is True
     assert all(b["expected_end"] == start + timedelta(minutes=43) and "by_log" not in b for b in (no_pace, other, done))
     # read too long ago: nothing is claimed from it
     monkeypatch.setattr(proxmox_progress, "_cache", {7: (time.monotonic() - 9999, {104: {"eta": eta}}, True)})
