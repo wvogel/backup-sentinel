@@ -14,7 +14,7 @@
   <legend>{{ t('jobs.emergency_title' if jobs_emergency else 'jobs.title') }}{% if jobs_emergency %} <span class="help-dot" tabindex="0" role="img" aria-label="{{ t('jobs.emergency_help_closed' if jobs_folded else 'jobs.emergency_help') }}" data-tooltip="{{ t('jobs.emergency_help_closed' if jobs_folded else 'jobs.emergency_help') }}">?</span>{% endif %}</legend>
   {%- if jobs_emergency and ops_problems %}
   <div class="conductor-takeover-warn" role="status">
-    <ul class="conductor-take-list">{% for p in ops_problems %}<li><strong>{{ p.title }}</strong> {{ p.detail }}{% if p.fix %} <span class="muted">{{ p.fix }}</span>{% endif %}</li>{% endfor %}</ul>
+    <ul class="conductor-take-list">{% for p in ops_problems %}{% set why = p.detail ~ (' ' ~ p.fix if p.fix else '') %}<li>{{ p.title }} <span class="help-dot" tabindex="0" role="img" aria-label="{{ why }}" data-tooltip="{{ why }}">?</span></li>{% endfor %}</ul>
   </div>
   {%- endif %}
   {%- if not job_groups %}

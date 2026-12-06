@@ -275,8 +275,8 @@ class HandBack(TakeCase):
 
 
 class NoReturn(TakeCase):
-    """The button "Kein Zurück": the hand-back of an active cluster is closed for good; nothing is written to
-    PVE and the remembered jobs stay (the emergency jobs carry their options from them)."""
+    """The button "Kein Zurück": the hand-back of an active cluster is closed for good; the remembered PVE jobs
+    are discarded (they stay off in PVE) and the emergency jobs are Sentinel's own."""
 
     def test_only_an_active_cluster_can_be_closed(self) -> None:
         self.assertFalse(ct.no_return(self.cid, BY, NOW))
@@ -287,11 +287,13 @@ class NoReturn(TakeCase):
         view = ct.page_view(self.cid, NOW)
         self.assertTrue(view["can_hand_back"] and view["can_no_return"])
         self.assertIsNone(view["no_return"])
-        remembered = db.list_cluster_takeover(self.cid, kind="pve_backup_job")
+        self.assertTrue(db.list_cluster_takeover(self.cid, kind="pve_backup_job"))
+        emergency = db.list_cluster_takeover(self.cid, kind="emergency_backup")
         self.fake.calls.clear()
         self.assertTrue(ct.no_return(self.cid, BY, NOW + timedelta(hours=1)))
-        self.assertEqual(self.fake.writes(), [])
-        self.assertEqual(db.list_cluster_takeover(self.cid, kind="pve_backup_job"), remembered)
+        self.assertEqual(self.fake.writes(), [])  # nothing is switched on again
+        self.assertEqual(db.list_cluster_takeover(self.cid, kind="pve_backup_job"), [])  # discarded
+        self.assertEqual(db.list_cluster_takeover(self.cid, kind="emergency_backup"), emergency)  # they stay
         view = ct.page_view(self.cid, NOW + timedelta(hours=2))
         self.assertFalse(view["can_hand_back"] or view["can_no_return"] or view["can_take"])
         self.assertEqual(view["no_return"], {"at": NOW + timedelta(hours=1), "by": BY})
@@ -444,6 +446,19 @@ class TakeEdges(TakeCase):
         self.assertTrue(self.take().done)
         (emg,) = [j for jid, j in self.fake.jobs.items() if jid.startswith("bs-emg-")]
         self.assertEqual((emg["notes-template"], emg["performance"]), ("{{guestname}}", "max-workers=4"))
+
+    def test_after_no_return_the_emergency_jobs_drop_what_they_took_over(self) -> None:
+        from app.services.conductor import emergency_backup
+
+        self.fake.jobs["backup-a"]["performance"] = "max-workers=4"
+        self.assertTrue(self.take().done)
+        self.assertTrue(ct.no_return(self.cid, BY, NOW + timedelta(minutes=1)))
+        emergency_backup.ensure(self.cid, NOW + timedelta(minutes=2))
+        (emg,) = [j for jid, j in self.fake.jobs.items() if jid.startswith("bs-emg-")]
+        self.assertNotIn("notes-template", emg)
+        self.assertNotIn("performance", emg)
+        self.assertEqual(str(emg["enabled"]), "1")
+        self.assertEqual(str(self.fake.jobs["backup-a"]["enabled"]), "0")  # the former job stays off
 
 
 class Monitoring(TakeCase):

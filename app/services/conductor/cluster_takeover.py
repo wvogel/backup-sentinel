@@ -565,10 +565,11 @@ def _hand_back(cluster_id: int, by: str, now: datetime) -> HandBackResult:
 
 def no_return(cluster_id: int, by: str, now: datetime) -> bool:
     """Close the hand-back of an ACTIVE cluster for good (the button "Kein Zurück"): from now on `hand_back`
-    refuses, the box offers no hand-back and the tab "Betrieb" shows no takeover checklist. Nothing is written
-    to PVE or a PBS and NO remembered row is closed: the emergency backup jobs carry their options from the
-    remembered PVE jobs (`emergency_backup._carried`), which also stay switched off in PVE as they are. False:
-    the cluster is not active, or it was closed already."""
+    refuses, the box offers no hand-back and the tab "Betrieb" shows no takeover checklist. The remembered PVE
+    jobs are DISCARDED (their rows closed; in PVE they stay switched off as they are): the emergency backup jobs
+    are Sentinel's own from then on - a new one takes nothing from a former job, and the next push removes what
+    an existing one once took over (`emergency_backup.CARRIED_KEYS`). False: the cluster is not active, or it
+    was closed already."""
     with db.try_named_lock(LOCK_NAME, str(cluster_id)) as got:
         if not got:
             return False
@@ -576,7 +577,11 @@ def no_return(cluster_id: int, by: str, now: datetime) -> bool:
         if settings.get("mode") != "active" or settings.get("no_return_at"):
             return False
         db.set_conductor_cluster(cluster_id, no_return_at=now, no_return_by=by)
-    _audit(by, "conductor.cluster_no_return", cluster_id, "hand-back closed for good")
+        gone = db.list_cluster_takeover(cluster_id, kind=KIND)
+        for row in gone:
+            db.mark_restored(row["id"], now)
+    _audit(by, "conductor.cluster_no_return", cluster_id,
+           f"hand-back closed for good; remembered jobs discarded: {', '.join(r['job_id'] for r in gone) or '-'}")  # fmt: skip
     readiness.reset()
     return True
 

@@ -5,6 +5,12 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.18.1] - 2026-12-06
+
+### Changed
+- **No way back** discards the remembered PVE backup jobs (in PVE they stay switched off). The emergency backup jobs are Sentinel's own from then on: a new one takes nothing from a former job, and the next run removes from the existing ones what they once took over (`notes-template`, `performance`).
+- Shorter texts: an open point in the box *Emergency jobs* is one line (`PBS | datastore | namespace`) with its explanation behind the (?); the confirmation of *No way back* is three short lines.
+
 ## [v4.18.0] - 2026-12-06
 
 ### Changed

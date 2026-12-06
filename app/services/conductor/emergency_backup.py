@@ -213,6 +213,9 @@ def occurrences(text: str, tz: ZoneInfo) -> list[datetime]:
     return out
 
 
+CARRIED_KEYS = ("notes-template", "performance")  # what `job_spec` takes over from a former PVE job
+
+
 def job_spec(w: WantedJob, schedule: str, carried: Mapping[str, Any] | None = None) -> dict[str, str]:
     """The properties of the job as Sentinel creates it (`carried`: the taken-over job it stands in for)."""
     spec = {
@@ -337,6 +340,7 @@ class _Cluster:
     weekly_day: int
     wanted: list[WantedJob]
     carried: dict[tuple[str, str], Mapping[str, Any]]
+    own: bool = False  # the hand-back is closed ("Kein Zurück"): nothing of a former PVE job is kept
 
 
 def _time_of(value: Any) -> time:
@@ -406,7 +410,8 @@ def _load(cid: int, now: datetime, jobs: Iterable[Mapping[str, Any]] | None = No
     wanted = wanted_jobs(guests_of(cid, settings), stored.get("default_storage"), stored.get("default_fleecing") or "")
     return _Cluster(cid, row, stored.get("mode") or "off", _zone(cid, row, now), _time_of(settings["start_time"]),
                     _time_of(settings["night_end"]), int(settings["weekly_day"]), wanted,
-                    carried_from(jobs) if jobs is not None else _carried(cid))  # fmt: skip
+                    carried_from(jobs) if jobs is not None else _carried(cid),
+                    bool(stored.get("no_return_at")))  # fmt: skip
 
 
 def wanted_for(cluster_id: int, now: datetime) -> list[WantedJob]:
@@ -478,6 +483,8 @@ def _apply(c: _Cluster, w: WantedJob, live: Mapping[str, Any] | None, now: datet
         return
     _remember_text(c.id, w.job_id, str(live.get("schedule") or ""), now)  # the text this push may overwrite
     changes, delete = selection_changes(_selection(live), _selection(job_spec(w, text)))
+    if c.own:  # what the job once took over from a former PVE job goes: PVE's defaults, as a job Sentinel creates
+        delete = sorted({*delete, *(k for k in CARRIED_KEYS if live.get(k) not in (None, ""))})
     if changes or delete:
         pve_write.update_own_backup_job(c.row, w.job_id, changes, delete=delete)
     if str(live.get("schedule") or "") == text:

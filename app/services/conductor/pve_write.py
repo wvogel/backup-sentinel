@@ -299,7 +299,9 @@ _NOTIFICATION = ("auto", "legacy-sendmail", "notification-system")
 _CREATE_KEYS = frozenset({"storage", "schedule", "all", "exclude", "vmid", "mode", "fleecing", "remove", "repeat-missed",
                           "notification-mode", "comment", "enabled", "notes-template", "performance"})  # fmt: skip
 _UPDATE_KEYS = frozenset({"schedule", "all", "exclude", "vmid", "fleecing", "storage"})
-_DELETE_KEYS = frozenset({"exclude", "vmid", "fleecing"})
+# notes-template, performance: what an emergency job once took over from a former PVE job; removed again when
+# the cluster's hand-back is closed (emergency_backup: the job is then Sentinel's own from end to end)
+_DELETE_KEYS = frozenset({"exclude", "vmid", "fleecing", "notes-template", "performance"})
 
 
 class NotStarted(Exception):
