@@ -5068,7 +5068,9 @@ button.topo-gear svg { width: 13px; height: 13px; }
 .rt-zoom-button:hover { transform: none; }
 .rt-zoom-button[aria-pressed="true"] { color: var(--accent-ink); background: var(--accent-fill); border-color: var(--accent-fill); }
 .rt-toolbar-hint { font-size: 0.7rem; }
-.rt-scroll { overflow-x: auto; overscroll-behavior-x: contain; }
+/* No scrollbar under the timeline: it is moved by dragging, the wheel and the range buttons. */
+.rt-scroll { overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; }
+.rt-scroll::-webkit-scrollbar { display: none; }
 .rt-scroll.is-pannable { cursor: grab; }
 .rt-scroll.is-dragging { cursor: grabbing; user-select: none; }
 .rt-chart {

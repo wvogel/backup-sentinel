@@ -5,6 +5,11 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.19.1] - 2026-12-06
+
+### Changed
+- The timeline in the Run tab no longer shows a horizontal scrollbar (some systems drew a grey bar under it). It is moved as before: by dragging, with the wheel and the range buttons.
+
 ## [v4.19.0] - 2026-12-06
 
 ### Added
