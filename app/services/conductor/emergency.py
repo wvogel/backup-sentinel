@@ -308,7 +308,6 @@ Wanted = tuple[dict[str, int] | None, str, dict[str, str]]
 
 def _reason(place: Place, missing: list[tuple], inp: _Inputs) -> tuple[str, dict[str, str]]:
     """Why a namespace gets no job (REASONS) and the reason's parameters, for the readiness row."""
-    host, store, ns = place
     row = inp.ns_rows.get(place) or {}
     if row.get("no_prune"):
         return "no_prune", {}

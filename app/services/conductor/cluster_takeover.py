@@ -496,6 +496,8 @@ def hand_back(cluster_id: int, by: str, now: datetime) -> HandBackResult:
 
 
 def _hand_back(cluster_id: int, by: str, now: datetime) -> HandBackResult:
+    if db.get_conductor_cluster(cluster_id).get("no_return_at"):
+        return HandBackResult(error="no_return")
     old = db.get_conductor_cluster(cluster_id).get("mode")
     if old == "active":
         db.set_conductor_cluster(cluster_id, mode="dry_run", active_since=None)  # FIRST: nothing new starts
@@ -558,6 +560,27 @@ def _hand_back(cluster_id: int, by: str, now: datetime) -> HandBackResult:
     return result
 
 
+# --- no way back -----------------------------------------------------------------------------------
+
+
+def no_return(cluster_id: int, by: str, now: datetime) -> bool:
+    """Close the hand-back of an ACTIVE cluster for good (the button "Kein Zurück"): from now on `hand_back`
+    refuses, the box offers no hand-back and the tab "Betrieb" shows no takeover checklist. Nothing is written
+    to PVE or a PBS and NO remembered row is closed: the emergency backup jobs carry their options from the
+    remembered PVE jobs (`emergency_backup._carried`), which also stay switched off in PVE as they are. False:
+    the cluster is not active, or it was closed already."""
+    with db.try_named_lock(LOCK_NAME, str(cluster_id)) as got:
+        if not got:
+            return False
+        settings = db.get_conductor_cluster(cluster_id)
+        if settings.get("mode") != "active" or settings.get("no_return_at"):
+            return False
+        db.set_conductor_cluster(cluster_id, no_return_at=now, no_return_by=by)
+    _audit(by, "conductor.cluster_no_return", cluster_id, "hand-back closed for good")
+    readiness.reset()
+    return True
+
+
 # --- what the Run tab shows (database only) --------------------------------------------------------
 
 
@@ -592,11 +615,14 @@ def page_view(cluster_id: int, now: datetime) -> dict[str, Any]:
     items = [{"id": r["id"], "job": r["job_id"], "why": (r["original"] or {}).get("skipped")} for r in rows
              if (r["original"] or {}).get("skipped")]  # fmt: skip
     names = guest_names.of_cluster(cluster_id) if mode == "active" else {}
+    closed = settings.get("no_return_at") if mode == "active" else None
     return {
         "mode": mode,
         "active_since": settings.get("active_since"),
         "can_take": mode == "dry_run" and not rows,
-        "can_hand_back": mode == "active" or bool(rows),
+        "can_hand_back": (mode == "active" or bool(rows)) and not closed,
+        "can_no_return": mode == "active" and not closed,
+        "no_return": {"at": closed, "by": settings.get("no_return_by") or ""} if closed else None,
         "undo": [r["job_id"] for r in rows],
         "skipped": skipped,
         "items": items if mode != "active" else [],

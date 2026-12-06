@@ -7,7 +7,7 @@
   <p class="rd-summary"><strong>{{ view.summary }}</strong></p>
   {% macro rows(list) %}
     {% for row in list %}
-    <li class="rd-row is-{{ row.state }}">
+    <li class="rd-row is-{{ row.state }}{% if row.note %} is-note{% endif %}">
       <span class="rd-state is-{{ row.state }}"><span class="rd-mark" aria-hidden="true">{{ row.mark }}</span> <span class="rd-word">{{ row.word }}</span></span>
       <span class="rd-text">
         <strong class="rd-title">{{ row.title }}</strong>

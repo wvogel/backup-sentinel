@@ -7,7 +7,8 @@
 {%- if readiness_part != 'list' %}
 {#- "PVE prunt selbst": the box for admins and operators; a viewer gets the start page card's line (so the tab's
     "!" has something to point at). -#}
-{% if pve_box %}{% include "_pve_prune.html" %}
+{#- After "Kein Zurück" only what PVE still prunes is shown, not the former retention to restore. -#}
+{% if pve_box and (pve_box['items'] or not no_return) %}{% include "_pve_prune.html" %}
 {%- elif pve_notice or pve_count %}<div id="pve-prune">
   {%- if pve_notice %}<p class="pve-retention-notice {{ 'is-ok' if pve_notice.ok else 'is-bad' }}" role="status">{{ pve_notice.text }}</p>{% endif %}
   {%- if pve_count %}<p class="cluster-pve-prune pve-prune-line"><span class="pve-prune-mark" aria-hidden="true">!</span> {{ t('pve_prune.card_line_one') if pve_count == 1 else t('pve_prune.card_line_other', count=pve_count) }}</p>{% endif %}

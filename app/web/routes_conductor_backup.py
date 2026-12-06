@@ -98,8 +98,22 @@ async def hand_back(request: Request, cluster_slug: str) -> RedirectResponse:
         result = cluster_takeover.hand_back(cluster["id"], settings_actor(request), datetime.now(UTC))
         if result.error in ("busy", "tick_busy"):
             raise HTTPException(status_code=409, detail=t("conductor_backup.busy"))
+        if result.error == "no_return":
+            raise HTTPException(status_code=409, detail=t("conductor_backup.no_return_closed"))
         outcome = "handed_back" if result.done else "handed_back_partial"
         return _back(cluster_slug, "cluster-active", cluster_takeover=outcome)
+
+    return await _run(handle)
+
+
+@router.post("/clusters/{cluster_slug}/conductor/no-return")
+async def no_return(request: Request, cluster_slug: str) -> RedirectResponse:
+    """The button "Kein Zurück": closes the cluster's hand-back for good (admins; nothing is written to PVE)."""
+
+    def handle() -> RedirectResponse:
+        cluster = _cluster(cluster_slug)
+        done = cluster_takeover.no_return(cluster["id"], settings_actor(request), datetime.now(UTC))
+        return _back(cluster_slug, "cluster-active", **({"cluster_takeover": "no_return"} if done else {}))
 
     return await _run(handle)
 

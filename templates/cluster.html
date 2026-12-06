@@ -91,6 +91,10 @@
 {%- set ops_notes = [] %}
 {%- if has_ops and (cluster_active.refused_guests or cluster_active.target_held or cluster_active.held or cluster_active.refused or cluster_active.skipped) %}{% set _ = ops_notes.append(t('cluster.tab_ops_attention')) %}{% endif %}
 {%- if is_active and pve_count %}{% set _ = ops_notes.append(t('pve_prune.marker')) %}{% endif %}
+{#- "Kein Zurück": the hand-back is closed for good. The tab then holds no takeover checklist; of it only an
+    emergency job that is absent or not pushed still counts (`ops_problems`, shown in the box of the jobs). -#}
+{%- set no_return = is_active and cluster_active.no_return %}
+{%- if no_return and ops_problems %}{% set _ = ops_notes.append(t('cluster.tab_ops_emergency')) %}{% endif %}
 <div class="node-filter-bar settings-tabs" role="tablist" data-scroll-target aria-label="{{ t('cluster.tabs') }}">
   <button type="button" class="node-filter-button" role="tab" id="tab-overview" data-tab="overview" aria-controls="panel-overview">{{ t('cluster.tab_overview') }}</button>
   {%- if has_run %}
@@ -451,10 +455,10 @@
 {% include "_conductor_cluster_active.html" %}{#- stage 3 -#}
 {%- if is_active %}
 {#- Short boxes first, the long checklist last. -#}
-{% if jobs_view %}{% set jobs_emergency = true %}{% include "_scheduled_jobs.html" %}{% endif %}
+{% if jobs_view %}{% set jobs_emergency = true %}{% set jobs_folded = no_return %}{% include "_scheduled_jobs.html" %}{% endif %}
 {% if has_readiness_boxes %}{% set readiness_eager = 'tab-run-ops' %}
 {% set readiness_part = 'boxes' %}{% include "_cluster_readiness_boxes.html" %}
-{% set readiness_part = 'list' %}{% include "_cluster_readiness_boxes.html" %}{% endif %}
+{% if not no_return %}{% set readiness_part = 'list' %}{% include "_cluster_readiness_boxes.html" %}{% endif %}{% endif %}
 {%- endif %}
 </div>
 {%- endif %}

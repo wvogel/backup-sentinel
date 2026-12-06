@@ -35,7 +35,7 @@ from app.services.human_format import format_rate, format_size, format_size_coar
 from app.services.proxmox_progress import running_backup_progress_cached, running_backup_progress_peek
 from app.services.reporting import build_compliance_summary
 from app.services.vzdump_log import parse_size
-from app.web import offsite_view
+from app.web import activity, offsite_view
 from app.web.common import common_context, datetime_local, settings_actor, templates, vol_seg_class
 from app.web.sync import background_sync, refresh_sync_job_states, sync_executor, sync_logs, syncing_clusters
 
@@ -383,6 +383,18 @@ def readiness_fragment(request: Request, cluster_slug: str, fresh: int = 0) -> H
     )
 
 
+def _ops_problems(cluster_id: int, cluster_active: dict[str, Any] | None) -> list[Any]:
+    """Once the cluster's hand-back is closed ("Kein Zurück"): the emergency jobs that are absent or not pushed,
+    in the cluster's own namespaces (the tab "Betrieb" marks only these then); else nothing."""
+    if not cluster_active or not cluster_active.get("no_return"):
+        return []
+    try:
+        return readiness.emergency_open(cluster_id, activity.cluster_places(cluster_id))
+    except Exception:
+        logger.exception("The emergency jobs of cluster %s could not be checked", cluster_id)
+        return []
+
+
 def _saved_guest(request: Request, vm_rows: list[dict[str, Any]]) -> str | None:
     """The name of the guest whose settings were just saved (`?vm=<id>&saved=1`, sent back by the
     guests route); only a guest of this cluster counts."""
@@ -493,6 +505,7 @@ def cluster_detail(request: Request, cluster_slug: str) -> HTMLResponse:
         "lights": lights,
         "switch": switch,
         "cluster_active": cluster_active,  # stage 3
+        "ops_problems": _ops_problems(cluster["id"], cluster_active),
         "conducted": conducted,
         "maintenance": maintenance,
         "maint_status": maint_status,

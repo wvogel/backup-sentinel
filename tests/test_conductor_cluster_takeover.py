@@ -274,6 +274,35 @@ class HandBack(TakeCase):
         self.assertFalse(any(j.startswith("bs-emg-") for j in self.fake.jobs))
 
 
+class NoReturn(TakeCase):
+    """The button "Kein Zurück": the hand-back of an active cluster is closed for good; nothing is written to
+    PVE and the remembered jobs stay (the emergency jobs carry their options from them)."""
+
+    def test_only_an_active_cluster_can_be_closed(self) -> None:
+        self.assertFalse(ct.no_return(self.cid, BY, NOW))
+        self.assertIsNone(db.get_conductor_cluster(self.cid).get("no_return_at"))
+
+    def test_closed_means_no_hand_back_and_nothing_written(self) -> None:
+        self.assertTrue(self.take().done)
+        view = ct.page_view(self.cid, NOW)
+        self.assertTrue(view["can_hand_back"] and view["can_no_return"])
+        self.assertIsNone(view["no_return"])
+        remembered = db.list_cluster_takeover(self.cid, kind="pve_backup_job")
+        self.fake.calls.clear()
+        self.assertTrue(ct.no_return(self.cid, BY, NOW + timedelta(hours=1)))
+        self.assertEqual(self.fake.writes(), [])
+        self.assertEqual(db.list_cluster_takeover(self.cid, kind="pve_backup_job"), remembered)
+        view = ct.page_view(self.cid, NOW + timedelta(hours=2))
+        self.assertFalse(view["can_hand_back"] or view["can_no_return"] or view["can_take"])
+        self.assertEqual(view["no_return"], {"at": NOW + timedelta(hours=1), "by": BY})
+        result = ct.hand_back(self.cid, BY, NOW + timedelta(hours=3))
+        self.assertEqual((result.done, result.error), (False, "no_return"))
+        self.assertEqual(self.mode(), "active")
+        self.assertEqual(self.fake.writes(), [])
+        self.assertFalse(ct.no_return(self.cid, BY, NOW + timedelta(hours=4)))  # once
+        self.assertEqual(len(self.audits("conductor.cluster_no_return")), 1)
+
+
 class CoverageLive(TakeCase):
     def test_coverage_and_preview_read_the_jobs_live(self) -> None:
         self.mp.setattr(readiness, "check_cluster", lambda cid, fresh=False: [])

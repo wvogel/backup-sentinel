@@ -6,11 +6,12 @@
 <fieldset class="dash-section conductor-cluster-active" id="cluster-active">
   <legend>{{ t('conductor_backup.box_title') }}</legend>
   {%- set outcome = request.query_params.get('cluster_takeover') if request else None %}
-  {%- if outcome in ('active', 'refused', 'stopped', 'handed_back', 'handed_back_partial') %}
-  <p class="{{ 'pve-retention-notice is-ok' if outcome in ('active', 'handed_back') else 'conductor-takeover-warn' }}" role="status">{{ t('conductor_backup.notice_' ~ outcome) }}</p>
+  {%- if outcome in ('active', 'refused', 'stopped', 'handed_back', 'handed_back_partial', 'no_return') %}
+  <p class="{{ 'pve-retention-notice is-ok' if outcome in ('active', 'handed_back', 'no_return') else 'conductor-takeover-warn' }}" role="status">{{ t('conductor_backup.notice_' ~ outcome) }}</p>
   {%- endif %}
   {%- if ca.mode == 'active' %}
   {%- set active_tip = (t('conductor_backup.active_since_tip', time=ca.active_since.strftime('%d.%m.%Y %H:%M')) ~ '\n' if ca.active_since else '') ~ t('conductor_backup.active_hint') %}
+  {%- if ca.no_return %}{% set active_tip = active_tip ~ '\n' ~ t('conductor_backup.no_return_since_tip', time=ca.no_return.at|datetime_local('%d.%m.%Y %H:%M'), user=ca.no_return.by) %}{% endif %}
   <p><strong>{{ t('conductor_backup.state_active') }}</strong> <span class="help-dot" tabindex="0" role="img" aria-label="{{ active_tip }}" data-tooltip="{{ active_tip }}">?</span></p>
   {%- if ca.refused_guests %}
   <div class="conductor-takeover-warn" role="status">
@@ -69,6 +70,10 @@
     <button type="button" class="button-secondary" data-open-dialog="conductor-cluster-handback">{{ t('conductor_backup.hand_back_button') }}</button>
     <span class="help-dot" tabindex="0" role="img" aria-label="{{ t('conductor_backup.hand_back_intro') }}" data-tooltip="{{ t('conductor_backup.hand_back_intro') }}">?</span>
     {%- endif %}
+    {%- if ca.can_no_return %}
+    <button type="button" class="button-secondary" data-open-dialog="conductor-cluster-noreturn">{{ t('conductor_backup.no_return_button') }}</button>
+    <span class="help-dot" tabindex="0" role="img" aria-label="{{ t('conductor_backup.no_return_help') }}" data-tooltip="{{ t('conductor_backup.no_return_help') }}">?</span>
+    {%- endif %}
   </div>
   {%- endif %}
 </fieldset>
@@ -110,6 +115,29 @@
     <div class="conductor-dialog-foot">
       <button type="button" class="button-secondary" data-close-dialog>{{ t('conductor.cancel') }}</button>
       <button type="submit" class="button-primary">{{ t('conductor_backup.hand_back_submit') }}</button>
+    </div>
+  </form>
+</dialog>
+{%- endif %}
+{%- if role == 'admin' and ca.can_no_return %}
+<dialog class="log-dialog conductor-dialog conductor-take-dialog" id="conductor-cluster-noreturn" aria-labelledby="conductor-cluster-noreturn-title">
+  <div class="log-dialog-head">
+    <h3 id="conductor-cluster-noreturn-title">{{ t('conductor_backup.no_return_title', cluster=cluster.name) }}</h3>
+    <button type="button" class="log-dialog-btn" data-close-dialog title="{{ t('common.close') }}" aria-label="{{ t('common.close') }}">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+    </button>
+  </div>
+  <form action="/clusters/{{ cluster.slug }}/conductor/no-return" method="post" class="conductor-dialog-form">
+    <div class="conductor-dialog-body">
+      <ul class="conductor-take-list">
+        <li>{{ t('conductor_backup.no_return_point_gone') }}</li>
+        <li>{{ t('conductor_backup.no_return_point_stays') }}</li>
+      </ul>
+      <p class="conductor-takeover-warn">{{ t('conductor_backup.no_return_final') }}</p>
+    </div>
+    <div class="conductor-dialog-foot">
+      <button type="button" class="button-secondary" data-close-dialog>{{ t('conductor.cancel') }}</button>
+      <button type="submit" class="button-primary">{{ t('conductor_backup.no_return_submit') }}</button>
     </div>
   </form>
 </dialog>

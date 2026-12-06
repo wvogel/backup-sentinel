@@ -21,7 +21,7 @@ import logging
 import re
 import threading
 import time as _time
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -784,6 +784,26 @@ def _emergency(ctx: Context, rd: _Reader | None) -> list[Check]:
     return rows or [Check("emergency", True, title, t("readiness.emergency_ok"), "")]
 
 
+def emergency_open(cluster_id: int, places: Collection[tuple[str, str, str]] | None = None) -> list[Check]:
+    """What the tab "Betrieb" still warns about once the cluster's hand-back is closed ("Kein Zurück"): the
+    emergency prune jobs that are wanted but absent and those not pushed for more than 2 days - never the
+    notes (a namespace that gets no job on purpose). `places`: the cluster's own (host, store, namespace);
+    a namespace of another cluster on a shared datastore is left out (unknown places, or none on that
+    datastore: nothing is left out). From the database only."""
+    rows = []
+    for check in _emergency(_load(cluster_id), None):
+        if check.ok is not False or check.info:
+            continue
+        # key: "emergency:<host>/<store>/<ns>:missing|stale" (a namespace may hold slashes, never a colon)
+        host, _, rest = check.key.partition(":")[2].rpartition(":")[0].partition("/")
+        store, _, ns = rest.partition("/")
+        here = None if places is None else {p[2] for p in places if p[:2] == (host, store)}
+        if here and ns not in here:
+            continue
+        rows.append(check)
+    return rows
+
+
 _CHECKS: dict[str, Callable[[Context, _Reader], list[Check]]] = {
     "pbs_reachable": _pbs_reachable,
     "pbs_tasks": _pbs_tasks,
@@ -1068,6 +1088,7 @@ def view(checks: list[Check]) -> dict[str, Any]:
                     "detail": check.detail,
                     "fix": check.fix,
                     "raw": check.raw,
+                    "note": check.info,  # a note never marks the tab (static/js/readiness-box.js)
                 }
             )
             if check.kind not in INFO and not check.info:

@@ -975,6 +975,26 @@ class PushTestCase(unittest.TestCase):
         (info,) = [r for r in rows if r.info]
         self.assertIn("new", info.title)  # not wanted: the info row, not a ✗
 
+    def test_after_no_return_only_a_missing_job_of_the_clusters_own_namespaces_counts(self) -> None:
+        from app.services.conductor import readiness
+
+        self.groups({"": ["vm/100"], "a": ["vm/101"], "a/b": ["vm/102"], "new": ["vm/103"]})
+        self.db.set_conductor_namespace(HOST, STORE, "new", None, None, no_prune=True)  # a note, never counted
+        self.push()
+        self.sync_configs()
+        del self.fake.jobs["prune"][emergency.job_id(STORE, "a")]
+        self.sync_configs()
+        emergency.reset()
+        self.fake.deny("/config/prune")
+        self.push(NOW + timedelta(minutes=1))
+        with mock.patch.object(emergency, "_now", return_value=NOW + timedelta(minutes=1)), \
+                mock.patch.object(readiness, "_load", return_value=self.ctx()):  # fmt: skip
+            (row,) = readiness.emergency_open(self.cid)
+            self.assertTrue(row.key.endswith("/a:missing"), row.key)
+            self.assertEqual(readiness.emergency_open(self.cid, {(HOST, STORE, "a")}), [row])
+            self.assertEqual(readiness.emergency_open(self.cid, {(HOST, STORE, "a/b")}), [])  # another's namespace
+            self.assertEqual(readiness.emergency_open(self.cid, {(HOST, "elsewhere", "")}), [row])  # none here
+
     def test_a_job_just_created_counts_as_present_before_the_hourly_sync(self) -> None:
         self.push()  # created; scheduled_jobs not synced yet
         self.assertEqual(emergency.missing(HOST, STORE), [])

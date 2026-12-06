@@ -30,7 +30,7 @@
   function mark() {
     if (!tab) return;
     const own = tab.querySelector(".tab-marker[data-readiness]");
-    const open = !!host.querySelector(".rd-row.is-missing");
+    const open = !!host.querySelector(".rd-row.is-missing:not(.is-note)"); // a note is no open point
     if (!open) return void own?.remove();
     if (own || tab.querySelector(".tab-marker")) return;
     const marker = document.createElement("span");

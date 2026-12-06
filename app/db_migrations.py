@@ -620,6 +620,16 @@ MIGRATIONS: list[tuple[int, str, list[str]]] = [
         # NULL = inherit (app default, built-in 8 = no limit beside the one per PBS). Additive.
         ["ALTER TABLE conductor_pbs ADD COLUMN IF NOT EXISTS pulls_per_link INTEGER"],
     ),
+    (
+        46,
+        "Conductor: a cluster's hand-back can be closed for good",
+        # Set by the button "Kein Zurück": from then on the cluster cannot be handed back to its PVE jobs in the
+        # interface and the takeover checklist is no longer shown. NULL = open. Additive.
+        [
+            "ALTER TABLE conductor_cluster ADD COLUMN IF NOT EXISTS no_return_at TIMESTAMPTZ",
+            "ALTER TABLE conductor_cluster ADD COLUMN IF NOT EXISTS no_return_by TEXT",
+        ],
+    ),
 ]
 
 

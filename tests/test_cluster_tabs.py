@@ -307,7 +307,7 @@ class TabScriptTest(unittest.TestCase):
     def test_a_failed_readiness_check_marks_the_operation_tab(self) -> None:
         script = (ROOT / "static" / "js" / "readiness-box.js").read_text()
         self.assertIn("host.dataset.readinessEager", script)
-        self.assertIn('host.querySelector(".rd-row.is-missing")', script)
+        self.assertIn('host.querySelector(".rd-row.is-missing:not(.is-note)")', script)  # a note marks nothing
         self.assertIn("if (tab) setTimeout(", script)  # one background fetch, only where the page asks for it
 
     def test_the_readiness_list_keeps_a_box_the_hash_points_at_in_view(self) -> None:
