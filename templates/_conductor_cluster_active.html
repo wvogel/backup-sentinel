@@ -61,7 +61,7 @@
   </ul>
   {%- endif %}
   {%- endif %}
-  {%- if role == 'admin' %}
+  {%- if role == 'admin' and (ca.can_take or ca.can_hand_back or ca.can_no_return) %}
   <div class="conductor-takeover-actions">
     {%- if ca.can_take %}
     <button type="button" class="button-primary" data-takeover-open="conductor-cluster-take" data-takeover-url="/clusters/{{ cluster.slug }}/conductor/activate-preview">{{ t('conductor_backup.take_button') }}</button>
