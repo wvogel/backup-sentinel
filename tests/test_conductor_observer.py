@@ -839,6 +839,18 @@ class ObserverTestCase(unittest.TestCase):
             (sync.ds, sync.ns, sync.src), (("pbs-b.example.de", "store-b"), "berlin", ("pbs-a.example.de", "store-a"))
         )
 
+    def test_running_sync_carries_the_source_datastore_it_reads_not_another_route_of_the_remote(self) -> None:
+        for store in ("store-other", "store-a"):  # two routes of one remote into one target datastore
+            db.upsert_conductor_route(src_host="pbs-a.example.de", src_store=store, src_ns="",
+                                      dst_host="pbs-b.example.de", dst_store="store-b", dst_ns="berlin",
+                                      remote_name="berlin")  # fmt: skip
+        db.set_conductor_datastore("pbs-b.example.de", "store-b", mode="dry_run")
+        self.running["pbs-b.example.de"] = [
+            self.task("sync", "store-b", ns="berlin", remote="berlin", remote_store="store-a")
+        ]
+        (sync,) = [t for t in observer.observe(NOW).tasks if t.kind == "sync"]
+        self.assertEqual(sync.src, ("pbs-a.example.de", "store-a"))
+
     def test_failing_cluster_does_not_stop_the_others(self) -> None:
         db.set_conductor_datastore("pbs-a.example.de", "store-a", mode="dry_run")
         self.running["pbs-a.example.de"] = [self.task("gc", "store-a")]

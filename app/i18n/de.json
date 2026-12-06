@@ -2005,7 +2005,7 @@
   "conductor.reason.offsite_route_not_active": "Die Route ist nicht mehr aktiv geschaltet: kein Pull gestartet.",
   "conductor.reason.offsite_no_free_slot": "Alle Pull-Slots der Route sind belegt: wartet.",
   "conductor.reason.offsite_namespace_pull_running": "Ein Sync in diesen Namespace (oder darüber) läuft: nie daneben, wartet.",
-  "conductor.reason.offsite_end_busy": "Ein langsamer Datastore der Route ist mit einem Backup oder Verify beschäftigt: wartet.",
+  "conductor.reason.offsite_end_busy": "Ein langsamer Datastore der Route ist beschäftigt (Backup, oder neben dem Verify läuft schon ein Pull): wartet.",
   "conductor.reason.offsite_owner_unreadable": "Der Besitzer der Offsite-Gruppe ist nicht lesbar: kein Pull gestartet.",
   "conductor.reason.offsite_slot_scheduled": "Ein Pull-Slot-Job von Sentinel hat einen Zeitplan bekommen (von Hand): nicht benutzt.",
   "notify.conductor_offsite_pull_failed_title": "Offsite-Pull fehlgeschlagen: {subject}",

@@ -5,6 +5,11 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.16.1] - 2026-12-06
+
+### Fixed
+- Two routes from two datastores of one remote into one target datastore: a running pull is counted at the source datastore it reads, no longer at the first route's. Until now the planner did not see the pull beside a verify on a slow source, planned a second one every minute and the start check refused it - one line per minute in the Run tab.
+
 ## [v4.16.0] - 2026-12-06
 
 ### Changed

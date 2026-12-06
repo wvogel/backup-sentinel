@@ -1032,8 +1032,13 @@ def _pbs_task(t: Mapping[str, Any], host: str, routes: list[Mapping[str, Any]]) 
     if t["kind"] == "sync" and t.get("remote_store"):
         if not t.get("remote"):  # a local sync: from another datastore of the same PBS
             src = (host, t["remote_store"])
+        # The route by its remote AND its source datastore: two routes may pull from two datastores of one
+        # remote into one target datastore (seen live: the running pull counted at the other source datastore,
+        # so the planner planned a second pull beside a verify every minute and the executor refused it).
         for r in routes:
-            if (r["dst_host"], r["dst_store"], r["remote_name"] or "") == (host, t["store"], t.get("remote", "")):
+            if (r["dst_host"], r["dst_store"], r["remote_name"] or "", r["src_store"]) == (
+                host, t["store"], t.get("remote", ""), t["remote_store"]
+            ):  # fmt: skip
                 src = (r["src_host"], r["src_store"])
                 break
     return Task(
