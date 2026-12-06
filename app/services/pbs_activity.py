@@ -97,21 +97,37 @@ def _last_duration(conn: dict[str, Any], task: dict[str, Any]) -> dict[str, int 
 def gc_eta(task: dict[str, Any]) -> datetime | None:
     """When a running garbage collection would end, from its log. While sweeping (the last phase): the phase's
     pace so far, which is even. While marking: the pace so far - uneven, index files differ in size - plus
-    the time the last run's sweep took; without an earlier run there is no estimate."""
+    the rest guessed: the time the last run's sweep took, else what the last run took beyond this marking,
+    else nothing (the end of the marking is the earliest it can end). A long marking's log no longer shows
+    where the phase began (only its end is read): it began with the task."""
     progress = task.get("progress") or {}
-    began, at, percent = progress.get("phase_started"), progress.get("at"), progress.get("percent")
+    at, percent = progress.get("at"), progress.get("percent")
+    began = progress.get("phase_started") or (task.get("started") if progress.get("phase") == 1 else None)
     if began is None or at is None or percent is None or not _ETA_MIN_PERCENT <= percent <= 100 or at <= began:
         return None
     phase_end = began + (at - began) * (100 / percent)
     if progress.get("phase") != 1:
         return phase_end
     sweep = task.get("last_sweep_seconds")
-    return phase_end + timedelta(seconds=sweep) if sweep is not None else None
+    if sweep is None and task.get("last_seconds"):
+        sweep = max(0.0, task["last_seconds"] - (phase_end - began).total_seconds())
+    return phase_end + timedelta(seconds=sweep or 0)
 
 
 def running_gc(pbs_id: int, store: str) -> dict[str, Any] | None:
     """The garbage collection the last look found running on this datastore."""
     return next((task for task in tasks(pbs_id) if task["kind"] == "gc" and task["store"] == store), None)
+
+
+def running_on(pbs_ids: list[int], store: str, kind: str) -> list[dict[str, Any]]:
+    """The tasks of a kind the last looks found running on this datastore, through ANY registration of its PBS:
+    one PBS is registered once per cluster, and each look keeps only the datastores of its cluster's diagram."""
+    seen: dict[str, dict[str, Any]] = {}
+    for pbs_id in pbs_ids:
+        for task in tasks(pbs_id):
+            if task["kind"] == kind and task["store"] == store:
+                seen.setdefault(str(task.get("upid") or id(task)), task)
+    return list(seen.values())
 
 
 def pull(upid: str, max_age: float = _SHOW_AGE) -> dict[str, Any] | None:

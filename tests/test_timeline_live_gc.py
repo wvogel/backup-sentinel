@@ -41,10 +41,20 @@ def test_a_running_gc_shows_its_phase_and_ends_by_its_log() -> None:
         lines = timeline_view._real_tip(shown, TZ, now=NOW).split("\n")
         assert "Phase 2 (remove unused chunks) · 23 %" in lines
         assert any("expected to finish around" in line and "04:52" in line for line in lines)
-        # Marking without an earlier run: the phase and share, the end stays the estimate from earlier runs.
+        # Marking: what is measured now beats any estimate made earlier. Without an earlier run the end of the
+        # marking (the earliest the GC can end); with one, the rest is guessed on top.
+        marking = began + timedelta(seconds=506) * (100 / 43.0)
         task["progress"] = {"phase": 1, "percent": 43.0, "done": 479, "total": 1112, "phase_started": began, "at": NOW}
         (shown,) = live([bar()], task)
-        assert shown["expected_end"] == NOW + timedelta(hours=3)
+        assert shown["expected_end"] == marking
+        (shown,) = live([bar()], task | {"last_sweep_seconds": 600})
+        assert shown["expected_end"] == marking + timedelta(seconds=600)
+        (shown,) = live([bar()], task | {"last_seconds": 2000})  # the last run's sweep unknown: its rest
+        assert shown["expected_end"] == began + timedelta(seconds=2000)
+        # a long marking: the log's end no longer shows where the phase began - it began with the task
+        late = {"phase": 1, "percent": 86.0, "done": 320, "total": 372, "at": NOW}
+        (long,) = live([bar()], task | {"progress": late, "started": began})
+        assert long["expected_end"] == began + timedelta(seconds=506) * (100 / 86.0)
         assert "Phase 1 (mark used chunks) · 43 % · 479 of 1,112 index files" in timeline_view._real_tip(shown, TZ)
     finally:
         set_language(DEFAULT_LANGUAGE)
@@ -55,6 +65,36 @@ def test_other_bars_and_a_gc_nothing_was_seen_of_stay_as_they_are() -> None:
     task = {"kind": "gc", "store": "store-b", "progress": {"phase": 2, "percent": 50.0}}
     assert live([ended, verify, bar()], task) == [ended, verify, bar()]
     assert live([bar()], None) == [bar()]
+
+
+def test_a_pbs_registered_for_several_clusters_is_asked_through_every_registration() -> None:
+    """Seen live: the GC's bar said "takes longer than estimated" while the PBS symbol showed its log's 99 % -
+    the registration asked was another cluster's, whose look does not keep this datastore."""
+    began = NOW - timedelta(seconds=500)
+    task = {"kind": "gc", "store": "store-a", "upid": "UPID:gc",
+            "progress": {"phase": 2, "percent": 50.0, "chunks": 1, "phase_started": began, "at": NOW}}  # fmt: skip
+    seen = {7: [task], 9: []}
+    with (
+        mock.patch.object(timeline_view.proposal_store, "pbs_hosts", return_value={7: "pbs-a", 9: "pbs-a"}),
+        mock.patch.object(timeline_view.pbs_activity, "tasks", side_effect=lambda pbs_id: seen[pbs_id]),
+    ):
+        (shown,) = timeline_view._with_live_gc([bar(expected_end=NOW - timedelta(minutes=5))], LANES)
+    assert shown["expected_end"] == began + timedelta(seconds=1000) and shown["by_log"] is True
+
+
+def test_a_running_verify_ends_by_the_share_its_log_reports() -> None:
+    started = datetime.now(UTC) - timedelta(hours=1)
+    task = {"kind": "verify", "store": "store-a", "upid": "UPID:v", "target": "ns/x/vm/100", "started": started,
+            "progress": {"percent": 50.0, "done": 5, "total": 10, "unit": "snapshots"}}  # fmt: skip
+    own = bar(kind="verify", group="vm/100", upid="UPID:v", expected_end=NOW)
+    foreign = bar(kind="verify", group="vm/100", ours=False)  # no UPID on its bar: by its group
+    other = bar(kind="verify", group="vm/200", expected_end=NOW)
+    shown = live([own, foreign, other], task)
+    for found in shown[:2]:
+        assert found["by_log"] is True and abs(found["expected_end"] - (started + timedelta(hours=2))) < timedelta(
+            seconds=5
+        )
+    assert shown[2] == other  # another group's verify: what it has stays
 
 
 def test_a_running_pull_tells_its_disks_from_the_last_look() -> None:

@@ -177,7 +177,8 @@ class ViewTests(unittest.TestCase):
     def test_a_marking_gc_adds_the_sweep_of_the_last_run(self) -> None:
         began = NOW - timedelta(hours=2)
         marking = self.gc(phase=1, percent=50.0, done=556, total=1112, phase_started=began, at=NOW)
-        self.assertIsNone(pbs_activity.gc_eta(marking))  # no earlier run: marking alone says nothing of the end
+        # no earlier run: the end of the marking, the earliest the GC can end (measured beats any old guess)
+        self.assertEqual(pbs_activity.gc_eta(marking), NOW + timedelta(hours=2))
         marking["last_sweep_seconds"] = 2400
         self.assertEqual(pbs_activity.gc_eta(marking), NOW + timedelta(hours=2, minutes=40))
 

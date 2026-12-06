@@ -5,6 +5,14 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.19.4] - 2026-12-06
+
+### Fixed
+- The Run tab's bar of a running garbage collection said "takes longer than estimated" while the PBS symbol showed the end extrapolated from its log: with a PBS registered for several clusters the wrong registration was asked. Every registration is asked now.
+
+### Changed
+- What a task's log measures now always replaces an estimate made earlier. A garbage collection that is still marking gets its end from the marking's pace plus the rest guessed (the last run's sweep, else what the last run took beyond the marking, else nothing) - until now it had no extrapolated end without an earlier run's sweep, and none once a long marking's log no longer showed where the phase began. A running verify whose log reports a share gets its end from that share in the Run tab too.
+
 ## [v4.19.3] - 2026-12-06
 
 ### Fixed

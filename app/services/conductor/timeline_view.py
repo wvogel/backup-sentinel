@@ -612,25 +612,45 @@ def pull_live_lines(state: Mapping[str, Any], tz: tzinfo, now: datetime | None =
 
 
 def _with_live_gc(real: Iterable[Mapping[str, Any]], lane_by_id: Mapping[str, Mapping[str, Any]]) -> list[Any]:
-    """The real bars, a running garbage collection with what its log says right now (the last look of an open
-    page, `pbs_activity`): its phase and share as `live`, and the end by the log's pace in place of the
-    estimate from earlier runs. Nothing is asked of a PBS here."""
+    """The real bars, a running garbage collection or verify with what its log says right now (the last look of
+    an open page, `pbs_activity`): a GC's phase and share as `live`, and for both the end by the log's pace in
+    place of any estimate made earlier - what is measured now always wins. Nothing is asked of a PBS here."""
     out, ids = [], None
     for bar in real:
         lane = lane_by_id.get(bar["lane"])
-        if bar["kind"] == "gc" and bar["end"] is None and lane is not None and lane["kind"] == "datastore":
+        if bar["kind"] in ("gc", "verify") and bar["end"] is None and lane is not None and lane["kind"] == "datastore":
             try:
-                if ids is None:
-                    ids = {host: pbs_id for pbs_id, host in proposal_store.pbs_hosts().items()}
-                task = pbs_activity.running_gc(ids[lane["host"]], lane["store"]) if lane["host"] in ids else None
+                if ids is None:  # one PBS is registered once per cluster: every registration is asked
+                    ids = {}
+                    for pbs_id, host in proposal_store.pbs_hosts().items():
+                        ids.setdefault(host, []).append(pbs_id)
+                tasks = pbs_activity.running_on(ids.get(lane["host"], []), lane["store"], bar["kind"])
             except Exception:
-                task = None
-            if task is not None:
+                tasks = []
+            if bar["kind"] == "gc" and tasks:
+                task = tasks[0]
                 bar = {**bar, "live": gc_live_line(task.get("progress") or {})}
                 if (eta := pbs_activity.gc_eta(task)) is not None:
                     bar |= {"expected_end": eta, "by_log": True}
+            elif bar["kind"] == "verify" and (eta := _verify_log_eta(bar, tasks)) is not None:
+                bar = {**bar, "expected_end": eta, "by_log": True}
         out.append(bar)
     return out
+
+
+def _verify_log_eta(bar: Mapping[str, Any], tasks: list[dict[str, Any]]) -> datetime | None:
+    """A running verify's end by the share its log reports (PBS logs one only for a verify of several groups
+    or snapshots): the task of this bar by its UPID, else by its group in the task's target."""
+    from app.web.activity import verify_eta
+
+    for task in tasks:
+        mine = bar.get("upid") and task.get("upid") == bar["upid"]
+        if not mine and bar.get("group"):
+            mine = f"/{bar['group']}" in f"/{task.get('target') or ''}"
+        if mine:
+            progress = task.get("progress") or {}
+            return verify_eta(task.get("started"), progress.get("percent"), datetime.now(UTC))
+    return None
 
 
 def _real_place(bar: Mapping[str, Any], words: _Names) -> str:
