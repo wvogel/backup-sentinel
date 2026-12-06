@@ -5,6 +5,11 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.19.6] - 2026-12-06
+
+### Fixed
+- The Run tab's expected end of a running pull ran straight through the hours its route's window is closed: the timeline's task rows did not carry the pull's route, so no window was known there. They carry the route and the source namespace now (the latter finds the disks of a pull from a namespace).
+
 ## [v4.19.5] - 2026-12-06
 
 ### Fixed

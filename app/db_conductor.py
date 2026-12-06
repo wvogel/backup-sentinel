@@ -745,7 +745,7 @@ def list_own_tasks(since: datetime) -> list[dict[str, Any]]:
 
 _OWN_TASK_COLUMNS = (
     "id, pbs_host, store, ns, grp, kind, upid, started_at, ended_at, ok, detail, snapshot_time, cluster_id, log_excerpt,"
-    " src_host, src_store"
+    " src_host, src_store, src_ns, route_id"  # a running pull's end: its source snapshot's disks, its route's windows
 )
 
 

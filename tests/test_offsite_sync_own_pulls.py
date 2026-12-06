@@ -65,3 +65,5 @@ def test_the_offsite_lane_of_an_active_route_shows_own_pulls_solid_with_s(w) -> 
     (own,) = [r for r in w.own() if r["kind"] == "sync"]
     rows = db.list_own_tasks_for_stores([(own["pbs_host"], own["store"])], NOW - timedelta(hours=1))
     assert [r["kind"] for r in rows] == ["sync"]  # the timeline draws it as Sentinel's own bar ("S")
+    # Seen live: without its route the bar's expected end ran straight through the closed window hours.
+    assert rows[0]["route_id"] == own["route_id"] is not None and rows[0]["src_ns"] == own["src_ns"]
