@@ -150,3 +150,84 @@ def test_every_running_verify_and_first_pull_is_guessed_again_by_size(monkeypatc
     # two pulls share 600 Mbit/s (itself among them): 90 GB at 300 Mbit/s, half of that by experience
     assert pull_["expected_end"] == start + timedelta(seconds=int(90 * GB * 8 / 300_000_000 * 0.5))
     assert [b["expected_end"] for b in (again, unknown, done)] == [start + timedelta(hours=1)] * 3
+
+
+def test_a_pulls_remaining_time_is_counted_only_while_its_window_is_open(monkeypatch) -> None:
+    """Seen live: "≈ until Tuesday 00:08" counted straight through Monday, when no pull runs (window closed
+    07:00 to 18:30)."""
+    from zoneinfo import ZoneInfo
+
+    from app.services.conductor import engine
+    from app.services.conductor import settings as chain
+    from app.services.conductor.model import Route
+
+    tz = ZoneInfo("Europe/Berlin")
+    windows = [{"from": [4, "17:15"], "to": [0, "07:00"]}, {"from": [0, "18:30"], "to": [1, "07:00"]}]
+    spans = chain.open_spans(windows, NOW, tz)  # NOW: Saturday 21:00 local, inside the weekend window
+    monday_7 = NOW + timedelta(hours=34)
+    assert spans[0] == (NOW, monday_7)
+    assert spans[1] == (monday_7 + timedelta(hours=11, minutes=30), monday_7 + timedelta(hours=24))
+    assert chain.open_spans([], NOW, tz) == ()
+    assert estimates.end_in_spans(NOW, 3600, spans) == NOW + timedelta(hours=1)
+    # 40 h of work: 34 h until Monday 07:00, the other 6 h from Monday 18:30
+    assert estimates.end_in_spans(NOW, 40 * 3600, spans) == monday_7 + timedelta(hours=17, minutes=30)
+    assert estimates.end_in_spans(NOW, 40 * 3600, ()) == NOW + timedelta(hours=40)  # no windows known
+    assert estimates.end_in_spans(NOW, 9999 * 3600, spans) is None
+
+    start = NOW - timedelta(hours=2)
+    route = Route(id=5, src=(*DS_A, ""), dst=(*DS_B, ""), window_open=True, window_end=monday_7,
+                  cycle_start=NOW - timedelta(days=1), open_spans=spans)  # fmt: skip
+    s = state([], routes=[route], tasks=(Task("sync", DS_B, "", "vm/100", "", DS_A, start, True),),
+              line_mbit={"pbs-a": 600, "pbs-b": 600}, sync_est_basis={GROUP_B: (int(42 * 3600 * 75e6), 1)})  # fmt: skip
+    monkeypatch.setattr(engine, "last", lambda: (type("O", (), {"state": s})(), []))
+    bar = {"kind": "sync", "end": None, "group": "vm/100", "host": DS_B[0], "store": DS_B[1], "ns": "",
+           "start": start, "src_host": DS_A[0], "route_id": 5}  # fmt: skip
+    # 42 h at 600 Mbit/s, 2 h done: 40 h left - not Monday 13:00 but Monday 24:00
+    assert dryrun.running_end(bar, s) == monday_7 + timedelta(hours=17, minutes=30)
+    # resumed after an abort at the window end: what the aborted runs did is done (6 h of them: 34 h left)
+    resumed = replace(s, pull_run_s={GROUP_B: 6 * 3600})
+    assert dryrun.running_end(bar, resumed) == monday_7
+    # over its estimate: an end in the past, said as "takes longer than estimated"
+    assert dryrun.running_end(bar | {"start": NOW - timedelta(hours=50)}, s) < NOW
+
+
+def test_the_time_pulls_aborted_at_the_window_end_ran_counts_until_one_completes() -> None:
+    def row(i, hours, **kw):
+        at = NOW - timedelta(days=10 - i)
+        return {"id": i, "kind": "sync", "pbs_host": DS_B[0], "store": DS_B[1], "ns": "", "grp": "vm/100",
+                "started_at": at, "ended_at": at + timedelta(hours=hours), "ok": False,
+                "detail": offsite_observe.WINDOW_END_DETAIL} | kw  # fmt: skip
+
+    done = row(1, 5, ok=True, detail="")
+    rows = [row(0, 9), done, row(2, 3), row(3, 4), row(4, 0) | {"ended_at": None, "ok": None, "detail": ""}]
+    assert offsite_observe.run_before(rows) == {GROUP_B: 7 * 3600}  # since the completed one; the running one keeps it
+    assert offsite_observe.run_before([*rows, row(5, 1, detail="failed")]) == {}
+
+
+def test_a_running_pull_counts_the_disks_it_is_through_with(monkeypatch) -> None:
+    from app.services import pbs_activity
+
+    start = NOW - timedelta(hours=4)
+    disks = {"drive-scsi0.img.fidx": 100 * GB, "drive-scsi1.img.fidx": 300 * GB}
+    total_s = int(400 * GB * 8 / 600_000_000)
+    s = state([], tasks=(Task("sync", DS_B, "", "vm/100", "", DS_A, start, True),),
+              line_mbit={"pbs-a": 600, "pbs-b": 600}, sync_est_basis={GROUP_B: (400 * GB, 1)})  # fmt: skip
+    bar = {"kind": "sync", "end": None, "group": "vm/100", "host": DS_B[0], "store": DS_B[1], "ns": "",
+           "start": start, "src_host": DS_A[0], "upid": "UPID:pull", "archive_sizes": disks}  # fmt: skip
+    live = {"archive": "drive-scsi1.img.fidx", "since": NOW - timedelta(hours=1),
+            "done": [{"archive": "drive-scsi0.img.fidx", "bytes": 1, "rate": 1}]}  # fmt: skip
+    monkeypatch.setattr(pbs_activity, "pull", lambda upid: live if upid == "UPID:pull" else None)
+    # 100 GB took 3 h: 300 GB more take 9 h, 1 h of them is spent - its own pace, not the line's
+    first = dict(bar)
+    assert dryrun.running_end(first, s) == NOW + timedelta(hours=8) and first["by_log"] is True
+    # resumed after an abort an hour ago: the first disk passed in ten minutes (its chunks were there), so the
+    # estimate's pace counts (100 Mbit/s here) - for what is left by size, less the 50 minutes on this disk
+    slow = replace(s, line_mbit={"pbs-a": 100, "pbs-b": 100}, pull_run_s={GROUP_B: 60})
+    slow_s = int(400 * GB * 8 / 100_000_000)
+    resumed = dict(bar) | {"start": NOW - timedelta(hours=1)}
+    live["since"] = NOW - timedelta(minutes=50)
+    assert dryrun.running_end(resumed, slow) == NOW + timedelta(seconds=slow_s * 0.75 - 3000)
+    assert "by_log" not in resumed
+    # nothing known from the log: by time alone
+    monkeypatch.setattr(pbs_activity, "pull", lambda upid: None)
+    assert dryrun.running_end(dict(bar), s) == start + timedelta(seconds=total_s)

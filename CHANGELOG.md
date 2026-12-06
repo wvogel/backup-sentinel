@@ -5,6 +5,15 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.19.3] - 2026-12-06
+
+### Fixed
+- A running pull's expected end counted straight on through the hours its route's window is closed. What is left of a pull is now counted only while a window is open: an end past the window's close lands in a later window.
+
+### Changed
+- A running pull's expected end takes in what is done already: the time of every earlier run of it that was aborted at a window end (PBS keeps the chunks), and the disks its log says it is through with, by their sizes. Once a disk is through, a first pull is extrapolated at its own pace ("expected to finish around … (extrapolated)").
+- A pull of a group pulled before is counted the same way from its last pull's duration.
+
 ## [v4.19.2] - 2026-12-06
 
 ### Fixed

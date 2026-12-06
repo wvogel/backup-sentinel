@@ -179,6 +179,7 @@ def _guest_snapshots(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "index_bytes": sum(int(f.get("size") or 0) for f in indexes),
                 "finished": snap.get("size") is not None,
                 "size_bytes": int(snap["size"]) if snap.get("size") is not None else None,
+                "archive_sizes": {str(f["filename"]): int(f.get("size") or 0) for f in indexes} or None,
                 # Verification as THIS datastore's manifest records it; a pull
                 # copies the source's, so the task's UPID tells where it ran.
                 "verify_state": str(verification.get("state") or "") or None,

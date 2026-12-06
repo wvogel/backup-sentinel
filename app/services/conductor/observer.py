@@ -2524,6 +2524,7 @@ def _route(r: Mapping[str, Any], now: datetime, tz: ZoneInfo, app: Mapping[str, 
         longest_window_s=longest_window_s(windows),
         mode=r.get("mode") or "off",  # stage 4: the route's own switch
         next_open=None if is_open else next_window_start(windows, now, tz),
+        open_spans=chain.open_spans(windows, now, tz),
     )
 
 

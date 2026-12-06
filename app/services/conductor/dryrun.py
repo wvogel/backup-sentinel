@@ -23,7 +23,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from app import db
-from app.services import job_view, topology_store
+from app.services import job_view, pbs_activity, topology_store
 from app.services.conductor import estimates, observer
 from app.services.conductor.model import Action, GroupKey, Snap, State, Task
 from app.services.conductor.planner import expected_backup_s, plan, verify_waits
@@ -208,30 +208,92 @@ def verify_estimate(action: Action, state: State) -> tuple[int | None, int | Non
     return seconds, size
 
 
-def running_end(bar: Mapping[str, Any], state: State) -> datetime | None:
-    """When a RUNNING verify or first pull is guessed to end by size, from the state as it is now - whatever
-    was guessed when it started (a flat hour before v4.19.0; the line's share changes as pulls end). A pull
-    of a group pulled before, and anything without a size, keeps what it has (None)."""
+def running_end(bar: dict[str, Any], state: State) -> datetime | None:
+    """When a RUNNING verify or pull is guessed to end, from the state as it is now - whatever was guessed when
+    it started (a flat hour before v4.19.0; the line's share changes as pulls end). A pull only goes on while
+    its route's window is open: what is left of it (its whole time less what this run and the runs aborted at
+    the window end before it have done) is counted in the route's open stretches, so an end past the window's
+    close lands in a later window. Anything without an estimate keeps what it has (None)."""
     key = (bar["host"], bar["store"], bar["ns"], bar["group"])
+    if bar["kind"] == "sync":
+        return _pull_end(bar, key, state)
     if bar["kind"] == "verify":
         at = bar.get("snapshot_time")
         action = Action(kind="start_verify", ds=key[:2], ns=key[2], group=key[3],
                         snapshots=(at,) if at is not None else ())  # fmt: skip
         seconds = verify_estimate(action, state)[0]
-    elif bar["kind"] == "sync" and bar.get("src_host") and key in state.sync_est_basis:
-        size = state.sync_est_basis[key][0]
-        # the pull is among the running tasks itself: the line is shared by those, not by one more
-        own = {h: -1 for h in (key[0], bar["src_host"])}
-        bps = estimates.line_share(state.tasks, state.line_mbit, key[0], bar["src_host"], LINE_MBIT, own)
-        seconds = estimates.pull_seconds(size, bps, state.pull_factor.get(key[:2]))
     else:
         return None
     return bar["start"] + timedelta(seconds=seconds) if seconds else None
 
 
+def _pulled_disks(own: Mapping[str, Any], host_of: Mapping[int, str]) -> dict[str, int] | None:
+    """{archive: bytes} of the source snapshot a running own pull copies (None: not known)."""
+    at = own.get("snapshot_time")
+    if at is None or not own.get("src_host"):
+        return None
+    try:
+        ids = [i for i, h in host_of.items() if h == own["src_host"]]
+        return db.snapshot_archive_sizes(ids, own["src_store"], own.get("src_ns") or "", own["grp"],
+                                         int(at.timestamp())) or None  # fmt: skip
+    except Exception:
+        logger.debug("Disks of a running pull unreadable", exc_info=True)
+        return None
+
+
+PACE_MIN_S = 300  # the disks a pull is through with took at least this long: its own pace says something
+
+
+def _left_by_disks(bar: Mapping[str, Any], seconds: float, resumed: bool, now: datetime) -> tuple[float, bool] | None:
+    """(seconds left, measured?) of a running pull by the disks its log says it is through with (the last look
+    of an open page, `pbs_activity.pull`; nothing is asked of a PBS): what is left by size, at the pull's own
+    pace so far - or, for a resumed pull (its first disks pass in no time: their chunks are there) and before
+    a disk is through, at the estimate's pace - less the time spent on the disk it pulls now."""
+    sizes = bar.get("archive_sizes") or {}
+    total = sum(sizes.values())
+    live = pbs_activity.pull(bar["upid"]) if bar.get("upid") else None
+    if not live or total <= 0:
+        return None
+    done = sum(sizes.get(d["archive"], 0) for d in live.get("done") or ())
+    since = live.get("since")
+    spent = (since or now) - bar["start"]  # until the disk pulled now began
+    on_this = (now - since).total_seconds() if since is not None else 0.0
+    measured = not resumed and done > 0 and spent.total_seconds() >= PACE_MIN_S
+    pace = spent.total_seconds() / done if measured else seconds / total
+    return max(0.0, (total - done) * pace - on_this), measured
+
+
+def _pull_end(bar: dict[str, Any], key: GroupKey, state: State) -> datetime | None:
+    if not bar.get("src_host"):
+        return None
+    if key in state.sync_est_basis:  # a first pull: by size, the line shared as it is now
+        size = state.sync_est_basis[key][0]
+        # the pull is among the running tasks itself: the line is shared by those, not by one more
+        own = {h: -1 for h in (key[0], bar["src_host"])}
+        bps = estimates.line_share(state.tasks, state.line_mbit, key[0], bar["src_host"], LINE_MBIT, own)
+        seconds = estimates.pull_seconds(size, bps, state.pull_factor.get(key[:2]))
+    else:  # pulled before: its last pull's time
+        seconds = state.sync_est_s.get(key)
+    if not seconds:
+        return None
+    before = state.pull_run_s.get(key, 0)  # every run aborted at a window end since the last completed pull
+    left = seconds - (state.now - bar["start"]).total_seconds() - before
+    by_disks = _left_by_disks(bar, seconds, before > 0, state.now)
+    if by_disks is not None and by_disks[1]:  # the pull's own pace
+        left = by_disks[0]
+        bar["by_log"] = True
+    elif by_disks is not None:
+        left = min(left, by_disks[0])
+    if left <= 0:  # over its estimate: said as such
+        bar.pop("by_log", None)
+        return bar["start"] + timedelta(seconds=max(1, seconds - before))
+    route = next((r for r in state.routes if r.id == bar.get("route_id")), None)
+    return estimates.end_in_spans(state.now, left, route.open_spans if route is not None else ())
+
+
 def _guess_running(real: list[dict[str, Any]]) -> None:
-    """Every running verify and first pull gets its expected end by size as of now (`running_end`); where
-    that is not known, the end its decision row gave it stays."""
+    """Every running verify and pull gets its expected end as of now (`running_end`); where that is not
+    known, the end its decision row gave it stays."""
     waiting = [b for b in real if b["kind"] in ("verify", "sync") and b["end"] is None and b.get("group")]
     if not waiting:
         return
@@ -627,6 +689,8 @@ def timeline(
                 "store": own["store"],
                 "ns": own["ns"] or "",
                 "snapshot_time": own.get("snapshot_time"),
+                "route_id": own.get("route_id"),
+                "archive_sizes": _pulled_disks(own, host_of) if ended is None and own["kind"] == "sync" else None,
             }
         )
     _guess_running(real)

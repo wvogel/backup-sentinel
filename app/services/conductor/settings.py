@@ -348,6 +348,36 @@ def in_window(windows: list[dict], at: datetime, tz: ZoneInfo) -> tuple[bool, da
     return (best is not None, best)
 
 
+def open_spans(
+    windows: list[dict], at: datetime, tz: ZoneInfo, days: int = 14
+) -> tuple[tuple[datetime, datetime], ...]:
+    """The stretches (from, to; UTC) in which a window is open from `at` on, for `days` ahead - what a pull's
+    expected end counts its remaining time in. A window open at `at` starts at `at`; windows that touch or
+    overlap are one stretch. A window without a known end closes the list."""
+    spans: list[tuple[datetime, datetime]] = []
+    horizon, t = at + timedelta(days=days), at
+    while t < horizon and len(spans) < 64:
+        is_open, end = in_window(windows, t, tz)
+        if not is_open:
+            start = next_window_start(windows, t, tz)
+            if start is None:
+                break
+            t = start
+            is_open, end = in_window(windows, t, tz)
+            if not is_open:  # a window of no length
+                t += timedelta(minutes=1)
+                continue
+        if end is None or end <= t:
+            spans.append((t, horizon))
+            break
+        if spans and spans[-1][1] >= t:
+            spans[-1] = (spans[-1][0], end)
+        else:
+            spans.append((t, end))
+        t = end
+    return tuple(spans)
+
+
 def next_window_start(windows: list[dict], at: datetime, tz: ZoneInfo) -> datetime | None:
     """The next start of any window strictly after `at` (UTC), None without windows. Wall-clock like
     `in_window`."""

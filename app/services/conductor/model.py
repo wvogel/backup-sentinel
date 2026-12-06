@@ -172,6 +172,9 @@ class Route:
     # --- end stage 4 ---
     # While the window is closed: when it opens next (UTC); None = open now, or unknown.
     next_open: datetime | None = None
+    # The stretches the route's windows are open from now on (`settings.open_spans`): a pull runs only in them,
+    # so its expected end counts the remaining time there. Empty: not known (the end is counted straight on).
+    open_spans: tuple[tuple[datetime, datetime], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -197,6 +200,8 @@ class State:
     # offsite group -> (bytes, bit/s) a FIRST pull's estimate assumed (a group pulled before: its last duration)
     sync_est_basis: Mapping[GroupKey, tuple[int, int]] = field(default_factory=dict)
     pull_factor: Mapping[DsKey, float] = field(default_factory=dict)  # target datastore -> `estimates.pull_factors`
+    # offsite group -> seconds its pulls aborted at the window end ran since the last completed one: done already
+    pull_run_s: Mapping[GroupKey, int] = field(default_factory=dict)
     global_pause_until: datetime | None = None
     global_stopped: bool = False
     # offsite group -> end of its last successful pull. "Pulled this cycle"

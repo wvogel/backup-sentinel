@@ -5,6 +5,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from psycopg.types.json import Jsonb
+
 from app.db_core import connect
 
 Group = tuple[str, str, str, str]  # store, namespace, backup type, backup id
@@ -24,8 +26,8 @@ def replace_pbs_snapshots(pbs_id: int, listed: dict[tuple[str, str], list[dict[s
                 """
                 INSERT INTO pbs_snapshots (pbs_id, store, ns, backup_type, backup_id, backup_time, guest_name,
                                            finished, verify_state, verify_upid, encrypted, verify_listed,
-                                           protected, size_bytes)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, TRUE, %s, %s)
+                                           protected, size_bytes, archive_sizes)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, TRUE, %s, %s, %s)
                 ON CONFLICT DO NOTHING
                 """,
                 [
@@ -43,11 +45,27 @@ def replace_pbs_snapshots(pbs_id: int, listed: dict[tuple[str, str], list[dict[s
                         s.get("encrypted"),
                         s.get("protected"),
                         s.get("size_bytes"),
+                        Jsonb(s["archive_sizes"]) if s.get("archive_sizes") else None,
                     )
                     for s in snapshots
                 ],
             )
         conn.commit()
+
+
+def snapshot_archive_sizes(pbs_ids: list[int], store: str, ns: str, group: str, backup_time: int) -> dict[str, int]:
+    """{archive file name: bytes} of one snapshot as the last listing gave it ({}: not listed with them)."""
+    backup_type, _, backup_id = group.partition("/")
+    if not pbs_ids or not backup_id:
+        return {}
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT archive_sizes FROM pbs_snapshots WHERE pbs_id = ANY(%s) AND store = %s AND ns = %s"
+            " AND backup_type = %s AND backup_id = %s AND backup_time = %s AND archive_sizes IS NOT NULL LIMIT 1",
+            (list(pbs_ids), store, ns, backup_type, backup_id, backup_time),
+        )
+        row = cur.fetchone()
+    return {str(k): int(v) for k, v in (row["archive_sizes"] or {}).items()} if row else {}
 
 
 def pbs_indexed_snapshots(pbs_id: int) -> set[tuple[str, str, str, str, int]]:

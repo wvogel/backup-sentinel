@@ -644,6 +644,13 @@ MIGRATIONS: list[tuple[int, str, list[str]]] = [
             "ALTER TABLE conductor_tasks ADD COLUMN IF NOT EXISTS est_bps BIGINT",
         ],
     ),
+    (
+        48,
+        "Conductor: a snapshot's disks with their sizes",
+        # {archive file name: bytes} as PBS lists them (NULL: not listed since): a running pull's log names the
+        # disks it is through with, so what is left of it is known by size. Additive.
+        ["ALTER TABLE pbs_snapshots ADD COLUMN IF NOT EXISTS archive_sizes JSONB"],
+    ),
 ]
 
 

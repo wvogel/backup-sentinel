@@ -116,7 +116,7 @@ def apply(
             current = not_before.get(("sync", key))
             not_before[("sync", key)] = until if current is None else max(current, until)
     return replace(state, tasks=tuple(tasks), last_sync=last_sync, sync_est_s=sync_est, not_before=not_before,
-                   sync_est_basis=basis, pull_factor=factors,
+                   sync_est_basis=basis, pull_factor=factors, pull_run_s=run_before(pulls),
                    interrupted_pulls=interrupted(pulls))  # fmt: skip
 
 
@@ -124,6 +124,22 @@ def _window_end_abort(row: Mapping[str, Any]) -> bool:
     """An own pull Sentinel aborted at the window end that did not end OK after all (PBS may finish it before
     the abort lands: then it is a completed pull)."""
     return row["ok"] is not True and str(row.get("detail") or "").startswith(WINDOW_END_DETAIL)
+
+
+def run_before(pulls: Iterable[Mapping[str, Any]]) -> dict[GroupKey, int]:
+    """Offsite group -> the seconds its own pulls aborted at the window end ran since the last one that ended
+    otherwise: PBS keeps what they fetched, so that time is done already when the pull resumes. A pull still
+    running keeps the streak (it is the resumed one)."""
+    out: dict[GroupKey, int] = {}
+    for row in sorted(pulls, key=lambda r: (r["started_at"], r.get("id") or 0)):
+        if not row["grp"] or row["ended_at"] is None:
+            continue
+        key = _key(row)
+        if _window_end_abort(row):
+            out[key] = out.get(key, 0) + max(0, int((row["ended_at"] - row["started_at"]).total_seconds()))
+        else:
+            out.pop(key, None)
+    return out
 
 
 def interrupted(pulls: Iterable[Mapping[str, Any]]) -> dict[GroupKey, datetime]:

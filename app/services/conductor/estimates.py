@@ -16,7 +16,7 @@ how long the task really took. Sizes are the snapshots' sizes as PBS lists them.
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 from statistics import median
 from typing import Any
 
@@ -121,3 +121,19 @@ def pull_seconds(size: int | None, bps: int, factor: float | None) -> int | None
     if not size or bps <= 0:
         return None
     return max(1, int(size * 8 / bps * (factor if factor is not None else 1.0)))
+
+
+def end_in_spans(now: datetime, remaining_s: float, spans: Sequence[tuple[datetime, datetime]]) -> datetime | None:
+    """When `remaining_s` of work that only goes on inside `spans` (open stretches from `now` on) is done;
+    None when they do not hold that much. Without spans: straight on from `now`."""
+    if not spans:
+        return now + timedelta(seconds=remaining_s)
+    for start, end in spans:
+        start = max(start, now)
+        room = (end - start).total_seconds()
+        if room <= 0:
+            continue
+        if remaining_s <= room:
+            return start + timedelta(seconds=remaining_s)
+        remaining_s -= room
+    return None
