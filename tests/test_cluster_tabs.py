@@ -66,6 +66,38 @@ class ClusterTabsTest(ClusterPageCase):
         self.assertIn('data-open-dialog="conductor-cluster-handback"', ops)
         self.assertIn('data-readiness-eager="tab-run-ops"', ops)  # a failed check marks the tab
 
+    def test_after_no_return_the_tab_is_the_emergency_jobs_and_open_points_move_to_run(self) -> None:
+        from datetime import UTC, datetime, timedelta
+        from unittest import mock
+
+        from app.services.conductor import backup_exec
+
+        now = datetime.now(UTC)
+        db.set_conductor_cluster(self.cid, mode="active", no_return_at=now, no_return_by="alice@example.com")
+        html = self.page(ADMIN)
+        self.assertEqual(self.tabs(html), ["overview", "run", "run-maintenance", "run-settings", "run-ops"])
+        bar = re.search(r'role="tablist".*?</div>', html, re.S).group(0)
+        self.assertIn(">Emergency jobs<", bar)
+        self.assertNotIn(">Operation<", bar)
+        ops = panel(html, "run-ops")
+        self.assertIn('id="jobs"', ops)
+        for gone in ('id="cluster-active"', 'id="readiness"', "<details", "conductor-cluster-handback"):
+            self.assertNotIn(gone, ops)
+        self.assertNotIn('id="cluster-active"', html)  # nothing open: no box anywhere
+        # an open point (PVE refused a guest): its box and the tab's mark are in the Run tab
+        refused = {(self.cid, 100): (now + timedelta(hours=1), "guest is locked")}
+        with mock.patch.dict(backup_exec._guest_refused, refused):
+            html = self.page(ADMIN)
+        run, ops = panel(html, "run"), panel(html, "run-ops")
+        box = run[run.index('id="cluster-active"') :].split("</fieldset>")[0]
+        self.assertIn("Open points", box)
+        self.assertIn("guest is locked", box)
+        self.assertNotIn("conductor-takeover-actions", box)
+        self.assertNotIn('id="cluster-active"', ops)
+        bar = re.search(r'role="tablist".*?</div>', html, re.S).group(0)
+        self.assertRegex(bar, r'id="tab-run"[^>]*>Run<span class="tab-marker')
+        self.assertNotRegex(bar, r'id="tab-run-ops"[^>]*>Emergency jobs<span')
+
     def test_an_active_cluster_lists_only_the_emergency_jobs(self) -> None:
         db.set_conductor_cluster(self.cid, mode="active")
         ops = panel(self.page(ADMIN), "run-ops")

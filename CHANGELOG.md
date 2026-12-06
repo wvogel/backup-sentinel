@@ -5,6 +5,15 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.18.3] - 2026-12-06
+
+### Fixed
+- The Run tab listed a datastore's prunes and verifies of ANOTHER cluster's namespace on a shared datastore as if they were this cluster's. A decision about a group in a namespace only another cluster writes or copies into is no longer listed; a garbage collection still is (it concerns the whole datastore).
+
+### Changed
+- After *No way back* the open points of the active operation (a guest PVE refused, a held target) are shown as *Open points* in the *Run* tab, which then carries the mark; the tab *Emergency jobs* holds nothing but the jobs.
+- Tests: the page test of *PVE prunes by itself* no longer counts the running-backup refresh a page load starts in the background (it failed a pipeline by timing).
+
 ## [v4.18.2] - 2026-12-06
 
 ### Changed

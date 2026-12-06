@@ -3,16 +3,17 @@
     cluster_takeover.page_view. Every role sees the state; admins the buttons. Switch to active opens a confirm
     box whose content (the fresh checklist, what is switched off, the targets) is loaded when it opens. -#}
 {%- set ca = cluster_active %}
+{#- `ca_points_only` (after "Kein Zurück", in the tab "Ablauf"): only the open points - no state, no buttons. -#}
 <fieldset class="dash-section conductor-cluster-active" id="cluster-active">
-  <legend>{{ t('conductor_backup.box_title') }}</legend>
-  {%- set outcome = request.query_params.get('cluster_takeover') if request else None %}
+  <legend>{{ t('conductor_backup.points_title') if ca_points_only else t('conductor_backup.box_title') }}</legend>
+  {%- set outcome = request.query_params.get('cluster_takeover') if request and not ca_points_only else None %}
   {%- if outcome in ('active', 'refused', 'stopped', 'handed_back', 'handed_back_partial', 'no_return') %}
   <p class="{{ 'pve-retention-notice is-ok' if outcome in ('active', 'handed_back', 'no_return') else 'conductor-takeover-warn' }}" role="status">{{ t('conductor_backup.notice_' ~ outcome) }}</p>
   {%- endif %}
   {%- if ca.mode == 'active' %}
   {%- set active_tip = (t('conductor_backup.active_since_tip', time=ca.active_since.strftime('%d.%m.%Y %H:%M')) ~ '\n' if ca.active_since else '') ~ t('conductor_backup.active_hint') %}
   {%- if ca.no_return %}{% set active_tip = active_tip ~ '\n' ~ t('conductor_backup.no_return_since_tip', time=ca.no_return.at|datetime_local('%d.%m.%Y %H:%M'), user=ca.no_return.by) %}{% endif %}
-  <p><strong>{{ t('conductor_backup.state_active') }}</strong> <span class="help-dot" tabindex="0" role="img" aria-label="{{ active_tip }}" data-tooltip="{{ active_tip }}">?</span></p>
+  {%- if not ca_points_only %}<p><strong>{{ t('conductor_backup.state_active') }}</strong> <span class="help-dot" tabindex="0" role="img" aria-label="{{ active_tip }}" data-tooltip="{{ active_tip }}">?</span></p>{% endif %}
   {%- if ca.refused_guests %}
   <div class="conductor-takeover-warn" role="status">
     <p><strong>{{ t('conductor_backup.refused_guests_title') }}</strong></p>
@@ -61,7 +62,7 @@
   </ul>
   {%- endif %}
   {%- endif %}
-  {%- if role == 'admin' and (ca.can_take or ca.can_hand_back or ca.can_no_return) %}
+  {%- if role == 'admin' and not ca_points_only and (ca.can_take or ca.can_hand_back or ca.can_no_return) %}
   <div class="conductor-takeover-actions">
     {%- if ca.can_take %}
     <button type="button" class="button-primary" data-takeover-open="conductor-cluster-take" data-takeover-url="/clusters/{{ cluster.slug }}/conductor/activate-preview">{{ t('conductor_backup.take_button') }}</button>

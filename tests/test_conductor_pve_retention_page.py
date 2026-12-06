@@ -61,6 +61,12 @@ class PveRetentionPage(ClusterPageCase):
     def page(self, headers: dict, query: str = "") -> str:
         return html_lib.unescape(super().page(headers, query))
 
+    def asked_pve(self) -> int:
+        """How many calls the PAGE made to PVE. Not counted: the running-backup refresh a page load starts in the
+        background (`proxmox_progress._peek`, GET /nodes/<node>/tasks) - it finishes whenever it likes, also
+        between two counts (a CI run failed on exactly that, 2026-12-06)."""
+        return len([c for c in self.fake.calls if not re.fullmatch(r"/nodes/[^/]+/tasks", c[1])])
+
     def stored(self, text: str) -> None:
         db.replace_pve_storages(
             self.cid, proxmox.pve_storages([{"storage": "pbs-a", "type": "pbs", "prune-backups": text}])
@@ -107,12 +113,12 @@ class PveRetentionPage(ClusterPageCase):
         pve_retention.wait_for_rights()
         self.assertTrue([c for c in self.fake.calls if c[1] == "/access/permissions"])  # asked in the background
         pve_retention.reset_rights()
-        asked = len(self.fake.calls)
+        asked = self.asked_pve()
         html = self.page(OPERATOR)
         self.assertIn("pve-prune-box", html)
         self.assertNotIn("pve-retention-off", html)
         self.assertNotIn('id="pve-off-storage-pbs_2da"', html)
-        self.assertEqual(len(self.fake.calls), asked)  # an operator's page asks PVE nothing
+        self.assertEqual(self.asked_pve(), asked)  # an operator's page asks PVE nothing
 
         def box_of(page: str) -> str:
             return re.search(r'<fieldset class="dash-section pve-prune-box.*?</fieldset>', page, re.S).group(0)

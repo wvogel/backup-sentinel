@@ -1889,6 +1889,7 @@
   "conductor_backup.notice_stopped": "Aktiv schalten abgebrochen; der Cluster bleibt im Dry-Run (Details im Protokoll).",
   "conductor_backup.notice_handed_back": "Der Cluster ist zurückgegeben; die Backup-Jobs laufen wieder.",
   "conductor_backup.notice_no_return": "Kein Zurück ist festgelegt.",
+  "conductor_backup.points_title": "Offene Punkte",
   "conductor_backup.no_return_button": "Kein Zurück …",
   "conductor_backup.no_return_help": "Sentinel dirigiert dauerhaft: „Zurückgeben“ und „Bereitschaft“ entfallen, die gemerkten PVE-Jobs werden verworfen (sie bleiben in PVE aus). Die Notfall-Jobs richtet Sentinel selbst ein. Nicht umkehrbar.",
   "conductor_backup.no_return_title": "Kein Zurück: {cluster}",

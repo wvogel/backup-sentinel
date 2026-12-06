@@ -581,6 +581,14 @@ def timeline(
         other = elsewhere(place, grp)
         return other[0] if other else names.get(grp)  # nobody else's: this cluster's name for the id, as before
 
+    def anothers(row: Mapping[str, Any]) -> bool:
+        """A datastore's own decision (prune, verify, protect: no cluster on the row) about a group in a
+        namespace only ANOTHER cluster writes or copies into: on a shared datastore that is the other cluster's
+        business and not listed here (operator decision 2026-12-06). A row without a group (a GC) concerns
+        every cluster of the datastore."""
+        place = (row["pbs_host"], row["store"], row["ns"] or "")
+        return bool(row["grp"]) and row["cluster_id"] is None and place not in places[0] and place in places[1]
+
     abort_reasons = {  # an abort row names the virtual task it ended in its upid
         int(r["upid"].removeprefix(VIRTUAL_PREFIX)): r["reason"]
         for r in rows
@@ -592,6 +600,8 @@ def timeline(
             continue
         mine = row["cluster_id"] == cluster_id
         if not mine and (row["cluster_id"] is not None or (row["pbs_host"], row["store"]) not in stores):
+            continue
+        if anothers(row):
             continue
         bar = {
             "id": row["id"],
@@ -639,7 +649,7 @@ def timeline(
         mine = row["cluster_id"] == cluster_id or (
             row["cluster_id"] is None and (row["pbs_host"], row["store"]) in stores
         )
-        if kind is None or not mine:
+        if kind is None or not mine or anothers(row):
             continue
         task = task_of.get(row.get("task_id"))
         active_decisions.append(

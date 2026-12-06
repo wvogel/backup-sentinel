@@ -1889,6 +1889,7 @@
   "conductor_backup.notice_stopped": "Switch to active stopped; the cluster stays in dry run (details in the log).",
   "conductor_backup.notice_handed_back": "The cluster is handed back; its backup jobs run again.",
   "conductor_backup.notice_no_return": "No way back is set.",
+  "conductor_backup.points_title": "Open points",
   "conductor_backup.no_return_button": "No way back …",
   "conductor_backup.no_return_help": "Sentinel conducts for good: “Hand back” and “Readiness” go, the remembered PVE jobs are discarded (they stay off in PVE). Sentinel sets up the emergency jobs itself. Cannot be undone.",
   "conductor_backup.no_return_title": "No way back: {cluster}",

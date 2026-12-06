@@ -193,6 +193,28 @@ class SharedDatastoreTimelineTests(unittest.TestCase):
         ends = {r["ns"]: r["expected_end"] for r in data["real"] if r["kind"] == "verify"}
         self.assertEqual(ends, {"a": start + timedelta(hours=4), "b": None})
 
+    def test_a_datastores_decision_about_another_clusters_namespace_is_not_listed(self) -> None:
+        """Seen live 2026-12-06: a cluster's Run tab listed the prunes of another cluster's namespace on a
+        shared datastore as if they were its own."""
+        self.targets("a", "b")
+        at = NOW - timedelta(hours=1)
+        rows = [
+            dryrun.decision_row(Action("prune", ds=(HOST, "store-a"), ns=ns, group="vm/100", reason="retention"),
+                                at, 0, mode="active")
+            for ns in ("a", "b", "old")
+        ]  # fmt: skip
+        rows.append(dryrun.decision_row(Action("start_gc", ds=(HOST, "store-a"), reason="gc_due"), at, 3600,
+                                        mode="active"))  # fmt: skip
+        db.insert_conductor_decisions(rows)
+
+        def listed(cid: int) -> list[tuple]:
+            data = dryrun.timeline(cid, NOW - timedelta(hours=24), NOW + timedelta(hours=12), now=NOW)
+            return sorted((d["kind"], d["ns"] or "") for d in data["active_decisions"])
+
+        # its own namespace, a namespace no cluster writes into, and the datastore's GC - not the other's
+        self.assertEqual(listed(self.cids[0]), [("gc", ""), ("prune", "a"), ("prune", "old")])
+        self.assertEqual(listed(self.cids[1]), [("gc", ""), ("prune", "b"), ("prune", "old")])
+
     def test_shared_namespace_without_a_pve_run_shows_no_name(self) -> None:
         self.targets("", "")
         self.writer("UPID:one", "", NOW - timedelta(hours=3))

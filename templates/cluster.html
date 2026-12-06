@@ -89,16 +89,18 @@
 {#- Operation: what the box "Aktiver Betrieb" warns about; while active also "PVE prunt selbst". A failed
     readiness check adds the marker from the browser (static/js/readiness-box.js). -#}
 {%- set ops_notes = [] %}
-{%- if has_ops and (cluster_active.refused_guests or cluster_active.target_held or cluster_active.held or cluster_active.refused or cluster_active.skipped) %}{% set _ = ops_notes.append(t('cluster.tab_ops_attention')) %}{% endif %}
+{%- set no_return = show_active and cluster_active.mode == 'active' and cluster_active.no_return %}
+{%- set ca_says = cluster_active and (cluster_active.refused_guests or cluster_active.target_held or cluster_active.held or cluster_active.refused or cluster_active.skipped) %}
+{%- set run_note = t('cluster.tab_ops_attention') if no_return and ca_says else '' %}
+{%- if has_ops and not no_return and (cluster_active.refused_guests or cluster_active.target_held or cluster_active.held or cluster_active.refused or cluster_active.skipped) %}{% set _ = ops_notes.append(t('cluster.tab_ops_attention')) %}{% endif %}
 {%- if is_active and pve_count %}{% set _ = ops_notes.append(t('pve_prune.marker')) %}{% endif %}
 {#- "Kein Zurück": the hand-back is closed for good. The tab then holds no takeover checklist; of it only an
     emergency job that is absent or not pushed still counts (`ops_problems`, shown in the box of the jobs). -#}
-{%- set no_return = is_active and cluster_active.no_return %}
 {%- if no_return and ops_problems %}{% set _ = ops_notes.append(t('cluster.tab_ops_emergency')) %}{% endif %}
 <div class="node-filter-bar settings-tabs" role="tablist" data-scroll-target aria-label="{{ t('cluster.tabs') }}">
   <button type="button" class="node-filter-button" role="tab" id="tab-overview" data-tab="overview" aria-controls="panel-overview">{{ t('cluster.tab_overview') }}</button>
   {%- if has_run %}
-  <button type="button" class="node-filter-button" role="tab" id="tab-run" data-tab="run" aria-controls="panel-run">{{ t('cluster.tab_run') }}</button>
+  <button type="button" class="node-filter-button" role="tab" id="tab-run" data-tab="run" aria-controls="panel-run">{{ t('cluster.tab_run') }}{% if run_note %}<span class="tab-marker tab-marker-pve" role="img" aria-label="{{ run_note }}" data-tooltip="{{ run_note }}">!</span>{% endif %}</button>
   {%- endif %}
   {%- if has_maintenance %}
   <button type="button" class="node-filter-button" role="tab" id="tab-run-maintenance" data-tab="run-maintenance" aria-controls="panel-run-maintenance">{{ t('cluster.tab_maintenance') }}{% if maint_status %}<span class="tab-marker tab-marker-maint" role="img" aria-label="{{ t('cluster.tab_maintenance_now') }}" data-tooltip="{{ maint_status.mark }}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3.6 17.4a1.4 1.4 0 0 0 2 2l5.7-5.7a4 4 0 0 0 5.4-5.4l-2.5 2.5-2-2z"/></svg></span>{% endif %}</button>
@@ -415,6 +417,9 @@
 {% if switch %}{% from "_conductor_switch.html" import line as switch_line with context %}{{ switch_line(switch, '/clusters/' ~ cluster.slug ~ '#run') }}{% endif %}
 {% if own_switch %}{% include "_conductor_cluster_switch.html" %}{% endif %}
 </div>{% endif %}
+{#- After "Kein Zurück" the open points of the active operation (a refused guest, a held target) live here:
+    the tab "Betrieb" is then "Notfall-Jobs" and holds nothing else. -#}
+{% if no_return and ca_says %}{% set ca_points_only = true %}{% include "_conductor_cluster_active.html" %}{% endif %}
 {#- A maintenance window of the cluster holds: its line (every role; admins can end it). -#}
 {% if maint_status %}{% set maint_tab = 'run' %}{% include "_conductor_maintenance_line.html" %}{% endif %}
 {#- Viewers and operators: the mode in one line (admins set it in the tab "Einstellungen"). -#}
@@ -452,10 +457,8 @@
 
 {%- if has_ops %}
 <div class="settings-tab-panel" id="panel-run-ops" role="tabpanel" aria-labelledby="tab-run-ops">
-{#- After "Kein Zurück" the tab is called "Notfall-Jobs" and is just that: the box "Aktiver Betrieb" shows only
-    while it holds an open point the operator has to decide (a refused guest, a held target). -#}
-{%- set ca_says = cluster_active and (cluster_active.refused_guests or cluster_active.target_held or cluster_active.held or cluster_active.refused or cluster_active.skipped) %}
-{% if not no_return or ca_says %}{% include "_conductor_cluster_active.html" %}{% endif %}{#- stage 3 -#}
+{#- After "Kein Zurück" the tab is called "Notfall-Jobs" and is just that (open points: tab "Ablauf"). -#}
+{% if not no_return %}{% set ca_points_only = false %}{% include "_conductor_cluster_active.html" %}{% endif %}{#- stage 3 -#}
 {%- if is_active %}
 {#- Short boxes first, the long checklist last. -#}
 {% if jobs_view %}{% set jobs_emergency = true %}{% set jobs_own = no_return %}{% include "_scheduled_jobs.html" %}{% endif %}
