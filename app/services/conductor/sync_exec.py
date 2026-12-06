@@ -43,9 +43,9 @@ from typing import Any
 
 from app import db
 from app.services.api_client import APIError
-from app.services.conductor import dryrun, executor, observer, offsite_ids, pbs_write
+from app.services.conductor import dryrun, estimates, executor, observer, offsite_ids, pbs_write
 from app.services.conductor.model import Action, GroupKey, State
-from app.services.conductor.settings import MARK
+from app.services.conductor.settings import LINE_MBIT, MARK
 from app.services.pbs import fetch_group_owner, fetch_sync_job_configs
 
 logger = logging.getLogger(__name__)
@@ -493,7 +493,25 @@ def _start(run: Any, action: Action) -> None:
         run.row(action, task_id=task_id, reason=executor.OUTCOME_UNKNOWN)
         return
     task_id = _record(run, action, conn, job_id, upid=upid, snapshot=snapshot)
-    run.row(action, seconds=dryrun.expected_seconds(action, run.obs.state, run.obs), upid=upid, task_id=task_id)
+    seconds, basis = _estimated(run, action, tick)
+    if basis is not None:  # a first pull, guessed by size: what it assumed, for the next guess
+        db.note_own_task_estimate(task_id, *basis)
+    run.row(action, seconds=seconds, upid=upid, task_id=task_id)
+
+
+def _estimated(run: Any, action: Action, tick: Any) -> tuple[int, tuple[int, int] | None]:
+    """(seconds, (bytes, bit/s) or None) of the pull just started. A first pull's guess by size shares the line
+    with the pulls started beside it in this tick too (the observed state does not show them yet)."""
+    state = run.obs.state
+    seconds = dryrun.expected_seconds(action, state, run.obs)
+    basis = state.sync_est_basis.get((*action.ds, action.ns, action.group))
+    if basis is None or not action.src:
+        return seconds, None
+    size, bps = basis
+    dst, src = action.ds[0], action.src[0]
+    extra = {h: tick.started_into.get(h, 0) + tick.started_out_of.get(h, 0) - 1 for h in {dst, src}}
+    now_bps = estimates.line_share(state.tasks, state.line_mbit, dst, src, LINE_MBIT, extra)
+    return max(1, int(seconds * bps / max(1, now_bps))), (size, now_bps)
 
 
 # --- abort ---

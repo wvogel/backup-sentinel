@@ -25,7 +25,9 @@ from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Any
 
+from app.services.conductor import estimates
 from app.services.conductor.model import GroupKey, State, Task
+from app.services.conductor.settings import LINE_MBIT
 
 SLACK = timedelta(minutes=2)
 OPEN_HOLD = timedelta(minutes=1)  # (f): renewed every observation while the own pull is open
@@ -88,6 +90,20 @@ def apply(
             if key not in last_sync or row["ended_at"] > last_sync[key]:
                 last_sync[key] = row["ended_at"]
             sync_est[key] = max(1, int((row["ended_at"] - row["started_at"]).total_seconds()))
+    # A group never pulled: its newest source snapshot over the pull's share of the line (`estimates`)
+    factors = estimates.pull_factors(own_rows)
+    basis: dict[GroupKey, tuple[int, int]] = {}
+    for g in state.guests:
+        if g.offsite is None or g.target is None or g.offsite in sync_est:
+            continue
+        done = [s for s in state.snaps.get(g.target, ()) if s.ended is not None and s.size]
+        if not done:
+            continue
+        size = max(done, key=lambda s: s.time).size
+        bps = estimates.line_share(tasks, state.line_mbit, g.offsite[0], g.target[0], LINE_MBIT)
+        seconds = estimates.pull_seconds(size, bps, factors.get((g.offsite[0], g.offsite[1])))
+        if seconds:
+            sync_est[g.offsite], basis[g.offsite] = seconds, (int(size), bps)
     hold = now + OPEN_HOLD
     for row in pulls:
         if row["ended_at"] is None and row["grp"]:
@@ -100,6 +116,7 @@ def apply(
             current = not_before.get(("sync", key))
             not_before[("sync", key)] = until if current is None else max(current, until)
     return replace(state, tasks=tuple(tasks), last_sync=last_sync, sync_est_s=sync_est, not_before=not_before,
+                   sync_est_basis=basis,
                    interrupted_pulls=interrupted(pulls))  # fmt: skip
 
 

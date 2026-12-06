@@ -72,6 +72,7 @@ class Snap:
     # before the flag was read, or an own protect/unprotect of unknown outcome
     # the next listing has not shown yet): nothing is decided on an unknown flag.
     protected: bool | None = False
+    size: int | None = None  # bytes as PBS lists the snapshot (None: not listed with one)
 
 
 @dataclass(frozen=True, slots=True)
@@ -189,6 +190,12 @@ class State:
     # target pbs_host -> pulls at once from ONE source PBS into it (missing: no limit beside the one per PBS)
     pulls_per_link: Mapping[str, int] = field(default_factory=dict)
     sync_est_s: Mapping[GroupKey, int] = field(default_factory=dict)  # offsite group -> seconds
+    # --- estimates by size (`estimates`) ---
+    line_mbit: Mapping[str, int] = field(default_factory=dict)  # pbs_host -> its line (up and down alike)
+    verify_rate: Mapping[DsKey, float] = field(default_factory=dict)  # datastore -> seconds per byte verified
+    verify_est_bytes: Mapping[GroupKey, int] = field(default_factory=dict)  # what `verify_est_s` assumed
+    # offsite group -> (bytes, bit/s) a FIRST pull's estimate assumed (a group pulled before: its last duration)
+    sync_est_basis: Mapping[GroupKey, tuple[int, int]] = field(default_factory=dict)
     global_pause_until: datetime | None = None
     global_stopped: bool = False
     # offsite group -> end of its last successful pull. "Pulled this cycle"

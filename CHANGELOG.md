@@ -5,6 +5,17 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.19.0] - 2026-12-06
+
+### Added
+- Estimates by size. A verify is guessed from what it reads (the largest open snapshot in full, 5 % of each further one) times the datastore's pace, learned from Sentinel's own finished verifies there. A group's first sync is guessed from the newest source snapshot's size over its share of the line; later syncs keep the duration of the last pull. Until now both were the last run's duration or a flat hour.
+- *Line (Mbit/s)* behind a PBS's gear (up and down alike, empty = 600). Pulls running at a PBS at once share its line. The field limits no speed.
+- A running verify whose log gives no pace yet shows "≈ done 14:30" in its tooltip in place of "no progress reported yet".
+
+### Changed
+- Guessed ends are marked "≈" ("≈ until 22:00") in the Run tab.
+- The estimates steer the plan as before, now with the new values: a verify waits for a backup of its group that would be due before it ends, and a first pull that does not fit the rest of its window waits for the next one.
+
 ## [v4.18.5] - 2026-12-06
 
 ### Fixed

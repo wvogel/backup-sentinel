@@ -630,6 +630,20 @@ MIGRATIONS: list[tuple[int, str, list[str]]] = [
             "ALTER TABLE conductor_cluster ADD COLUMN IF NOT EXISTS no_return_by TEXT",
         ],
     ),
+    (
+        47,
+        "Conductor: estimates by size (snapshot sizes, a PBS's line, what an estimate assumed)",
+        # A snapshot's size as PBS lists it (NULL: not listed since); a PBS's line in Mbit/s (NULL = inherit,
+        # built-in 600); what the estimate of an own verify or pull assumed (bytes to read or move, and for a
+        # pull its share of the line in bit/s), so the next estimate learns from how long it really took.
+        # Additive.
+        [
+            "ALTER TABLE pbs_snapshots ADD COLUMN IF NOT EXISTS size_bytes BIGINT",
+            "ALTER TABLE conductor_pbs ADD COLUMN IF NOT EXISTS line_mbit INTEGER",
+            "ALTER TABLE conductor_tasks ADD COLUMN IF NOT EXISTS est_bytes BIGINT",
+            "ALTER TABLE conductor_tasks ADD COLUMN IF NOT EXISTS est_bps BIGINT",
+        ],
+    ),
 ]
 
 

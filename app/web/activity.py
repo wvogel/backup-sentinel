@@ -100,7 +100,47 @@ def _percent(progress: dict[str, Any]) -> int | None:
     return int(progress["percent"]) if progress.get("percent") is not None else None
 
 
-def task_lines(task: dict[str, Any], now: datetime, with_store: bool, name: Namer | None = None) -> list[str]:
+Guess = Callable[[dict[str, Any]], datetime | None]  # a running task -> when it is guessed to end
+
+
+def _guesser(pbs_id: int) -> Guess:
+    """When a running verify of a group (or of one snapshot) is guessed to end, by size: what it reads times the
+    datastore's pace (`estimates`), from the last tick's state. None where that is not known."""
+    found: dict[str, Any] = {}
+
+    def guess(task: dict[str, Any]) -> datetime | None:
+        try:
+            from app.services.conductor import engine, estimates, proposal_store
+
+            split = _split(task.get("target") or "")
+            if task["kind"] != "verify" or split is None or not task.get("started"):
+                return None
+            if not found:
+                last = engine.last()
+                found["state"] = last[0].state if last is not None else None
+                found["host"] = proposal_store.pbs_hosts().get(pbs_id)
+            state, host = found["state"], found["host"]
+            if state is None or host is None:
+                return None
+            ns, group, rest = split
+            key = (host, task["store"], ns, group)
+            if rest and len(rest[0]) == 8:  # one snapshot, its time as PBS writes it in a worker id
+                at = datetime.fromtimestamp(int(rest[0], 16), UTC)
+                size = estimates.snapshot_bytes(state.snaps.get(key, ()), at)
+            else:
+                size = state.verify_est_bytes.get(key)
+            rate = estimates.verify_rate(state.verify_rate, (host, task["store"]))
+            seconds = estimates.verify_seconds(size, rate)
+            return task["started"] + timedelta(seconds=seconds) if seconds else None
+        except Exception:  # a guess never takes the tooltip down
+            return None
+
+    return guess
+
+
+def task_lines(
+    task: dict[str, Any], now: datetime, with_store: bool, name: Namer | None = None, guess: Guess | None = None
+) -> list[str]:
     progress, started = task.get("progress") or {}, task.get("started")
     head = _what(task, name) + (f" · {task['store']}" if with_store else "")
     if started:
@@ -117,6 +157,8 @@ def task_lines(task: dict[str, Any], now: datetime, with_store: bool, name: Name
         eta = verify_eta(started, progress.get("percent"), now)
         if eta:
             details.append(t("activity.eta", when=_when(eta, now)))
+        elif guess is not None and (end := guess(task)) is not None:  # no pace in the log yet: by size
+            details.append(t("activity.eta_guess_late" if end <= now else "activity.eta_guess", when=_when(end, now)))
     else:
         from app.services.conductor.timeline_view import gc_live_line
 
@@ -211,11 +253,11 @@ def view(pbs_id: int | None, now: datetime | None = None, cluster_id: int | None
     now = now or datetime.now(UTC)
     stores: dict[str, dict[str, Any]] = {}
     lines: list[str] = []
-    name = _namer(pbs_id)
+    name, guess = _namer(pbs_id), _guesser(pbs_id)
     for task in tasks:
-        lines += task_lines(task, now, with_store=True, name=name)
+        lines += task_lines(task, now, with_store=True, name=name, guess=guess)
         store = stores.setdefault(task["store"], {"kinds": {}, "lines": []})
-        store["lines"] += task_lines(task, now, with_store=False, name=name)
+        store["lines"] += task_lines(task, now, with_store=False, name=name, guess=guess)
         percent = _percent(task.get("progress") or {})
         if store["kinds"].get(task["kind"]) is None:
             store["kinds"][task["kind"]] = percent

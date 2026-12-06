@@ -1,0 +1,123 @@
+"""How long a verify or a first pull will take, guessed from sizes (operator design 2026-12-06). Pure.
+
+A verify: what it reads (`data_bytes` of the snapshots it takes) times the datastore's pace, learned from
+Sentinel's own finished verifies there (`verify_rates`: seconds per byte, the median of the latest ones). A
+datastore without one of its own borrows the median of the others.
+
+A first pull of a group: the newest source snapshot's size (a pull copies with `transfer-last=1`) over the
+pull's share of the line (`line_share`: each PBS has one line, up and down alike, and the pulls running at a
+PBS share it evenly), times what earlier first pulls into the datastore really needed of that
+(`pull_factors`: zeros, compression and chunks already there make a pull move less than the snapshot's size).
+A group pulled before keeps the duration of its last pull (`offsite_observe`).
+
+Every estimate remembers what it assumed (`conductor_tasks.est_bytes`, `est_bps`), so the next one learns from
+how long the task really took. Sizes are the snapshots' sizes as PBS lists them."""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping, Sequence
+from datetime import datetime
+from statistics import median
+from typing import Any
+
+from app.services.conductor.model import DsKey, GroupKey, Snap, Task
+
+EXTRA_SHARE = 0.05  # of each further snapshot one task reads: a chunk is read once per task
+SAMPLES = 10  # the latest finished tasks a pace is learned from
+MIN_SAMPLE_S = 60  # a shorter task says nothing about the pace (start-up, an empty snapshot)
+FACTOR_RANGE = (0.02, 2.0)
+
+
+def data_bytes(sizes: Sequence[int | None]) -> int | None:
+    """What ONE task reads of these snapshots of one group: the largest in full and EXTRA_SHARE of each
+    further one (None: no size known)."""
+    known = sorted((int(s) for s in sizes if s), reverse=True)
+    if not known:
+        return None
+    return int(known[0] + EXTRA_SHARE * sum(known[1:]))
+
+
+def open_bytes(snaps: Iterable[Snap]) -> int | None:
+    """What a verify of the group reads now: its finished snapshots not verified on this datastore."""
+    return data_bytes([s.size for s in snaps if s.ended is not None and s.verified is None])
+
+
+def snapshot_bytes(snaps: Iterable[Snap], at: datetime) -> int | None:
+    return next((s.size for s in snaps if s.time == at and s.size), None)
+
+
+def _key(row: Mapping[str, Any]) -> GroupKey:
+    return (row["pbs_host"], row["store"], row["ns"] or "", row["grp"] or "")
+
+
+def _seconds(row: Mapping[str, Any]) -> float:
+    return (row["ended_at"] - row["started_at"]).total_seconds()
+
+
+def verify_rates(own_rows: Iterable[Mapping[str, Any]], snaps: Mapping[GroupKey, Sequence[Snap]]) -> dict[DsKey, float]:
+    """Datastore -> seconds per byte, from Sentinel's finished verifies there. What a verify read: what its
+    estimate assumed (`est_bytes`), else - a verify of one snapshot started before that was stored - the
+    snapshot's size while it is still listed."""
+    found: dict[DsKey, list[tuple[datetime, float]]] = {}
+    for row in own_rows:
+        if row["kind"] != "verify" or not row.get("ok") or row.get("ended_at") is None or not row.get("grp"):
+            continue
+        seconds = _seconds(row)
+        size = row.get("est_bytes")
+        if not size and row.get("snapshot_time") is not None:
+            size = snapshot_bytes(snaps.get(_key(row), ()), row["snapshot_time"])
+        if size and seconds >= MIN_SAMPLE_S:
+            found.setdefault((row["pbs_host"], row["store"]), []).append((row["ended_at"], seconds / size))
+    return {ds: median(rate for _at, rate in sorted(rows)[-SAMPLES:]) for ds, rows in found.items()}
+
+
+def verify_rate(rates: Mapping[DsKey, float], ds: DsKey) -> float | None:
+    """The datastore's pace, else the median of the others (None: no verify measured anywhere)."""
+    if ds in rates:
+        return rates[ds]
+    return median(rates.values()) if rates else None
+
+
+def verify_seconds(size: int | None, rate: float | None) -> int | None:
+    return max(1, int(size * rate)) if size and rate else None
+
+
+def pull_factors(own_rows: Iterable[Mapping[str, Any]]) -> dict[DsKey, float]:
+    """Target datastore -> how much of "size over the share of the line" a first pull really took there."""
+    found: dict[DsKey, list[tuple[datetime, float]]] = {}
+    for row in own_rows:
+        if row["kind"] != "sync" or not row.get("ok") or row.get("ended_at") is None:
+            continue
+        size, bps = row.get("est_bytes"), row.get("est_bps")
+        seconds = _seconds(row)
+        if size and bps and seconds >= MIN_SAMPLE_S:
+            factor = seconds * bps / (size * 8)
+            found.setdefault((row["pbs_host"], row["store"]), []).append((row["ended_at"], factor))
+    low, high = FACTOR_RANGE
+    return {ds: min(high, max(low, median(f for _at, f in sorted(rows)[-SAMPLES:]))) for ds, rows in found.items()}
+
+
+def line_share(
+    tasks: Iterable[Task],
+    lines: Mapping[str, int],
+    dst: str,
+    src: str,
+    default: int,
+    extra: Mapping[str, int] | None = None,
+) -> int:
+    """The bit/s a NEW pull from `src` into `dst` gets: each PBS's line split evenly over the pulls that run
+    at it (as target or source) and this one; the smaller of both ends. `extra`: pbs_host -> pulls started
+    beside it that `tasks` does not show yet."""
+    tasks = list(tasks)
+
+    def share(host: str) -> float:
+        running = sum(1 for t in tasks if t.kind == "sync" and host in (t.ds[0], t.src[0] if t.src else None))
+        return int(lines.get(host) or default) * 1_000_000 / (running + max(0, (extra or {}).get(host, 0)) + 1)
+
+    return int(min(share(dst), share(src)))
+
+
+def pull_seconds(size: int | None, bps: int, factor: float | None) -> int | None:
+    if not size or bps <= 0:
+        return None
+    return max(1, int(size * 8 / bps * (factor if factor is not None else 1.0)))

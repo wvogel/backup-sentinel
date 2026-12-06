@@ -347,12 +347,14 @@ def _pbs_dialogs(topology: Mapping[str, Any], hosts: Mapping[int, str], inh: Inh
                 )
             inherited_pulls = chain.resolve_pulls(None, inh.app)
             inherited_link = chain.resolve_link_pulls(None, inh.app)
+            inherited_line = chain.resolve_line(None, inh.app)
             result[conn_id] = {
                 "host": host,
                 "title": t("conductor.pbs_title", pbs=name),
                 "row": row,
                 "pulls": {"value": inherited_pulls.value, "title": inh.label(inherited_pulls.source)},
                 "link_pulls": {"value": inherited_link.value, "title": inh.label(inherited_link.source)},
+                "line": {"value": inherited_line.value, "title": inh.label(inherited_line.source)},
                 "gc": _app_only(inh, "gc_interval_days"),
                 "verify": _app_only(inh, "verify_recheck_days"),
                 "verify_every": _app_only(inh, "verify_every_days"),

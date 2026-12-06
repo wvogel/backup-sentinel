@@ -341,7 +341,8 @@ class ObserverTestCase(unittest.TestCase):
 
     def snapshot(self, pbs_id: int, store: str, group: str, at: datetime, ns: str = "", **kw) -> None:
         btype, bid = group.split("/")
-        fields = ("backup_type", "backup_id", "backup_time", "finished", "verify_state", "verify_upid", "encrypted")
+        fields = ("backup_type", "backup_id", "backup_time", "finished", "verify_state", "verify_upid", "encrypted",
+                  "size_bytes")  # fmt: skip
         existing = [r for r in db.list_pbs_snapshots([pbs_id]) if (r["store"], r["ns"]) == (store, ns)]
         rows = [{f: r[f] for f in fields} for r in existing]
         rows.append({"backup_type": btype, "backup_id": bid, "backup_time": _ts(at), **kw})
@@ -600,6 +601,10 @@ class ObserverTestCase(unittest.TestCase):
         self.assertEqual(state.pulls_per_direction["pbs-a.example.de"], 2)
         db.set_conductor_pbs("pbs-a.example.de", pulls_per_direction=3)
         self.assertEqual(observer.observe(NOW).pulls_per_direction["pbs-a.example.de"], 3)
+        # a PBS's line for the estimates: 600 Mbit/s unless the PBS says otherwise
+        self.assertEqual(state.line_mbit["pbs-a.example.de"], 600)
+        db.set_conductor_pbs("pbs-a.example.de", line_mbit=1000)
+        self.assertEqual(observer.observe(NOW).line_mbit["pbs-a.example.de"], 1000)
         # The route's own windows win over the defaults.
         db.update_conductor_route(rid, windows=[{"from": [5, "11:00"], "to": [5, "14:00"]}])
         self.assertTrue(next(r for r in observer.observe(NOW).routes if r.id == rid).window_open)
@@ -999,6 +1004,28 @@ class ObserverTestCase(unittest.TestCase):
         self.history(self.pbs_b, "verify", "store-b", "vm/100", at + timedelta(hours=2), 15, True)
         observer.invalidate()
         self.assertEqual(observer.observe(NOW).snaps[offsite][0].verified, at + timedelta(hours=2, minutes=15))
+
+    def test_a_verify_is_guessed_by_the_open_snapshots_size_and_the_datastores_pace(self) -> None:
+        _, primary = self.offsite_setup()
+        gb = 1024**3
+        self.snapshot(self.pbs_a, "store-a", "vm/100", NOW - timedelta(days=2), size_bytes=200 * gb)
+        self.snapshot(self.pbs_a, "store-a", "vm/100", NOW - timedelta(days=1), size_bytes=100 * gb)
+        self.history(self.pbs_a, "verify", "store-a", "vm/100", NOW - timedelta(days=5), 283, True)
+        state = observer.observe_full(NOW).state
+        self.assertEqual([s.size for s in state.snaps[primary]], [200 * gb, 100 * gb])
+        self.assertEqual(state.verify_est_s[primary], 283 * 60)  # no pace measured yet: the last verify's time
+        self.assertEqual(state.verify_est_bytes[primary], 205 * gb)  # what the next verify will have read
+        # an own verify of another group there read 50 GB in 500 s: 10 s per GB
+        started = NOW - timedelta(days=3)
+        task = db.record_own_task(pbs_host="pbs-a.example.de", store="store-a", grp="vm/999", kind="verify",
+                                  upid="UPID:pbs:v", started_at=started, ended_at=started + timedelta(seconds=500),
+                                  ok=True)  # fmt: skip
+        db.note_own_task_estimate(task, 50 * gb)
+        observer.reset()
+        observer.invalidate()
+        state = observer.observe_full(NOW).state
+        self.assertEqual(state.verify_est_bytes[primary], 205 * gb)  # the largest in full, 5 % of the other
+        self.assertEqual(state.verify_est_s[primary], 2050)
 
     def test_verify_duration_and_next_window_come_from_the_database_every_tick(self) -> None:
         # What a verify's wait for a write of its group needs (planner.verify_wait): survives a restart.

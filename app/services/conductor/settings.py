@@ -53,6 +53,8 @@ PULLS_PER_DIRECTION = 1
 # Per link (one source PBS -> one target PBS), set at the target PBS: at most this many pulls at once, beside the
 # limit per PBS. The built-in is the largest value: no limit of its own.
 PULLS_PER_LINK = 8
+LINE_MBIT = 600  # a PBS's line, up and down alike: what a first pull's estimate divides its size by
+LINE_MBIT_MAX = 100_000
 # The daytime window of the hourly cadence (per cluster; stage 3, D1) and N when a guest has none stored.
 HOURLY_START = "07:00"
 HOURLY_END = "19:00"
@@ -147,6 +149,7 @@ BUILTINS: dict[str, Any] = {
     "cycle_start": DEFAULT_CYCLE,
     "pulls_per_direction": PULLS_PER_DIRECTION,
     "pulls_per_link": PULLS_PER_LINK,
+    "line_mbit": LINE_MBIT,
     "hourly_start": HOURLY_START,  # per cluster only (no app default): `resolve_cluster_value`
     "hourly_end": HOURLY_END,
 }
@@ -259,6 +262,11 @@ def resolve_pulls(pbs_row: Mapping | None, app: Mapping | None) -> Resolved:
 def resolve_link_pulls(pbs_row: Mapping | None, app: Mapping | None) -> Resolved:
     """Pulls at once from ONE source PBS into this (target) PBS."""
     return resolve_value("pulls_per_link", [(PBS, pbs_row)], app)
+
+
+def resolve_line(pbs_row: Mapping | None, app: Mapping | None = None) -> Resolved:
+    """The PBS's line in Mbit/s (up and down alike): its own value, else the built-in LINE_MBIT."""
+    return resolve_value("line_mbit", [(PBS, pbs_row)], app)
 
 
 def resolve_cluster_value(field: str, cluster_row: Mapping | None, app: Mapping | None) -> Resolved:

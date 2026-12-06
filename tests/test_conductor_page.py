@@ -761,6 +761,7 @@ class ConductorPageTestCase(unittest.TestCase):
         self.assertIn('name="pbs_host" value="pbs-a.example.de"', dialog)
         for field in (
             "pulls_per_direction",
+            "line_mbit",
             "gc_interval_days",
             "verify_recheck_days",
             "pbs.daily.keep-daily",

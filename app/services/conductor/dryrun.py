@@ -24,7 +24,7 @@ from typing import Any
 
 from app import db
 from app.services import job_view, topology_store
-from app.services.conductor import observer
+from app.services.conductor import estimates, observer
 from app.services.conductor.model import Action, GroupKey, Snap, State, Task
 from app.services.conductor.planner import expected_backup_s, plan, verify_waits
 
@@ -193,6 +193,20 @@ def _in_dry_run(action: Action, state: State, route_modes: Mapping[int, str] | N
     return any(d.key == action.ds and d.mode == "dry_run" for d in state.datastores)
 
 
+def verify_estimate(action: Action, state: State) -> tuple[int | None, int | None]:
+    """(seconds, bytes) a verify the action starts is guessed to take by size (`estimates`): of the snapshots
+    it names, else of the group's open ones. The bytes are known without a pace too: the first verify with a
+    size is what the datastore's pace is learned from."""
+    group = (*action.ds, action.ns, action.group)
+    if action.snapshots:
+        snaps = state.snaps.get(group, ())
+        size = estimates.data_bytes([estimates.snapshot_bytes(snaps, at) for at in action.snapshots])
+    else:
+        size = state.verify_est_bytes.get(group)
+    seconds = estimates.verify_seconds(size, estimates.verify_rate(state.verify_rate, action.ds))
+    return seconds, size
+
+
 def expected_seconds(action: Action, state: State, obs: observer.Observation) -> int:
     """How long the task an action starts will take (a prune: no time): the virtual task's length here,
     the expected end of a real one in the executor's decision row (one estimate for both)."""
@@ -206,7 +220,7 @@ def expected_seconds(action: Action, state: State, obs: observer.Observation) ->
     if action.kind == "start_sync":
         return state.sync_est_s.get(group) or UNKNOWN_S
     if action.kind == "start_verify":
-        return obs.verify_est_s.get(group) or UNKNOWN_S
+        return verify_estimate(action, state)[0] or obs.verify_est_s.get(group) or UNKNOWN_S
     if action.kind == "start_gc":
         return obs.gc_est_s.get(action.ds) or UNKNOWN_S
     return 0

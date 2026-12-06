@@ -144,7 +144,7 @@ class PositionTests(ViewTestCase):
         (bar,) = row_bars(view, DS, False)
         self.assertAlmostEqual(float(bar["guess_x"]), float(view["now"]["x"]), places=2)  # from now ...
         self.assertAlmostEqual(float(bar["guess_w"]), 3 / 36 * 100, places=2)  # ... three more hours
-        self.assertIn("probably until 28.11. 22:00 (estimate)", bar["tip"])
+        self.assertIn("≈ until 28.11. 22:00", bar["tip"])
         self.assertTrue(view["legend_guess"])
 
     def test_no_guess_without_an_estimate_for_a_finished_task_or_one_past_its_estimate(self) -> None:
@@ -155,7 +155,7 @@ class PositionTests(ViewTestCase):
         bars = row_bars(view, DS, False) + row_bars(view, "node:pve1", False)
         self.assertEqual([b["guess_w"] for b in bars], [None, None, None])
         self.assertFalse(view["legend_guess"])
-        self.assertIn("takes longer than estimated (estimate: until 28.11. 18:30)", bars[0]["tip"] + bars[1]["tip"])
+        self.assertIn("takes longer than estimated (≈ 28.11. 18:30)", bars[0]["tip"] + bars[1]["tip"])
 
     def test_another_clusters_guest_is_named_with_its_cluster(self) -> None:
         run = real("verify", NOW - timedelta(hours=3), NOW - timedelta(hours=2)) | {

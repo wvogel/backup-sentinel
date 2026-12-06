@@ -24,8 +24,8 @@ def replace_pbs_snapshots(pbs_id: int, listed: dict[tuple[str, str], list[dict[s
                 """
                 INSERT INTO pbs_snapshots (pbs_id, store, ns, backup_type, backup_id, backup_time, guest_name,
                                            finished, verify_state, verify_upid, encrypted, verify_listed,
-                                           protected)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, TRUE, %s)
+                                           protected, size_bytes)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, TRUE, %s, %s)
                 ON CONFLICT DO NOTHING
                 """,
                 [
@@ -42,6 +42,7 @@ def replace_pbs_snapshots(pbs_id: int, listed: dict[tuple[str, str], list[dict[s
                         s.get("verify_upid"),
                         s.get("encrypted"),
                         s.get("protected"),
+                        s.get("size_bytes"),
                     )
                     for s in snapshots
                 ],

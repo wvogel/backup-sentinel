@@ -756,6 +756,8 @@ class _Run:
         self._launched.add((action.ds, kind))
         task_id = self.record(kind, action, conn, upid, snapshot=snapshot)
         seconds = dryrun.expected_seconds(action, self.obs.state, self.obs)
+        if kind == "verify":  # what the estimate assumed: the datastore's pace is learned from it
+            db.note_own_task_estimate(task_id, dryrun.verify_estimate(action, self.obs.state)[1])
         self.row(action, seconds=seconds, upid=upid, task_id=task_id)
 
     def prune(self, action: Action) -> None:

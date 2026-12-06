@@ -493,6 +493,7 @@ _PBS_JSON = {"retention_daily", "retention_weekly", "retention_offsite"}
 _PBS_FIELDS = {
     "pulls_per_direction",
     "pulls_per_link",
+    "line_mbit",
     "gc_interval_days",
     "verify_recheck_days",
     "verify_every_days",
@@ -718,6 +719,18 @@ def get_own_task(task_id: int) -> dict[str, Any] | None:
         cur.execute("SELECT * FROM conductor_tasks WHERE id = %s", (task_id,))
         row = cur.fetchone()
         return dict(row) if row else None
+
+
+def note_own_task_estimate(task_id: int, est_bytes: int | None, est_bps: int | None = None) -> None:
+    """What the estimate of an own verify or pull assumed: the bytes to read or move and, for a pull, its share
+    of the line (`estimates` learns the pace from it when the task has ended)."""
+    if not est_bytes:
+        return
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "UPDATE conductor_tasks SET est_bytes = %s, est_bps = %s WHERE id = %s", (est_bytes, est_bps, task_id)
+        )
+        conn.commit()
 
 
 def list_own_tasks(since: datetime) -> list[dict[str, Any]]:
@@ -1022,7 +1035,7 @@ def list_pbs_snapshots(pbs_ids: Collection[int]) -> list[dict[str, Any]]:
     with connect() as conn, conn.cursor() as cur:
         cur.execute(
             "SELECT pbs_id, store, ns, backup_type, backup_id, backup_time, finished, verify_state, verify_upid,"
-            " encrypted, verify_listed, protected FROM pbs_snapshots WHERE pbs_id = ANY(%s)",
+            " encrypted, verify_listed, protected, size_bytes FROM pbs_snapshots WHERE pbs_id = ANY(%s)",
             (list(pbs_ids),),
         )
         return list(cur.fetchall())

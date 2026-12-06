@@ -1011,6 +1011,12 @@ class ConductorRoutesTestCase(unittest.TestCase):
         self.assertEqual(
             self.post("/conductor/pbs", {"pbs_host": self.HOST, "gc_interval_days": "30"}).status_code, 303
         )
+        # a PBS's line (Mbit/s): what a first pull's estimate divides its size by; empty = the built-in 600
+        self.assertEqual(self.post("/conductor/pbs", {"pbs_host": self.HOST, "line_mbit": "250"}).status_code, 303)
+        self.assertEqual(db.get_conductor_pbs(self.HOST)["line_mbit"], 250)
+        self.assertEqual(self.post("/conductor/pbs", {"pbs_host": self.HOST, "line_mbit": "0"}).status_code, 400)
+        self.assertEqual(self.post("/conductor/pbs", {"pbs_host": self.HOST, "line_mbit": ""}).status_code, 303)
+        self.assertIsNone(db.get_conductor_pbs(self.HOST)["line_mbit"])
         for path, data in (
             ("/conductor/datastore", self.datastore(gc_interval_days="31")),
             ("/conductor/pbs", {"pbs_host": self.HOST, "gc_interval_days": "31"}),

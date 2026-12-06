@@ -44,6 +44,7 @@ from app.services.conductor import (
     proposal_store,
     restore_gate,
 )
+from app.services.conductor import estimates as by_size
 from app.services.conductor import settings as chain
 from app.services.conductor.model import (
     Cluster,
@@ -863,13 +864,17 @@ def _snapshots(stored: _Stored, ctx: _SnapContext) -> _Snapshots:
                 encrypted = event["encrypted"]
             if not row["finished"] and (key in running_groups or key[0] not in ctx.readable):
                 # in progress (or cannot be told)
-                out.append(Snap(at, None, None, bool(encrypted), protected=row.get("protected")))
+                out.append(
+                    Snap(at, None, None, bool(encrypted), protected=row.get("protected"), size=row.get("size_bytes"))
+                )
                 continue
             if not row["finished"] and sources is not None and not _task_near(backups.get(key, ()), at):
                 # A namespace a pull writes into: an unfinished row is a copy being pulled or what an aborted or
                 # failed pull left behind (a directory without a manifest). Its time is the source backup's, so no
                 # task tells the two apart: it is no copy until a listing shows it finished.
-                out.append(Snap(at, None, None, bool(encrypted), protected=row.get("protected")))
+                out.append(
+                    Snap(at, None, None, bool(encrypted), protected=row.get("protected"), size=row.get("size_bytes"))
+                )
                 continue
             if not row["finished"] and _task_near(failed_backups.get(key, ()), at):
                 # A snapshot a failed backup left behind (no running task, the PBS never completed it) is no
@@ -886,7 +891,16 @@ def _snapshots(stored: _Stored, ctx: _SnapContext) -> _Snapshots:
                 verified = max(local) if local and state == "ok" else None
             elif verified_here(state, upid, own, sources is not None):
                 verified = verified_at(key, at, upid)
-            out.append(Snap(at, end_of(key, at, event), verified, bool(encrypted), protected=row.get("protected")))
+            out.append(
+                Snap(
+                    at,
+                    end_of(key, at, event),
+                    verified,
+                    bool(encrypted),
+                    protected=row.get("protected"),
+                    size=row.get("size_bytes"),
+                )
+            )
         snaps[key] = tuple(out)
     return _Snapshots(snaps, failed, held)
 
@@ -2349,6 +2363,17 @@ def _observe(now: datetime) -> Observation:
     last_prune, not_before, verify_est = _group_history(
         merged["prune"] + merged["verify"], snaps, enabled_prune_jobs(hosts)
     )
+    # A verify by size: what the group's open snapshots hold times the datastore's pace (`estimates`); where
+    # that is not known (no size listed yet, nothing open, no verify measured) the last verify's duration stays.
+    verify_rate = by_size.verify_rates(own_rows, snaps)
+    verify_bytes: dict[GroupKey, int] = {}
+    for key, group_snaps in snaps.items():
+        size = by_size.open_bytes(group_snaps)
+        seconds = by_size.verify_seconds(size, by_size.verify_rate(verify_rate, (key[0], key[1])))
+        if size:  # known without a pace too: the first verify with a size is what the pace is learned from
+            verify_bytes[key] = size
+        if size and seconds:
+            verify_est[key] = seconds
     for key, rows in gc_rows.items():
         if (until := backoff_until((r["started"], r["ended"], r["ok"]) for r in rows)) is not None:
             not_before[("gc", (*key, "", ""))] = until
@@ -2401,6 +2426,12 @@ def _observe(now: datetime) -> Observation:
             host: int(chain.resolve_link_pulls(pbs_rows.get(host), app).value)
             for host in {*pbs_rows, *hosts.values(), *(k[0] for k in relevant)}
         },
+        line_mbit={
+            host: int(chain.resolve_line(pbs_rows.get(host), app).value)
+            for host in {*pbs_rows, *hosts.values(), *(k[0] for k in relevant)}
+        },
+        verify_rate=verify_rate,
+        verify_est_bytes=verify_bytes,
         # Accepted approximation: PBS records a pull per namespace (the sync
         # job's worker id names no group), so no duration per group exists.
         sync_est_s={},

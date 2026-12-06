@@ -542,6 +542,7 @@ async def update_pbs(request: Request) -> RedirectResponse:
         for name, low, high in (
             ("pulls_per_direction", 1, 8),
             ("pulls_per_link", 1, 8),
+            ("line_mbit", 1, chain.LINE_MBIT_MAX),
             ("gc_interval_days", 1, chain.GC_INTERVAL_MAX_DAYS),
             ("verify_recheck_days", 1, 365),
             ("verify_every_days", 1, 90),

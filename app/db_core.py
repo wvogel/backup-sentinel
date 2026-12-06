@@ -554,6 +554,7 @@ def init_db() -> None:
                     pbs_host TEXT PRIMARY KEY,
                     pulls_per_direction INTEGER,
                     pulls_per_link INTEGER,
+                    line_mbit INTEGER,
                     gc_interval_days INTEGER,
                     verify_recheck_days INTEGER,
                     retention_daily JSONB,
