@@ -49,6 +49,7 @@ Act = Callable[[list[Action], observer.Observation, datetime], None]
 _lock = threading.Lock()  # one tick at a time in this process
 _last_lock = threading.Lock()
 _last: tuple[observer.Observation, list[Action]] | None = None
+_last_state: State | None = None  # of the latest finished observation: kept while the next one runs
 # The last tick's groups whose verify waits for a write about to come (`planner.verify_waits`) -> why: on an
 # active datastore from the real plan's state, on one in dry run from the dry run's. For the Run tab's notes.
 _waits: dict[GroupKey, str] = {}
@@ -63,7 +64,9 @@ _lock_lost_logged = False
 
 def reset() -> None:
     """Forget the last tick (tests)."""
-    global _lock_busy_logged, _lock_lost_logged
+    global _lock_busy_logged, _lock_lost_logged, _last_state
+    with _last_lock:
+        _last_state = None
     _set_last(None)
     _set_waits({})
     _set_pull_holds([])
@@ -102,9 +105,19 @@ def last_pull_holds() -> list[dict]:
 
 
 def _set_last(value: tuple[observer.Observation, list[Action]] | None) -> None:
-    global _last
+    global _last, _last_state
     with _last_lock:
         _last = value
+        if value is not None:
+            _last_state = value[0].state
+
+
+def last_state() -> State | None:
+    """The state the latest finished observation saw. Unlike `last` it stays while the next tick observes
+    (which takes a while and clears `last`): what a running task is guessed to need is read from it, and a
+    page drawn during a tick must not fall back to an older guess. None before the first tick."""
+    with _last_lock:
+        return _last_state
 
 
 def last_verify_waits() -> dict[GroupKey, str]:

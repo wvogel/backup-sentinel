@@ -116,8 +116,7 @@ def _guesser(pbs_id: int) -> Guess:
             if task["kind"] != "verify" or split is None or not task.get("started"):
                 return None
             if not found:
-                last = engine.last()
-                found["state"] = last[0].state if last is not None else None
+                found["state"] = engine.last_state()  # stays while a tick observes
                 found["host"] = proposal_store.pbs_hosts().get(pbs_id)
             state, host = found["state"], found["host"]
             if state is None or host is None:
@@ -199,8 +198,7 @@ def cluster_places(cluster_id: int, state: Any = None, others: bool = False) -> 
     if state is None:
         from app.services.conductor import engine
 
-        last = engine.last()
-        state = last[0].state if last is not None else None
+        state = engine.last_state()  # stays while a tick observes: nothing foreign slips in meanwhile
     if state is None:
         return None
     places = set()

@@ -5,6 +5,16 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.19.5] - 2026-12-06
+
+### Fixed
+- A running pull or verify fell back to the guess stored when it started ("takes longer than estimated", a flat hour for tasks started before v4.19.0): every tick forgets its last plan while it observes, and a page drawn meanwhile had no state to guess from. The state of the latest finished observation is kept now. For the same reason another cluster's activity and bare group ids could show up at a PBS symbol for a moment.
+- One running task that could not be guessed no longer takes the guesses of the others with it.
+- Right after a start, before the first tick, a running pull shows no end instead of a stored one that knows no transfer windows.
+
+### Changed
+- A running pull is extrapolated from its log as soon as one disk is really fetched, in a resumed pull too: every open disk by its size at the pace of the fetched ones (what they fetched over their rate), the disk pulled now less the time spent on it, counted in the route's open windows. Disks that were there already (a resumed pull passes them in no time) do not count for the pace.
+
 ## [v4.19.4] - 2026-12-06
 
 ### Fixed

@@ -242,25 +242,40 @@ def _pulled_disks(own: Mapping[str, Any], host_of: Mapping[int, str]) -> dict[st
 
 
 PACE_MIN_S = 300  # the disks a pull is through with took at least this long: its own pace says something
+MOVED_SHARE = 0.5  # of a disk's size fetched: the disk was really transferred, not found there already
 
 
 def _left_by_disks(bar: Mapping[str, Any], seconds: float, resumed: bool, now: datetime) -> tuple[float, bool] | None:
     """(seconds left, measured?) of a running pull by the disks its log says it is through with (the last look
-    of an open page, `pbs_activity.pull`; nothing is asked of a PBS): what is left by size, at the pull's own
-    pace so far - or, for a resumed pull (its first disks pass in no time: their chunks are there) and before
-    a disk is through, at the estimate's pace - less the time spent on the disk it pulls now."""
+    of an open page, `pbs_activity.pull`; nothing is asked of a PBS): each disk not through yet by its size at
+    the pull's own pace - the time its finished disks took (what they fetched over their rate) per byte of
+    their size; in a resumed pull only the disks really fetched count, the others pass in no time because
+    their chunks are there. Before such a disk is through: at the estimate's pace. The disk pulled now counts
+    less the time spent on it."""
     sizes = bar.get("archive_sizes") or {}
     total = sum(sizes.values())
     live = pbs_activity.pull(bar["upid"]) if bar.get("upid") else None
     if not live or total <= 0:
         return None
-    done = sum(sizes.get(d["archive"], 0) for d in live.get("done") or ())
+    done = {d["archive"]: d for d in live.get("done") or ()}
+    took = size = 0.0
+    for name, d in done.items():
+        if not sizes.get(name) or d["rate"] <= 0 or (resumed and d["bytes"] < MOVED_SHARE * sizes[name]):
+            continue
+        took += d["bytes"] / d["rate"]
+        size += sizes[name]
+    measured = took >= PACE_MIN_S
+    pace = took / size if measured else seconds / total
     since = live.get("since")
-    spent = (since or now) - bar["start"]  # until the disk pulled now began
-    on_this = (now - since).total_seconds() if since is not None else 0.0
-    measured = not resumed and done > 0 and spent.total_seconds() >= PACE_MIN_S
-    pace = spent.total_seconds() / done if measured else seconds / total
-    return max(0.0, (total - done) * pace - on_this), measured
+    left = 0.0
+    for name, nominal in sizes.items():
+        if name in done:
+            continue
+        need = nominal * pace
+        if name == live.get("archive") and since is not None:
+            need = max(0.0, need - (now - since).total_seconds())
+        left += need
+    return left, measured
 
 
 def _pull_end(bar: dict[str, Any], key: GroupKey, state: State) -> datetime | None:
@@ -300,15 +315,19 @@ def _guess_running(real: list[dict[str, Any]]) -> None:
     try:
         from app.services.conductor import engine  # the engine imports this module
 
-        last = engine.last()
-        state = last[0].state if last is not None else None
-        if state is None:
-            return
-        for bar in waiting:
+        state = engine.last_state()  # stays while a tick observes
+    except Exception:
+        state = None
+    for bar in waiting:
+        if state is None:  # before the first tick: a pull's stored guess knows no windows, so nothing is said
+            if bar["kind"] == "sync":
+                bar["expected_end"] = None
+            continue
+        try:
             if (end := running_end(bar, state)) is not None:
                 bar["expected_end"] = end
-    except Exception:  # a guess never takes the timeline down
-        logger.debug("Running tasks could not be guessed", exc_info=True)
+        except Exception:  # a guess never takes the timeline down, nor the other bars' guesses
+            logger.debug("A running task could not be guessed", exc_info=True)
 
 
 def expected_seconds(action: Action, state: State, obs: observer.Observation) -> int:

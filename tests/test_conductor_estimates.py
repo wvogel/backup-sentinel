@@ -114,7 +114,7 @@ def test_a_running_verify_without_a_pace_in_its_log_shows_the_guess_by_size(monk
     at = NOW - timedelta(days=1)
     s = state([], snaps={GROUP_A: (sized(at + timedelta(minutes=10), 360 * GB, time=at),)},
               verify_rate={DS_A: 10 / GB}, verify_est_bytes={GROUP_A: 720 * GB})  # fmt: skip
-    monkeypatch.setattr(engine, "last", lambda: (type("O", (), {"state": s})(), []))
+    monkeypatch.setattr(engine, "last_state", lambda: s)
     monkeypatch.setattr(proposal_store, "pbs_hosts", lambda: {5: DS_A[0]})
     task = {"kind": "verify", "store": DS_A[1], "worker_type": "verify", "target": "vm/100",
             "started": NOW - timedelta(minutes=30), "progress": {}}  # fmt: skip
@@ -136,7 +136,7 @@ def test_every_running_verify_and_first_pull_is_guessed_again_by_size(monkeypatc
     s = state([], tasks=pulls, verify_rate={DS_A: 10 / GB}, verify_est_bytes={GROUP_A: 720 * GB},
               line_mbit={"pbs-a": 600, "pbs-b": 600}, sync_est_basis={GROUP_B: (90 * GB, 200_000_000)},
               pull_factor={DS_B: 0.5})  # fmt: skip
-    monkeypatch.setattr(engine, "last", lambda: (type("O", (), {"state": s})(), []))
+    monkeypatch.setattr(engine, "last_state", lambda: s)
     verify = {"kind": "verify", "end": None, "group": "vm/100", "host": DS_A[0], "store": DS_A[1], "ns": "",
               "start": start, "expected_end": start + timedelta(hours=1)}  # fmt: skip
     pull_ = {"kind": "sync", "end": None, "group": "vm/100", "host": DS_B[0], "store": DS_B[1], "ns": "",
@@ -179,7 +179,7 @@ def test_a_pulls_remaining_time_is_counted_only_while_its_window_is_open(monkeyp
                   cycle_start=NOW - timedelta(days=1), open_spans=spans)  # fmt: skip
     s = state([], routes=[route], tasks=(Task("sync", DS_B, "", "vm/100", "", DS_A, start, True),),
               line_mbit={"pbs-a": 600, "pbs-b": 600}, sync_est_basis={GROUP_B: (int(42 * 3600 * 75e6), 1)})  # fmt: skip
-    monkeypatch.setattr(engine, "last", lambda: (type("O", (), {"state": s})(), []))
+    monkeypatch.setattr(engine, "last_state", lambda: s)
     bar = {"kind": "sync", "end": None, "group": "vm/100", "host": DS_B[0], "store": DS_B[1], "ns": "",
            "start": start, "src_host": DS_A[0], "route_id": 5}  # fmt: skip
     # 42 h at 600 Mbit/s, 2 h done: 40 h left - not Monday 13:00 but Monday 24:00
@@ -215,7 +215,7 @@ def test_a_running_pull_counts_the_disks_it_is_through_with(monkeypatch) -> None
     bar = {"kind": "sync", "end": None, "group": "vm/100", "host": DS_B[0], "store": DS_B[1], "ns": "",
            "start": start, "src_host": DS_A[0], "upid": "UPID:pull", "archive_sizes": disks}  # fmt: skip
     live = {"archive": "drive-scsi1.img.fidx", "since": NOW - timedelta(hours=1),
-            "done": [{"archive": "drive-scsi0.img.fidx", "bytes": 1, "rate": 1}]}  # fmt: skip
+            "done": [{"archive": "drive-scsi0.img.fidx", "bytes": 100 * GB, "rate": 100 * GB / (3 * 3600)}]}  # fmt: skip
     monkeypatch.setattr(pbs_activity, "pull", lambda upid: live if upid == "UPID:pull" else None)
     # 100 GB took 3 h: 300 GB more take 9 h, 1 h of them is spent - its own pace, not the line's
     first = dict(bar)
@@ -226,8 +226,65 @@ def test_a_running_pull_counts_the_disks_it_is_through_with(monkeypatch) -> None
     slow_s = int(400 * GB * 8 / 100_000_000)
     resumed = dict(bar) | {"start": NOW - timedelta(hours=1)}
     live["since"] = NOW - timedelta(minutes=50)
+    live["done"] = [{"archive": "drive-scsi0.img.fidx", "bytes": GB, "rate": GB / 600}]
     assert dryrun.running_end(resumed, slow) == NOW + timedelta(seconds=slow_s * 0.75 - 3000)
     assert "by_log" not in resumed
     # nothing known from the log: by time alone
     monkeypatch.setattr(pbs_activity, "pull", lambda upid: None)
     assert dryrun.running_end(dict(bar), s) == start + timedelta(seconds=total_s)
+
+
+def test_a_resumed_pull_takes_its_pace_from_the_disks_it_really_fetched(monkeypatch) -> None:
+    """Seen live: one disk through at a known rate, four more to go, and the bar still said "takes longer than
+    estimated" against a flat hour. What is left: each open disk by its size at the measured pace, the one
+    pulled now less the time on it, counted in the open windows."""
+    from app.services import pbs_activity
+    from app.services.conductor.model import Route
+
+    tib = 1024 * GB
+    start = NOW - timedelta(hours=8)
+    disks = {"drive-scsi0.img.fidx": 50 * GB, "drive-scsi1.img.fidx": tib, "drive-scsi2.img.fidx": 2 * tib,
+             "drive-scsi3.img.fidx": 2 * tib}  # fmt: skip
+    rate = tib / (5 * 3600)  # the fetched disk: 1 TiB in 5 h
+    live = {"archive": "drive-scsi2.img.fidx", "since": NOW - timedelta(hours=3),
+            "done": [{"archive": "drive-scsi0.img.fidx", "bytes": GB, "rate": GB / 30},  # was there already
+                     {"archive": "drive-scsi1.img.fidx", "bytes": tib, "rate": rate}]}  # fmt: skip
+    monkeypatch.setattr(pbs_activity, "pull", lambda upid: live)
+    close = NOW + timedelta(hours=10)
+    spans = ((NOW, close), (close + timedelta(hours=11, minutes=30), close + timedelta(hours=24)))
+    route = Route(id=5, src=(*DS_A, ""), dst=(*DS_B, ""), window_open=True, window_end=close,
+                  cycle_start=NOW - timedelta(days=1), open_spans=spans)  # fmt: skip
+    # the stored estimate is long over (an hour, aborted runs before it): the log's pace wins all the same
+    s = state([], routes=[route], tasks=(Task("sync", DS_B, "", "vm/100", "", DS_A, start, True),),
+              sync_est_s={GROUP_B: 3600}, pull_run_s={GROUP_B: 7200})  # fmt: skip
+    bar = {"kind": "sync", "end": None, "group": "vm/100", "host": DS_B[0], "store": DS_B[1], "ns": "",
+           "start": start, "src_host": DS_A[0], "upid": "UPID:pull", "archive_sizes": disks, "route_id": 5}  # fmt: skip
+    # 2 TiB at 5 h per TiB less 3 h on it = 7 h, then 10 h more: 17 h, 10 of them fit before the window closes
+    assert dryrun.running_end(bar, s) == close + timedelta(hours=11, minutes=30) + timedelta(hours=7)
+    assert bar["by_log"] is True
+
+
+def test_a_guess_holds_while_a_tick_observes_and_none_is_made_up_before_the_first(monkeypatch) -> None:
+    """Seen live: every tick forgets its last plan while it observes; a page drawn then fell back to the flat
+    hour stored with the task ("takes longer than estimated (07:37)")."""
+    from app.services.conductor import engine
+
+    start = NOW - timedelta(hours=5)
+    s = state([], tasks=(Task("sync", DS_B, "", "vm/100", "", DS_A, start, True),),
+              line_mbit={"pbs-a": 600, "pbs-b": 600}, sync_est_basis={GROUP_B: (int(20 * 3600 * 75e6), 1)})  # fmt: skip
+    engine.reset()
+    try:
+        engine._set_last((type("O", (), {"state": s})(), []))
+        engine._set_last(None)  # the next tick observes
+        assert engine.last() is None and engine.last_state() is s
+        bar = {"kind": "sync", "end": None, "group": "vm/100", "host": DS_B[0], "store": DS_B[1], "ns": "",
+               "start": start, "src_host": DS_A[0], "expected_end": start + timedelta(hours=1)}  # fmt: skip
+        dryrun._guess_running([bar])
+        assert bar["expected_end"] == start + timedelta(hours=20)
+        engine.reset()  # right after a start: no state yet
+        stale = bar | {"expected_end": start + timedelta(hours=1)}
+        verify = stale | {"kind": "verify"}
+        dryrun._guess_running([stale, verify])
+        assert stale["expected_end"] is None and verify["expected_end"] == start + timedelta(hours=1)
+    finally:
+        engine.reset()

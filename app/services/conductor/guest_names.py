@@ -58,8 +58,7 @@ def by_place(state: Any = None) -> Callable[[Iterable[str]], str | None]:
     if state is None:
         from app.services.conductor import engine
 
-        last = engine.last()
-        state = last[0].state if last is not None else None
+        state = engine.last_state()  # stays while a tick observes
     owners = _owners(state) if state is not None else {}
     cache: dict[int, dict[int, str]] = {}
 
