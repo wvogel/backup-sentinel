@@ -446,7 +446,7 @@ class PushTestCase(unittest.TestCase):
         ns_rows = {(n["pbs_host"], n["store"], n["ns"]): n for n in self.db.list_conductor_namespaces()}
         resolved = observer._retention(
             [(HOST, STORE, "a", "vm/100"), (HOST, STORE, "b", "vm/100")], found.guests, set(), ns_rows, {}, {},
-            found.unplaced, active={(HOST, STORE)},
+            found.unplaced,
         )  # fmt: skip
         self.assertEqual(resolved, {(HOST, STORE, "b", "vm/100"): {"keep-last": 7}})
 
@@ -470,7 +470,7 @@ class PushTestCase(unittest.TestCase):
         ns_rows = {(n["pbs_host"], n["store"], n["ns"]): n for n in self.db.list_conductor_namespaces()}
         resolved = observer._retention(
             [(HOST, STORE, "a", "vm/100"), (HOST, STORE, "a", "vm/101")], found.guests, set(), ns_rows, {}, {},
-            found.unplaced, active={(HOST, STORE)},
+            found.unplaced,
         )  # fmt: skip
         self.assertNotIn((HOST, STORE, "a", "vm/100"), resolved)  # B's guest gets no retention there either
         self.assertIn((HOST, STORE, "a", "vm/101"), resolved)
@@ -522,11 +522,12 @@ class PushTestCase(unittest.TestCase):
         self.assertNotIn(emergency.job_id(STORE, "a"), self.fake.jobs["prune"])  # removed by the normal path
         self.assertIn(("a", "mixed_retention"), emergency.uncovered(HOST, STORE))
 
-    def test_a_namespace_without_any_retention_row_gets_no_job(self) -> None:
+    def test_a_namespace_without_any_retention_row_gets_a_job_with_the_default(self) -> None:
         self.groups({"new": ["vm/103"]})  # created after the takeover: no row of its own
         self.push()
-        self.assertNotIn(emergency.job_id(STORE, "new"), self.fake.jobs["prune"])
-        self.assertIn(emergency.job_id(STORE, "a"), self.fake.jobs["prune"])
+        self.assertIn(emergency.job_id(STORE, "new"), self.fake.jobs["prune"])
+        self.assertEqual(int(self.job("new")["keep-daily"]), 30)
+        self.assertEqual(emergency.uncovered(HOST, STORE), [])
 
     def test_stop_skips_the_push_and_pause_and_maintenance_do_not(self) -> None:
         self.db.set_switch("global", "", "stop", None, "alice@example.com")
@@ -700,10 +701,11 @@ class PushTestCase(unittest.TestCase):
         self.assertNotIn("keep-last", self.job("a"))
         self.assertTrue(all(set(d) == {"schedule"} for _m, _p, d in self.writes()), self.writes())
 
-    def test_an_active_namespace_without_a_retention_row_is_listed_as_uncovered(self) -> None:
+    def test_a_do_not_prune_namespace_is_listed_as_uncovered(self) -> None:
         self.groups({"new": ["vm/103"]})
+        self.db.set_conductor_namespace(HOST, STORE, "new", None, None, no_prune=True)
         self.push()
-        self.assertEqual(emergency.uncovered(HOST, STORE), [("new", "no_retention")])
+        self.assertEqual(emergency.uncovered(HOST, STORE), [("new", "no_prune")])
 
     def test_a_partial_hand_back_keeps_the_job_pushed(self) -> None:
         self.push()
@@ -776,6 +778,7 @@ class PushTestCase(unittest.TestCase):
         from app.services.conductor import readiness
 
         self.groups({"new": ["vm/103"]})
+        self.db.set_conductor_namespace(HOST, STORE, "new", None, None, no_prune=True)
         self.push()
         ctx = readiness.Context(
             cluster={"id": self.cid}, mode="dry_run", nodes=(), pbs=(), pbs_storages=(), fleecing=(), routes=(),
@@ -792,6 +795,7 @@ class PushTestCase(unittest.TestCase):
         from app.services.conductor import readiness
 
         self.groups({"new": ["vm/103"]})
+        self.db.set_conductor_namespace(HOST, STORE, "new", None, None, no_prune=True)
         self.push()
         ctx = readiness.Context(
             cluster={"id": self.cid}, mode="dry_run", nodes=(), pbs=(), pbs_storages=(), fleecing=(), routes=(),
@@ -953,7 +957,8 @@ class PushTestCase(unittest.TestCase):
     def test_a_wanted_job_absent_on_the_pbs_is_a_missing_row_distinct_from_no_emergency_prune(self) -> None:
         from app.services.conductor import readiness
 
-        self.groups({"": ["vm/100"], "a": ["vm/101"], "a/b": ["vm/102"], "new": ["vm/103"]})  # "new": no row
+        self.groups({"": ["vm/100"], "a": ["vm/101"], "a/b": ["vm/102"], "new": ["vm/103"]})
+        self.db.set_conductor_namespace(HOST, STORE, "new", None, None, no_prune=True)
         self.push()
         self.sync_configs()
         del self.fake.jobs["prune"][emergency.job_id(STORE, "a")]  # deleted on the PBS by hand

@@ -62,7 +62,6 @@ ACTIVE = (
     "offsite",
     "foreign_jobs",
     "foreign_duties",
-    "unset_retention",
     "emergency",
     "pve_prunes",
 )
@@ -724,48 +723,6 @@ def _pve_prunes(ctx: Context, rd: _Reader) -> list[Check]:
     return rows or [Check("pve_prunes", True, title, t("readiness.pve_prunes_ok"), "")]
 
 
-def _unset_retention(ctx: Context, rd: _Reader) -> list[Check]:
-    """On an ACTIVE datastore a namespace without a retention of its own is not pruned at all (the observer
-    fails closed there; a namespace created after the takeover has none): one missing row per such namespace,
-    with where to set it. A namespace following a pull root is the root's business."""
-    title = t("readiness.unset_retention_title")
-    by_host = {p.host: p for p in _registered(ctx)}
-    active = sorted(k for k, m in ctx.ds_modes.items() if m == "active" and k[0] in by_host)
-    if not active:
-        return [Check("unset_retention", None, title, t("readiness.unset_retention_none_active"), "", info=True)]
-    rows: list[Check] = []
-    for host, store in active:
-        conn, _info, reasons = rd.pbs_answering(by_host[host])
-        key = f"unset_retention:{host}/{store}"
-        if conn is None:
-            rows.append(_unk(key, title, reasons))
-            continue
-        try:
-            listed = rd.pbs(conn, f"/admin/datastore/{parse.quote(store, safe='')}/namespace")
-        except APIError as exc:
-            rows.append(_unk(key, title, _why(exc)))
-            continue
-        names = sorted(
-            {str(r.get("ns") or "") for r in (listed if isinstance(listed, list) else []) if isinstance(r, dict)}
-        )
-        roots = [r[2] for r in ctx.roots if r[:2] == (host, store)]
-        direct = [d[2] for d in ctx.direct if d[:2] == (host, store)]
-        for ns in names:
-            if job_retention.follows(ns, roots, direct) is not None:
-                continue
-            if not job_retention.has_own(ctx.ns_rows.get((host, store, ns))):
-                rows.append(
-                    Check(
-                        f"{key}/{ns}",
-                        False,
-                        t("readiness.unset_retention_row", ns=_ns_label(ns), store=_label(ctx, host, store)),
-                        t("readiness.unset_retention_detail", ns=_ns_label(ns), store=store),
-                        t("readiness.fix_unset_retention"),
-                    )
-                )
-    return rows or [Check("unset_retention", True, title, t("readiness.unset_retention_ok"), "")]
-
-
 def _emergency(ctx: Context, rd: _Reader | None) -> list[Check]:
     """Per active datastore: the namespaces WITHOUT an emergency prune job (info: if Sentinel dies nothing
     prunes there) and those whose job is wanted but absent on the PBS (missing). Per active datastore and per one still being handed back (open emergency rows): each
@@ -841,7 +798,6 @@ _CHECKS: dict[str, Callable[[Context, _Reader], list[Check]]] = {
     "offsite": _offsite,
     "foreign_jobs": _foreign_jobs,
     "foreign_duties": _foreign_duties,
-    "unset_retention": _unset_retention,
     "emergency": _emergency,
     "pve_prunes": _pve_prunes,
 }

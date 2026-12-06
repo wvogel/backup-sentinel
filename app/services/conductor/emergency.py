@@ -99,7 +99,7 @@ LOCK_WAIT = 30.0  # seconds `ensure` and `remove` wait for the engine's lock
 GENERATIONS = 4  # ids per namespace: the next is used when a foreign job holds one
 _FUTURE = "host/ (future group)"  # a stand-in for groups the namespace does not have yet (no valid group id)
 _DIGEST_CHANGED = "modified configuration"
-REASONS = ("no_prune", "no_retention", "unplaced", "unresolved", "unreadable", "mixed_retention")
+REASONS = ("no_prune", "unplaced", "unresolved", "unreadable", "mixed_retention")
 
 Place = tuple[str, str, str]  # (pbs_host, store, ns)
 
@@ -278,7 +278,6 @@ class _Inputs:
     ns_rows: Mapping[Place, Mapping[str, Any]]
     pbs_rows: Mapping[str, Mapping[str, Any]]
     app: Mapping[str, Any]
-    active: set[tuple[str, str]]
     groups: dict[tuple[str, str], dict[str, set[str]]] = field(default_factory=dict)  # ds -> ns -> groups
 
 
@@ -291,8 +290,7 @@ def _inputs(hosts: Mapping[int, str]) -> _Inputs | None:
         found = observer._retention_guests(clusters, settings, hosts, route_rows)
         roots = proposal_store.pull_targets(route_rows, db.list_pbs_sync_jobs(), hosts)
         ns_rows = {(n["pbs_host"], n["store"], n["ns"]): n for n in db.list_conductor_namespaces()}
-        active = {(d["pbs_host"], d["store"]) for d in db.list_conductor_datastores() if d.get("mode") == "active"}
-        inputs = _Inputs(found, roots, ns_rows, db.list_conductor_pbs(), app_defaults.load(), active)
+        inputs = _Inputs(found, roots, ns_rows, db.list_conductor_pbs(), app_defaults.load())
         for row in db.list_snapshot_groups(list(hosts)):
             host = hosts.get(row["pbs_id"])
             if host:
@@ -318,12 +316,6 @@ def _reason(place: Place, missing: list[tuple], inp: _Inputs) -> tuple[str, dict
         if key in inp.found.unplaced:
             guest, cluster = inp.found.unplaced_by.get(key, (key[3], "?"))
             return "unplaced", {"guest": guest, "cluster": cluster}
-    roots_here = [r[2] for r in inp.roots if r[:2] == (host, store)]
-    direct = [g.target[2] for g in inp.found.guests if g.target is not None and g.target[:2] == (host, store)]
-    follow = job_retention.follows(ns, roots_here, direct)
-    source = (host, store, follow) if follow is not None else place
-    if (host, store) in inp.active and not job_retention.has_own(inp.ns_rows.get(source)):
-        return "no_retention", {}
     return "unresolved", {}
 
 
@@ -349,7 +341,6 @@ def _assess(host: str, store: str, namespaces: Iterable[str], inp: _Inputs | Non
             inp.pbs_rows,
             inp.app,
             inp.found.unplaced,
-            active=inp.active,
         )
     except Exception as exc:
         _warn(("resolve", host, store), f"emergency prune on {host}/{store}: resolving failed ({exc})")

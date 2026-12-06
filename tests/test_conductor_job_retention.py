@@ -127,8 +127,8 @@ SUB = (HOST, STORE, "offsite/site-a")
 OFFSITE_ROW = {"retention_daily": {"keep-last": 3}, "retention_weekly": {"keep-last": 3}}
 
 
-def resolve(keys, guests=(), rows=None, active=frozenset()):
-    return observer._retention(set(keys), list(guests), {ROOT}, rows or {}, {}, {}, active=active)
+def resolve(keys, guests=(), rows=None):
+    return observer._retention(set(keys), list(guests), {ROOT}, rows or {}, {}, {})
 
 
 class PullRootSubNamespaces(unittest.TestCase):
@@ -152,25 +152,25 @@ class PullRootSubNamespaces(unittest.TestCase):
         self.assertEqual(found[unknown], chain.DAILY_DEFAULT)
 
 
-class ActiveWithoutRetention(unittest.TestCase):
-    """I3: on an ACTIVE datastore a namespace with no retention row of its own is not pruned (fail closed)."""
+class WithoutOwnRetention(unittest.TestCase):
+    """A namespace with no retention row of its own is pruned by the defaults of the chain, whatever the
+    datastore's switch (operator's decision 2026-12-06: empty fields mean the default, nothing else)."""
 
-    def test_no_row_on_an_active_datastore_means_no_retention(self) -> None:
+    def test_no_row_means_the_default(self) -> None:
         unknown = (HOST, STORE, "new", "vm/900")
         guest = observer._RetentionGuest((HOST, STORE, "new", "vm/101"), None, None, "weekly")
-        keys = {unknown, guest.target}
-        self.assertEqual(resolve(keys, [guest])[unknown], chain.DAILY_DEFAULT)  # dry run: as before
-        self.assertEqual(resolve(keys, [guest], active={(HOST, STORE)}), {})
+        found = resolve({unknown, guest.target}, [guest])
+        self.assertEqual(found[unknown], chain.DAILY_DEFAULT)
+        self.assertEqual(found[guest.target], chain.WEEKLY_DEFAULT)
         rows = {(HOST, STORE, "new"): {"retention_daily": {"keep-last": 5}}}
-        found = resolve(keys, [guest], rows, active={(HOST, STORE)})
+        found = resolve({unknown, guest.target}, [guest], rows)
         self.assertEqual(found[unknown], {"keep-last": 5})
-        self.assertEqual(found[guest.target], chain.WEEKLY_DEFAULT)  # the row exists: the chain as before
+        self.assertEqual(found[guest.target], chain.WEEKLY_DEFAULT)
 
-    def test_a_follower_of_a_root_with_a_row_is_pruned_by_the_root(self) -> None:
+    def test_a_follower_of_a_root_is_pruned_by_the_root_and_without_a_row_by_the_offsite_default(self) -> None:
         unknown = (*SUB, "vm/900")
-        found = resolve({unknown}, rows={ROOT: OFFSITE_ROW}, active={(HOST, STORE)})
-        self.assertEqual(found[unknown], {"keep-last": 3})
-        self.assertEqual(resolve({unknown}, active={(HOST, STORE)}), {})  # root without a row: nothing
+        self.assertEqual(resolve({unknown}, rows={ROOT: OFFSITE_ROW})[unknown], {"keep-last": 3})
+        self.assertEqual(resolve({unknown})[unknown], chain.OFFSITE_DEFAULT)
 
 
 class PveRules(unittest.TestCase):

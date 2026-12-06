@@ -1121,41 +1121,6 @@ if os.environ.get("BSENTINEL_DB_TESTS") == "1":
             self.assertIs(one(checks, "foreign_jobs").ok, True)
 
 
-class UnsetRetention(unittest.TestCase):
-    """I3: on an ACTIVE datastore a namespace without a retention of its own is not pruned - said in the
-    cluster checklist (group "active"), with where to set it."""
-
-    def setUp(self) -> None:
-        set_language("de")
-
-    def rows(self, mode="active", **over) -> list[Check]:
-        remote = healthy()
-        remote.pbs_data["/admin/datastore/store-a/namespace"] = [
-            {"ns": ""}, {"ns": "new"}, {"ns": "offsite"}, {"ns": "offsite/site-a"},
-        ]  # fmt: skip
-        base = {
-            "ds_modes": {(HOST_A, "store-a"): mode},
-            "ns_rows": {(HOST_A, "store-a", ""): {"retention_daily": {"keep-daily": 30}},
-                        (HOST_A, "store-a", "offsite"): {"retention_weekly": {"keep-last": 3}}},
-            "roots": frozenset({(HOST_A, "store-a", "offsite")}),
-        }  # fmt: skip
-        return of(run(context(**(base | over)), remote), "unset_retention")
-
-    def test_a_namespace_without_retention_on_an_active_datastore_is_named(self) -> None:
-        (row,) = self.rows()
-        self.assertIs(row.ok, False)
-        self.assertEqual(row.key, f"unset_retention:{HOST_A}/store-a/new")
-        self.assertIn("Namespace new auf store-a hat keine Aufbewahrung – wird nicht geprunt", row.detail)
-        self.assertIn("nicht prunen", row.fix)
-
-    def test_followers_and_namespaces_with_rows_are_fine_and_dry_run_is_not_asked(self) -> None:
-        rows = self.rows(ns_rows={(HOST_A, "store-a", n): {"no_prune": True} for n in ("", "new", "offsite")})
-        self.assertEqual([r.ok for r in rows], [True])
-        (dry,) = self.rows("dry_run")
-        self.assertIsNone(dry.ok)
-        self.assertTrue(dry.info)
-
-
 class PvePrunesDriftGuard(unittest.TestCase):
     """Task 9c (A8 drift guard): PVE still (or again) prunes into an ACTIVE datastore."""
 

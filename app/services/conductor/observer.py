@@ -2058,8 +2058,6 @@ def _retention(
     pbs_rows: Mapping[str, Mapping[str, Any]],
     app: Mapping[str, Any],
     unplaced: Collection[GroupKey] = frozenset(),
-    *,
-    active: Collection[DsKey] = frozenset(),
 ) -> dict[GroupKey, dict[str, int]]:
     """Group -> its resolved retention (spec "Retention"), always through the
     settings chain; fail closed: a group whose retention is not certain gets none.
@@ -2068,9 +2066,9 @@ def _retention(
     offsite copy included (its OWN namespace's flag counts, not only the root's); a namespace below a pull
     root that is no root itself and no guest backs up into (`job_retention.follows`) is pruned by the root's
     offsite retention for EVERY group in it (offsite copies and unknown groups alike - what the takeover
-    preview says: "Offsite-Kopien: folgt <root>"); on an ACTIVE datastore (`active`) a namespace without a
-    retention row of its own (`job_retention.has_own`) gives none (fail closed: a namespace created after the
-    takeover is not pruned by inherited defaults) - for a follower that is the root's row.
+    preview says: "Offsite-Kopien: folgt <root>"). A namespace without a retention row of its own is pruned by
+    the defaults of the chain, on an active datastore as in a dry run (operator's decision: empty fields mean
+    the default shown in grey, nothing else).
 
     - a guest's own group: its override, else its namespace's for its cadence
       (the offsite one when the namespace is exactly a pull root);
@@ -2087,12 +2085,9 @@ def _retention(
     def claim(key: GroupKey, keep: Any) -> None:
         claims.setdefault(key, []).append(_valid_keep(keep))
 
-    active = set(active)
     direct = {g.target[:3] for g in guests if g.target is not None}
 
     def chain_for(place: Place, override: Any, cadence: str | None, pull: bool) -> Any:
-        if place[:2] in active and not job_retention.has_own(ns_rows.get(place)):
-            return {}
         return chain.resolve_retention(
             override, cadence, ns_rows.get(place), pbs_rows.get(place[0]), app, pull_target=pull
         )
@@ -2482,8 +2477,7 @@ def _state_retention(
     keys = {*snaps, *(g.target for g in found.guests if g.target), *(g.offsite for g in found.guests if g.offsite)}
     keys = {k for k in keys if k[:2] not in found.blocked}
     ns_rows = {(n["pbs_host"], n["store"], n["ns"]): n for n in db.list_conductor_namespaces()}
-    active = {(d["pbs_host"], d["store"]) for d in db.list_conductor_datastores() if d["mode"] == "active"}
-    return _retention(keys, found.guests, roots, ns_rows, pbs_rows, app, found.unplaced, active=active)
+    return _retention(keys, found.guests, roots, ns_rows, pbs_rows, app, found.unplaced)
 
 
 def _route(r: Mapping[str, Any], now: datetime, tz: ZoneInfo, app: Mapping[str, Any]) -> Route:

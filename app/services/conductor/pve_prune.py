@@ -201,13 +201,11 @@ def sentinel_keep(place: Place, cadence: str) -> dict[str, int] | None:
 
 def _sentinel_keep(place: Place, cadence: str) -> dict[str, int] | None:
     """Sentinel's resolved retention for a cadence where the datastore is in dry run or active (None: not in
-    force; `{}`: it keeps everything - "do not prune", or an active namespace without a row of its own)."""
+    force; `{}`: it keeps everything - "do not prune")."""
     mode = db.get_conductor_datastore(*place[:2]).get("mode") or "off"
     if mode not in ("dry_run", "active"):
         return None
     row = db.get_conductor_namespace(*place)
-    if mode == "active" and not job_retention.has_own(row):
-        return {}
     pbs_row, app = db.get_conductor_pbs(place[0]), app_defaults.load()
     return dict(chain.resolve_retention(None, cadence, row, pbs_row, app, pull_target=False) or {})
 
