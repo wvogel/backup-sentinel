@@ -125,38 +125,52 @@ def test_a_held_gc_holds_no_verify_back() -> None:
     assert (DS_B, "vm/200") in verifies(plan(s))  # a due GC would have held it (fast datastore)
 
 
-# --- rule 3: on a slow destination no verify that would still run when the pull's window opens ---
+# --- rule 3: on a slow destination no verify of the PULL'S OWN GROUP that would still run when its window opens ---
+
+MINE = (*DS_B, "", "vm/100")  # the group the interrupted pull writes into (an older copy waits for its verify)
 
 
-def verify_state(*, slow=True, est=None, interrupted=True, tasks=(), routes=(CLOSED,)):
+def verify_state(*, slow=True, est=None, interrupted=True, tasks=(), routes=(CLOSED,), group=MINE):
     g = sguest(100)
     return state(
         [g],
         datastores=[ds(DS_A, mode="off"), ds(DS_B, slow=slow, last_gc_end=NOW - timedelta(days=1))],
-        snaps={**pullable(g), OTHER: (vsnap(DONE, verified=None),)},
+        snaps={**pullable(g), group: (vsnap(DONE - timedelta(days=3), verified=None),)},
         routes=routes,
         tasks=tasks,
         interrupted_pulls={g.offsite: NOW - timedelta(days=1)} if interrupted else {},
-        verify_est_s={} if est is None else {OTHER: est},
+        verify_est_s={} if est is None else {group: est},
     )
 
 
 def test_a_verify_that_ends_before_the_window_opens_starts() -> None:
     s = verify_state(est=3600)  # 1 h + margin before the window in 4 h
-    assert verifies(plan(s)) == [(DS_B, "vm/200")]
+    assert verifies(plan(s)) == [(DS_B, "vm/100")]
     assert pull_waits(s) == []
 
 
 def test_a_verify_that_would_still_run_or_has_no_estimate_waits_and_says_so() -> None:
-    for est in (4 * 3600, None):
-        s = verify_state(est=est)
-        assert verifies(plan(s)) == []
-        assert pull_waits(s) == [
-            {"reason": VERIFY_WAITS_FOR_PULL, "ds": DS_B, "group": (*DS_B, "", "vm/100"), "until": CLOSED.next_open}
-        ]
+    from app.services.conductor.planner import verify_waits
+
+    named = {"reason": VERIFY_WAITS_FOR_PULL, "ds": DS_B, "group": MINE, "until": CLOSED.next_open}
+    # a long verify: the group's own wait for its pull names it ("verifies wait for the offsite pull")
+    s = verify_state(est=4 * 3600)
+    assert verifies(plan(s)) == [] and verify_waits(s) == {MINE: "pull"}
+    # no estimate: it could block the window - the interrupted pull's hold names it
+    s = verify_state(est=None)
+    assert verifies(plan(s)) == [] and pull_waits(s) == [named]
     # without an interrupted pull, or on a fast destination, it starts as before
-    assert verifies(plan(verify_state(est=4 * 3600, interrupted=False))) == [(DS_B, "vm/200")]
-    assert verifies(plan(verify_state(est=None, slow=False))) == [(DS_B, "vm/200")]
+    assert verifies(plan(verify_state(est=None, interrupted=False))) == [(DS_B, "vm/100")]
+    assert verifies(plan(verify_state(est=None, slow=False))) == [(DS_B, "vm/100")]
+
+
+def test_the_verify_of_another_group_never_waits_for_an_interrupted_pull() -> None:
+    # Seen live: every verify of a slow destination waited for one interrupted pull. Only the pull's own group
+    # waits: one pull and a verify of another group run side by side.
+    for est in (4 * 3600, None):
+        s = verify_state(est=est, group=OTHER)
+        assert verifies(plan(s)) == [(DS_B, "vm/200")]
+        assert pull_waits(s) == []
 
 
 def test_a_verify_waits_when_the_pulls_next_window_start_is_unknown() -> None:

@@ -659,12 +659,27 @@ def _next_pull_window(ctx: _Ctx, waiting: Iterable[tuple[datetime, GroupKey, Rou
 
 
 def _sync_end_ok(ctx: _Ctx, d: DsKey) -> bool:
-    """One end of a pull: known, PBS not in maintenance, and on a slow datastore
-    no backup or verify (a GC does not hold a pull back)."""
+    """One end of a pull: known, PBS not in maintenance, and on a slow datastore no backup; beside a verify
+    there exactly ONE pull (into it or out of it, running or chosen in this plan) - a verify of a large group
+    runs for days and must not hold every pull back, but several pulls beside it would starve it. A GC does not
+    hold a pull back."""
     store = ctx.datastores.get(d)
     if store is None or not store.known or _pbs_held(ctx, d[0]):
         return False
-    return not store.slow or not (ctx.occ.count(d, "backup") or ctx.occ.count(d, "verify"))
+    if not store.slow:
+        return True
+    if ctx.occ.count(d, "backup"):
+        return False
+    return not (ctx.occ.count(d, "verify") and ctx.occ.count(d, "sync"))
+
+
+def _ends_ok(ctx: _Ctx, g: Guest) -> bool:
+    """Both ends of the guest's pull (`_sync_end_ok`); on a slow target not into the very group a verify reads."""
+    src, dst = (g.target[0], g.target[1]), (g.offsite[0], g.offsite[1])
+    if not (_sync_end_ok(ctx, src) and _sync_end_ok(ctx, dst)):
+        return False
+    store = ctx.datastores.get(dst)
+    return not (store is not None and store.slow and ctx.occ.has_group("verify", g.offsite))
 
 
 def _line_free(ctx: _Ctx, src: DsKey, dst: DsKey) -> bool:
@@ -711,7 +726,7 @@ def _plan_syncs(ctx: _Ctx) -> None:
         if ctx.occ.has_group("sync", g.offsite):  # another guest with the same offsite group won
             continue
         src, dst = (g.target[0], g.target[1]), (g.offsite[0], g.offsite[1])
-        if not (_sync_end_ok(ctx, src) and _sync_end_ok(ctx, dst)):
+        if not _ends_ok(ctx, g):
             continue
         if not _line_free(ctx, src, dst) or not _may_start_in_window(ctx, g, r):
             continue
@@ -870,7 +885,7 @@ def _pull_hold(ctx: _Ctx, g: Guest, r: Route) -> str:
     if _namespace_pull_running(ctx, g.offsite):
         return "namespace"
     src, dst = (g.target[0], g.target[1]), (g.offsite[0], g.offsite[1])
-    if not (_sync_end_ok(ctx, src) and _sync_end_ok(ctx, dst)):
+    if not _ends_ok(ctx, g):
         return "busy"
     if not _line_free(ctx, src, dst):
         return "line"
@@ -919,17 +934,19 @@ def pull_waits(state: State) -> list[dict[str, Any]]:
         if _gc_interval_passed(ctx, d):
             until = first + timedelta(days=GC_HOLD_FOR_PULL_DAYS)
             out.append({"reason": GC_WAITS_FOR_PULL, "ds": d.key, "group": key, "until": until})
-        if d.slow and _verify_held_for_pull(ctx, d):
-            out.append({"reason": VERIFY_WAITS_FOR_PULL, "ds": d.key, "group": key,
-                        "until": _next_pull_window(ctx, waiting)})  # fmt: skip
+        held = _verify_held_for_pull(ctx, d) if d.slow else set()
+        mine = [w for w in waiting if w[1] in held]  # the verify held is the one of the pull's own group
+        if mine:
+            out.append({"reason": VERIFY_WAITS_FOR_PULL, "ds": d.key, "group": mine[0][1],
+                        "until": _next_pull_window(ctx, mine)})  # fmt: skip
     return out
 
 
-def _verify_held_for_pull(ctx: _Ctx, d: Datastore) -> bool:
-    """A verify of `d` would start now but for an interrupted pull (`_verify_blocks_pull`)."""
+def _verify_held_for_pull(ctx: _Ctx, d: Datastore) -> set[GroupKey]:
+    """The groups whose verify would start now but for an interrupted pull into them (`_verify_blocks_pull`)."""
     if not _verify_may_start(ctx, d):
-        return False
-    return bool(set(_verify_order(ctx, d, pull_hold=False)) - set(_verify_order(ctx, d)))
+        return set()
+    return set(_verify_order(ctx, d, pull_hold=False)) - set(_verify_order(ctx, d))
 
 
 VERIFY_EVERY_SLACK = timedelta(hours=12)  # "every N days" counts from the last verification, less this slack
@@ -996,13 +1013,15 @@ def _verify_order(ctx: _Ctx, d: Datastore, pull_hold: bool = True) -> list[Group
 
 
 def _verify_blocks_pull(ctx: _Ctx, d: Datastore, key: GroupKey) -> bool:
-    """On a SLOW datastore no pull starts beside a verify, and a running verify is never aborted: while an
-    interrupted pull into `d` waits (`_waiting_pulls`), a verify of `key` starts only when its estimate
-    (`State.verify_est_s`, its last successful verify) ends VERIFY_WAIT_MARGIN before that pull's next window
-    opens (`_next_pull_window`). Without an estimate it does not start (it could block the window)."""
+    """On a SLOW datastore a group is not pulled into while it is verified, and a running verify is never
+    aborted: while an interrupted pull into the group `key` waits (`_waiting_pulls`), the verify of that group
+    starts only when its estimate (`State.verify_est_s`, its last successful verify) ends VERIFY_WAIT_MARGIN
+    before the pull's next window opens (`_next_pull_window`). Without an estimate it does not start (it could
+    block the window). Verifies of other groups are not held (until v4.15.2: every verify of the datastore)."""
     if not d.slow:
         return False
-    waiting = _waiting_pulls(ctx, d.key)
+    # Only the pull's own group: a pull and a verify of other groups run side by side (one pull beside a verify).
+    waiting = [w for w in _waiting_pulls(ctx, d.key) if w[1] == key]
     if not waiting:
         return False
     est = ctx.state.verify_est_s.get(key)
@@ -1021,7 +1040,13 @@ def _verify_may_start(ctx: _Ctx, d: Datastore) -> bool:
         return False
     if _night_still_due(ctx, d):  # verifies start after the night's backups, on a fast datastore too
         return False
-    return not d.slow or not ctx.occ.heavy(d.key)
+    if not d.slow:
+        return True
+    # A slow datastore: nothing else heavy - but ONE pull (into it or out of it) may run beside the verify, as
+    # one pull may start beside a running verify (`_sync_end_ok`).
+    if any(ctx.occ.count(d.key, kind) for kind in _HEAVY if kind != "sync"):
+        return False
+    return ctx.occ.count(d.key, "sync") <= 1
 
 
 NIGHT_FLOW_GAP = timedelta(minutes=20)  # a backup into the datastore ended this recently: the night still flows

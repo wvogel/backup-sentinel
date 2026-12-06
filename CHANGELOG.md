@@ -5,6 +5,15 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.16.0] - 2026-12-06
+
+### Changed
+- Slow datastores: beside a running verify exactly one pull runs (into the datastore or out of it), and a verify starts beside one running pull. Until now a verify held every pull back, and the verify of a large group runs for days; several pulls beside a verify are still not started, and a group is never pulled into while it is verified.
+- An interrupted pull holds back only the verify of its own group on a slow destination, no longer every verify of the datastore.
+
+### Fixed
+- Guest list, volumes of a running offsite sync: a snapshot PBS takes up again after an aborted pull (`re-sync snapshot`) is read from its start, so the volumes still to come are listed as pending instead of only the one running. PBS names no volume it already holds complete; those stay pending until the group is done.
+
 ## [v4.15.2] - 2026-12-06
 
 ### Fixed

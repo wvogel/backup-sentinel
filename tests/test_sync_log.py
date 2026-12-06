@@ -120,6 +120,20 @@ class Parse(unittest.TestCase):
         now = parse(junk + lines()[-2:] + junk)
         self.assertEqual(now.group, "vm/112")
 
+    def test_a_resumed_snapshot_starts_with_re_sync_and_is_read_from_its_start(self):
+        # as the PBS API returns it for a snapshot an aborted pull left unfinished (no `start sync` line)
+        log = [
+            "Found 1 groups to sync (out of 26 total)",
+            "[vm/103]: vm/103: skipped: 15 snapshot(s) (2026-11-05T19:35:26Z .. 2026-11-19T19:05:50Z) - due to"
+            " transfer-last",
+            "[vm/103]: re-sync snapshot 2026-11-20T19:15:01Z",
+            "[vm/103]: 2026-11-20T19:15:01Z/drive-scsi5.img.fidx: sync archive",
+        ]
+        now = parse(log)
+        self.assertEqual((now.group, now.snapshot, now.archive_running), ("vm/103", "2026-11-20T19:15:01Z",
+                                                                          "drive-scsi5.img.fidx"))  # fmt: skip
+        self.assertTrue(now.complete)  # the volumes still to come are known: they are listed as pending
+
     def test_a_tail_that_misses_the_start_is_marked_incomplete(self):
         tail = [
             "[ct/200]: 2026-11-20T19:15:01Z/root.pxar.didx: sync archive",

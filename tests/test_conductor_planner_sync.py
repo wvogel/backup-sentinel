@@ -259,10 +259,28 @@ def test_slow_store_sync_not_started_while_backup_runs():
     on_b = backup_task(901, "pve-node-9", ds_key=DS_B, cluster_id=2)
     assert plan(sstate([g], datastores=slow_src, tasks=[on_a])) == []
     assert plan(sstate([g], datastores=slow_dst, tasks=[on_b])) == []
-    assert plan(sstate([g], datastores=slow_src, tasks=[task("verify", 300, ds_key=DS_A)])) == []
-    assert plan(sstate([g], datastores=slow_dst, tasks=[task("verify", 300, ds_key=DS_B)])) == []
     fast = [ds(DS_A, mode="off"), ds(DS_B, mode="off")]
     assert syncs(plan(sstate([g], datastores=fast, tasks=[on_a, on_b]))) == ["vm/100"]
+
+
+def test_beside_a_verify_on_a_slow_store_exactly_one_pull_runs():
+    # A verify of a large group runs for days: the pulls must not wait for it, but only one goes beside it.
+    a, b = sguest(100), sguest(101)
+    many = {"pbs-a": 4, "pbs-b": 4}
+    for slow_end, verify_on in ((DS_A, DS_A), (DS_B, DS_B)):
+        stores = [ds(d, slow=d == slow_end, mode="off") for d in (DS_A, DS_B)]
+        verify = task("verify", 300, ds_key=verify_on)
+        s = sstate([a, b], datastores=stores, tasks=[verify], pulls_per_direction=many)
+        assert syncs(plan(s)) == ["vm/100"]  # one, not both
+        running = sync_task(100)
+        s = sstate([a, b], datastores=stores, tasks=[verify, running], pulls_per_direction=many)
+        assert syncs(plan(s)) == []  # that one runs: no second beside the verify
+        s = sstate([a, b], datastores=stores, tasks=[running], pulls_per_direction=many)
+        assert syncs(plan(s)) == ["vm/101"]  # without a verify the line's limit alone counts
+    # a slow target: never into the very group the verify reads
+    stores = [ds(DS_A, mode="off"), ds(DS_B, slow=True, mode="off")]
+    s = sstate([a, b], datastores=stores, tasks=[task("verify", 100, ds_key=DS_B)], pulls_per_direction=many)
+    assert syncs(plan(s)) == ["vm/101"]
 
 
 def test_slow_store_sync_waits_for_backup_chosen_in_this_plan():
@@ -281,13 +299,16 @@ def test_backup_starts_alongside_running_sync_on_slow_store():
     assert [a.kind for a in actions] == ["start_backup"]  # no abort of the running sync
 
 
-def test_chosen_sync_holds_verify_and_gc_on_slow_store():
+def test_chosen_sync_holds_gc_and_beside_one_pull_a_verify_runs_on_slow_store():
     g = sguest(100)
     src = g.target
     snaps = {src: (vsnap(DONE_TODAY - timedelta(days=1)), vsnap(DONE_TODAY, verified=None))}
     slow = [ds(DS_A, slow=True, last_gc_end=None), ds(DS_B, mode="off")]
     actions = plan(sstate([g], datastores=slow, snaps=snaps, last_prune={src: DONE_TODAY}))
-    assert [a.kind for a in actions] == ["start_sync"]
+    assert [a.kind for a in actions] == ["start_sync", "start_verify"]  # one pull and a verify side by side
+    two = sstate([g], datastores=slow, snaps=snaps, last_prune={src: DONE_TODAY}, tasks=[sync_task(300)])
+    two = replace(two, pulls_per_direction={"pbs-a": 4, "pbs-b": 4})
+    assert [a.kind for a in plan(two)] == ["start_sync"]  # two pulls read the slow store: no verify beside them
     fast = [ds(DS_A, last_gc_end=None), ds(DS_B, mode="off")]
     actions = plan(sstate([g], datastores=fast, snaps=snaps, last_prune={src: DONE_TODAY}))
     assert [a.kind for a in actions] == ["start_sync", "start_verify"]  # sync is heavy: no GC, verify goes on

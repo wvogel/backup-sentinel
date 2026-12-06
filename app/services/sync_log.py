@@ -9,6 +9,10 @@ with the group in brackets:
     [vm/103]: 2026-11-20T19:15:01Z: sync done
     [vm/103]: percentage done: 4.00% (1/25 groups)
 
+A snapshot an aborted pull left unfinished starts with `[vm/103]: re-sync snapshot 2026-11-20T19:15:01Z`
+instead of `start sync`; PBS names no archive it already holds complete, so those stay "pending" in the
+list until the group is done.
+
 A group is in flight from its `start sync` to its `sync done`; an archive is
 done after its `downloaded` line and running after `sync archive` until then.
 There is no percentage inside one archive. Lines this module does not know
@@ -28,6 +32,8 @@ _BRACKET_RE = re.compile(r"^\[([^\]]+)\]:\s*(.*)$")
 _GROUP_RE = re.compile(r"(?:^|/)((?:vm|ct)/\d+|host/[^/\]\s]+)$")
 _SNAP = r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z)"
 _START_RE = re.compile(rf"^{_SNAP}: start sync$")
+# A snapshot an earlier pull left unfinished is taken up again: no `start sync` line then (seen live, PBS 4.x).
+_RESYNC_RE = re.compile(rf"^re-sync snapshot {_SNAP}$")
 _END_RE = re.compile(rf"^{_SNAP}: (?:sync done|no data changes)$")
 _ARCHIVE_RE = re.compile(rf"^{_SNAP}/(\S+): sync archive$")
 _DOWNLOADED_RE = re.compile(rf"^{_SNAP}/(\S+): downloaded (.+?) \(([^()]+)\)$")
@@ -132,7 +138,7 @@ def parse_all(lines: Iterable[str], default_ns: str | None = None) -> list[SyncN
             if _GROUP_DONE_RE.search(message):
                 open_groups.pop(group, None)
             continue
-        if m := _START_RE.match(message):
+        if m := _START_RE.match(message) or _RESYNC_RE.match(message):
             open_groups[group] = open_(group, m.group(1), True)
             open_groups[group].started_at = stamp
         elif m := _END_RE.match(message):

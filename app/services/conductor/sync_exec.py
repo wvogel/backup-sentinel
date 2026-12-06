@@ -10,8 +10,8 @@ A start, in this order - any "no" leaves one decision row with its reason and no
 3. what runs on the offsite PBS NOW (a fresh read through a connection that may list every task): a sync of
    the same group (an own run of it, or a run of a slot job prepared for it) → `already_running`; a sync
    that names no group into the group's namespace or above it → `offsite_namespace_pull_running`;
-4. a slow end (source or offsite datastore) with a backup or verify running (fresh read of that end) →
-   `offsite_end_busy`;
+4. a slow end (source or offsite datastore) with a backup running, or with a verify running and a pull at that
+   end already - beside a verify exactly one pull (fresh read of that end) → `offsite_end_busy`;
 5. at most `pulls_per_direction` pulls into the offsite PBS and out of the source PBS (and at most the target's
    `pulls_per_link` own pulls from this one source PBS, where set), counting what runs
    and what this tick started (`guard_one_start`);
@@ -125,6 +125,7 @@ class _Tick:
     started_into: dict[str, int] = field(default_factory=dict)
     started_out_of: dict[str, int] = field(default_factory=dict)
     started_on_link: dict[tuple[str, str], int] = field(default_factory=dict)  # (source host, target host)
+    started_at: dict[tuple[str, str], int] = field(default_factory=dict)  # datastore (either end) -> pulls
     used_slots: set[str] = field(default_factory=set)
 
 
@@ -210,12 +211,24 @@ def _target_of(t: Mapping[str, Any], run: Any, slots: Mapping[str, Mapping[str, 
 
 
 def _end_busy(run: Any, ds: tuple[str, str], running: list[dict[str, Any]] | None) -> bool | None:
-    """A slow datastore with a backup or verify running (None: cannot tell)."""
+    """A slow datastore with a backup running, or with a verify running and a pull beside it already - beside a
+    verify exactly one pull runs (the planner's `_sync_end_ok`). None: cannot tell. The pulls counted: syncs
+    running into `ds`, own open pulls reading it, and what this tick started at either end."""
     if not db.get_conductor_datastore(*ds).get("slow"):
         return False
     if running is None:
         return None
-    return any(t["kind"] in ("backup", "verify") and t["store"] == ds[1] for t in running)
+    here = {t["kind"] for t in running if t["store"] == ds[1]}
+    if "backup" in here:
+        return True
+    if "verify" not in here:
+        return False
+    into = sum(1 for t in running if t["kind"] == "sync" and t["store"] == ds[1])
+    out_of = sum(
+        1 for own in run.own.values()
+        if own["kind"] == "sync" and (own.get("src_host"), own.get("src_store")) == ds
+    )  # fmt: skip
+    return into + out_of + _tick(run).started_at.get(ds, 0) > 0
 
 
 def _running_of(run: Any, host: str) -> list[dict[str, Any]] | None:
@@ -452,6 +465,9 @@ def _start(run: Any, action: Action) -> None:
     if _switches_hold(run, action):
         return
     tick.started_into[host] = tick.started_into.get(host, 0) + 1
+    for end in (action.ds, action.src):
+        if end is not None:
+            tick.started_at[end] = tick.started_at.get(end, 0) + 1
     if action.src:
         tick.started_out_of[action.src[0]] = tick.started_out_of.get(action.src[0], 0) + 1
         link = (action.src[0], host)

@@ -408,6 +408,19 @@ def test_a_backup_started_on_a_slow_source_after_the_observation_holds_the_pull(
     assert len(w.runs()) == 1
 
 
+def test_beside_a_verify_on_a_slow_source_one_pull_starts_and_no_second(w2) -> None:
+    # A verify started after the observation: the fresh read before the run lets ONE pull go beside it.
+    w = w2
+    db.set_conductor_datastore(SRC, "nas-a", slow=True)
+    stale = observer.Observation(w.state(NOW))  # both pulls planned: no verify seen yet
+    w.src._new_task("verify", "nas-a:vm/900")
+    with mock.patch.object(engine.observer, "observe_full", return_value=stale):
+        engine.tick(NOW, act=executor.act)
+    assert len(w.runs()) == 1 and sync_exec.END_BUSY in reasons(w)
+    w.tick(NOW + timedelta(minutes=1))  # observed now: the planner itself starts no second beside the verify
+    assert len(w.runs()) == 1
+
+
 # --- v3.43.7/9 for pulls: an own pull that ended but is not settled yet ---
 
 

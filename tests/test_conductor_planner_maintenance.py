@@ -373,17 +373,16 @@ def test_stop_and_pause_never_cause_an_abort():
     assert plan(st) == []
 
 
-def test_slow_store_verify_not_started_while_sync():
+def test_slow_store_verify_starts_beside_one_pull_only():
     snaps = {key(200): (unverified(NOW - timedelta(days=1)),)}
     lp = pruned_now(snaps)
     slow = [ds(slow=True, last_gc_end=RECENT_GC), ds(DS_B, last_gc_end=RECENT_GC)]
-    for running in (
-        task("sync", 300, ds_key=DS_B, src=DS_A),  # reading from the slow datastore
-        task("sync", 300, ds_key=DS_A, src=DS_B),  # writing into it
-        backup_task(900, "pve-node-9"),
-        task("restore", 300),
-    ):
-        assert plan(maint(snaps, datastores=slow, last_prune=lp, tasks=[running])) == [], running
+    reading = task("sync", 300, ds_key=DS_B, src=DS_A)  # reading from the slow datastore
+    writing = task("sync", 301, ds_key=DS_A, src=DS_B)  # writing into it
+    for running in ([reading, writing], [backup_task(900, "pve-node-9")], [task("restore", 300)]):
+        assert plan(maint(snaps, datastores=slow, last_prune=lp, tasks=running)) == [], running
+    for one in (reading, writing):  # beside exactly one pull the verify starts
+        assert kinds(plan(maint(snaps, datastores=slow, last_prune=lp, tasks=[one])), "start_verify"), one
     assert kinds(plan(maint(snaps, datastores=slow, last_prune=lp)), "start_verify")
     fast = [ds(last_gc_end=RECENT_GC), ds(DS_B, last_gc_end=RECENT_GC)]
     sync = task("sync", 300, ds_key=DS_B, src=DS_A)

@@ -256,7 +256,8 @@ def test_the_slow_night_rule_holds_verifies_not_beyond_the_night_and_pulls_never
     older = vsnap(NOW - timedelta(days=1))
     s = _slow_night((older, fresh), NOW - timedelta(minutes=1))
     actions = plan(s)
-    assert pulls(actions) == ["vm/100"] and not kinds(actions, "start_verify")  # one heavy thing on slow DS_A
+    # one pull and one verify side by side on slow DS_A
+    assert pulls(actions) == ["vm/100"] and [a.group for a in kinds(actions, "start_verify")] == ["vm/100"]
 
 
 # --- v3.43.11: guests gone from PVE ---
