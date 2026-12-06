@@ -5,6 +5,17 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.18.0] - 2026-12-06
+
+### Changed
+- **Retention on an active datastore: empty fields mean the default.** A namespace without retention values of its own is now pruned by the default of the chain (PBS, app, built-in) on an active datastore too, exactly as the form says ("all fields empty = default, shown in grey"). Before, such a namespace was not pruned at all and the checklist listed it as missing. **After the update Sentinel prunes these namespaces at once by the defaults shown in grey** - set own values or tick "do not prune" first where the default is too strict. The emergency prune jobs follow (a job is created for such a namespace), and the comparison in *PVE prunes by itself* counts Sentinel's default there.
+- The readiness check "retention per namespace (active datastores)" is gone with the rule.
+- The marker on the selected tab of the cluster page is no longer yellow: it takes the tab's own colours inverted (text colour as ground). On the other tabs it stays as it was.
+- The "!" at the *Operation* tab no longer appears for a note of the checklist (for example a namespace that gets no emergency prune job on purpose), only for a check that is not met.
+
+### Added
+- **No way back** (cluster page, tab *Operation*, admins, with a confirmation): settles that Sentinel conducts the cluster for good. *Hand back* is gone for this cluster, and the tab shows only *Active operation*, the *Emergency jobs* (folded) and *PVE prunes by itself* while PVE still prunes - no takeover checklist, no restoring of PVE's former retention. The tab is marked only for an emergency prune job that is missing or no longer pushed in one of the cluster's own namespaces, for *PVE prunes by itself* and for open points of the active operation. Nothing is written to PVE or a PBS; the remembered jobs stay stored (the emergency backup jobs take their options from them). Migration 46 (`conductor_cluster.no_return_at`, `no_return_by`).
+
 ## [v4.17.0] - 2026-12-06
 
 ### Changed

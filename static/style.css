@@ -5558,6 +5558,11 @@ button.topo-light:hover { transform: none; box-shadow: none; background: var(--p
   width: auto; height: auto; min-width: 14px; padding: 0 3px; border-radius: 7px;
   color: #141450; font-size: 0.65rem; font-weight: 700; line-height: 14px; text-align: center; vertical-align: 1px;
 }
+/* On the selected tab the marker is the tab's own colours inverted (text colour as ground, the tab's ground as
+   glyph), not the warning yellow. */
+.node-filter-button.is-active .tab-marker { background: currentColor; }
+.node-filter-button.is-active .tab-marker-pve { background: #f5f7ff; color: var(--accent); }
+html[data-theme="dark"] .node-filter-button.is-active .tab-marker-pve { background: var(--accent-ink); color: var(--accent-fill); }
 .cluster-pve-prune { display: flex; align-items: center; gap: 6px; margin: 4px 0 0; font-size: 0.82rem; color: var(--ink); }
 /* The viewer's line on the cluster page's tab "Bereitschaft" (the box is for admins and operators). */
 .cluster-pve-prune.pve-prune-line { margin: 0 0 var(--gap); }
@@ -5694,7 +5699,7 @@ button.topo-light:hover { transform: none; box-shadow: none; background: var(--p
   width: auto; height: auto; border-radius: 0; background: none; color: var(--warn); vertical-align: -2px;
 }
 .node-filter-button .tab-marker-maint svg { display: block; width: 13px; height: 13px; }
-.node-filter-button.is-active .tab-marker-maint { color: inherit; }
+.node-filter-button.is-active .tab-marker-maint { color: inherit; background: none; }
 /* One wrench per maintenance window after the cluster's name: grey while planned; in the shield's colour and
    moving while it holds. */
 .maint-wrench {
