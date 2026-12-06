@@ -14,6 +14,9 @@
 {% if conductor_notice %}
 <div class="js-save-status" hidden data-ok="1" data-title="{{ t('conductor.proposal_done_title') }}" data-msg="{{ t('conductor.proposal_done', applied=conductor_notice.applied, conflicts=conductor_notice.conflicts, kept=conductor_notice.kept) }}"></div>
 {% endif %}
+{% if fleecing_notice %}
+<div class="js-save-status" hidden data-ok="{{ '1' if fleecing_notice.ok else '0' }}" data-sticky="{{ '0' if fleecing_notice.ok else '1' }}" data-title="{{ fleecing_notice.title }}" data-msg="{{ fleecing_notice.msg }}"></div>
+{% endif %}
 <fieldset class="dash-section conductor-box" id="conductor">
   <legend>{{ t('conductor.title') }}</legend>
   <p class="muted conductor-intro">{{ t('conductor.intro') }}</p>
@@ -71,9 +74,21 @@
       </div>
     </details>
     {% endif %}
+    {#- A fleecing storage in use that preallocates its images: a backup of a large disk aborts on it. The button belongs to a form of its own below (forms do not nest). -#}
+    {% for w in fleecing.warnings %}
+    <p class="conductor-prealloc" role="status">
+      <span><span class="rd-state is-missing"><span class="rd-mark" aria-hidden="true">!</span></span> {{ t('conductor.prealloc_warn', storage=w.storage, value=w.value) }} <span class="help-dot" tabindex="0" role="img" aria-label="{{ t('conductor.prealloc_help') }}" data-tooltip="{{ t('conductor.prealloc_help') }}">?</span></span>
+      <button type="submit" form="prealloc-off-{{ loop.index }}" class="button-secondary js-confirm-submit" data-confirm-text="{{ t('conductor.prealloc_confirm', storage=w.storage) }}">{{ t('conductor.prealloc_fix') }}</button>
+    </p>
+    {% endfor %}
     {% if conductor.prefilled %}<p class="muted conductor-prefill">{{ t('conductor.prefilled') }}</p>{% endif %}
     <div class="conductor-actions"><button type="submit" class="button-primary">{{ t('conductor.save') }}</button></div>
   </form>
+  {% for w in fleecing.warnings %}
+  <form id="prealloc-off-{{ loop.index }}" action="/conductor/fleecing-preallocation/off" method="post" hidden>
+    <input type="hidden" name="cluster" value="{{ cluster.slug }}"><input type="hidden" name="storage" value="{{ w.storage }}"><input type="hidden" name="next" value="/clusters/{{ cluster.slug }}#run-settings">
+  </form>
+  {% endfor %}
 
   {#- The retention of the namespaces this cluster backs up into and copies to: the same rows as the datastore dialog. -#}
   {% if conductor.retention %}

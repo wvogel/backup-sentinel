@@ -4670,6 +4670,9 @@ html[data-theme="dark"] .vol-s5 { background: #8fcbd6; }
 .conductor-decide { margin-left: 6px; color: var(--running); font-weight: 600; }
 .conductor-decide:hover { color: var(--ink); }
 .conductor-hint { margin: 0 0 8px; font-size: 0.78rem; }
+/* A fleecing storage that preallocates: one line over the whole form, the fix right after its text. */
+.conductor-prealloc { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0; font-size: 0.85rem; }
+.conductor-prealloc > button { height: 28px; padding: 2px 10px; font-size: 0.8rem; }
 .conductor-routes-hint { display: block; margin-top: 2px; font-size: 0.74rem; font-weight: 400; }
 .conductor-prefill { grid-column: 1 / -1; margin: 0; font-size: 0.78rem; }
 /* "Fleecing per node": closed while no node differs; its own grid below the other fields. */

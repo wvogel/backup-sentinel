@@ -386,6 +386,8 @@ def pve_storages(storage_config: list[dict[str, Any]], retention: dict[str, str]
             "shared": str(s.get("shared")).lower() in ("1", "true"),
             "disabled": str(s.get("disable")).lower() in ("1", "true"),
             "prune_backups": retention.get(str(s["storage"])) or storage_retention(s),
+            # how new images are preallocated ('' = not set: PVE's default, metadata)
+            "preallocation": str(s.get("preallocation") or ""),
         }
         for s in storage_config
         if isinstance(s, dict) and s.get("storage")

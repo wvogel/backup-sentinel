@@ -5,7 +5,7 @@ fixed number of queries; no per-guest queries)."""
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -16,6 +16,7 @@ from app.services import pbs_topology, topology_store
 from app.services.backup_status import format_duration
 from app.services.conductor import (
     app_defaults,
+    fleecing_storage,
     guest_names,
     light,
     planner,
@@ -382,7 +383,11 @@ def _fleecing_choice(value: str, options: list[str]) -> dict[str, Any]:
 
 
 def _fleecing(
-    pve_storages: list[dict[str, Any]], nodes: list[str], shown_default: str, shown_nodes: Mapping[str, str | None]
+    pve_storages: list[dict[str, Any]],
+    nodes: list[str],
+    shown_default: str,
+    shown_nodes: Mapping[str, str | None],
+    guest_values: Iterable[str | None] = (),
 ) -> dict[str, Any]:
     nodes_view = [
         {
@@ -395,6 +400,10 @@ def _fleecing(
         "default": _fleecing_choice(shown_default, fleecing_candidates(pve_storages)),
         "nodes": nodes_view,
         "nodes_open": any(n["value"] != "default" for n in nodes_view),
+        # the fleecing storages in use that preallocate their images (a backup of a large disk aborts on them)
+        "warnings": fleecing_storage.warnings(
+            pve_storages, fleecing_storage.used(shown_default, shown_nodes, guest_values)
+        ),
     }
 
 
@@ -686,7 +695,13 @@ def build(
         "shown": shown,
         "prefilled": prefilled,
         "configured": configured,
-        "fleecing": _fleecing(pve_storages, list(node_ids), shown["fleecing"], shown["nodes"]),
+        "fleecing": _fleecing(
+            pve_storages,
+            list(node_ids),
+            shown["fleecing"],
+            shown["nodes"],
+            [p.get("c_fleecing") for p in policies.values()],
+        ),
         "default_labels": _default_labels(settings, routes, pbs_names),
         "dialog": guest_dialog,
         "plans": plans,

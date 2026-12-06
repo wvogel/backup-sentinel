@@ -651,6 +651,14 @@ MIGRATIONS: list[tuple[int, str, list[str]]] = [
         # disks it is through with, so what is left of it is known by size. Additive.
         ["ALTER TABLE pbs_snapshots ADD COLUMN IF NOT EXISTS archive_sizes JSONB"],
     ),
+    (
+        49,
+        "PVE storages: the preallocation of new images",
+        # storage.cfg's `preallocation` as the storage list gives it ('' = not set: PVE's default `metadata`;
+        # '?' = not read since this column exists). A fleecing image of a large disk created with metadata
+        # preallocation on a NAS outlasts PVE's storage lock and the backup aborts. Additive.
+        ["ALTER TABLE pve_storages ADD COLUMN IF NOT EXISTS preallocation TEXT NOT NULL DEFAULT '?'"],
+    ),
 ]
 
 

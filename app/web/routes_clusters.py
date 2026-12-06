@@ -289,6 +289,12 @@ def vm_backup_settings(request: Request, cluster_slug: str, vm_id: int) -> HTMLR
     return templates.TemplateResponse(request, "_vm_backup_settings.html", common_context(request) | context)
 
 
+def _fleecing_notice(request: Request) -> dict | None:
+    from app.services.conductor import fleecing_storage
+
+    return fleecing_storage.notice(request.query_params)
+
+
 def _proposal_notice(request: Request) -> dict[str, int] | None:
     """The numbers apply-proposal sends back in the query string."""
     try:
@@ -526,6 +532,7 @@ def cluster_detail(request: Request, cluster_slug: str) -> HTMLResponse:
         "topology": sync_progress.with_live_progress(topology),
         "conductor": conductor,
         "conductor_notice": _proposal_notice(request),
+        "fleecing_notice": _fleecing_notice(request),
         "takeover_notice": takeover_view.notice(request.query_params),
         "route_takeover_notice": _route_notice(request),  # stage 4: offsite
         "saved_guest": _saved_guest(request, vm_rows),

@@ -757,11 +757,11 @@ class PveStoragesTests(unittest.TestCase):
             [
                 {
                     "storage_id": "local-zfs", "type": "zfspool", "content": ["images", "rootdir"],
-                    "nodes": ["n1", "n2"], "shared": True, "disabled": False, "prune_backups": "",
+                    "nodes": ["n1", "n2"], "shared": True, "disabled": False, "prune_backups": "", "preallocation": "",
                 },
                 {
                     "storage_id": "pbs-main", "type": "pbs", "content": ["backup"], "nodes": [],
-                    "shared": False, "disabled": True, "prune_backups": "",
+                    "shared": False, "disabled": True, "prune_backups": "", "preallocation": "",
                 },
             ],
         )  # fmt: skip

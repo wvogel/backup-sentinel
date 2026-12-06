@@ -363,6 +363,10 @@ class FakePve:
     def _storage_put(self, params: dict[str, str], storage: str) -> Any:
         config = self._storage(storage)
         allowed = _PBS_STORAGE_PARAMS if config["type"] == "pbs" else {"prune-backups", "content", "disable"}
+        if config["type"] in ("dir", "nfs", "cifs", "glusterfs", "btrfs"):  # the file-based plugins' own option
+            allowed = allowed | {"preallocation"}
+            if params.get("preallocation", "off") not in ("off", "metadata", "falloc", "full"):
+                raise _Reject(400, "preallocation: value does not have a value in the enumeration")
         self._check(params, allowed | {"delete", "digest"})
         if "digest" in params and params["digest"] != self.digest():
             raise _Reject(400, "detected modified configuration - file changed by other user? Try again.")

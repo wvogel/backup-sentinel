@@ -24,7 +24,7 @@ def test_pve_storages_keeps_every_storage_with_its_facts():
     assert set(by_id) == {"local-zfs", "ceph-vm", "nfs-fleece", "local", "pbs-a", "pbs-images", "old-nfs"}
     assert by_id["local-zfs"] == {
         "storage_id": "local-zfs", "type": "zfspool", "content": ["images", "rootdir"], "nodes": [],
-        "shared": False, "disabled": False, "prune_backups": "",
+        "shared": False, "disabled": False, "prune_backups": "", "preallocation": "",
     }  # fmt: skip
     assert by_id["ceph-vm"]["shared"] is True
     assert by_id["nfs-fleece"]["nodes"] == ["pve1", "pve2"]
@@ -42,6 +42,7 @@ def test_pve_storages_survives_odd_values():
             "shared": False,
             "disabled": False,
             "prune_backups": "",
+            "preallocation": "",
         }
     ]
 

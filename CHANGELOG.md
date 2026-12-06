@@ -5,6 +5,11 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.20.0] - 2026-12-06
+
+### Added
+- The cluster's settings warn when a storage used for fleecing preallocates its images (a file-based storage whose `preallocation` is not `off`): creating the fleecing image of a disk of several TiB on a NAS outlasts PVE's storage lock and the backup aborts ("'storage-<id>'-locked command timed out"). One click sets `preallocation=off` on that PVE storage - one parameter, with the digest of the read before it, after the rights check, audited. The value is read from the storage list with every PVE sync (migration 49).
+
 ## [v4.19.9] - 2026-12-06
 
 ### Changed

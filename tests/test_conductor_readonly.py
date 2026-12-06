@@ -471,7 +471,8 @@ class WriterUsers(unittest.TestCase):
 # path, a file that does not exist yet is no exception). Any other reference anywhere in app/ is reported.
 PVE_RETENTION_USER = PACKAGE / "pve_retention.py"
 PVE_BACKUP_USERS = {PACKAGE / "backup_exec.py", PACKAGE / "cluster_takeover.py", PACKAGE / "emergency_backup.py"}
-PVE_WRITE_USERS = {PVE_RETENTION_USER, *PVE_BACKUP_USERS}
+PVE_FLEECING_USER = PACKAGE / "fleecing_storage.py"  # v4.20.0: preallocation=off on a fleecing storage, on a click
+PVE_WRITE_USERS = {PVE_RETENTION_USER, PVE_FLEECING_USER, *PVE_BACKUP_USERS}
 
 
 def pve_write_refs(source, filename="<src>"):
@@ -492,7 +493,7 @@ class PveWriterUsers(unittest.TestCase):
         self.assertTrue(pve_write_refs(PVE_RETENTION_USER.read_text(encoding="utf-8")), "the retention service uses it")
 
     def test_backup_modules_are_the_only_new_pve_writer_users(self):
-        self.assertEqual(PVE_WRITE_USERS - {PVE_RETENTION_USER}, PVE_BACKUP_USERS)
+        self.assertEqual(PVE_WRITE_USERS - {PVE_RETENTION_USER, PVE_FLEECING_USER}, PVE_BACKUP_USERS)
         for name in ("backup_exec.py", "cluster_takeover.py", "emergency_backup.py"):
             self.assertIn(PACKAGE / name, PVE_WRITE_USERS)
         for path in (
@@ -542,7 +543,7 @@ class BothStagesWriters(unittest.TestCase):
         self.assertEqual(
             {p.name for p in PBS_WRITE_USERS}, {"executor.py", "takeover.py", "emergency.py", *self.STAGE4}
         )
-        self.assertEqual({p.name for p in PVE_WRITE_USERS}, {"pve_retention.py", *self.STAGE3})
+        self.assertEqual({p.name for p in PVE_WRITE_USERS}, {"pve_retention.py", "fleecing_storage.py", *self.STAGE3})
         self.assertFalse({p.name for p in PBS_WRITE_USERS} & self.STAGE3)
         self.assertFalse({p.name for p in PVE_WRITE_USERS} & self.STAGE4)
 

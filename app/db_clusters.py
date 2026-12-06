@@ -702,8 +702,9 @@ def replace_pve_storages(cluster_id: int, storages: list[dict[str, Any]]) -> Non
         cur.execute("DELETE FROM pve_storages WHERE cluster_id = %s", (cluster_id,))
         cur.executemany(
             """
-            INSERT INTO pve_storages (cluster_id, storage_id, type, content, nodes, shared, disabled, prune_backups)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING
+            INSERT INTO pve_storages
+                (cluster_id, storage_id, type, content, nodes, shared, disabled, prune_backups, preallocation)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING
             """,
             [
                 (
@@ -715,6 +716,7 @@ def replace_pve_storages(cluster_id: int, storages: list[dict[str, Any]]) -> Non
                     bool(s["shared"]),
                     bool(s["disabled"]),
                     str(s.get("prune_backups") or ""),
+                    str(s["preallocation"]) if s.get("preallocation") is not None else "?",
                 )
                 for s in storages
             ],
@@ -725,11 +727,21 @@ def replace_pve_storages(cluster_id: int, storages: list[dict[str, Any]]) -> Non
 def list_pve_storages(cluster_id: int) -> list[dict[str, Any]]:
     with connect() as conn, conn.cursor() as cur:
         cur.execute(
-            "SELECT storage_id, type, content, nodes, shared, disabled, prune_backups FROM pve_storages"
+            "SELECT storage_id, type, content, nodes, shared, disabled, prune_backups, preallocation FROM pve_storages"
             " WHERE cluster_id = %s ORDER BY storage_id",
             (cluster_id,),
         )
         return [dict(row) for row in cur.fetchall()]
+
+
+def set_pve_storage_preallocation(cluster_id: int, storage_id: str, value: str) -> None:
+    """What a read of PVE just found as the storage's preallocation (until the next sync lists it)."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "UPDATE pve_storages SET preallocation = %s WHERE cluster_id = %s AND storage_id = %s",
+            (value, cluster_id, storage_id),
+        )
+        conn.commit()
 
 
 def list_pve_pbs_targets(cluster_id: int) -> list[dict[str, Any]]:

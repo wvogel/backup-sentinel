@@ -134,7 +134,30 @@ class ClusterTabsTest(ClusterPageCase):
         self.assertRegex(bar, r'data-tab="run-ops"[^>]*>[^<]*<span class="tab-marker tab-marker-pve"')
         self.assertIn('id="pve-prune"', panel(html, "run-ops"))
 
-    def test_a_viewer_gets_only_the_tabs_with_something_in_them(self) -> None:
+    def test_the_settings_warn_about_a_fleecing_storage_that_preallocates_and_offer_the_fix(self) -> None:
+        """Through the real page and the stored storage list: the warning, its button's own form, and neither
+        once the storage is off or no longer used for fleecing."""
+        from app.services import proxmox
+
+        def store(**extra: str) -> None:
+            listed = [{"storage": "nas-fleece", "type": "nfs", "content": "images", **extra}]
+            db.replace_pve_storages(self.cid, proxmox.pve_storages(listed))
+
+        store()
+        self.assertNotIn("conductor-prealloc", panel(self.page(ADMIN), "run-settings"))  # not used for fleecing
+        db.set_conductor_cluster(self.cid, default_fleecing="nas-fleece")
+        settings = panel(self.page(ADMIN), "run-settings")
+        self.assertIn("Fleecing | nas-fleece: preallocation \u201cmetadata\u201d", settings)
+        self.assertIn('form="prealloc-off-1"', settings)
+        form = settings[settings.index('<form id="prealloc-off-1"') :].split("</form>")[0]
+        self.assertIn('action="/conductor/fleecing-preallocation/off"', form)
+        self.assertIn('name="storage" value="nas-fleece"', form)
+        store(preallocation="off")
+        self.assertNotIn("conductor-prealloc", panel(self.page(ADMIN), "run-settings"))
+        self.assertEqual(db.list_pve_storages(self.cid)[0]["preallocation"], "off")
+        db.set_pve_storage_preallocation(self.cid, "nas-fleece", "")
+        self.assertIn("conductor-prealloc", panel(self.page(ADMIN), "run-settings"))
+
         # No settings box, no readiness checklist, no "PVE prunt selbst" box, no gone guests for a viewer.
         self.assertEqual(self.tabs(self.page(VIEWER)), ["overview", "run", "run-jobs", "run-ops"])
 

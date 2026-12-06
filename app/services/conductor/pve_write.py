@@ -32,6 +32,10 @@ Stage 3 (backups) adds exactly these calls, each as narrow, validated and refusi
   (`POST /cluster/backup`, `PUT`, `DELETE /cluster/backup/{id}`), only an id with OWN_JOB_PREFIX whose comment
   starts with the MARK - a job of that id that exists and lacks the mark is never touched.
 
+v4.20.0 adds one more: `storage_preallocation_off`, `PUT /storage/{storage}` with exactly `preallocation=off`
+(and the digest) on a file-based storage the operator uses for fleecing, from the settings' warning; its only
+user is app/services/conductor/fleecing_storage.py.
+
 The facts behind this: docs/conductor-pve-api.md. tests/test_conductor_readonly.py allow-lists this file as the
 second writer of the package and its users by path: app/services/conductor/pve_retention.py (stage 2),
 backup_exec.py, cluster_takeover.py and emergency_backup.py (stage 3).
@@ -249,6 +253,48 @@ def _restore(
     _send(cluster, path, f"restore prune-backups ({now} -> {original or 'none'})", {**data, **guard})
     after, read_back = _read_back(cluster, path)
     return Change(now, after, read_back)
+
+
+# ----- a fleecing storage's preallocation (v4.20.0) ---------------------------------------
+
+_PREALLOCATION = "preallocation"
+PREALLOCATION_OFF = "off"
+# The file-based storage types that take `preallocation` (PVE::Storage::DirPlugin and its children).
+FILE_STORAGE_TYPES = ("dir", "nfs", "cifs", "glusterfs", "btrfs")
+
+
+class AlreadyOff(ValueError):
+    """The storage does not preallocate already: nothing sent."""
+
+
+def storage_preallocation_off(cluster: Mapping[str, Any], storage_id: str) -> Change:
+    """Set `preallocation=off` on ONE file-based storage (with the digest of the read) - nothing else of it.
+    Refuses (nothing sent) a storage of another type, one answered under another name or without a digest;
+    `AlreadyOff` when it is off already. `Change.before`/`after`: the value before and as read back
+    (None: not set, PVE's default `metadata`)."""
+    path = f"/storage/{parse.quote(_storage_id(storage_id), safe='')}"
+    config = _read(cluster, path)
+    if config.get("type") not in FILE_STORAGE_TYPES:
+        raise ValueError(f"storage {storage_id} is of type {config.get('type')!r}, which has no preallocation")
+    if str(config.get("storage") or storage_id) != storage_id:
+        raise ValueError(f"PVE answered {path} with storage {config.get('storage')!r}; not changed")
+    digest = config.get("digest")
+    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{40,64}", digest):
+        raise ValueError(f"PVE answered {path} without a valid configuration digest; not changing it unguarded")
+    before = str(config.get(_PREALLOCATION) or "") or None
+    if before == PREALLOCATION_OFF:
+        raise AlreadyOff(f"storage {storage_id} does not preallocate already")
+    _send(
+        cluster,
+        path,
+        f"preallocation ({before or 'default'} -> off)",
+        {_PREALLOCATION: PREALLOCATION_OFF, "digest": digest},
+    )
+    try:
+        return Change(before, str(_read(cluster, path).get(_PREALLOCATION) or "") or None, True)
+    except APIError as exc:
+        logger.warning("PVE %s not read back after the write: %s", path, exc)
+        return Change(before, None, False)
 
 
 # ----- the four calls -----------------------------------------------------------------------

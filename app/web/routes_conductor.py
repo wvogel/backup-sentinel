@@ -855,6 +855,23 @@ async def pve_retention_off(request: Request) -> RedirectResponse:
     return await _run(handle)
 
 
+@router.post("/conductor/fleecing-preallocation/off")
+async def fleecing_preallocation_off(request: Request) -> RedirectResponse:
+    """The settings' warning "this fleecing storage preallocates": set `preallocation=off` on that ONE PVE
+    storage (app.services.conductor.fleecing_storage.switch_off: rights check, one write, audited). Admin only."""
+    form = await request.form()
+
+    def handle() -> RedirectResponse:
+        from app.services.conductor import fleecing_storage
+
+        cluster = _cluster(_text(form, "cluster"))
+        back = validate.relative_path(_text(form, "next"))
+        outcome = fleecing_storage.switch_off(cluster, _text(form, "storage"), settings_actor(request))
+        return _redirect(_with_query(back, fleecing_pre=outcome.code, fleecing_storage=outcome.storage))
+
+    return await _run(handle)
+
+
 @router.post("/conductor/pve-retention/restore")
 async def pve_retention_restore(request: Request) -> RedirectResponse:
     """ "PVE-Aufbewahrung wiederherstellen" (task 9d): put back the remembered original of one pve_retention row
