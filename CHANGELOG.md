@@ -5,6 +5,14 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.17.0] - 2026-12-06
+
+### Changed
+- Running verifies at a PBS symbol and a datastore ring: a cluster shows only the verifies of its own namespaces on a datastore it shares with other clusters (overview and cluster page). A garbage collection is still shown by every cluster of the datastore.
+
+### Fixed
+- The tooltip of a running verify names the guest of a snapshot in a namespace: PBS writes the namespace as `ns/<name>` in the task, which was taken for part of its name, so the guest was not found. The snapshot's time is shown as date and time instead of PBS's hex digits.
+
 ## [v4.16.1] - 2026-12-06
 
 ### Fixed

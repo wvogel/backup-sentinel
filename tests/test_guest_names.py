@@ -70,9 +70,34 @@ class Shown(unittest.TestCase):
         self.assertEqual(activity._guest_path("vm/100", "store-a", name), "vm/100")  # another namespace: no name
         self.assertEqual(
             activity._guest_path("one/vm/100/2026-11-28T02:00:00Z", "store-a", name),
-            "one | web-one vm/100/2026-11-28T02:00:00Z",
+            "one | web-one vm/100 · 2026-11-28T02:00:00Z",
         )
         self.assertEqual(activity._guest_path("job-1", "store-a", name), "job-1")
+        # as a worker id names a snapshot in a namespace (seen live): `ns/` markers, the time as 8 hex digits
+        self.assertEqual(
+            activity._guest_path("ns/one/vm/100/6B11AB8F", "store-a", name), "one | web-one vm/100 · 03.12. 18:49"
+        )
+        self.assertEqual(activity._namespace("ns/one/ns/two/vm/100"), ("one/two", True))
+        self.assertEqual(activity._namespace("ns/one"), ("one", False))
+        self.assertEqual(activity._namespace(""), ("", False))
+
+    def test_a_cluster_sees_only_the_verifies_of_its_own_namespaces_on_a_shared_datastore(self) -> None:
+        places = {("pbs-b", "store-b", "one"), ("pbs-a", "store-a", "")}
+
+        def task(target, kind="verify", store="store-b", worker_type="verify"):
+            return {"kind": kind, "store": store, "target": target, "worker_type": worker_type}
+
+        def concerns(t):
+            return activity.concerns(t, "pbs-b", places)
+
+        self.assertTrue(concerns(task("ns/one/vm/100/6B11AB8F")))
+        self.assertFalse(concerns(task("ns/two/vm/100/6B11AB8F")))  # another cluster's namespace
+        self.assertFalse(concerns(task("vm/100")))  # the root namespace is not this cluster's here
+        self.assertTrue(concerns(task("")))  # the whole datastore
+        self.assertTrue(concerns(task("ns/one")) and not concerns(task("ns/two")))  # a whole namespace
+        self.assertTrue(concerns(task("", kind="gc")))  # a GC works on the whole datastore
+        self.assertTrue(concerns(task("ns/two/vm/100", store="store-x")))  # no place of the cluster there: shown
+        self.assertTrue(activity.concerns(task("ns/two/vm/100"), "pbs-b", None))  # places unknown: shown
 
     def test_the_light_names_the_guest(self) -> None:
         line = LightLine("verify", "store-a/one/vm/100", NOW, "verify", A)

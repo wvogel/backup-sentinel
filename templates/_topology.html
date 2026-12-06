@@ -22,7 +22,7 @@
     <div class="topo-server{% if not group.registered %} is-unregistered{% endif %}">
       <div class="topo-server-name">
         {%- set own = pbs_connections | selectattr("id", "equalto", group.conn_id) | first %}
-        {%- if own %}{{ dots.pbs_icon(own) }}{% else %}
+        {%- if own %}{{ dots.pbs_icon(own, cluster_id=cluster.id) }}{% else %}
         <svg class="topo-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v6c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/></svg>
         {%- endif %}
         <span class="topo-name-gear"><span class="topo-name-text">{{ group.server }}</span>
@@ -37,10 +37,10 @@
       </div>
       <div class="topo-stores">
         {%- for ds in group.stores %}
-        {%- set act = (pbs_activity(group.conn_id) or {}).get('stores', {}).get(ds.store) %}
+        {%- set act = (pbs_activity(group.conn_id, cluster_id=cluster.id) or {}).get('stores', {}).get(ds.store) %}
         {%- set store_tip %}{% if ds.pct is not none %}{{ t('cluster.datastore_tooltip', store=ds.store, used=ds.used_bytes|format_bytes, total=ds.total_bytes|format_bytes, pct=ds.pct) }}{% else %}{{ t('topology.no_usage', store=ds.store) }}{% endif %}{% if ds.estimated_full_at %}&#10;{{ t('cluster.datastore_full_at', date=ds.estimated_full_at|datetime_local('%d.%m.%Y')) }}{% endif %}{% endset %}
         <div class="topo-store" data-node="{{ ds.id }}"
-             {%- if group.conn_id %} data-store-activity="{{ group.conn_id }}:{{ ds.store }}"{% endif %} data-tooltip-base="{{ store_tip }}"
+             {%- if group.conn_id %} data-store-activity="{{ group.conn_id }}@{{ cluster.id }}:{{ ds.store }}"{% endif %} data-tooltip-base="{{ store_tip }}"
              data-tooltip="{{ store_tip }}{% if act %}&#10;{{ act.tooltip }}{% endif %}">
           {#- Verify and garbage collection running on it: a thin ring each
               around the usage ring (verify solid, GC dashed). #}

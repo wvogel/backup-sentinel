@@ -19,7 +19,8 @@
     document.querySelectorAll("[data-store-activity]").forEach((el) => {
       ids.add(el.dataset.storeActivity.split(":")[0]);
     });
-    return [...ids].filter((id) => /^\d+$/.test(id));
+    // "<pbs id>" or "<pbs id>@<cluster id>" (a cluster's own view of a PBS it shares)
+    return [...ids].filter((id) => /^\d+(@\d+)?$/.test(id));
   }
 
   // data-tooltip-base always shows, data-tooltip-busy only heads the details.

@@ -241,11 +241,18 @@ def get_pbs_activity(ids: str = "") -> JSONResponse:
     symbols and datastore rings of an open page. This poll is the only thing
     that asks the PBS about them (each at most every 30 s): with no page open
     nothing is asked."""
-    wanted = {int(part) for part in ids.split(",") if part.isdigit()}
+    # "<pbs id>" or "<pbs id>@<cluster id>": for that cluster's page only what concerns it (activity.concerns)
+    keys: dict[str, tuple[int, int | None]] = {}
+    for part in ids.split(","):
+        pbs, _, cluster = part.partition("@")
+        if pbs.isdigit() and (not cluster or cluster.isdigit()) and len(keys) < 200:
+            keys[part] = (int(pbs), int(cluster) if cluster else None)
+    wanted = {pbs for pbs, _cluster in keys.values()}
     conns = [conn for conn in db.list_pbs_connections() if conn["id"] in wanted]
     pbs_activity.refresh(conns)
-    views = {str(conn["id"]): activity.view(conn["id"]) for conn in conns}
-    return JSONResponse({pbs_id: view for pbs_id, view in views.items() if view})
+    known = {conn["id"] for conn in conns}
+    views = {key: activity.view(pbs, cluster_id=cluster) for key, (pbs, cluster) in keys.items() if pbs in known}
+    return JSONResponse({key: view for key, view in views.items() if view})
 
 
 _SPACE_SLICES = 6  # guests with a slice of their own in the circle

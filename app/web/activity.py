@@ -28,16 +28,49 @@ def _when(moment: datetime, now: datetime) -> str:
 Namer = Callable[[str, str, str], str | None]  # (store, namespace, group) -> the guest's name
 
 
-def _guest_path(path: str, store: str, name: Namer | None) -> str:
-    """ "[ns/]vm/100[/time]" of a PBS task as "[ns | ]NAME vm/100[/time]": a group never without its guest's
-    name where it is known (by its place on this PBS, never by the bare vmid)."""
+def _levels(parts: list[str]) -> str:
+    """The namespace of path parts before a group. PBS writes it as `ns/<name>` per level in a worker id (seen
+    live: "ns/site/vm/109/6B11AB8F") and plain in its logs: the markers are no part of the name."""
+    marked = len(parts) % 2 == 0 and all(parts[i] == "ns" for i in range(0, len(parts), 2))
+    return "/".join(parts[1::2] if marked else parts)
+
+
+def _split(path: str) -> tuple[str, str, list[str]] | None:
+    """(namespace, group, rest) of a PBS task's "[namespace/]vm/100[/time]"; None without a group."""
     parts = [p for p in str(path).split("/") if p]
     at = next((i for i, p in enumerate(parts[:-1]) if p in ("vm", "ct", "host")), None)
-    if at is None or name is None:
+    if at is None:
+        return None
+    return _levels(parts[:at]), "/".join(parts[at : at + 2]), parts[at + 2 :]
+
+
+def _namespace(path: str) -> tuple[str, bool]:
+    """(namespace, whether a group is named) of a task's target; a path of namespaces only names no group."""
+    found = _split(path)
+    if found is not None:
+        return found[0], True
+    return _levels([p for p in str(path).split("/") if p]), False
+
+
+def _snapshot(text: str) -> str:
+    """A snapshot as PBS names it in a worker id (its time as 8 hex digits) -> the local date and time."""
+    try:
+        if len(text) != 8:
+            raise ValueError
+        return datetime.fromtimestamp(int(text, 16), UTC).astimezone(APP_TIMEZONE).strftime("%d.%m. %H:%M")
+    except (ValueError, OverflowError, OSError):
+        return text
+
+
+def _guest_path(path: str, store: str, name: Namer | None) -> str:
+    """ "[ns/x/]vm/100[/time]" of a PBS task as "[x | ]NAME vm/100[ · time]": a group never without its guest's
+    name where it is known (by its place on this PBS, never by the bare vmid)."""
+    found = _split(path)
+    if found is None:
         return path
-    ns, group, rest = "/".join(parts[:at]), "/".join(parts[at : at + 2]), parts[at + 2 :]
-    found = name(store, ns, group)
-    text = "/".join([f"{found} {group}" if found else group, *rest])
+    ns, group, rest = found
+    guest = name(store, ns, group) if name is not None else None
+    text = " · ".join([f"{guest} {group}" if guest else group, *(_snapshot(r) for r in rest)])
     return f"{ns} | {text}" if ns else text
 
 
@@ -117,12 +150,54 @@ def _namer(pbs_id: int) -> Namer:
     return name
 
 
-def view(pbs_id: int | None, now: datetime | None = None) -> dict[str, Any] | None:
+def cluster_places(cluster_id: int, state: Any = None) -> set[tuple[str, str, str]] | None:
+    """(pbs_host, store, namespace) of every place the cluster's guests back up to or are copied to, from the
+    last tick; None when that is not known (then nothing is left out)."""
+    if state is None:
+        from app.services.conductor import engine
+
+        last = engine.last()
+        state = last[0].state if last is not None else None
+    if state is None:
+        return None
+    places = set()
+    for g in (*getattr(state, "guests", ()), *getattr(state, "copies", ())):
+        if g.cluster_id == cluster_id:
+            places |= {(k[0], k[1], k[2] or "") for k in (g.target, g.offsite) if k is not None}
+    return places
+
+
+def concerns(task: dict[str, Any], host: str | None, places: set[tuple[str, str, str]] | None) -> bool:
+    """Whether a running task concerns a cluster with these places: a GC always (it works on the whole
+    datastore), a verify when it reads a namespace the cluster uses - of a group: exactly that namespace; of a
+    namespace or the whole datastore: that namespace or one below it. Unknown places, or none on this datastore
+    (it is in the diagram for another reason): nothing is left out."""
+    if task["kind"] != "verify" or places is None or host is None or task.get("worker_type") == "verificationjob":
+        return True
+    mine = {ns for h, store, ns in places if (h, store) == (host, task["store"])}
+    if not mine:
+        return True
+    ns, grouped = _namespace(task.get("target") or "")
+    if grouped:
+        return ns in mine
+    return any(ns == "" or own == ns or own.startswith(ns + "/") for own in mine)
+
+
+def view(pbs_id: int | None, now: datetime | None = None, cluster_id: int | None = None) -> dict[str, Any] | None:
     """{"kinds": ["gc", "verify"], "tooltip", "stores": {store: {"kinds":
     {"verify": 42, "gc": None}, "tooltip"}}} for a PBS with something running,
     else None. A kind's value is its percentage (None: not known yet); of
-    several tasks of one kind on a datastore, the first that has one."""
+    several tasks of one kind on a datastore, the first that has one. With `cluster_id`: only what concerns
+    that cluster (`concerns`) - a datastore several clusters share shows each its own verifies."""
     tasks = pbs_activity.tasks(pbs_id) if pbs_id is not None else []
+    if tasks and cluster_id is not None:
+        try:
+            from app.services.conductor import proposal_store
+
+            host, places = proposal_store.pbs_hosts().get(pbs_id), cluster_places(cluster_id)
+            tasks = [task for task in tasks if concerns(task, host, places)]
+        except Exception:  # the display never fails for the filter: show all
+            pass
     if not tasks:
         return None
     now = now or datetime.now(UTC)
