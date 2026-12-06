@@ -307,11 +307,42 @@ def test_a_running_backup_ends_when_its_own_log_says(monkeypatch) -> None:
     # Seen live: Sentinel's own running backup is drawn on its datastore's lane and kept the old guess
     own = bar | {"lane": "ds:pbs-a:tank", "cluster_id": 7}
     real = [bar, no_pace, other, done, own]
-    dryrun._measure_backups(real, 7)
+    dryrun._measure_backups(real, 7, NOW)
     assert bar["expected_end"] == eta and bar["by_log"] is True
     assert own["expected_end"] == eta and own["by_log"] is True
     assert all(b["expected_end"] == start + timedelta(minutes=43) and "by_log" not in b for b in (no_pace, other, done))
     # read too long ago: nothing is claimed from it
     monkeypatch.setattr(proxmox_progress, "_cache", {7: (time.monotonic() - 9999, {104: {"eta": eta}}, True)})
-    dryrun._measure_backups([no_pace], 7)
+    dryrun._measure_backups([no_pace], 7, NOW)
     assert "by_log" not in no_pace
+
+
+def test_before_its_log_gives_a_pace_a_running_backup_is_guessed_from_what_is_to_back_up(monkeypatch) -> None:
+    """A large guest logs its first percent after a long while; the log says at once how much is dirty. That
+    over the pace of the guest's earlier backups - not the duration of its last run, which had far less."""
+    import time
+
+    from app import db
+    from app.services import proxmox_progress
+
+    start = NOW - timedelta(minutes=2)
+    live = {103: {"percent": 0, "target_bytes": 7200 * GB, "started_at": start},
+            104: {"percent": 0, "target_bytes": 3600 * GB, "started_at": start},
+            105: {"percent": 0, "started_at": start}}  # fmt: skip
+    monkeypatch.setattr(proxmox_progress, "_cache", {7: (time.monotonic(), live, True)})
+    asked = []
+
+    def paces(cluster_id, since):
+        asked.append(cluster_id)
+        return [{"vmid": 103, "throughput_bps": 9 * GB}, {"vmid": 103, "throughput_bps": 2 * GB},
+                {"vmid": 103, "throughput_bps": GB}, {"vmid": 200, "throughput_bps": 2 * GB}]  # fmt: skip
+
+    monkeypatch.setattr(db, "backup_paces", paces)
+    bars = [{"kind": "backup", "end": None, "lane": "node:n1", "group": f"vm/{i}", "start": start,
+             "expected_end": start + timedelta(minutes=43)} for i in (103, 104, 105)]  # fmt: skip
+    dryrun._measure_backups(bars, 7, NOW)
+    # its own median pace (2 GB/s): 7200 GB take an hour; a guess, not the log's pace
+    assert bars[0]["expected_end"] == start + timedelta(hours=1) and "by_log" not in bars[0]
+    assert bars[1]["expected_end"] == start + timedelta(minutes=30)  # no run of its own: the cluster's median
+    assert bars[2]["expected_end"] == start + timedelta(minutes=43)  # no size in the log yet: what it has
+    assert asked == [7]  # read once

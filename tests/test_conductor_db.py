@@ -169,6 +169,31 @@ class ConductorDbTestCase(unittest.TestCase):
         self.assertEqual((events[0]["vmid"], events[0]["node"], events[0]["storages"]), (100, "n1", ["pbs-a"]))
         self.assertEqual(db.list_collision_events(self.other, now - timedelta(days=7)), [])
 
+    def test_backup_paces_are_the_finished_ok_runs_with_a_throughput(self) -> None:
+        now = datetime.now(UTC)
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO vms (cluster_id, node_name, vmid, name, backup_kind) VALUES (%s, 'n1', 100, 'vm', 'daily')"
+                " RETURNING id",
+                (self.cid,),
+            )
+            vm_id = cur.fetchone()["id"]
+            for days, status, bps in (
+                (1, "ok", 300),
+                (2, "ok", 200),
+                (3, "failed", 900),
+                (4, "ok", None),
+                (90, "ok", 5),
+            ):
+                cur.execute(
+                    "INSERT INTO backup_events (vm_id, started_at, status, throughput_bps) VALUES (%s, %s, %s, %s)",
+                    (vm_id, now - timedelta(days=days), status, bps),
+                )
+            conn.commit()
+        rows = db.backup_paces(self.cid, now - timedelta(days=60))
+        self.assertEqual([(r["vmid"], r["throughput_bps"]) for r in rows], [(100, 200), (100, 300)])  # oldest first
+        self.assertEqual(db.backup_paces(self.other, now - timedelta(days=60)), [])
+
     def test_pbs_names_one_query(self) -> None:
         pid = _pbs(self.cid, "pbs-a")
         self.assertEqual(

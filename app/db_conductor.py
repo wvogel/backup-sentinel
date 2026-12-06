@@ -1139,6 +1139,21 @@ def list_cluster_backup_runs(cluster_id: int, since: datetime, until: datetime) 
         return list(cur.fetchall())
 
 
+def backup_paces(cluster_id: int, since: datetime) -> list[dict[str, Any]]:
+    """(vmid, bytes per second) of the cluster's finished backups since `since`, as their vzdump logs gave it,
+    oldest first: what a running backup's end is guessed from before its own log gives a pace."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT v.vmid, be.throughput_bps FROM backup_events be JOIN vms v ON v.id = be.vm_id
+            WHERE v.cluster_id = %s AND be.started_at >= %s AND be.status = 'ok' AND be.throughput_bps > 0
+            ORDER BY be.started_at
+            """,
+            (cluster_id, since),
+        )
+        return list(cur.fetchall())
+
+
 # --- The dry run's decisions (app.services.conductor.dryrun) ----------------
 
 _DECISION_COLUMNS = (

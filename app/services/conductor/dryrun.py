@@ -20,6 +20,7 @@ import threading
 from collections.abc import Iterable, Mapping
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from statistics import median
 from typing import Any
 
 from app import db
@@ -330,9 +331,33 @@ def _guess_running(real: list[dict[str, Any]]) -> None:
             logger.debug("A running task could not be guessed", exc_info=True)
 
 
-def _measure_backups(real: list[dict[str, Any]], cluster_id: int) -> None:
-    """A running backup of this cluster ends when its own log says (the progress last read of PVE: its pace,
-    its size), not when its earlier runs did: what is measured now beats the guess. Nothing is asked here."""
+BACKUP_PACE_DAYS = 60  # the finished backups a guest's pace is learned from
+
+
+def _backup_pace(cluster_id: int, now: datetime) -> Any:
+    """vmid -> bytes per second its backups ran at lately: the median of the guest's latest ones, else of the
+    cluster's (None: none known). Read once, only when asked."""
+    found: dict[str, Any] = {}
+
+    def pace(vmid: int) -> float | None:
+        if not found:
+            rows = db.backup_paces(cluster_id, now - timedelta(days=BACKUP_PACE_DAYS))
+            found["own"], found["all"] = {}, [float(r["throughput_bps"]) for r in rows]
+            for r in rows:
+                found["own"].setdefault(int(r["vmid"]), []).append(float(r["throughput_bps"]))
+        own = found["own"].get(vmid, [])[-estimates.SAMPLES :]
+        if own:
+            return median(own)
+        return median(found["all"]) if found["all"] else None
+
+    return pace
+
+
+def _measure_backups(real: list[dict[str, Any]], cluster_id: int, now: datetime) -> None:
+    """A running backup of this cluster ends when its own log says (the progress last read of PVE), not when
+    its earlier runs did - what is known now beats the guess made at its start. Its log gives a pace: the end
+    extrapolated from it. Before that (the first percent of a large guest takes a while) the log already says
+    how much there is to back up: that over the pace of the guest's earlier backups. Nothing is asked here."""
     # on its node's lane, or Sentinel's own backup of this cluster on its datastore's lane (another cluster's
     # vm/103 on a shared datastore is not this cluster's)
     waiting = [b for b in real if b["kind"] == "backup" and b["end"] is None
@@ -343,11 +368,18 @@ def _measure_backups(real: list[dict[str, Any]], cluster_id: int) -> None:
         from app.services import proxmox_progress
 
         progress = proxmox_progress.cached_progress(cluster_id)
+        pace = _backup_pace(cluster_id, now)
         for bar in waiting:
             vmid = str(bar.get("group") or "").partition("/")[2]
-            eta = (progress.get(int(vmid)) or {}).get("eta") if vmid.isdigit() else None
-            if eta is not None:
-                bar["expected_end"], bar["by_log"] = eta, True
+            live = progress.get(int(vmid)) if vmid.isdigit() else None
+            if not live:
+                continue
+            if live.get("eta") is not None:
+                bar["expected_end"], bar["by_log"] = live["eta"], True
+                continue
+            size, started = live.get("target_bytes") or live.get("delta_bytes"), live.get("started_at")
+            if size and started is not None and (bps := pace(int(vmid))):
+                bar["expected_end"] = started + timedelta(seconds=int(size / bps))
     except Exception:  # a guess never takes the timeline down
         logger.debug("Running backups could not be measured", exc_info=True)
 
@@ -735,7 +767,7 @@ def timeline(
             }
         )
     _guess_running(real)
-    _measure_backups(real, cluster_id)
+    _measure_backups(real, cluster_id, now)
 
     virtual: list[dict[str, Any]] = []
     decisions: list[dict[str, Any]] = []

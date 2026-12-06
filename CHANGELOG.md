@@ -5,6 +5,11 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.19.9] - 2026-12-06
+
+### Changed
+- A running backup is guessed again while it runs, from the best there is: once its log gives a pace, the end extrapolated from it; before that (a large guest logs its first percent after a long while) what its log says there is to back up over the pace of the guest's earlier backups (median of the latest ten, else the cluster's). The duration of the last run only counts until the log names a size.
+
 ## [v4.19.8] - 2026-12-06
 
 ### Fixed
