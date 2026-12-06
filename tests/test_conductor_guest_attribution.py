@@ -174,6 +174,11 @@ class SharedDatastoreTimelineTests(unittest.TestCase):
         # and the verify of the other cluster's vm/100 carries that guest's name (its namespace is the evidence)
         self.assertEqual(self.own_verifies(self.cids[0]), [(one, "app-one", "a"), (two, "db-two", "b")])
         self.assertEqual(self.own_verifies(self.cids[1]), [(one, "app-one", "a"), (two, "db-two", "b")])
+        # ... and only its own is a row of its table: the other's stays an outline in the timeline
+        for cid, ns in zip(self.cids, ("a", "b"), strict=True):
+            data = dryrun.timeline(cid, NOW - timedelta(hours=24), NOW + timedelta(hours=12), now=NOW)
+            self.assertEqual({r["ns"]: r["anothers"] for r in data["real"] if r["kind"] == "verify"},
+                             {"a": ns != "a", "b": ns != "b"})  # fmt: skip
         self.targets("", "")
         self.assertEqual(self.own_verifies(self.cids[0]), [(one, None, "a"), (two, None, "b")])  # no evidence
 

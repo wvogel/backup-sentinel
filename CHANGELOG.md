@@ -5,6 +5,11 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.18.4] - 2026-12-06
+
+### Fixed
+- The Run tab's table still listed the real prune and verify tasks of ANOTHER cluster's namespace on a shared datastore (v4.18.3 only left out the decisions). A task on a group in a namespace only another cluster writes or copies into is no longer a row of this cluster's table; garbage collections, backups and syncs are unchanged.
+
 ## [v4.18.3] - 2026-12-06
 
 ### Fixed

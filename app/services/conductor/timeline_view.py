@@ -939,6 +939,7 @@ def _real_jobs(
         r
         for r in real
         if r["lane"] in lane_names
+        and not r.get("anothers")  # another cluster's namespace on a shared datastore: not this cluster's row
         and not (
             r["kind"] == "backup"
             and r["lane"].startswith("node:")

@@ -479,6 +479,12 @@ class LargeClusterTests(ViewTestCase):
             view["jobs_more"], f"Older entries not shown ({self.GUESTS - tv.MAX_JOBS} more)."
         )  # node duplicates folded
 
+    def test_a_task_in_another_clusters_namespace_is_not_a_row_of_this_clusters_table(self) -> None:
+        mine = real("prune", NOW - timedelta(hours=2), NOW - timedelta(hours=1), group="vm/100")
+        theirs = real("prune", NOW - timedelta(hours=2), NOW - timedelta(hours=1), group="vm/200") | {"anothers": True}
+        view = build(data(real=[mine, theirs]))
+        self.assertEqual([j["group"] for j in view["jobs"]], ["vm/100"])
+
     def test_no_cut_line_when_everything_is_shown(self) -> None:
         view = build(data(decisions=[decision(1, "gc", NOW - timedelta(hours=1), NOW + timedelta(hours=1))]))
         self.assertEqual((view["decisions_more"], view["jobs_more"]), ("", ""))
