@@ -177,7 +177,8 @@ def test_remove_deletes_only_the_marked_job(w) -> None:
 
     row = _ensure(w, NOW)
     w.dst.add_job("sync", "s-1234abcd-0001", store="nas-off", comment="weekly", schedule="sat 18:15")
-    assert emergency_sync.remove(w.route_id)
+    removed = emergency_sync.remove(w.route_id)
+    assert removed
     assert row["job_id"] not in w.dst.jobs["sync"] and "s-1234abcd-0001" in w.dst.jobs["sync"]
     assert db.list_route_jobs(w.route_id, kind="emergency_sync") == []
     # a job under the remembered id that lost the mark is not deleted

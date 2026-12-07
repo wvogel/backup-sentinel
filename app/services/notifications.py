@@ -341,7 +341,7 @@ def notify_sync_overdue(cluster_name: str, failure_started_at: datetime | None) 
 
             insert_notification_log("sync_overdue", title, message, "email", cluster_name)
         except Exception:
-            pass
+            logger.warning("A notification could not be written to its log", exc_info=True)
 
 
 def restore_alerts_enabled() -> bool:

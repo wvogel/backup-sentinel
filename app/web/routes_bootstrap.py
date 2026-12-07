@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import secrets
 from datetime import UTC, datetime
 
@@ -13,6 +14,7 @@ from app.services.bootstrap import build_enrollment_bundle, slugify_cluster
 from app.web.common import settings_actor
 from app.web.sync import background_sync, sync_executor, syncing_clusters
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 _ENROLLMENT_REFUSED = (
@@ -36,7 +38,7 @@ def create_cluster(request: Request, payload: ClusterCreate) -> BootstrapPayload
             f"name={payload.name}, api_url={payload.api_url}",
         )
     except Exception:
-        pass
+        logger.warning("An audit entry could not be written", exc_info=True)
     return BootstrapPayload(
         cluster_slug=cluster_slug,
         server_url=bundle.server_url,
@@ -87,7 +89,7 @@ def finalize_bootstrap(payload: BootstrapFinalize) -> JSONResponse:
             f"node_count={node_count}, vm_count={vm_count}",
         )
     except Exception:
-        pass
+        logger.warning("An audit entry could not be written", exc_info=True)
     return JSONResponse(
         {
             "status": "ok",
@@ -127,7 +129,7 @@ def pbs_bootstrap_finalize(body: PBSFinalize) -> JSONResponse:
             f"pbs_name={payload['name']}, api_url={payload['api_url']}",
         )
     except Exception:
-        pass
+        logger.warning("An audit entry could not be written", exc_info=True)
     try:
         db.append_audit_event(
             "bootstrap-agent",
@@ -136,7 +138,7 @@ def pbs_bootstrap_finalize(body: PBSFinalize) -> JSONResponse:
             f"pbs_name={payload['name']}",
         )
     except Exception:
-        pass
+        logger.warning("An audit entry could not be written", exc_info=True)
     if cluster["api_user"] and cluster["token_id"] and cluster["token_secret"]:
         if cluster["id"] not in syncing_clusters:
             syncing_clusters.add(cluster["id"])
@@ -154,7 +156,7 @@ def renew_enrollment(request: Request, cluster_slug: str) -> RedirectResponse:
     try:
         db.append_audit_event(settings_actor(request), "cluster.enrollment_renewed", cluster_slug)
     except Exception:
-        pass
+        logger.warning("An audit entry could not be written", exc_info=True)
     return RedirectResponse(url=f"/settings?enroll={cluster['id']}", status_code=303)
 
 

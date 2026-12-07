@@ -93,7 +93,7 @@ def test_verify_of_a_snapshot_in_a_namespace_with_all_options(fake: FakePbs) -> 
         CONN,
         "nas-a",
         "berlin/web",
-        "ct/100" if False else "vm/100",
+        "vm/100",
         ignore_verified=False,
         outdated_after_days=7,
         read_threads=1,

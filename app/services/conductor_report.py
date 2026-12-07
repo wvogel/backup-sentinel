@@ -46,7 +46,6 @@ _DECISION_KIND = {
     "unprotect": "unprotect",
     RESTORE_KIND: RESTORE_KIND,
 }
-_FAILED_OUTCOMES = ("failed", "aborted", "unknown")
 _EVENT_KEYS = {
     "conductor.switch": "switch",
     "conductor.activate": "activate",

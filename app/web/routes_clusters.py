@@ -69,7 +69,7 @@ def rename_cluster(request: Request, cluster_slug: str, name: str = Form(...)) -
             f"old={old_name}, new={new_name}",
         )
     except Exception:
-        pass
+        logger.warning("An audit entry could not be written", exc_info=True)
     return RedirectResponse(url="/settings", status_code=status.HTTP_303_SEE_OTHER)
 
 
@@ -88,7 +88,7 @@ def delete_cluster(request: Request, cluster_slug: str) -> RedirectResponse:
             f"name={cluster_name}",
         )
     except Exception:
-        pass
+        logger.warning("An audit entry could not be written", exc_info=True)
     return RedirectResponse(url="/settings", status_code=status.HTTP_303_SEE_OTHER)
 
 
@@ -612,7 +612,7 @@ def save_manual_restore_tests(
                 f"result={result}, recovery_type={recovery_type}, duration={duration_minutes}min",
             )
         except Exception:
-            pass
+            logger.warning("An audit entry could not be written", exc_info=True)
     return len(payloads)
 
 
@@ -672,7 +672,7 @@ def update_pbs_settings(
             f" aliases={','.join(db.normalize_aliases(aliases))}",
         )
     except Exception:
-        pass
+        logger.warning("An audit entry could not be written", exc_info=True)
     return RedirectResponse(url="/settings", status_code=status.HTTP_303_SEE_OTHER)
 
 
@@ -696,7 +696,7 @@ def update_report_since(request: Request, cluster_slug: str, report_since: str =
                 settings_actor(request), "cluster.report_since", cluster_slug, f"report_since={value or '-'}"
             )
         except Exception:
-            pass
+            logger.warning("An audit entry could not be written", exc_info=True)
     return RedirectResponse(url="/settings", status_code=status.HTTP_303_SEE_OTHER)
 
 
@@ -722,7 +722,7 @@ def delete_pbs_connection(request: Request, cluster_slug: str, pbs_id: int) -> R
             f"pbs_name={pbs_name}",
         )
     except Exception:
-        pass
+        logger.warning("An audit entry could not be written", exc_info=True)
     return RedirectResponse(url="/settings", status_code=status.HTTP_303_SEE_OTHER)
 
 

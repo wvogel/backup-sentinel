@@ -5,6 +5,14 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.20.4] - 2026-12-07
+
+### Fixed
+- An audit entry that could not be written was lost without a trace (renaming or deleting a cluster, changing or deleting a PBS connection, a recorded restore test, bootstrap, renewed enrollment, the report's first month): the action still goes through, and the failure is now logged as a warning with its reason. The same for a block of `/metrics` that cannot be built and a notification that cannot be written to its log.
+
+### Changed
+- Cleanup from CodeQL's hints: three unused names and a repeated import removed; six small test oddities tidied (files closed, a constant condition, a `None` result kept, an assert with a side effect).
+
 ## [v4.20.3] - 2026-12-07
 
 ### Security

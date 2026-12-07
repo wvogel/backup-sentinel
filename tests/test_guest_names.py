@@ -3,6 +3,7 @@ group's place (PBS, datastore, namespace), never from the bare vmid."""
 
 import unittest
 from datetime import UTC, datetime
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
@@ -111,7 +112,7 @@ class Shown(unittest.TestCase):
         self.assertEqual(activity.cluster_places(1, found, others=True), {("pbs-a", "store-a", "two")})
 
     def test_the_start_page_asks_for_each_clusters_own_activity(self) -> None:
-        html = open("templates/dashboard.html", encoding="utf-8").read()
+        html = Path("templates/dashboard.html").read_text(encoding="utf-8")
         self.assertIn('data-pbs-activity="{{ pbs.id }}@{{ cluster.cluster_id }}"', html)
         self.assertNotIn("cluster.id", html)  # a summary has no `id`: the key was "<pbs>@", unfiltered
 

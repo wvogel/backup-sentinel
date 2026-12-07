@@ -41,7 +41,7 @@ class SwitchTestCase(ExecutorTestCase):
     def setUp(self) -> None:
         super().setUp()
         emergency.reset()
-        self.conn_id2 = db.upsert_pbs_connection(
+        db.upsert_pbs_connection(
             self.cid,
             {
                 "name": "pbs-hamburg",

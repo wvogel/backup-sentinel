@@ -366,9 +366,6 @@ def storage_retention(config: dict[str, Any]) -> str:
     return f"maxfiles={files}" if files and files != "0" else ""
 
 
-_storage_retention = storage_retention
-
-
 def pve_storages(storage_config: list[dict[str, Any]], retention: dict[str, str] | None = None) -> list[dict[str, Any]]:
     """Every storage of the config: {"storage_id", "type", "content" (list),
     "nodes" (list, empty = all nodes), "shared", "disabled", "prune_backups"} - the last is the storage's own
@@ -746,8 +743,6 @@ def fetch_backup_details(
 
 
 # ── VMID / datetime extraction helpers ──────────────────────────────────────
-
-_VMID_RE = re.compile(r"\b(?:VM|CT)\s+(?P<vmid>\d+)\b|\b(?:qemu|lxc)[/-](?P<vmid2>\d+)\b", re.IGNORECASE)
 
 
 def extract_vmid(item: dict[str, Any]) -> int | None:

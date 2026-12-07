@@ -2592,8 +2592,6 @@ def agent_token(mgmt_ip: str, scope: str = "") -> str:
 
 def _extract_json(text: str) -> dict[str, Any]:
     """Parse the first JSON object in ``text`` (CLI tools may prepend warnings)."""
-    import json
-
     s = text.strip()
     try:
         return json.loads(s)

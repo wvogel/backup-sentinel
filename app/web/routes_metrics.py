@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime
 
 from fastapi import APIRouter
@@ -8,6 +9,7 @@ from fastapi.responses import PlainTextResponse
 from app import db
 from app.services.backup_status import RESTORE_DUE_STATUSES
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
@@ -75,7 +77,7 @@ def metrics() -> PlainTextResponse:
             )
         )
     except Exception:
-        pass
+        logger.warning("A block of the metrics could not be built", exc_info=True)
 
     # VM backup severity + restore overdue + unencrypted counts
     try:
@@ -133,7 +135,7 @@ def metrics() -> PlainTextResponse:
                 )
             )
     except Exception:
-        pass
+        logger.warning("A block of the metrics could not be built", exc_info=True)
 
     body = "\n\n".join(p for p in output_parts if p) + "\n"
     return PlainTextResponse(body, media_type="text/plain; version=0.0.4; charset=utf-8")

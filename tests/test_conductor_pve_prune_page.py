@@ -3,6 +3,7 @@ line in the cluster's card on the start page (gated: database tests truncate tab
 
 import os
 import unittest
+from pathlib import Path
 from unittest import mock
 
 if os.environ.get("BSENTINEL_DB_TESTS") != "1":
@@ -45,7 +46,7 @@ class PvePrunePage(ClusterPageCase):
             self.assertIn("Storage pbs-a", html)
             self.assertIn("keep-last=3", html)
             self.assertIn("vm103 (103)", html)  # the guest of the job writing to pbs-a
-            self.assertIn("{% block", open("templates/_pve_prune.html").read())  # the place for task 9d's button
+            self.assertIn("{% block", Path("templates/_pve_prune.html").read_text())  # the place for task 9d's button
         html = self.page(VIEWER)
         self.assertNotIn("pve-prune-box", html)
         self.assertIn('class="tab-marker tab-marker-pve"', html)
