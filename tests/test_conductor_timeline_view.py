@@ -1268,7 +1268,7 @@ def own_backup_row(i: int, vmid: int, started: datetime, ended=None, ok=None, de
 
 class NormTests(ViewTestCase):
     """Since v4 Backup Sentinel conducts: its own bars carry no mark, only what is NOT Backup Sentinel's where Backup Sentinel conducts
-    that kind is marked (dashed outline, "Not started by Backup Sentinel", "foreign" in the jobs list)."""
+    that kind is marked (horizontal lines, "Not started by Backup Sentinel", "foreign" in the jobs list)."""
 
     B = f"ds:{HOST}/store-b"
     TWO: ClassVar[list] = [
@@ -1385,7 +1385,7 @@ class NormTests(ViewTestCase):
         de = json.loads((ROOT / "app/i18n/de.json").read_text())
         self.assertEqual(de["conductor.rt_legend_agg"], "×n: n gleiche Läufe innerhalb einer Stunde")
         self.assertEqual(de["conductor.rt_legend_muted"], "blass: abgebrochen oder Ausgang unbekannt")
-        self.assertEqual(de["conductor.rt_legend_foreign"], "gestrichelt: nicht von Backup Sentinel gestartet")
+        self.assertEqual(de["conductor.rt_legend_foreign"], "schraffiert: nicht von Backup Sentinel gestartet")
         self.assertEqual(de["conductor.rt_foreign_tip"], "Nicht von Backup Sentinel gestartet")
         for key in ("conductor.rt_legend_own", "conductor.rt_ds_active", "conductor.rt_note_cluster_active_ds_active"):
             self.assertNotIn(key, de)

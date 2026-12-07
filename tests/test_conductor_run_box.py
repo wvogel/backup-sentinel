@@ -306,6 +306,9 @@ class RunBoxTest(ClusterPageCase):
         self.assertIn("no right to list its tasks: Sys.Audit is missing", self.box(VIEWER))
 
     def test_the_navigation_marker_still_renders(self) -> None:
+        with db.connect() as conn, conn.cursor() as cur:  # a stop another test left would be the marker instead
+            cur.execute("TRUNCATE conductor_switches")
+            conn.commit()
         self.assertIn("conductor-dry_run", self.page(VIEWER))
 
     def test_german(self) -> None:
@@ -513,7 +516,7 @@ class RunBoxTest(ClusterPageCase):
 
     # --- Backup Sentinel is the norm: the exception is marked; zoom and pan ---
 
-    def test_a_verify_not_sentinels_on_an_active_datastore_is_drawn_dashed_and_listed_foreign(self) -> None:
+    def test_a_verify_not_sentinels_on_an_active_datastore_is_drawn_in_lines_and_listed_foreign(self) -> None:
         self.activate()
         at = self.now - timedelta(hours=2)
         self.history("verify", at)
@@ -523,7 +526,7 @@ class RunBoxTest(ClusterPageCase):
         self.assertIn("is-foreign", bar)
         self.assertIn('data-tooltip="Not started by Backup Sentinel\nVerify', bar)
         legend = run[run.index('class="rt-legend"') :]
-        self.assertIn("dashed: not started by Backup Sentinel", legend)
+        self.assertIn("lined: not started by Backup Sentinel", legend)
         self.assertIn("rt-swatch is-real is-ink is-foreign", legend)
         jobs = re.search(r'<table class="rt-table rt-rows">.*?</table>', run, re.S).group(0)
         self.assertIn('<span class="rt-foreign" aria-hidden="true">foreign</span>', jobs)
@@ -532,7 +535,7 @@ class RunBoxTest(ClusterPageCase):
 
         set_language("de")
         run = self.box()
-        self.assertIn("gestrichelt: nicht von Backup Sentinel gestartet", run)
+        self.assertIn("schraffiert: nicht von Backup Sentinel gestartet", run)
         self.assertIn(">fremd</span>", run)
 
     def test_the_toolbar_zooms_the_track_and_survives_the_refresh(self) -> None:

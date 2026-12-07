@@ -5228,13 +5228,48 @@ button.topo-gear svg { width: 13px; height: 13px; }
 .rt-guess.is-verify { stroke: var(--kind-verify); }
 .rt-guess.is-gc { stroke: var(--kind-gc); }
 /* Backup Sentinel is the norm: its own tasks are solid like the real ones, without a mark. The exception, a task
-   that is not Backup Sentinel's where Backup Sentinel conducts its kind: no fill, a dashed outline in the kind's colour
-   (red when it failed; the tooltip and the aria text open with "Not started by Backup Sentinel"). */
+   that is not Backup Sentinel's where Backup Sentinel conducts its kind: horizontal lines instead of a fill - hard,
+   every second pixel row in the kind's colour, the other clear (patterns `rt-rows-*`; red when it failed; the
+   tooltip and the aria text open with "Not started by Backup Sentinel"). The stroke carries the same lines, so a
+   bar too short for a fill is still two pixels of them. */
+.rt-rows-fill.is-backup { fill: var(--kind-backup); }
+.rt-rows-fill.is-sync { fill: var(--kind-sync); }
+.rt-rows-fill.is-verify { fill: var(--kind-verify); }
+.rt-rows-fill.is-gc { fill: var(--kind-gc); }
+.rt-rows-fill.is-prune { fill: var(--muted); }
+.rt-rows-fill.is-protect { fill: var(--ok); }
+.rt-rows-fill.is-unprotect { fill: var(--warn); }
+.rt-rows-fill.is-restore { fill: var(--unknown); }
+.rt-rows-fill.is-other { fill: var(--unknown); }
+.rt-rows-fill.is-ink { fill: var(--muted); }
+.rt-rows-fill.is-failed { fill: var(--critical); }
 .rt-bar.is-real.is-foreign,
-.rt-swatch.is-real.is-foreign { fill: none; stroke-width: 2; stroke-dasharray: 4 2; }
-.rt-bar.is-real.is-foreign.is-tick { stroke-width: 4; stroke-dasharray: 3 2; }
+.rt-swatch.is-real.is-foreign { stroke-width: 2; stroke-dasharray: none; }
+.rt-bar.is-real.is-foreign.is-backup,
+.rt-swatch.is-real.is-foreign.is-backup { fill: url(#rt-rows-backup); stroke: url(#rt-rows-backup); }
+.rt-bar.is-real.is-foreign.is-sync,
+.rt-swatch.is-real.is-foreign.is-sync { fill: url(#rt-rows-sync); stroke: url(#rt-rows-sync); }
+.rt-bar.is-real.is-foreign.is-verify,
+.rt-swatch.is-real.is-foreign.is-verify { fill: url(#rt-rows-verify); stroke: url(#rt-rows-verify); }
+.rt-bar.is-real.is-foreign.is-gc,
+.rt-swatch.is-real.is-foreign.is-gc { fill: url(#rt-rows-gc); stroke: url(#rt-rows-gc); }
+.rt-bar.is-real.is-foreign.is-prune,
+.rt-swatch.is-real.is-foreign.is-prune { fill: url(#rt-rows-prune); stroke: url(#rt-rows-prune); }
+.rt-bar.is-real.is-foreign.is-protect,
+.rt-swatch.is-real.is-foreign.is-protect { fill: url(#rt-rows-protect); stroke: url(#rt-rows-protect); }
+.rt-bar.is-real.is-foreign.is-unprotect,
+.rt-swatch.is-real.is-foreign.is-unprotect { fill: url(#rt-rows-unprotect); stroke: url(#rt-rows-unprotect); }
+.rt-bar.is-real.is-foreign.is-restore,
+.rt-swatch.is-real.is-foreign.is-restore { fill: url(#rt-rows-restore); stroke: url(#rt-rows-restore); }
+.rt-bar.is-real.is-foreign.is-other,
+.rt-swatch.is-real.is-foreign.is-other { fill: url(#rt-rows-other); stroke: url(#rt-rows-other); }
+.rt-bar.is-real.is-foreign.is-ink,
+.rt-swatch.is-real.is-foreign.is-ink { fill: url(#rt-rows-ink); stroke: url(#rt-rows-ink); }
+.rt-bar.is-real.is-foreign.is-failed,
+.rt-swatch.is-real.is-foreign.is-failed { fill: url(#rt-rows-failed); stroke: url(#rt-rows-failed); }
+.rt-bar.is-real.is-foreign.is-tick { stroke-width: 4; }
 /* Another cluster's task on a datastore both use: the outline alone, in the kind's colour; while it runs,
-   the moving hatch without the fill - as for a task that is not Backup Sentinel's (dashed outline). */
+   the moving hatch without the fill - as for a running task that is not Backup Sentinel's. */
 .rt-bar.is-real.is-elsewhere,
 .rt-swatch.is-real.is-elsewhere { fill: none; stroke-width: 1.5; }
 .rt-bar.is-real.is-foreign.is-running.is-backup,

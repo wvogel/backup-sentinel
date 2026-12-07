@@ -5,6 +5,11 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.20.11] - 2026-12-07
+
+### Changed
+- Run tab, timeline: a task that Backup Sentinel did not start (where it conducts that kind) is no longer a dashed outline but drawn in hard horizontal lines - every second pixel row in the kind's colour, the other clear; red when it failed. The legend and the texts say "lined" instead of "dashed". A running one keeps its moving hatch.
+
 ## [v4.20.10] - 2026-12-07
 
 ### Changed
