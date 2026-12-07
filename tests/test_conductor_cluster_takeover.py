@@ -460,6 +460,37 @@ class TakeEdges(TakeCase):
         self.assertEqual(emg["notes-template"], "{{guestname}}")  # never without the guest's name (v4.20.1)
         self.assertNotIn("performance", emg)
         self.assertEqual(str(emg["enabled"]), "1")
+
+    def test_the_schedule_moves_on_even_when_pve_refuses_another_change_of_the_job(self) -> None:
+        # 2026-12-07: PVE refused the notes template on every emergency job; the push ended there each minute,
+        # the schedule stayed where the day had put it, and every job fired.
+        from app.services.conductor import emergency_backup
+
+        self.assertTrue(self.take().done)
+        self.assertTrue(ct.no_return(self.cid, BY, NOW + timedelta(minutes=1)))
+        (jid,) = [j for j in self.fake.jobs if j.startswith("bs-emg-")]
+        before = self.fake.jobs[jid]["schedule"]
+        self.fake.jobs[jid].pop("notes-template", None)
+
+        def refuse(method, path, params):
+            if method == "PUT" and path.endswith(jid) and "schedule" not in params:
+                raise ct.APIError("HTTP 400: Parameter verification failed.")
+
+        self.fake.before.append(refuse)
+        emergency_backup.reset()  # a restarted Sentinel: nothing remembered about what it wrote
+        with self.assertLogs(emergency_backup.logger, "WARNING"):
+            emergency_backup.ensure(self.cid, NOW + timedelta(days=1, hours=11))  # the next evening
+        self.assertNotEqual(self.fake.jobs[jid]["schedule"], before)
+        self.assertNotIn("notes-template", self.fake.jobs[jid])  # refused, and nothing else was held up by it
+
+    def test_a_notes_template_is_sent_with_its_storage(self) -> None:
+        from app.services.conductor import emergency_backup
+
+        self.assertTrue(self.take().done)
+        (jid,) = [j for j in self.fake.jobs if j.startswith("bs-emg-")]
+        self.fake.jobs[jid].pop("notes-template", None)  # a job made before v4.20.1
+        emergency_backup.ensure(self.cid, NOW + timedelta(minutes=2))
+        self.assertEqual(self.fake.jobs[jid]["notes-template"], "{{guestname}}")
         self.assertEqual(str(self.fake.jobs["backup-a"]["enabled"]), "0")  # the former job stays off
 
 

@@ -5,6 +5,11 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.20.8] - 2026-12-07
+
+### Fixed
+- Since v4.20.1 every emergency backup job fired at its daytime fire time although Sentinel was alive: Sentinel sent the job's `notes-template` alone, PVE refuses that (`storage: missing property required by 'notes-template'` - it checks the request, not the stored job), and the push of that job ended there every minute, before its schedule was moved. The template now goes with its storage, and the schedule is moved first: nothing else a push wants to change on a job can keep it from that any more. The test PVE refuses the lone template as the real one does.
+
 ## [v4.20.7] - 2026-12-07
 
 ### Changed

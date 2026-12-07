@@ -483,6 +483,10 @@ def _apply(c: _Cluster, w: WantedJob, live: Mapping[str, Any] | None, now: datet
         result.created.append(w.job_id)
         return
     _remember_text(c.id, w.job_id, str(live.get("schedule") or ""), now)  # the text this push may overwrite
+    # The schedule FIRST: it is what keeps the job from firing while Sentinel is alive. Nothing else this push
+    # wants to change on the job may stand in its way (2026-12-07: PVE refused the notes template of v4.20.1 on
+    # every job, the push ended there each minute, and at 20:00 every emergency job fired).
+    _push_schedule(c, w, live, text, fire, now, result)
     changes, delete = selection_changes(_selection(live), _selection(job_spec(w, text)))
     notes = str(live.get("notes-template") or "")
     if c.own:  # what the job once took over from a former PVE job goes: as a job Sentinel creates
@@ -495,8 +499,16 @@ def _apply(c: _Cluster, w: WantedJob, live: Mapping[str, Any] | None, now: datet
             **changes,
             "notes-template": job_spec(w, text, c.carried.get((w.storage, w.cadence)))["notes-template"],
         }
+    if "notes-template" in changes:
+        # PVE checks the request, not the stored job: `notes-template` requires `storage` in the same call.
+        changes = {"storage": w.storage, **changes}
     if changes or delete:
         pve_write.update_own_backup_job(c.row, w.job_id, changes, delete=delete)
+
+
+def _push_schedule(
+    c: _Cluster, w: WantedJob, live: Mapping[str, Any], text: str, fire: datetime, now: datetime, result: EnsureResult
+) -> None:
     if str(live.get("schedule") or "") == text:
         with _mem:
             if (c.id, w.job_id) not in _written:

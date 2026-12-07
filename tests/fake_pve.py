@@ -452,6 +452,10 @@ class FakePve:
             raise _Reject(400, "no options specified")
         if "prune-backups" in changes:
             check_prune_backups(changes["prune-backups"])
+        if "notes-template" in changes and "storage" not in changes:
+            # Seen live 2026-12-07 (v4.20.1 sent the template alone): the schema checks the REQUEST, not the
+            # stored job - `{"errors":{"storage":"missing property required by 'notes-template'"}}`.
+            raise _Reject(400, "Parameter verification failed. storage: missing property required by 'notes-template'")
         for key in deletions:
             config.pop(key, None)
         config.update(changes)  # pve-manager update_job: merges, unsent properties stay
