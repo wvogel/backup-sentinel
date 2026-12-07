@@ -97,6 +97,8 @@ def info(entry: dict[str, Any]) -> dict[str, Any]:
             )
         else:
             tip_text = t("offsite.vol_done_tip", detail=detail) if state == "done" and detail else ""
+            if row.get("there"):  # passed without a word: an earlier, aborted run had copied it
+                tip_text = t("offsite.vol_there_tip")
         volumes.append(
             {
                 "key": row["key"],

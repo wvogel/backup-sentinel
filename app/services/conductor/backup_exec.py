@@ -743,10 +743,30 @@ class _Run:
         if cid not in self._resources:
             try:
                 self._resources[cid] = pve_tasks.vm_resources(cluster)
+                self.follow_moves(cid, self._resources[cid] or {})
             except Exception as exc:
                 logger.warning("Conductor: guests of cluster %s unreadable (%s); nothing started there", cid, exc)
                 self._resources[cid] = None
         return self._resources[cid]
+
+    def follow_moves(self, cid: int, live: Mapping[int, Mapping[str, Any]]) -> None:
+        """Guests PVE shows on another node than the plan had them on (migrated since the last inventory sync):
+        their node is stored now, so the next tick plans them where they are. This tick's start of such a guest
+        is held (`guest_moved`); without this it was held every tick until the hourly sync, and with it every
+        other guest waiting behind it on the old node."""
+        moved = {}
+        for (guest_cid, _group), guest in self.guests.items():
+            row = live.get(guest.vmid) if guest_cid == cid else None
+            node = str(row.get("node") or "") if row else ""
+            if node and node != guest.node:
+                moved[guest.vmid] = node
+        if not moved:
+            return
+        try:
+            db.set_guest_nodes(cid, moved)
+            logger.info("Conductor: %d guest(s) of cluster %s are on another node now: %s", len(moved), cid, moved)
+        except Exception:
+            logger.exception("Conductor: the new nodes of moved guests of cluster %s could not be stored", cid)
 
     def node_running(self, cid: int, cluster: Mapping[str, Any], node: str) -> list[dict[str, Any]] | None:
         if (cid, node) not in self._node_running:

@@ -146,7 +146,11 @@ def _done_at(now: SyncNow, names: tuple[str, ...]) -> datetime | None:
 
 
 def volume_rows(
-    guest_type: str, disks: list[dict[str, Any]], now: SyncNow, claim_pending: bool = True
+    guest_type: str,
+    disks: list[dict[str, Any]],
+    now: SyncNow,
+    claim_pending: bool = True,
+    there: Iterable[str] = (),
 ) -> list[dict[str, Any]]:
     """One row per volume of the guest's snapshot: {"key", "state" (done/running/pending), "size",
     "rate", "extra"}. Disks left out of backups are not expected; an archive that belongs to no
@@ -188,6 +192,11 @@ def volume_rows(
             rows.append({"key": "root", "state": "pending", "size": "", "rate": "", "extra": False})
     else:
         by_dev = {dev_of(name): (name, value) for name, value in done.items() if dev_of(name)}
+        # A pull going on with a snapshot an earlier run left unfinished (aborted at the window's end) passes the
+        # disks that are there already without a log line: `there` names the index files the target lists for
+        # that snapshot. Seen live 2026-12-07: three of six disks were copied, all but the running one "pending".
+        there = {dev_of(name) for name in there if dev_of(name)} - set(by_dev)
+        there.discard(dev_of(running) if running else None)
         for disk in disks:
             if disk.get("in_backup") is False:
                 continue
@@ -218,6 +227,8 @@ def volume_rows(
                     }
                 )
                 known.add(running)
+            elif dev in there:
+                rows.append({"key": dev, "state": "done", "size": "", "rate": "", "extra": False, "there": True})
             elif claim:
                 rows.append({"key": dev, "state": "pending", "size": "", "rate": "", "extra": False})
     for name, (size, rate) in done.items():
@@ -501,6 +512,21 @@ def _runs(
     return runs, pending, oldest
 
 
+def _there(run: Running, now: SyncNow) -> set[str]:
+    """The index files the target already lists for the snapshot this pull copies (an earlier, aborted run
+    left them): from the last listing of the target, nothing is asked of a PBS. Only where the group lands in
+    the job's own target namespace (a sub-namespace of the source is left alone: nothing is claimed)."""
+    remote_ns = str(run.job.get("remote_ns") or "")
+    if now.source_ns is not None and now.source_ns != remote_ns:
+        return set()
+    try:
+        at = int(datetime.fromisoformat(now.snapshot.replace("Z", "+00:00")).timestamp())
+        return set(db.snapshot_archive_sizes([run.pbs_id], run.job["store"], run.job.get("ns") or "", now.group, at))
+    except Exception:
+        logger.debug("Archives already at the target unreadable", exc_info=True)
+        return set()
+
+
 def _match(
     cid: int,
     runs: list[Running],
@@ -547,7 +573,9 @@ def _match(
             "now": now,
             "started": now.started_at or run.started,
             "target": _side(names, run.pbs_host, run.job["store"], run.job.get("ns") or ""),
-            "volumes": volume_rows(row.get("guest_type") or "qemu", row.get("disks") or [], now, not ambiguous),
+            "volumes": volume_rows(
+                row.get("guest_type") or "qemu", row.get("disks") or [], now, not ambiguous, _there(run, now)
+            ),
             "ambiguous": ambiguous,
             # Whether the volumes still to come are known (else the list is only what the log says).
             "claimed": now.complete and not ambiguous,

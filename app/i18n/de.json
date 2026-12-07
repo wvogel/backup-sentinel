@@ -1538,6 +1538,7 @@
   "offsite.vol_running": "offsite läuft",
   "offsite.vol_pending": "offsite ausstehend",
   "offsite.vol_done_tip": "Offsite kopiert: {detail}",
+  "offsite.vol_there_tip": "Offsite schon vorhanden: ein früherer, abgebrochener Lauf hat dieses Volume übertragen.",
   "conductor.tip_backup": "Backup: {target}",
   "conductor.tip_offsite": "Offsite: {target}",
   "offsite.tag": "Offsite-Sync",

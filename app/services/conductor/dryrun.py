@@ -242,6 +242,20 @@ def _pulled_disks(own: Mapping[str, Any], host_of: Mapping[int, str]) -> dict[st
         return None
 
 
+def _pulled_there(own: Mapping[str, Any], host_of: Mapping[int, str]) -> set[str]:
+    """The index files the target already lists for the snapshot a running own pull copies (what an earlier run
+    aborted at the window's end left there): the pull passes them without a log line."""
+    at = own.get("snapshot_time")
+    if at is None:
+        return set()
+    try:
+        ids = [i for i, h in host_of.items() if h == own["pbs_host"]]
+        return set(db.snapshot_archive_sizes(ids, own["store"], own["ns"] or "", own["grp"], int(at.timestamp())))
+    except Exception:
+        logger.debug("Archives of a running pull at its target unreadable", exc_info=True)
+        return set()
+
+
 PACE_MIN_S = 300  # the disks a pull is through with took at least this long: its own pace says something
 MOVED_SHARE = 0.5  # of a disk's size fetched: the disk was really transferred, not found there already
 
@@ -268,9 +282,11 @@ def _left_by_disks(bar: Mapping[str, Any], seconds: float, resumed: bool, now: d
     measured = took >= PACE_MIN_S
     pace = took / size if measured else seconds / total
     since = live.get("since")
+    # disks the pull passes without a word: an earlier, aborted run copied them (the target lists their index)
+    there = set(bar.get("archives_there") or ()) - {live.get("archive")}
     left = 0.0
     for name, nominal in sizes.items():
-        if name in done:
+        if name in done or name in there:
             continue
         need = nominal * pace
         if name == live.get("archive") and since is not None:
@@ -778,6 +794,7 @@ def timeline(
                 "snapshot_time": own.get("snapshot_time"),
                 "route_id": own.get("route_id"),
                 "archive_sizes": _pulled_disks(own, host_of) if ended is None and own["kind"] == "sync" else None,
+                "archives_there": _pulled_there(own, host_of) if ended is None and own["kind"] == "sync" else None,
             }
         )
     _guess_running(real)

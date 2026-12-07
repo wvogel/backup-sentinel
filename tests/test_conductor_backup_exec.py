@@ -518,6 +518,20 @@ class EndToEnd(ExecCase):
         engine.tick(NOW + timedelta(minutes=minutes), act=executor.act)
         return [p[2]["vmid"] for p in self.posts()[before:]]
 
+    def test_a_guest_migrated_since_the_inventory_sync_is_planned_on_its_new_node_the_next_tick(self) -> None:
+        # Before v4.20.13 the plan kept the old node until the hourly inventory sync: the guest was held every
+        # tick ("moved") and, first in its old node's queue, kept the node's other guests waiting behind it.
+        def node_of(vmid: int) -> str:
+            return {g["vmid"]: g["node_name"] for g in db.list_cluster_guests(self.cid)}[vmid]
+
+        self.fake.move_guest(101, "pve-node-2")  # PVE has it there; the database still says pve-node-1
+        assert self.tick(0) == []  # 101 is the first of all: held as moved, nothing started on the wrong node
+        assert node_of(101) == "pve-node-2"  # ... and its new node is stored at once
+        assert self.tick(1) == ["101"]
+        assert "/nodes/pve-node-2/" in self.posts()[-1][1]
+        db.set_guest_nodes(self.cid, {102: "no-such-node"})  # a node the cluster does not have is not taken
+        assert node_of(102) == "pve-node-1"
+
     def test_shortest_first_one_at_a_time_retry_last_and_a_second_failure_left_alone(self) -> None:
         # 101 (300 s) and 102 (600 s) on pve-node-1, 100 (900 s) on pve-node-2; the datastore takes one backup.
         assert self.tick(0) == ["101"]  # the shortest

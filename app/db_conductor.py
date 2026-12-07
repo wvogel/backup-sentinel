@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time as _time
-from collections.abc import Collection, Iterator
+from collections.abc import Collection, Iterator, Mapping
 from contextlib import contextmanager
 from datetime import datetime
 from typing import Any
@@ -321,6 +321,21 @@ def list_cluster_guests(cluster_id: int) -> list[dict[str, Any]]:
             (cluster_id,),
         )
         return [dict(row) for row in cur.fetchall()]
+
+
+def set_guest_nodes(cluster_id: int, nodes: Mapping[int, str]) -> None:
+    """The node each of these guests (vmid) is on now, as PVE just said: a guest moved to another node is planned
+    there from the next tick on, not only after the next inventory sync. Only nodes the cluster has are taken."""
+    if not nodes:
+        return
+    with connect() as conn, conn.cursor() as cur:
+        for vmid, node in nodes.items():
+            cur.execute(
+                "UPDATE vms SET node_name = %s WHERE cluster_id = %s AND vmid = %s AND node_name <> %s"
+                " AND EXISTS (SELECT 1 FROM nodes n WHERE n.cluster_id = %s AND n.name = %s)",
+                (node, cluster_id, vmid, node, cluster_id, node),
+            )
+        conn.commit()
 
 
 def get_conductor_cluster(cluster_id: int) -> dict[str, Any]:

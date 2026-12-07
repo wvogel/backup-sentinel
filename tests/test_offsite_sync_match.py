@@ -123,6 +123,17 @@ class Volumes(unittest.TestCase):
         done = next(r for r in rows if r["key"] == "scsi4")
         self.assertEqual((done["size"], done["rate"]), ("22.703 GiB", "50 MiB/s"))
 
+    def test_a_disk_an_aborted_run_left_at_the_target_is_done_not_pending(self):
+        # Seen live 2026-12-07: a pull going on after the window closed on it passes the disks that are there
+        # without a log line; all but the running one were shown as pending.
+        n = now(archive_running="drive-scsi3.img.fidx")
+        there = ["drive-scsi4.img.fidx", "drive-scsi3.img.fidx", "qemu-server.conf.blob"]
+        rows = volume_rows("qemu", DISKS, n, there=there)
+        self.assertEqual(
+            states(rows), [("scsi0", "pending"), ("scsi3", "running"), ("scsi4", "done"), ("efidisk0", "pending")]
+        )
+        self.assertTrue(next(r for r in rows if r["key"] == "scsi4")["there"])
+
     def test_a_disk_left_out_of_backups_is_not_pending(self):
         self.assertNotIn("scsi9", [r["key"] for r in volume_rows("qemu", DISKS, now())])
 

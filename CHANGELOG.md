@@ -5,6 +5,12 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.20.13] - 2026-12-07
+
+### Fixed
+- Offsite pull that goes on with a snapshot an earlier run left unfinished (the window closed on it): the disks that are at the target already were shown as "offsite pending" and counted again in the expected end, because the pull passes them without a log line. They are now read from the target's last listing of that snapshot (its index files): shown as done ("already offsite") and left out of the estimate.
+- A guest migrated to another node since the last inventory sync: its backup was held every tick ("moved") until the hourly sync, and - first in its old node's queue - kept that node's other guests waiting. The node PVE reports at the live check before a start is now stored at once (for every guest of the cluster); the next tick plans the guest where it is.
+
 ## [v4.20.12] - 2026-12-07
 
 ### Changed

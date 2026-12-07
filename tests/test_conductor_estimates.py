@@ -234,6 +234,27 @@ def test_a_running_pull_counts_the_disks_it_is_through_with(monkeypatch) -> None
     assert dryrun.running_end(dict(bar), s) == start + timedelta(seconds=total_s)
 
 
+def test_a_resumed_pull_does_not_count_the_disks_that_are_at_the_target_already(monkeypatch) -> None:
+    """Seen live 2026-12-07: the pull went on with the third of six disks (the others were there from the run
+    the window had closed on); its log says nothing about those, so the estimate counted them all again."""
+    from app.services import pbs_activity
+
+    start = NOW - timedelta(hours=1)
+    disks = {f"drive-scsi{i}.img.fidx": 100 * GB for i in range(4)}
+    total_s = int(400 * GB * 8 / 600_000_000)
+    s = state([], tasks=(Task("sync", DS_B, "", "vm/100", "", DS_A, start, True),),
+              line_mbit={"pbs-a": 600, "pbs-b": 600}, sync_est_basis={GROUP_B: (400 * GB, 1)})  # fmt: skip
+    bar = {"kind": "sync", "end": None, "group": "vm/100", "host": DS_B[0], "store": DS_B[1], "ns": "",
+           "start": start, "src_host": DS_A[0], "upid": "UPID:pull", "archive_sizes": disks}  # fmt: skip
+    live = {"archive": "drive-scsi1.img.fidx", "since": start, "done": []}
+    monkeypatch.setattr(pbs_activity, "pull", lambda upid: live)
+    # nothing known of the target: all four disks, an hour of them spent
+    assert dryrun.running_end(dict(bar), s) == start + timedelta(seconds=total_s)
+    # the target lists scsi3 and scsi2: the disk pulled now (longer on it than its share) and one more are left
+    there = {"drive-scsi3.img.fidx", "drive-scsi2.img.fidx"}
+    assert dryrun.running_end(bar | {"archives_there": there}, s) == NOW + timedelta(seconds=total_s / 4)
+
+
 def test_a_resumed_pull_takes_its_pace_from_the_disks_it_really_fetched(monkeypatch) -> None:
     """Seen live: one disk through at a known rate, four more to go, and the bar still said "takes longer than
     estimated" against a flat hour. What is left: each open disk by its size at the measured pace, the one

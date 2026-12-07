@@ -566,6 +566,22 @@ class TimelineTests(unittest.TestCase):
         self.assertEqual(node, {"vm/100": "pve1", "vm/999": ""})  # not this cluster's guest: no node
         self.assertEqual({r["node"] for r in data["real"] if r["kind"] == "gc"}, {""})
 
+    def test_the_disks_a_pull_finds_at_its_target_come_from_the_targets_listing(self) -> None:
+        # an unfinished snapshot at the target (no manifest: no size), as the listing parser hands it on
+        from app.services.pbs import _guest_snapshots as parse_snapshots
+
+        at = NOW - timedelta(days=5)
+        listed = parse_snapshots(
+            [{"backup-type": "vm", "backup-id": "100", "backup-time": int(at.timestamp()),
+              "files": [{"filename": "drive-scsi5.img.fidx"}, {"filename": "drive-scsi4.img.fidx"},
+                        {"filename": "qemu-server.conf.blob"}]}]
+        )  # fmt: skip
+        db.replace_pbs_snapshots(self.pbs_id, {("store-a", "off"): listed})
+        own = {"snapshot_time": at, "pbs_host": "pbs-a.example.de", "store": "store-a", "ns": "off", "grp": "vm/100"}
+        hosts = {self.pbs_id: "pbs-a.example.de"}
+        self.assertEqual(dryrun._pulled_there(own, hosts), {"drive-scsi5.img.fidx", "drive-scsi4.img.fidx"})
+        self.assertEqual(dryrun._pulled_there(own | {"grp": "vm/101"}, hosts), set())
+
     def test_timeline_shape(self) -> None:
         data = dryrun.timeline(self.cid, NOW - timedelta(hours=24), NOW + timedelta(hours=12), now=NOW)
         self.assertEqual(
