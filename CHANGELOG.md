@@ -5,6 +5,14 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.20.6] - 2026-12-07
+
+### Added
+- SBOM of the whole stack: every GitHub release also carries the SBOMs (CycloneDX and SPDX) of the other images in `docker-compose.yml` - the database and the login proxy - and a list of the digests they were made from. Both are named by tag there, so an installation that pulled at another time may run another build of the same tag.
+
+### Changed
+- uvicorn 0.56.0.
+
 ## [v4.20.5] - 2026-12-07
 
 ### Security

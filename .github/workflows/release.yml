@@ -56,6 +56,31 @@ jobs:
           upload-artifact: false
           upload-release-assets: false
 
+      # The other containers of the stack (docker-compose.yml: the database, the login proxy) belong to the
+      # project's SBOM as well. They are named by tag there, so the digest each SBOM was made from is listed
+      # beside it: an installation that pulled at another time may run another build of the same tag.
+      - name: Get syft
+        id: syft
+        uses: anchore/sbom-action/download-syft@v0.24.4
+
+      - name: SBOMs of the stack's other images
+        env:
+          SYFT: ${{ steps.syft.outputs.cmd }}
+          TAG: ${{ steps.notes.outputs.tag }}
+        run: |
+          set -euo pipefail
+          images="$(awk '$1 == "image:" { print $2 }' docker-compose.yml)"
+          [ -n "$images" ]
+          for image in $images; do
+            docker pull -q "$image"
+            name="$(basename "${image%%:*}")"
+            "$SYFT" "docker:$image" -o "cyclonedx-json=backup-sentinel-$TAG-$name.cdx.json" \
+              -o "spdx-json=backup-sentinel-$TAG-$name.spdx.json"
+            echo "$image $(docker image inspect --format '{{ index .RepoDigests 0 }}' "$image")" \
+              >> "backup-sentinel-$TAG-images.txt"
+          done
+          cat "backup-sentinel-$TAG-images.txt"
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3
         with:
@@ -65,6 +90,11 @@ jobs:
           files: |
             backup-sentinel-${{ steps.notes.outputs.tag }}.cdx.json
             backup-sentinel-${{ steps.notes.outputs.tag }}.spdx.json
+            backup-sentinel-${{ steps.notes.outputs.tag }}-postgres.cdx.json
+            backup-sentinel-${{ steps.notes.outputs.tag }}-postgres.spdx.json
+            backup-sentinel-${{ steps.notes.outputs.tag }}-oauth2-proxy.cdx.json
+            backup-sentinel-${{ steps.notes.outputs.tag }}-oauth2-proxy.spdx.json
+            backup-sentinel-${{ steps.notes.outputs.tag }}-images.txt
           fail_on_unmatched_files: true
           draft: false
           prerelease: false
