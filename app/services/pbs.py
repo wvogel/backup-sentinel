@@ -1113,6 +1113,30 @@ def fetch_snapshot_protected(
     return value
 
 
+def fetch_snapshot_notes(
+    conn: dict[str, Any], store: str, ns: str, group: str, snapshot: datetime, timeout: float = MAINTENANCE_TIMEOUT
+) -> str:
+    """The notes (the comment) of one snapshot right now (`GET /admin/datastore/{store}/notes`), "" when it has
+    none. One call, no retries; an answer that is no text raises PBSSyncError (never taken for "no notes")."""
+    backup_type, _, backup_id = group.partition("/")
+    query = {"backup-type": backup_type, "backup-id": backup_id, "backup-time": str(int(snapshot.timestamp()))}
+    if ns:
+        query["ns"] = ns
+    payload = _pbs_get_payload(
+        conn,
+        f"/api2/json/admin/datastore/{parse.quote(store, safe='')}/notes",
+        query=query,
+        retries=0,
+        timeout=timeout,
+    )
+    value = payload.get("data")
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise PBSSyncError(f"notes of {group}@{query['backup-time']} unreadable: {value!r}")
+    return value
+
+
 def fetch_group_snapshots(
     conn: dict[str, Any], store: str, ns: str, group: str, timeout: float = MAINTENANCE_TIMEOUT
 ) -> list[dict[str, Any]]:

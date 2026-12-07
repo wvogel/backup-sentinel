@@ -344,10 +344,11 @@ _SCHEDULE = re.compile(r"[A-Za-z0-9 :.,*/\-]{1,128}")
 _NOTIFICATION = ("auto", "legacy-sendmail", "notification-system")
 _CREATE_KEYS = frozenset({"storage", "schedule", "all", "exclude", "vmid", "mode", "fleecing", "remove", "repeat-missed",
                           "notification-mode", "comment", "enabled", "notes-template", "performance"})  # fmt: skip
-_UPDATE_KEYS = frozenset({"schedule", "all", "exclude", "vmid", "fleecing", "storage"})
-# notes-template, performance: what an emergency job once took over from a former PVE job; removed again when
-# the cluster's hand-back is closed (emergency_backup: the job is then Sentinel's own from end to end)
-_DELETE_KEYS = frozenset({"exclude", "vmid", "fleecing", "notes-template", "performance"})
+_UPDATE_KEYS = frozenset({"schedule", "all", "exclude", "vmid", "fleecing", "storage", "notes-template"})
+# performance: what an emergency job once took over from a former PVE job; removed again when the cluster's
+# hand-back is closed (emergency_backup: the job is then Sentinel's own from end to end). Its notes-template
+# is then set back to the guest's name (v4.20.1), never removed: a snapshot without a comment is a bare group.
+_DELETE_KEYS = frozenset({"exclude", "vmid", "fleecing", "performance"})
 
 
 class NotStarted(Exception):

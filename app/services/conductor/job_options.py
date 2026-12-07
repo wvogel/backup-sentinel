@@ -8,6 +8,10 @@ taken-over jobs (their configs as PVE answered them when they were disabled: `fl
 weekly as the guest's cadence asks, then the lowest id. A guest no job mentions (a guest added since) takes that
 storage's `all` job; a guest a job EXCLUDES is not covered by it. Before a takeover there are no remembered jobs:
 nothing is carried, only the fleecing chain.
+
+The notes are the exception (v4.20.1): a run without a job, or with a job that has no `notes-template`, still
+carries DEFAULT_NOTES - the guest's name, as PVE's own job dialog sets it. A snapshot without a comment is a
+bare group on the PBS.
 """
 
 from __future__ import annotations
@@ -20,6 +24,7 @@ from app.services.proxmox import _parse_vmid_set, expand_job_vmids
 from app.services.schedule import classify_schedule
 
 _MODES = ("snapshot", "suspend", "stop")
+DEFAULT_NOTES = "{{guestname}}"  # what PVE's job dialog puts into a new job
 
 
 @dataclass(frozen=True)
@@ -27,7 +32,7 @@ class VzdumpOptions:
     """What a guest's run carries besides vmid/storage (the PVE writer validates and sends it; re-exported there)."""
 
     mode: str = "snapshot"
-    notes_template: str | None = None
+    notes_template: str | None = DEFAULT_NOTES
     performance: str | None = None  # "max-workers=<n>[,pbs-entries-max=<n>]"
     bwlimit: int | None = None  # KiB/s; None: not sent
     fleecing: str | None = None  # None: not sent; "0": off; "1,storage=<id>"
@@ -154,7 +159,7 @@ def for_guest(
         limit = 0
     return VzdumpOptions(
         mode=mode if mode in _MODES else "snapshot",
-        notes_template=str(notes) if notes else None,
+        notes_template=str(notes) if notes else DEFAULT_NOTES,
         performance=performance_text(job.get("performance")),
         bwlimit=limit if limit > 0 else None,
         fleecing=fleecing or fleecing_text(job.get("fleecing")) or sentinel_fleecing(fallback_fleecing),

@@ -66,7 +66,17 @@ from app.services import job_view, notifications, task_log_excerpt
 from app.services.api_client import APIError
 
 # stage 4: offsite - sync_exec (pulls) imports this module back
-from app.services.conductor import backup_exec, dryrun, observer, pbs_write, readiness, sync_exec, task_log
+from app.services.conductor import (
+    backup_exec,
+    dryrun,
+    guest_names,
+    observer,
+    pbs_write,
+    readiness,
+    snapshot_notes,
+    sync_exec,
+    task_log,
+)
 from app.services.conductor.model import Action, DsKey
 from app.services.conductor.observer import LOST_PREFIX, Observation
 from app.services.conductor.planner import (
@@ -79,10 +89,12 @@ from app.services.conductor.planner import (
 from app.services.pbs import (
     fetch_group_snapshots,
     fetch_running_tasks,
+    fetch_snapshot_notes,
     fetch_snapshot_protected,
     fetch_task_status,
     may_list_all_tasks,
 )
+from app.services.vzdump_log import guest_name_from_notes
 
 logger = logging.getLogger(__name__)
 
@@ -156,6 +168,11 @@ _HELD_UNSEEN = timedelta(hours=1)  # an action not seen this long is forgotten
 # A protection held because the live flag said so (already protected / source still protected) is not asked
 # again for this long: (the held-rows key) -> (reason, when the live flag was read).
 _LIVE_HOLD = timedelta(minutes=15)
+# Naming snapshots (snapshot_notes): one that could not be named (gone since the listing, PBS's refusal, no
+# answer) is not tried again before the listing is fresh; a datastore whose token may not write notes rests.
+_NOTE_RETRY = timedelta(hours=6)
+_note_tried: dict[tuple, datetime] = {}  # (group key, snapshot time) -> last try
+_note_held: dict[DsKey, datetime] = {}  # datastore -> no notes written until (403)
 _live_held: dict[tuple, tuple[str, datetime]] = {}
 _HELD_RENEW = timedelta(hours=24)  # a hold lasting this long gets its row again
 
@@ -168,6 +185,8 @@ def reset() -> None:
     _abort_logged.clear()
     _held_rows.clear()
     _live_held.clear()
+    _note_tried.clear()
+    _note_held.clear()
 
 
 def _forget_held(now: datetime) -> None:
@@ -177,6 +196,8 @@ def _forget_held(now: datetime) -> None:
         del _held_rows[key]
     for key in [k for k, (_r, at) in _live_held.items() if now - at >= _LIVE_HOLD]:
         del _live_held[key]
+    for key in [k for k, at in _note_tried.items() if now - at >= _NOTE_RETRY]:
+        del _note_tried[key]
 
 
 def _unknown(exc: BaseException) -> bool:
@@ -866,6 +887,54 @@ class _Run:
         task_id = self.record(action.kind, action, conn, ended=True, ok=True, snapshot=snapshot)
         self.row(action, task_id=task_id)
 
+    def name_snapshots(self) -> None:
+        """Snapshots without a comment get their guest's name (`snapshot_notes`): on datastores switched to
+        `active`, never under a stop, a pause or a PBS's maintenance, and only where the live notes are empty
+        right now - a comment someone wrote is never replaced. Not a task, no decision row: one log line per
+        write. The stored listing takes the name at once, so nothing is asked twice."""
+        state = self.obs.state
+        active = [d.key for d in state.datastores if d.mode == MODE and d.known]
+        if state.global_stopped or not active or not self.by_id:
+            return
+        pause, stopped, maintenance = observer._switches(self.now)
+        if stopped or (pause is not None and pause > self.now):
+            return
+        resting = {h for h, until in maintenance.items() if until is None or until > self.now}
+        active = [k for k in active if k[0] not in resting and _note_held.get(k, self.now) <= self.now]
+        hosts = {i: job_view.pbs_host(c["api_url"]) for i, c in self.by_id.items()}
+        todo = snapshot_notes.wanted(
+            db.list_unnamed_snapshots(list(hosts)),
+            hosts,
+            active,
+            guest_names.by_place(state),
+            lambda key, at: (key, at) in _note_tried,
+        )
+        for item in todo:
+            host, store, ns, group = item.key
+            conn = self.by_host.get(host)
+            if conn is None or _note_held.get((host, store), self.now) > self.now:
+                continue
+            if db.get_conductor_datastore(host, store).get("mode") != MODE:  # handed back since the plan
+                continue
+            _note_tried[(item.key, item.time)] = self.now
+            target = f"{_label(host, store, ns, group)}@{item.time:%Y-%m-%d %H:%M}"
+            try:
+                live = fetch_snapshot_notes(dict(conn), store, ns, group, item.time)
+                if live.strip():  # named since the listing: the listing learns it, nothing is written
+                    name = guest_name_from_notes(live)
+                else:
+                    pbs_write.set_notes(conn, store, ns, group, item.time, item.name)
+                    name = item.name
+            except Exception as exc:
+                if isinstance(exc, APIError) and exc.status == 403:
+                    _note_held[(host, store)] = self.now + PERMISSION_HOLD
+                    readiness.reset()
+                logger.warning("Conductor: notes of %s not written (%s)", target, short(exc))
+                continue
+            if name:
+                db.set_snapshot_guest_name(item.pbs_ids, store, ns, group, int(item.time.timestamp()), name)
+            _note_tried.pop((item.key, item.time), None)
+
     def attempt(self, action: Action) -> None:
         try:
             # --- stage 4: offsite --- pulls and aborts of own pulls
@@ -929,6 +998,10 @@ def act(actions: list[Action], obs: Observation, now: datetime) -> None:
     # --- end stage 4 ---
     for action in [a for a in actions if a.kind == "abort"] + [a for a in actions if a.kind != "abort"]:
         run.attempt(action)
+    try:
+        run.name_snapshots()
+    except Exception:
+        logger.exception("Conductor: naming snapshots failed")
     try:
         db.insert_conductor_decisions(run.rows)
     except Exception:

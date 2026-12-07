@@ -46,7 +46,7 @@ class WantedJobs(unittest.TestCase):
         self.assertEqual(spec, {"storage": "pbs-a", "schedule": "2026-12-07..31 20:30", "mode": "snapshot",
                                 "remove": "0", "repeat-missed": "0", "notification-mode": "notification-system",
                                 "comment": eb.COMMENT, "enabled": "1", "fleecing": "1,storage=local-lvm", "all": "1",
-                                "exclude": "101,102,103,104,106"})  # fmt: skip
+                                "exclude": "101,102,103,104,106", "notes-template": "{{guestname}}"})  # fmt: skip
 
     def test_other_targets_list_their_guests_and_an_empty_list_makes_no_job(self) -> None:
         jobs = self.jobs()

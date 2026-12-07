@@ -1041,6 +1041,34 @@ def list_pbs_snapshots(pbs_ids: Collection[int]) -> list[dict[str, Any]]:
         return list(cur.fetchall())
 
 
+def list_unnamed_snapshots(pbs_ids: Collection[int]) -> list[dict[str, Any]]:
+    """The finished snapshots the last syncs listed WITHOUT a comment (no guest name), newest first."""
+    if not pbs_ids:
+        return []
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT pbs_id, store, ns, backup_type, backup_id, backup_time FROM pbs_snapshots"
+            " WHERE pbs_id = ANY(%s) AND finished AND guest_name IS NULL"
+            " ORDER BY backup_time DESC, pbs_id, store, ns, backup_type, backup_id",
+            (list(pbs_ids),),
+        )
+        return list(cur.fetchall())
+
+
+def set_snapshot_guest_name(
+    pbs_ids: Collection[int], store: str, ns: str, group: str, backup_time: int, name: str
+) -> None:
+    """The comment's name of one listed snapshot, on every registration of its PBS (until the next listing)."""
+    backup_type, _, backup_id = group.partition("/")
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "UPDATE pbs_snapshots SET guest_name = %s WHERE pbs_id = ANY(%s) AND store = %s AND ns = %s"
+            " AND backup_type = %s AND backup_id = %s AND backup_time = %s",
+            (name, list(pbs_ids), store, ns, backup_type, backup_id, backup_time),
+        )
+        conn.commit()
+
+
 def list_snapshot_groups(pbs_ids: Collection[int]) -> list[dict[str, Any]]:
     """The groups (store, namespace, type, id) the last syncs listed on these PBS connections, one row each."""
     if not pbs_ids:

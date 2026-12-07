@@ -375,6 +375,35 @@ def set_protected(
     )
 
 
+MAX_NOTES = 200  # a guest's name; the listing keeps as much of a first line
+
+
+def set_notes(conn: Mapping[str, Any], store: str, ns: str, group: str, snapshot: datetime, notes: str) -> None:
+    """Write the notes (the comment) of ONE snapshot (`PUT /admin/datastore/{store}/notes`): one line, the
+    guest's name. The caller has read them empty right before; this replaces whatever is there."""
+    _name("datastore", store)
+    backup_type, backup_id = _group(group)
+    if not isinstance(snapshot, datetime) or snapshot.tzinfo is None:
+        raise ValueError("a snapshot time needs a time zone")
+    if (
+        not isinstance(notes, str)
+        or not notes.strip()
+        or len(notes) > MAX_NOTES
+        or any(ord(c) < 32 or ord(c) == 127 for c in notes)
+    ):
+        raise ValueError(f"notes are one line of 1 to {MAX_NOTES} characters without control characters")
+    data = {
+        "backup-type": backup_type,
+        "backup-id": backup_id,
+        "backup-time": str(_whole("backup-time", int(snapshot.timestamp()), 1)),
+        "notes": notes,
+    }
+    if _ns(ns):
+        data["ns"] = ns
+    target = f"{store}/{ns}/{group}@{data['backup-time']}" if ns else f"{store}/{group}@{data['backup-time']}"
+    _send(conn, "PUT", f"/admin/datastore/{parse.quote(store, safe='')}/notes", "set notes", target, data)
+
+
 # ----- jobs -----------------------------------------------------------------------------
 
 

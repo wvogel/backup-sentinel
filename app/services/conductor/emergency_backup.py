@@ -235,6 +235,7 @@ def job_spec(w: WantedJob, schedule: str, carried: Mapping[str, Any] | None = No
             spec["exclude"] = ",".join(str(v) for v in w.exclude)
     else:
         spec["vmid"] = ",".join(str(v) for v in w.vmids)
+    spec["notes-template"] = job_options.DEFAULT_NOTES  # never a snapshot without the guest's name
     if carried:
         notes = carried.get("notes-template")
         if isinstance(notes, str) and notes and "\n" not in notes and len(notes) <= 1024:
@@ -483,8 +484,17 @@ def _apply(c: _Cluster, w: WantedJob, live: Mapping[str, Any] | None, now: datet
         return
     _remember_text(c.id, w.job_id, str(live.get("schedule") or ""), now)  # the text this push may overwrite
     changes, delete = selection_changes(_selection(live), _selection(job_spec(w, text)))
-    if c.own:  # what the job once took over from a former PVE job goes: PVE's defaults, as a job Sentinel creates
-        delete = sorted({*delete, *(k for k in CARRIED_KEYS if live.get(k) not in (None, ""))})
+    notes = str(live.get("notes-template") or "")
+    if c.own:  # what the job once took over from a former PVE job goes: as a job Sentinel creates
+        if live.get("performance") not in (None, ""):
+            delete = sorted({*delete, "performance"})
+        if notes != job_options.DEFAULT_NOTES:
+            changes = {**changes, "notes-template": job_options.DEFAULT_NOTES}
+    elif not notes:  # a job made before v4.20.1 without one: never a snapshot without the guest's name
+        changes = {
+            **changes,
+            "notes-template": job_spec(w, text, c.carried.get((w.storage, w.cadence)))["notes-template"],
+        }
     if changes or delete:
         pve_write.update_own_backup_job(c.row, w.job_id, changes, delete=delete)
     if str(live.get("schedule") or "") == text:

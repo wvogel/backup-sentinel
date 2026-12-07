@@ -5,6 +5,14 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.20.1] - 2026-12-07
+
+### Fixed
+- Snapshots were left without a comment (the guest's name) once a cluster's hand-back was closed ("No way back"): the remembered PVE jobs are discarded then, and Sentinel's own backup run took its `notes-template` only from such a job; the emergency jobs even had theirs removed. A run now always carries one - the taken-over job's, else `{{guestname}}` - and the emergency jobs keep `{{guestname}}` (an existing one without it gets it with the next push).
+
+### Added
+- A finished snapshot without a comment in a guest's backup target or offsite copy gets the guest's name written into its notes: on datastores in active operation only, never under a stop, a pause or a PBS's maintenance, newest first, at most 20 per datastore and cycle. The live notes are read right before each write; an existing comment is never replaced.
+
 ## [v4.20.0] - 2026-12-06
 
 ### Added

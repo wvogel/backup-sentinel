@@ -318,6 +318,8 @@ class FakePbs:
         self._route("POST", r"/admin/datastore/(?P<store>[^/]+)/prune", self._prune)
         self._route("GET", r"/admin/datastore/(?P<store>[^/]+)/protected", self._protection_get)
         self._route("PUT", r"/admin/datastore/(?P<store>[^/]+)/protected", self._protection_put)
+        self._route("GET", r"/admin/datastore/(?P<store>[^/]+)/notes", self._notes_get)
+        self._route("PUT", r"/admin/datastore/(?P<store>[^/]+)/notes", self._notes_put)
         self._route("GET", r"/admin/datastore/(?P<store>[^/]+)/groups", self._groups)
         self._route("GET", r"/admin/datastore/(?P<store>[^/]+)/snapshots", self._snapshots)
         self._route("GET", r"/admin/datastore/(?P<store>[^/]+)/namespace", self._namespaces)
@@ -356,6 +358,7 @@ class FakePbs:
         verified_upid: str = "",
         owner: str | None = None,
         encrypted: bool = False,
+        comment: str = "",
     ) -> int:
         stamp = int(when.timestamp()) if isinstance(when, datetime) else int(when)
         entry = self.datastores[store]
@@ -376,6 +379,8 @@ class FakePbs:
             "files": files,
             "owner": owner or self.authid,
         }
+        if comment:
+            snapshot["comment"] = comment
         if verified:
             # Seen live: a pulled snapshot may carry the SOURCE's verification (its UPID names the source's node),
             # a locally verified one this PBS's, and some carry no `verification` at all (leave `verified` unset).
@@ -1005,6 +1010,23 @@ class FakePbs:
     def _protection_get(self, params: dict[str, str], store: str) -> Any:
         # The schema says `returns: null`; the source returns the flag (a bool). The fake follows the source.
         return bool(self._snapshot_of(store, params, set())["protected"])
+
+    # -- notes (schema: GET/PUT /admin/datastore/{store}/notes; the listing shows their first line as `comment`)
+
+    def _notes_put(self, params: dict[str, str], store: str) -> Any:
+        entry = self._store(store)
+        snap = self._snapshot_of(store, params, {"notes"})
+        self._maintenance_blocks_write(store, entry)
+        snap["_notes"] = params["notes"]
+        first = params["notes"].splitlines()[0] if params["notes"] else ""
+        snap.pop("comment", None)
+        if first:
+            snap["comment"] = first
+        return None
+
+    def _notes_get(self, params: dict[str, str], store: str) -> Any:
+        snap = self._snapshot_of(store, params, set())
+        return snap.get("_notes", snap.get("comment", ""))
 
     # -- listings
 

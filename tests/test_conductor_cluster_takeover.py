@@ -443,19 +443,21 @@ class TakeEdges(TakeCase):
 
     def test_the_emergency_jobs_carry_notes_and_performance_of_the_jobs_taken_over(self) -> None:
         self.fake.jobs["backup-a"]["performance"] = "max-workers=4"
+        self.fake.jobs["backup-a"]["notes-template"] = "{{guestname}} on {{node}}"
         self.assertTrue(self.take().done)
         (emg,) = [j for jid, j in self.fake.jobs.items() if jid.startswith("bs-emg-")]
-        self.assertEqual((emg["notes-template"], emg["performance"]), ("{{guestname}}", "max-workers=4"))
+        self.assertEqual((emg["notes-template"], emg["performance"]), ("{{guestname}} on {{node}}", "max-workers=4"))
 
-    def test_after_no_return_the_emergency_jobs_drop_what_they_took_over(self) -> None:
+    def test_after_no_return_the_emergency_jobs_drop_what_they_took_over_but_keep_the_guests_name(self) -> None:
         from app.services.conductor import emergency_backup
 
         self.fake.jobs["backup-a"]["performance"] = "max-workers=4"
+        self.fake.jobs["backup-a"]["notes-template"] = "{{guestname}} on {{node}}"
         self.assertTrue(self.take().done)
         self.assertTrue(ct.no_return(self.cid, BY, NOW + timedelta(minutes=1)))
         emergency_backup.ensure(self.cid, NOW + timedelta(minutes=2))
         (emg,) = [j for jid, j in self.fake.jobs.items() if jid.startswith("bs-emg-")]
-        self.assertNotIn("notes-template", emg)
+        self.assertEqual(emg["notes-template"], "{{guestname}}")  # never without the guest's name (v4.20.1)
         self.assertNotIn("performance", emg)
         self.assertEqual(str(emg["enabled"]), "1")
         self.assertEqual(str(self.fake.jobs["backup-a"]["enabled"]), "0")  # the former job stays off
