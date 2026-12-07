@@ -7,6 +7,7 @@ on:
     branches: [main]
   schedule:
     - cron: '0 6 * * 1'  # Every Monday 06:00 UTC
+  workflow_dispatch:  # by hand: GitHub switches a scheduled workflow off after 60 days without activity
 
 jobs:
   analyze:
