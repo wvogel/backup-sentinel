@@ -67,7 +67,7 @@ def _names(host: str) -> set[str]:
 def _dns(host: str) -> set[str]:
     try:
         return {info[4][0] for info in socket.getaddrinfo(host, None)}
-    except (OSError, UnicodeError):
+    except OSError, UnicodeError:
         return set()
 
 

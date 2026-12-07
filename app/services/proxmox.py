@@ -669,14 +669,14 @@ def fetch_backup_details(
             return None
         try:
             started_at = datetime.fromtimestamp(int(ts_raw), UTC).replace(second=0, microsecond=0)
-        except (TypeError, ValueError, OSError):
+        except TypeError, ValueError, OSError:
             return None
 
         size_bytes: int | None = None
         try:
             if item.get("size") is not None:
                 size_bytes = int(item["size"])
-        except (TypeError, ValueError):
+        except TypeError, ValueError:
             pass
 
         encrypted: bool | None = None
@@ -865,7 +865,7 @@ def fetch_guest_power_tasks(cluster: dict[str, Any], timeout: float = 8.0) -> Po
     for row in rows:
         try:
             started = datetime.fromtimestamp(int(row["starttime"]), UTC)
-        except (KeyError, TypeError, ValueError, OSError):
+        except KeyError, TypeError, ValueError, OSError:
             continue
         oldest = started if oldest is None or started < oldest else oldest
         if str(row.get("type") or "") not in POWER_TASK_TYPES:

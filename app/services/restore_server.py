@@ -410,7 +410,7 @@ def parse_fio_bw(text: str) -> int | None:
     bw = (jobs[0].get("write") or {}).get("bw_bytes")
     try:
         return int(bw) if bw else None
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return None
 
 
@@ -1609,7 +1609,7 @@ class RestoreServer:
             for g in self.pve.get(f"/nodes/{node}/{kind}") or []:
                 try:
                     out.add(int(g.get("vmid")))
-                except (TypeError, ValueError):
+                except TypeError, ValueError:
                     continue
         return out
 
@@ -2320,7 +2320,7 @@ def _prefix_from_netmask(netmask: str) -> int:
 
     try:
         return ipaddress.IPv4Network(f"0.0.0.0/{netmask}").prefixlen
-    except (ipaddress.AddressValueError, ipaddress.NetmaskValueError, ValueError):
+    except ipaddress.AddressValueError, ipaddress.NetmaskValueError, ValueError:
         return 24
 
 
@@ -2329,7 +2329,7 @@ def _netmask_from_prefix(prefix: int) -> str:
 
     try:
         return str(ipaddress.ip_network(f"0.0.0.0/{int(prefix)}").netmask)
-    except (ValueError, TypeError):
+    except ValueError, TypeError:
         return "255.255.255.0"
 
 

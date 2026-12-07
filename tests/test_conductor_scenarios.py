@@ -60,10 +60,9 @@ def assert_invariants(world, *, coverage=True, exempt=()):
             world,
             iv,
             b.start,
-            lambda i, b=b: i is not b
-            and i.kind == "backup"
-            and i.node == b.node
-            and (i.cluster_id in (None, b.cluster_id)),
+            lambda i, b=b: (
+                i is not b and i.kind == "backup" and i.node == b.node and (i.cluster_id in (None, b.cluster_id))
+            ),
         )
         if on_node:
             problems.append(f"two backups on {b.node} at {b.start}")
@@ -92,8 +91,9 @@ def assert_invariants(world, *, coverage=True, exempt=()):
                 world,
                 iv,
                 s.start,
-                lambda i, d=direction, h=host: i.kind == "sync"
-                and ((i.ds[0] if d == "into" else (i.src or ("",))[0]) == h),
+                lambda i, d=direction, h=host: (
+                    i.kind == "sync" and ((i.ds[0] if d == "into" else (i.src or ("",))[0]) == h)
+                ),
             )
             if len(lines) > limit:
                 problems.append(f"{len(lines)} pulls {direction} {host} at {s.start}")

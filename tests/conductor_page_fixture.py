@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from app import db
 from app.i18n import set_language
 from app.services import topology_store
+from app.services.conductor import backup_exec, cluster_takeover
 from app.web import (
     activity,  # noqa: F401  (registers the pbs_activity template global)
     auth,
@@ -28,6 +29,10 @@ class ClusterPageCase(unittest.TestCase):
     def setUp(self) -> None:
         set_language("en")
         self.addCleanup(set_language, "de")
+        # What earlier tests left in memory about "cluster 1" (a refused takeover, held targets): the id is given
+        # again below. Only a run of all tests in one process ever met it (GitHub's CI).
+        backup_exec.reset()
+        cluster_takeover.reset()
         with db.connect() as conn, conn.cursor() as cur:
             cur.execute(
                 "TRUNCATE clusters, scheduled_jobs, conductor_datastore, conductor_namespace, conductor_route,"

@@ -389,6 +389,11 @@ def last_outcome(cluster_id: int) -> dict[str, Any] | None:
     return _outcomes.get(cluster_id)
 
 
+def reset() -> None:
+    """Forget what is kept in memory (tests: a cluster id is given again after a TRUNCATE)."""
+    _outcomes.clear()
+
+
 def _take(cluster_id: int, by: str, now: datetime, confirmed: set[str], t: Any) -> TakeResult:
     if db.get_conductor_cluster(cluster_id).get("mode") != "dry_run":
         return TakeResult(refused=[_refusal("mode", t("conductor_backup.take_not_dry_run"))])

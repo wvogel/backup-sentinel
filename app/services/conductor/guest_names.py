@@ -29,7 +29,7 @@ def guest_shown(names: Mapping[int, str], vmid: int | str) -> str:
     """ "NAME (100)" of a guest known by its cluster and vmid (the form of the guest lists)."""
     try:
         name = names.get(int(vmid))
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         name = None
     return f"{name} ({vmid})" if name else str(vmid)
 

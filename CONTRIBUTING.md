@@ -6,7 +6,7 @@ Thanks for your interest in contributing! This project aims to be a practical, c
 
 ### Prerequisites
 
-- Python 3.12+
+- Python 3.14 (the version of the image; CI tests exactly this one)
 - Docker & Docker Compose
 - A PostgreSQL instance for testing (docker-compose brings one)
 
@@ -54,7 +54,7 @@ BSENTINEL_DB_TESTS=1 BSENTINEL_DATABASE_URL=postgresql://t:t@localhost:55432/t p
 We use [ruff](https://docs.astral.sh/ruff/) for linting and formatting.
 
 ```bash
-pip install ruff==0.14.0
+pip install ruff==0.17.6
 ruff check app tests scripts
 ruff format app tests scripts
 ```

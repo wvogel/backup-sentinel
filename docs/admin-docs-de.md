@@ -586,6 +586,7 @@ Das Repository enthält eine `.gitlab-ci.yml` mit drei Stages.
 | `lint` | `ruff check` und `ruff format --check` auf `app`, `tests` und `scripts`. |
 | `test` | Die Tests in acht festen Gruppen nebeneinander (`python scripts/run_tests_parallel.py`, jede Gruppe mit eigener Datenbank; die Aufteilung steht in `tests/shard_weights.json`) gegen einen `postgres:18`-Service. `BSENTINEL_DB_TESTS=1` ist gesetzt, daher laufen auch die Datenbank-Tests (die Tabellen leeren). |
 | `test` (Job `audit`) | `pip-audit` prüft die Abhängigkeiten aus `requirements.txt` auf bekannte Schwachstellen. Der Job meldet, blockiert aber nicht. |
+| `test` (Job `sbom`) | Seit v4.20.2: schreibt die SBOM der Python-Seite (CycloneDX JSON, `cyclonedx-py environment` auf einer Umgebung mit genau `requirements.txt`, die indirekten Pakete eingeschlossen) als Artefakt und Abhängigkeitsbericht der Pipeline. Meldet, blockiert nicht. Die SBOM des ganzen Images (auch die OS-Pakete), als CycloneDX und SPDX, hängt an jedem GitHub-Release. |
 | `deploy` | Nur für Release-Tags `vX.Y.Z`: sendet einen `POST` an die URL jeder CI/CD-Variable, deren Name mit `DEPLOY_WEBHOOK` beginnt. Ein Push auf `main` ohne Tag deployt nichts. |
 
 ### Abgesicherte Deploy-Kette

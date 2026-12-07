@@ -37,7 +37,7 @@ def format_size(value: object, lang: str | None = None) -> str:
     """Bytes as "5,3 TiB" / "5.3 TiB"; "–" when unknown."""
     try:
         v = float(value)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return "–"
     if not math.isfinite(v):
         return "–"
@@ -68,7 +68,7 @@ def format_size_coarse(value: object, lang: str | None = None) -> str:
     Binary scaling like the Proxmox GUI, with short (GB/TB) labels; "–" when unknown."""
     try:
         v = float(value)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return "–"
     if not math.isfinite(v) or v < 0:
         return "–"
@@ -94,7 +94,7 @@ def format_bitrate(bytes_per_second: object, lang: str | None = None) -> str:
     Takes bytes/s so it pairs with the byte counters; "–" when unknown."""
     try:
         bits = float(bytes_per_second) * 8  # type: ignore[arg-type]
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return "–"
     if not math.isfinite(bits) or bits < 0:
         return "–"
@@ -110,5 +110,5 @@ def format_count(value: object, lang: str | None = None) -> str:
     """Whole numbers with a thousands separator: "1.234" / "1,234"."""
     try:
         return _localize(f"{int(value):,}", lang)  # type: ignore[call-overload]
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return str(value)

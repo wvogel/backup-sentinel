@@ -97,7 +97,7 @@ def _ping(ip: str, timeout: float = 2.0) -> bool:
             timeout=timeout + 1,
         )
         return r.returncode == 0
-    except (OSError, subprocess.SubprocessError):
+    except OSError, subprocess.SubprocessError:
         return False
 
 
@@ -141,7 +141,7 @@ def _ensure_reachable(ip: str, prefix: int = 24) -> None:
         # same-subnet source so the guest replies on-link.
         subprocess.run(["ip", "addr", "add", f"{host}/32", "dev", SBX_IFACE], capture_output=True)
         subprocess.run(["ip", "route", "replace", f"{ip}/32", "dev", SBX_IFACE, "src", str(host)], capture_output=True)
-    except (ValueError, OSError):
+    except ValueError, OSError:
         pass
 
 
@@ -168,7 +168,7 @@ def _route_via_sbx(ip: str) -> bool:
     the sandbox leg."""
     try:
         out = subprocess.run(["ip", "route", "get", ip], capture_output=True, text=True, timeout=3).stdout
-    except (OSError, subprocess.SubprocessError):
+    except OSError, subprocess.SubprocessError:
         return False
     return f"dev {SBX_IFACE}" in out
 
@@ -187,7 +187,7 @@ def _arp_alive(ip: str) -> bool:
         out = subprocess.run(
             ["ip", "neigh", "show", "to", ip], capture_output=True, text=True, timeout=3
         ).stdout.lower()
-    except (OSError, subprocess.SubprocessError):
+    except OSError, subprocess.SubprocessError:
         return False
     return "lladdr" in out and "failed" not in out and "incomplete" not in out
 
@@ -213,7 +213,7 @@ def probe_targets(targets: list[dict], require_icmp: bool) -> dict:
         for p in t.get("ports") or []:
             try:
                 valid_ports.append(int(p))
-            except (TypeError, ValueError):
+            except TypeError, ValueError:
                 continue  # a malformed port must not fail the whole probe
         if not _route_via_sbx(ip):
             # Fail CLOSED: the guest route is not via the isolated sandbox leg, so a
@@ -262,7 +262,7 @@ def _stop_dnsmasq() -> None:
         with open(DNSMASQ_PID) as fh:
             pid = int(fh.read().strip())
         os.kill(pid, signal.SIGTERM)
-    except (OSError, ValueError):
+    except OSError, ValueError:
         pass  # not running, gone, or no pidfile: nothing to stop
 
 

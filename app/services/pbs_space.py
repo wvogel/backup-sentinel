@@ -174,7 +174,7 @@ def _gc_counts(conn: dict[str, Any], store: str) -> tuple[int | None, int | None
         return None, None
     try:
         disk_bytes, disk_chunks = int(data.get("disk-bytes") or 0), int(data.get("disk-chunks") or 0)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return None, None
     return (disk_bytes, disk_chunks) if disk_bytes > 0 and disk_chunks > 0 else (None, None)
 

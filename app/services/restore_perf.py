@@ -45,7 +45,7 @@ def get_perf() -> dict[str, dict[str, Any]]:
             continue
         try:
             out[name] = json.loads(val)
-        except (ValueError, TypeError):
+        except ValueError, TypeError:
             continue
     return out
 
@@ -61,7 +61,7 @@ def get_progress() -> dict[str, Any]:
     raw = get_settings_dict(_PROGRESS_KEY).get(_PROGRESS_KEY, "") or ""
     try:
         return json.loads(raw) if raw else {}
-    except (ValueError, TypeError):
+    except ValueError, TypeError:
         return {}
 
 
@@ -86,7 +86,7 @@ def _in_warmup(prog: dict[str, Any], now: datetime | None = None) -> bool:
     """Whether the running test is still in its warm-up (not measured yet)."""
     try:
         started = datetime.fromisoformat(prog["started_at"])
-    except (KeyError, TypeError, ValueError):
+    except KeyError, TypeError, ValueError:
         return False
     return ((now or datetime.now(UTC)) - started).total_seconds() < float(prog.get("warmup") or 0)
 

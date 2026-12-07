@@ -78,7 +78,7 @@ def _enabled(job: Mapping[str, Any]) -> bool:
 def _int(value: Any) -> int | None:
     try:
         return int(str(value).strip())
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return None
 
 

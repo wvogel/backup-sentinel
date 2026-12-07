@@ -14,16 +14,16 @@ stages:
 
 lint:
   stage: lint
-  image: python:3.12-slim
+  image: python:3.14-slim
   before_script:
-    - pip install --quiet ruff==0.14.0
+    - pip install --quiet ruff==0.17.6
   script:
     - ruff check app tests scripts
     - ruff format --check app tests scripts
 
 test:
   stage: test
-  image: python:3.12-slim
+  image: python:3.14-slim
   services:
     # reachable as "postgres": the runner names a service after its image (an explicit alias of the same
     # name only earns a warning)
@@ -52,12 +52,34 @@ test:
 # Reported, not blocking: a new advisory must not stop an urgent fix from shipping.
 audit:
   stage: test
-  image: python:3.12-slim
+  image: python:3.14-slim
   allow_failure: true
   before_script:
     - pip install --quiet pip-audit
   script:
     - pip-audit -r requirements.txt
+
+# The SBOM of the Python side (CycloneDX): every package requirements.txt really installs, the indirect ones
+# included, in an environment of its own. GitLab shows it as the pipeline's dependency list; the SBOM of the
+# whole image (OS packages too) is attached to every GitHub release (.github/workflows/release.yml).
+sbom:
+  stage: test
+  image: python:3.14-slim
+  allow_failure: true
+  variables:
+    PIP_ROOT_USER_ACTION: ignore
+    PIP_DISABLE_PIP_VERSION_CHECK: "1"
+  before_script:
+    - pip install --quiet cyclonedx-bom==9.0.2
+    - python -m venv /tmp/app && /tmp/app/bin/pip install --quiet -r requirements.txt
+  script:
+    - cyclonedx-py environment --of JSON -o gl-sbom-pypi-pip.cdx.json /tmp/app/bin/python
+  artifacts:
+    paths:
+      - gl-sbom-pypi-pip.cdx.json
+    reports:
+      cyclonedx:
+        - gl-sbom-pypi-pip.cdx.json
 
 # Only release tags are deployed (vX.Y.Z). DEPLOY_WEBHOOK is a protected variable
 # and v* are protected tags: only maintainers can create a tag that deploys.

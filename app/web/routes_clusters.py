@@ -299,7 +299,7 @@ def _proposal_notice(request: Request) -> dict[str, int] | None:
     """The numbers apply-proposal sends back in the query string."""
     try:
         values = {key: int(request.query_params[key]) for key in ("applied", "conflicts", "kept")}
-    except (KeyError, ValueError):
+    except KeyError, ValueError:
         return None
     return values if all(0 <= v < 100_000 for v in values.values()) else None
 
@@ -408,7 +408,7 @@ def _saved_guest(request: Request, vm_rows: list[dict[str, Any]]) -> str | None:
         return None
     try:
         vm_id = int(request.query_params["vm"])
-    except (KeyError, ValueError):
+    except KeyError, ValueError:
         return None
     return next((row["vm_name"] for row in vm_rows if row["id"] == vm_id), None)
 

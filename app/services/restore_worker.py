@@ -703,7 +703,7 @@ def timings_from_marks(started_at: Any, marks: Any, end: datetime) -> dict[str, 
     for item in marks:
         try:
             ts = datetime.fromisoformat(item[1])
-        except (TypeError, ValueError, IndexError):
+        except TypeError, ValueError, IndexError:
             continue
         points.append((str(item[0]), ts if ts.tzinfo else ts.replace(tzinfo=UTC)))
     out: dict[str, float] = {}

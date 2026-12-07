@@ -140,7 +140,7 @@ def green_check_labels(checks: dict[str, Any]) -> list[str]:
             if ok:
                 try:
                     open_ports.add(int(port))
-                except (TypeError, ValueError):
+                except TypeError, ValueError:
                     continue
     labels.extend(str(p) for p in sorted(open_ports))
     return labels

@@ -188,7 +188,7 @@ def _guest_snapshots(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 # Never pruned. A pull does not carry it (seen live): the conductor sets it on the copy.
                 "protected": bool(snap.get("protected", False)),
             }
-        except (KeyError, TypeError, ValueError):
+        except KeyError, TypeError, ValueError:
             continue
         if row["backup_type"] in ("vm", "ct"):
             result.append(row)
@@ -241,7 +241,7 @@ def fetch_pbs_backups(
 
         try:
             vmid = int(snap["backup-id"])
-        except (KeyError, TypeError, ValueError):
+        except KeyError, TypeError, ValueError:
             continue
 
         if vmids and vmid not in vmids:
@@ -253,7 +253,7 @@ def fetch_pbs_backups(
             continue
         try:
             started_at = datetime.fromtimestamp(int(ts_raw), UTC).replace(second=0, microsecond=0)
-        except (TypeError, ValueError, OSError):
+        except TypeError, ValueError, OSError:
             continue
 
         if cutoff is not None and started_at < cutoff:
@@ -264,7 +264,7 @@ def fetch_pbs_backups(
         try:
             if snap.get("size") is not None:
                 size_bytes = int(snap["size"])
-        except (TypeError, ValueError):
+        except TypeError, ValueError:
             pass
         # PBS knows a snapshot's size only from its manifest, written last — a
         # snapshot still being synced (or backed up) has none yet. It is no copy
@@ -357,7 +357,7 @@ def fetch_all_pbs_backups(
 def _timestamp(value: Any) -> datetime | None:
     try:
         return datetime.fromtimestamp(int(value), UTC) if value else None
-    except (TypeError, ValueError, OSError):
+    except TypeError, ValueError, OSError:
         return None
 
 
@@ -367,7 +367,7 @@ def _upid_start(upid: Any) -> datetime | None:
     parts = str(upid or "").split(":")
     try:
         return datetime.fromtimestamp(int(parts[5], 16), UTC) if len(parts) > 5 and parts[0] == "UPID" else None
-    except (ValueError, OSError):
+    except ValueError, OSError:
         return None
 
 
@@ -670,7 +670,7 @@ def last_run(conn: dict[str, Any], worker_type: str, worker_id: str) -> dict[str
         ):
             try:
                 seconds = max(0, int(row["endtime"]) - int(row["starttime"]))
-            except (KeyError, TypeError, ValueError):
+            except KeyError, TypeError, ValueError:
                 return None
             return {"seconds": seconds, "upid": str(row.get("upid") or "")}
     return None
@@ -761,7 +761,7 @@ def fetch_datastore_usage(conn: dict[str, Any]) -> list[dict[str, Any]]:
         estimate = row.get("estimated-full-date")
         try:
             full_at = datetime.fromtimestamp(int(estimate), UTC) if estimate and int(estimate) > 0 else None
-        except (TypeError, ValueError, OSError):
+        except TypeError, ValueError, OSError:
             full_at = None
         # PBS extrapolates the last month linearly; shrinking usage (prune/GC)
         # puts the 100 % crossing in the past, meaning it is not filling up.

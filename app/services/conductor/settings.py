@@ -205,7 +205,7 @@ def parse_app_defaults(raw: Mapping[str, str]) -> dict[str, Any]:
             continue
         try:
             value = parse(text)
-        except (ValueError, TypeError, KeyError, IndexError):  # validate.Invalid is a ValueError
+        except ValueError, TypeError, KeyError, IndexError:  # validate.Invalid is a ValueError
             continue
         if value is not None:
             result[field] = value

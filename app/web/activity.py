@@ -58,7 +58,7 @@ def _snapshot(text: str) -> str:
         if len(text) != 8:
             raise ValueError
         return datetime.fromtimestamp(int(text, 16), UTC).astimezone(APP_TIMEZONE).strftime("%d.%m. %H:%M")
-    except (ValueError, OverflowError, OSError):
+    except ValueError, OverflowError, OSError:
         return text
 
 

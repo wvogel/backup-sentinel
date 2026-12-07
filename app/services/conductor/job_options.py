@@ -155,7 +155,7 @@ def for_guest(
     bwlimit = job.get("bwlimit")
     try:
         limit = int(bwlimit) if bwlimit not in (None, "") else 0
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         limit = 0
     return VzdumpOptions(
         mode=mode if mode in _MODES else "snapshot",

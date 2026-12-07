@@ -205,7 +205,7 @@ def _parse_progress_data(
     if start_raw not in (None, ""):
         try:
             started_at = datetime.fromtimestamp(int(start_raw), UTC)
-        except (TypeError, ValueError, OSError):
+        except TypeError, ValueError, OSError:
             started_at = None
     # The task start is the start of the whole job; in a multi-VM job other
     # VMs ran before. Prefer the current VM's own start from its log section.

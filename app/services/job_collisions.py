@@ -176,7 +176,7 @@ def find_collisions(
     for ev in backup_events:
         try:
             by_vmid[int(ev["vmid"])].append(ev)
-        except (KeyError, TypeError, ValueError):
+        except KeyError, TypeError, ValueError:
             continue
 
     out: list[Collision] = []

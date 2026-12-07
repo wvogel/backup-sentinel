@@ -215,7 +215,7 @@ def _users(cluster: Mapping[str, Any]) -> tuple[str, ...]:
 def _time(value: Any, default: datetime) -> datetime:
     try:
         return datetime.fromtimestamp(int(value), UTC)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return default
 
 

@@ -654,7 +654,7 @@ def _upid_started(upid: str | None) -> datetime | None:
     parts = str(upid or "").split(":")
     try:
         return datetime.fromtimestamp(int(parts[5], 16), UTC) if len(parts) > 6 and parts[0] == "UPID" else None
-    except (ValueError, OSError):
+    except ValueError, OSError:
         return None
 
 
@@ -2549,7 +2549,7 @@ def prune_job_covers(job: Mapping[str, Any], ns: str) -> bool:
     raw = job.get("max-depth")
     try:
         depth = 7 if raw in (None, "") else int(raw)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         depth = 7
     if ns == base:
         return True

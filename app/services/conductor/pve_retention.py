@@ -332,7 +332,7 @@ def _off_at(row: Mapping[str, Any]) -> datetime:
     value = (row.get("original") or {}).get("off_at")
     try:
         return datetime.fromisoformat(value) if value else row["taken_at"]
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return row["taken_at"]
 
 

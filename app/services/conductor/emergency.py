@@ -212,7 +212,7 @@ def _keep_of(job: Mapping[str, Any]) -> dict[str, int]:
         if key in job and job[key] not in (None, ""):
             try:
                 found[key] = int(job[key])
-            except (TypeError, ValueError):
+            except TypeError, ValueError:
                 continue
     return found
 
@@ -221,7 +221,7 @@ def _depth_of(job: Mapping[str, Any]) -> int | None:
     value = job.get("max-depth")
     try:
         return None if value in (None, "") else int(value)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return None
 
 

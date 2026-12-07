@@ -144,7 +144,7 @@ def job_depth(job: Mapping[str, Any]) -> int:
     raw = job.get("max-depth")
     try:
         return 7 if raw in (None, "") else int(raw)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return 7
 
 
@@ -169,7 +169,7 @@ def copies_more(job: Mapping[str, Any]) -> bool:
     or `verified-only`."""
     try:
         last = int(job.get("transfer-last") or 0)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         last = 0
     return last != 1 or not job.get("encrypted-only") or not job.get("verified-only")
 

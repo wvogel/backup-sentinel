@@ -29,8 +29,8 @@ updates:
     commit-message:
       prefix: "chore(deps)"
       include: "scope"
-    # Never auto-bump the Python base image across minor versions —
-    # Jinja2/FastAPI compatibility with Python 3.13+ needs manual testing.
+    # Never auto-bump the Python base image across minor versions: a new minor needs wheels of every pinned
+    # package (2026-12: none of resvg-py for 3.15) and CI tests exactly the image's version.
     ignore:
       - dependency-name: "python"
         update-types: ["version-update:semver-major", "version-update:semver-minor"]

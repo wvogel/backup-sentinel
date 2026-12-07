@@ -60,7 +60,7 @@ def keep_of(job: Mapping[str, Any]) -> dict[str, int]:
             continue
         try:
             number = int(value) if value is not None else 0
-        except (TypeError, ValueError):
+        except TypeError, ValueError:
             continue
         if number >= 1:
             keep[key] = number
@@ -73,7 +73,7 @@ def max_depth_of(job: Mapping[str, Any]) -> int:
         return FULL_DEPTH
     try:
         return max(0, int(value))
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return FULL_DEPTH
 
 

@@ -5,6 +5,17 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.20.2] - 2026-12-07
+
+### Fixed
+- The CI run on GitHub failed with every release: it runs all tests one after the other on one database, and a migration test dropped three tables and re-ran only the migrations it knew by number, so the tests after it worked on tables without their newer columns. The test now re-runs every migration that adds to those tables. (The sharded run of GitLab and of the release script never took that order.)
+
+### Changed
+- Everything on current versions: the image's Python 3.14 base and the helper template's Alpine (3.20 -> 3.25) by new digests; FastAPI 0.165.2, uvicorn 0.55.0, pydantic 2.14.4, psycopg 3.3.9, psycopg-pool 3.3.3, cryptography 51.0.1; ruff 0.17.6; the GitHub actions (checkout 7, setup-python 7, CodeQL 4, action-gh-release 3). CI lints and tests on Python 3.14, the version of the image (was 3.12); the code targets 3.14. Python 3.15 is not taken yet: one pinned package (resvg-py) has no wheel for it.
+
+### Added
+- SBOM: every GitHub release carries the SBOM of the image built from its tag, as CycloneDX and SPDX JSON (OS packages and every Python package as installed, the indirect ones included). GitLab's pipeline writes the Python side as a CycloneDX dependency report (job `sbom`).
+
 ## [v4.20.1] - 2026-12-07
 
 ### Fixed

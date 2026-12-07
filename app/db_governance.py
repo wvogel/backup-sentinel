@@ -328,7 +328,7 @@ def _restore_host_locations() -> set[str]:
         return set()
     try:
         return set(json.loads(raw))
-    except (ValueError, TypeError):
+    except ValueError, TypeError:
         return set()
 
 

@@ -237,7 +237,7 @@ def time_per_tb(bps: object) -> str:
     "1 h 05 min") — what a measured rate means for a restore; "" when unknown."""
     try:
         rate = float(bps)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return ""
     return format_duration(int(1024**4 / rate)) if rate > 0 else ""
 
@@ -362,7 +362,7 @@ def _restore_queue_state() -> dict | None:
                 lt = _json.loads(raw)
                 if lt.get("configured") and lt.get("ok") is False:
                     return {"cls": "down"}
-            except (ValueError, TypeError):
+            except ValueError, TypeError:
                 pass
         if restore_config.queue_paused():
             return {"cls": "paused"}

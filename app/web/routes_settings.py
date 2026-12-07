@@ -235,7 +235,7 @@ def _load_restore_test(all_settings: dict[str, str]) -> dict | None:
         return None
     try:
         return json.loads(raw)
-    except (ValueError, TypeError):
+    except ValueError, TypeError:
         return None
 
 

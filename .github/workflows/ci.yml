@@ -10,16 +10,16 @@ jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
-          python-version: '3.12'
+          python-version: '3.14'
           cache: 'pip'
 
       - name: Install ruff
-        run: pip install --quiet ruff==0.14.0
+        run: pip install --quiet ruff==0.17.6
 
       - name: ruff check
         run: ruff check app tests scripts
@@ -52,12 +52,12 @@ jobs:
       BSENTINEL_DB_TESTS: "1"
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
-          python-version: '3.12'
+          python-version: '3.14'
           cache: 'pip'
 
       - name: Install dependencies
@@ -67,4 +67,6 @@ jobs:
           pip install --quiet -r requirements.txt pytest httpx
 
       - name: Run tests
-        run: pytest tests/ -v
+        # one after the other, on one database: an order a sharded run never takes (the release script and
+        # GitLab run scripts/run_tests_parallel.py)
+        run: pytest tests/ -q

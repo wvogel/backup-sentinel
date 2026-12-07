@@ -321,7 +321,7 @@ def _clamp_per_page(raw: str | None, fallback: int) -> int:
     """A valid page size from ``raw`` (query or cookie), else ``fallback``."""
     try:
         v = int(raw)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return fallback
     return v if v in _RUNS_PER_PAGE_OPTIONS else fallback
 
@@ -347,7 +347,7 @@ def _manual_saved(request: Request) -> int | None:
     """How many manual tests the redirect after saving reports (?manual=N)."""
     try:
         count = int(request.query_params["manual"])
-    except (KeyError, ValueError):
+    except KeyError, ValueError:
         return None
     return count if 0 < count < 10_000 else None
 

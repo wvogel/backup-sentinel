@@ -12,7 +12,7 @@ jobs:
   release:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -33,11 +33,38 @@ jobs:
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
+      # The SBOM of the image as it is built from this tag: every OS package and every Python package that is
+      # really installed (requirements.txt pins only the direct ones), in both common formats.
+      - name: Build the image
+        run: docker build -t backup-sentinel:${{ steps.notes.outputs.tag }} .
+
+      - name: SBOM (CycloneDX)
+        uses: anchore/sbom-action@v0.24.4
+        with:
+          image: backup-sentinel:${{ steps.notes.outputs.tag }}
+          format: cyclonedx-json
+          output-file: backup-sentinel-${{ steps.notes.outputs.tag }}.cdx.json
+          upload-artifact: false
+          upload-release-assets: false
+
+      - name: SBOM (SPDX)
+        uses: anchore/sbom-action@v0.24.4
+        with:
+          image: backup-sentinel:${{ steps.notes.outputs.tag }}
+          format: spdx-json
+          output-file: backup-sentinel-${{ steps.notes.outputs.tag }}.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.notes.outputs.tag }}
           name: ${{ steps.notes.outputs.tag }}
           body_path: release-notes.md
+          files: |
+            backup-sentinel-${{ steps.notes.outputs.tag }}.cdx.json
+            backup-sentinel-${{ steps.notes.outputs.tag }}.spdx.json
+          fail_on_unmatched_files: true
           draft: false
           prerelease: false

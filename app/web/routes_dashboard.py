@@ -40,7 +40,7 @@ def _restore_dashboard_panel() -> dict | None:
     if raw:
         try:
             snap = json.loads(raw)
-        except (ValueError, TypeError):
+        except ValueError, TypeError:
             snap = None
     host = (snap or {}).get("host") or {}
     return {

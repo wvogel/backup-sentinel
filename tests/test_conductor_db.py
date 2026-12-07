@@ -584,11 +584,15 @@ class ConductorOwnStateTestCase(unittest.TestCase):
             cur.execute("DROP TABLE conductor_tasks, conductor_switches, conductor_takeover")
             cur.execute("ALTER TABLE conductor_datastore DROP COLUMN active_since")
             cur.execute("ALTER TABLE conductor_decisions DROP COLUMN task_id")
-            cur.execute("DELETE FROM schema_migrations WHERE version IN (25, 26, 28, 30, 31, 32)")
+            # Every migration that adds to the dropped tables runs again - the later ones too, or the tests after
+            # this one work on tables without their newer columns (seen in a run of all tests on one database).
+            dropped = ("conductor_tasks", "conductor_switches", "conductor_takeover")
+            again = sorted(v for v, _d, st in db_migrations.MIGRATIONS if any(t in s for s in st for t in dropped))
+            cur.execute("DELETE FROM schema_migrations WHERE version = ANY(%s)", (again,))
             conn.commit()
         before = (db.list_conductor_datastores(), db.list_conductor_decisions(self.T0))
-        # 26, 28, 30, 31 and 32 (stage 3) add to tables 25 creates
-        self.assertEqual(db_migrations.run_migrations(), [25, 26, 28, 30, 31, 32])
+        self.assertEqual(again[:6], [25, 26, 28, 30, 31, 32])  # 26.. add to tables 25 creates
+        self.assertEqual(db_migrations.run_migrations(), again)
         (statements,) = [s for v, _d, s in db_migrations.MIGRATIONS if v == 25]
         with db.connect() as conn, conn.cursor() as cur:
             for statement in statements:
