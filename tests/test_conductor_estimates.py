@@ -262,6 +262,7 @@ def test_a_resumed_pull_takes_its_pace_from_the_disks_it_really_fetched(monkeypa
     # 2 TiB at 5 h per TiB less 3 h on it = 7 h, then 10 h more: 17 h, 10 of them fit before the window closes
     assert dryrun.running_end(bar, s) == close + timedelta(hours=11, minutes=30) + timedelta(hours=7)
     assert bar["by_log"] is True
+    assert bar["open_spans"] == spans  # the timeline draws the rest in these stretches only, not across the day
 
 
 def test_a_guess_holds_while_a_tick_observes_and_none_is_made_up_before_the_first(monkeypatch) -> None:

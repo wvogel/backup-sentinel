@@ -5,6 +5,14 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.20.12] - 2026-12-07
+
+### Changed
+- Run tab, timeline: in a datastore's lane the backups of each node are on a line of their own (nodes by name, below verify, GC and the rest); the tooltip names the node. Before, backups of several nodes running side by side were stacked wherever there was room, up to six levels deep.
+
+### Fixed
+- Run tab, timeline: the dashed rest of a running sync is drawn only where its route's window is open - it stops at the window's end and goes on in the next window. The expected end already counted the open hours only, but the bar ran straight on across the closed hours to the right edge.
+
 ## [v4.20.11] - 2026-12-07
 
 ### Changed

@@ -304,6 +304,9 @@ def _pull_end(bar: dict[str, Any], key: GroupKey, state: State) -> datetime | No
         bar.pop("by_log", None)
         return bar["start"] + timedelta(seconds=max(1, seconds - before))
     route = next((r for r in state.routes if r.id == bar.get("route_id")), None)
+    if route is not None:
+        # The pull only runs while the route's window is open: the timeline draws its rest in those stretches.
+        bar["open_spans"] = route.open_spans
     return estimates.end_in_spans(state.now, left, route.open_spans if route is not None else ())
 
 
@@ -595,10 +598,11 @@ def timeline(
     host_of = {c["id"]: job_view.pbs_host(c["api_url"]) for c in connections}
     lanes, stores = _lanes(cluster_id, topology, host_of)
     lane_ids = {lane["id"] for lane in lanes}
-    names = {
-        f"{'ct' if g['guest_type'] == 'lxc' else 'vm'}/{g['vmid']}": g["name"]
-        for g in db.list_cluster_guests(cluster_id)
-    }
+    guests = db.list_cluster_guests(cluster_id)
+    names = {f"{'ct' if g['guest_type'] == 'lxc' else 'vm'}/{g['vmid']}": g["name"] for g in guests}
+    # The PVE node a guest's backup comes from (its node now: events store none) - a datastore's lane shows the
+    # backups of each node on a line of their own.
+    nodes = {f"{'ct' if g['guest_type'] == 'lxc' else 'vm'}/{g['vmid']}": g["node_name"] or "" for g in guests}
 
     def ds_lane(host: str, store: str) -> str | None:
         lane = f"ds:{host}/{store}"
@@ -716,6 +720,7 @@ def timeline(
                 "end": task["ended"],
                 "ok": task["ok"],
                 "cluster_guest": mine,
+                "node": nodes.get(task["group"], "") if task["kind"] == "backup" and mine else "",
                 "host": task["host"],
                 "store": task["store"],
                 "ns": task["ns"],
@@ -758,6 +763,7 @@ def timeline(
                 "end": ended,
                 "ok": ok,
                 "ours": True,
+                "node": (own.get("node") or nodes.get(own["grp"], "")) if own["kind"] == "backup" and named else "",
                 "expected_end": expected.get(own.get("upid")) if ended is None else None,
                 "detail": own["detail"],
                 "excerpt": own.get("log_excerpt"),

@@ -549,6 +549,23 @@ class TimelineTests(unittest.TestCase):
         still = runs[NOW - timedelta(minutes=5)]
         self.assertEqual((still["end"], still["end_unknown"], still["ok"]), (None, False, None))
 
+    def test_a_backup_on_a_datastore_names_the_node_of_its_guest(self) -> None:
+        # the datastore's lane draws each node's backups on a line of their own: read from the guest list
+        db.upsert_pbs_tasks(
+            self.pbs_id,
+            [
+                {"upid": f"UPID:b{vmid}", "kind": "backup", "store": "store-a", "ns": "", "group": f"vm/{vmid}",
+                 "started": NOW - timedelta(hours=10), "ended": NOW - timedelta(hours=9), "ok": True}
+                for vmid in (100, 999)  # vm/100 has this cluster's backup run at that time (setUp)
+            ],
+        )  # fmt: skip
+        here = ({("pbs-a.example.de", "store-a", "")}, set())  # the namespace this cluster's PVE writes into
+        with mock.patch.object(dryrun, "guest_places", return_value=here):
+            data = dryrun.timeline(self.cid, NOW - timedelta(hours=24), NOW + timedelta(hours=12), now=NOW)
+        node = {r["group"]: r["node"] for r in data["real"] if r["kind"] == "backup" and r["lane"].startswith("ds:")}
+        self.assertEqual(node, {"vm/100": "pve1", "vm/999": ""})  # not this cluster's guest: no node
+        self.assertEqual({r["node"] for r in data["real"] if r["kind"] == "gc"}, {""})
+
     def test_timeline_shape(self) -> None:
         data = dryrun.timeline(self.cid, NOW - timedelta(hours=24), NOW + timedelta(hours=12), now=NOW)
         self.assertEqual(

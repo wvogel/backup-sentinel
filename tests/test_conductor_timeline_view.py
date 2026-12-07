@@ -147,6 +147,34 @@ class PositionTests(ViewTestCase):
         self.assertIn("≈ until 28.11. 22:00", bar["tip"])
         self.assertTrue(view["legend_guess"])
 
+    def test_a_running_pull_draws_its_rest_only_while_its_window_is_open(self) -> None:
+        # Seen live 2026-12-07: a pull to end the next evening was drawn straight on to the right edge, across the
+        # day - but it stops when the window closes (07:00) and goes on in the next one.
+        start = NOW - timedelta(hours=2)
+        spans = ((NOW, NOW + timedelta(hours=3)), (NOW + timedelta(hours=8), NOW + timedelta(hours=11)))
+        run = real("sync", start, None, ok=None) | {"expected_end": NOW + timedelta(hours=9), "open_spans": spans}
+        view = build(data(real=[run]))
+        (bar,) = row_bars(view, DS, False)
+        now_x = float(view["now"]["x"])
+        first, second = bar["guess_parts"]
+        self.assertAlmostEqual(float(first["x"]), now_x, places=2)
+        self.assertAlmostEqual(float(first["w"]), 3 / 36 * 100, places=2)  # until the window closes
+        self.assertAlmostEqual(float(second["x"]), now_x + 8 / 36 * 100, places=2)  # the next window
+        self.assertAlmostEqual(float(second["w"]), 1 / 36 * 100, places=2)  # ... up to the expected end
+        from app.web.common import templates
+
+        html = templates.get_template("_conductor_run.html").render(run=view)
+        self.assertEqual(html.count('class="rt-guess is-sync"'), 2)
+        # an end beyond the timeline: the open stretches inside it, nothing in the closed hours
+        far = run | {"expected_end": NOW + timedelta(days=3)}
+        (bar,) = row_bars(build(data(real=[far])), DS, False)
+        self.assertEqual(len(bar["guess_parts"]), 2)
+        self.assertAlmostEqual(float(bar["guess_parts"][1]["w"]), 3 / 36 * 100, places=2)
+        # a window that opens only after the timeline's end: no rest drawn at all
+        later = run | {"open_spans": ((NOW + timedelta(hours=20), NOW + timedelta(hours=30)),)}
+        (bar,) = row_bars(build(data(real=[later])), DS, False)
+        self.assertEqual(bar["guess_parts"], [])
+
     def test_no_guess_without_an_estimate_for_a_finished_task_or_one_past_its_estimate(self) -> None:
         start = NOW - timedelta(hours=2)
         late = real("verify", start, None, ok=None) | {"expected_end": NOW - timedelta(minutes=30)}
@@ -196,6 +224,29 @@ class PositionTests(ViewTestCase):
         bars = row_bars(build(data(real=runs)), DS, False)
         self.assertEqual({bar["y"] for bar in bars}, {tv.PAD})
         self.assertLess(max(float(bar["w"]) for bar in bars), 0.05)
+
+    def test_a_datastore_shows_the_backups_of_each_node_on_a_line_of_their_own(self) -> None:
+        # Seen live 2026-12-07: three nodes backing up at once were stacked wherever there was room, six levels
+        # deep - nobody could read which ran beside which.
+        start = NOW - timedelta(hours=3)
+        runs = []
+        for n, node in enumerate(("pve3", "pve1", "pve2")):
+            for i in range(4):  # one after the other on each node, the nodes side by side
+                at = start + timedelta(minutes=20 * i + n)
+                runs.append(
+                    real("backup", at, at + timedelta(minutes=19), group=f"vm/{100 + 10 * n + i}") | {"node": node}
+                )
+        verify = real("verify", start, start + timedelta(hours=2))
+        bars = row_bars(build(data(real=[*runs, verify])), DS, False)
+        line = {node: {b["y"] for b in bars if b["node"] == node} for node in ("pve1", "pve2", "pve3")}
+        self.assertEqual(
+            line, {"pve1": {tv.PAD + tv.PITCH}, "pve2": {tv.PAD + 2 * tv.PITCH}, "pve3": {tv.PAD + 3 * tv.PITCH}}
+        )
+        self.assertEqual([b["y"] for b in bars if b["kind"] == "verify"], [tv.PAD])  # everything else on top
+        self.assertIn("Node pve1", next(b["tip"] for b in bars if b["node"] == "pve1"))
+        # a node's lane (dry run) keeps its plain stacking, and a backup without a known node stays with the rest
+        plain = row_bars(build(data(real=[real("backup", start, start + timedelta(hours=1))])), DS, False)
+        self.assertEqual([b["y"] for b in plain], [tv.PAD])
 
     def test_a_backup_that_is_over_without_a_known_end_is_not_drawn_running(self) -> None:
         over = real("backup", NOW - timedelta(hours=2), NOW - timedelta(hours=2)) | {"end_unknown": True}

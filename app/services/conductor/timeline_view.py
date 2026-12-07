@@ -548,6 +548,8 @@ def _real_tip(
             )
     if place:
         lines.append(place)
+    if kind == "backup" and bar.get("node"):  # a datastore's lane has a line per node: say which
+        lines.append(t("conductor.rt_node", node=bar["node"]))
     if bar.get("ours"):
         if own_note:
             lines.append(t("conductor.rt_own_tip"))
@@ -682,6 +684,29 @@ def _place(items: list[dict[str, Any]]) -> int:
     return max(1, len(ends))
 
 
+def _place_by_node(items: list[dict[str, Any]]) -> int:
+    """A datastore's lane: the backups of each PVE node on lines of their own, node after node by name, under
+    everything else (which is stacked as `_place` does). Three nodes backing up at once are three lines, not
+    bars pushed into each other wherever there was room. A backup whose node is not known stays with the rest."""
+    by_node: dict[str, list[dict[str, Any]]] = {}
+    rest = []
+    for item in items:
+        if item["kind"] == "backup" and item.get("node"):
+            by_node.setdefault(item["node"], []).append(item)
+        else:
+            rest.append(item)
+    if not by_node:
+        return _place(items)
+    levels = _place(rest) if rest else 0
+    for node in sorted(by_node):
+        group = by_node[node]
+        used = _place(group)
+        for item in group:
+            item["y"] += levels * PITCH
+        levels += used
+    return levels
+
+
 def _bar(
     src: Mapping[str, Any], virtual: bool, since: datetime, until: datetime, now: datetime, order: int
 ) -> dict[str, Any] | None:
@@ -718,11 +743,29 @@ def _bar(
     # A task still running with an estimate of its end: the rest of it, dotted, from now to there (a guess).
     guess_w = 0.0
     guess = src.get("expected_end") if not virtual and src["end"] is None else None
+    guess_parts: list[dict[str, Any]] = []
     if guess is not None and guess > now and kind not in INSTANT:
         guess_w = max(0.0, min(100.0, _pct(guess, since, until)) - (x + w))
+        spans = src.get("open_spans")
+        if guess_w and spans:
+            # A pull stops at the end of its route's window and goes on in the next one: its rest is drawn in
+            # the open stretches only, never across the closed hours between them.
+            for a, b in spans:
+                lo, hi = max(a, now), min(b, guess)
+                if hi <= lo:
+                    continue
+                px = max(x + w, _pct(lo, since, until))
+                pw = min(100.0, _pct(hi, since, until)) - px
+                if pw > 0:
+                    guess_parts.append({"x": _num(px), "w": _num(pw)})
+        elif guess_w:
+            guess_parts.append({"x": _num(x + w), "w": _num(guess_w)})
+        if not guess_parts:
+            guess_w = 0.0
     return {
         "guess_x": _num(x + w) if guess_w else None,
         "guess_w": _num(guess_w) if guess_w else None,
+        "guess_parts": guess_parts,
         "x": _num(x),
         "w": _num(w),
         "h": BAR_H,
@@ -738,6 +781,7 @@ def _bar(
         "tick": kind in INSTANT,
         "kind": kind,
         "virtual": virtual,
+        "node": str(src.get("node") or ""),
     }
 
 
@@ -1621,7 +1665,7 @@ def build(
                     key=lambda b: (_rank(b["cls"], b["tick"]), abs(float(b["x"]) + float(b["w"]) / 2 - centre)),
                 )[:MAX_BARS]
                 bars.sort(key=lambda b: b["order"])
-            levels = _place(bars)
+            levels = _place_by_node(bars) if lane["kind"] == "datastore" else _place(bars)
             caption = t("conductor.rt_row_virtual" if virtual else "conductor.rt_row_real")
             if lane_active and not virtual:
                 caption = t("conductor.rt_row_active")
