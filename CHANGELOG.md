@@ -5,6 +5,11 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.20.7] - 2026-12-07
+
+### Changed
+- Python 3.15: the image is built on `python:3.15-slim` (3.15.2, pinned by digest), both CI pipelines lint and test on 3.15, the code targets 3.15. (The note in v4.20.2 that one pinned package had no wheel for 3.15 was wrong: all of them install.) pip in the image is pinned to 26.3 instead of the one the base image ships.
+
 ## [v4.20.6] - 2026-12-07
 
 ### Added

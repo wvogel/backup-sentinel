@@ -14,7 +14,7 @@ stages:
 
 lint:
   stage: lint
-  image: python:3.14-slim
+  image: python:3.15-slim
   before_script:
     - pip install --quiet ruff==0.17.6
   script:
@@ -23,7 +23,7 @@ lint:
 
 test:
   stage: test
-  image: python:3.14-slim
+  image: python:3.15-slim
   services:
     # reachable as "postgres": the runner names a service after its image (an explicit alias of the same
     # name only earns a warning)
@@ -52,7 +52,7 @@ test:
 # Reported, not blocking: a new advisory must not stop an urgent fix from shipping.
 audit:
   stage: test
-  image: python:3.14-slim
+  image: python:3.15-slim
   allow_failure: true
   before_script:
     - pip install --quiet pip-audit
@@ -64,7 +64,7 @@ audit:
 # whole image (OS packages too) is attached to every GitHub release (.github/workflows/release.yml).
 sbom:
   stage: test
-  image: python:3.14-slim
+  image: python:3.15-slim
   allow_failure: true
   variables:
     PIP_ROOT_USER_ACTION: ignore

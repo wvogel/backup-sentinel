@@ -6,7 +6,7 @@ Thanks for your interest in contributing! This project aims to be a practical, c
 
 ### Prerequisites
 
-- Python 3.14 (the version of the image; CI tests exactly this one)
+- Python 3.15 (the version of the image; CI tests exactly this one)
 - Docker & Docker Compose
 - A PostgreSQL instance for testing (docker-compose brings one)
 
