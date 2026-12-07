@@ -564,7 +564,11 @@ class VmHistoryTests(DbTestCase):
         app = FastAPI()
         app.include_router(routes_clusters.router)
         client = TestClient(app)
-        ok = client.get(f"/api/clusters/test/vms/{self.vm_id}/history")
+        # The route's clock is the one the events were made with: a run that crosses the backup day's
+        # change (noon) between this file's import and this request saw "today" one day later.
+        clock = mock.Mock(wraps=datetime, now=mock.Mock(return_value=NOW))
+        with mock.patch.object(routes_clusters, "datetime", clock):
+            ok = client.get(f"/api/clusters/test/vms/{self.vm_id}/history")
         self.assertEqual(ok.status_code, 200)
         events = ok.json()["events"]
         # A bar is a day: 30 entries, the days without a backup empty, today's last.
