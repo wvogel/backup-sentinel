@@ -5,6 +5,11 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.20.14] - 2026-12-07
+
+### Fixed
+- Run tab: a running pull's expected end jumped between two values from tick to tick. In the ticks whose state held nothing to estimate the pull from, the guess stored at its start was shown as it was - straight on from the start, across the hours the route's window is closed. That stored time is now counted like every other: less what earlier aborted runs did, less the disks already through or at the target, and only while the window is open.
+
 ## [v4.20.13] - 2026-12-07
 
 ### Fixed

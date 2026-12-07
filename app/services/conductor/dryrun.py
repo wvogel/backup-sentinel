@@ -306,6 +306,12 @@ def _pull_end(bar: dict[str, Any], key: GroupKey, state: State) -> datetime | No
         seconds = estimates.pull_seconds(size, bps, state.pull_factor.get(key[:2]))
     else:  # pulled before: its last pull's time
         seconds = state.sync_est_s.get(key)
+    if not seconds and bar.get("expected_end") is not None:
+        # Nothing to estimate from in this tick's state: the time guessed when the pull started - but counted
+        # like every other (less the aborted runs, only while the route's window is open). Shown as it was
+        # stored, it ran straight across the closed hours (seen live 2026-12-07: "≈ 19:10" the next evening for
+        # 20 hours of work in a window of 12.5).
+        seconds = (bar["expected_end"] - bar["start"]).total_seconds()
     if not seconds:
         return None
     before = state.pull_run_s.get(key, 0)  # every run aborted at a window end since the last completed pull

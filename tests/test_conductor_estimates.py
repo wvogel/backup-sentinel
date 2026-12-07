@@ -255,6 +255,28 @@ def test_a_resumed_pull_does_not_count_the_disks_that_are_at_the_target_already(
     assert dryrun.running_end(bar | {"archives_there": there}, s) == NOW + timedelta(seconds=total_s / 4)
 
 
+def test_a_pull_the_state_has_no_estimate_for_counts_its_stored_guess_in_the_open_windows(monkeypatch) -> None:
+    """Seen live 2026-12-07: in the ticks whose state had nothing to estimate the pull from, the guess stored at
+    its start was shown as it was - 24 h 40 min after the start, straight across the closed day."""
+    from app.services import pbs_activity
+    from app.services.conductor.model import Route
+
+    monkeypatch.setattr(pbs_activity, "pull", lambda upid: None)
+    start = NOW - timedelta(hours=4)
+    close = NOW + timedelta(hours=8)
+    reopen = close + timedelta(hours=11, minutes=30)
+    route = Route(id=5, src=(*DS_A, ""), dst=(*DS_B, ""), window_open=True, window_end=close,
+                  cycle_start=NOW - timedelta(days=1), open_spans=((NOW, close), (reopen, reopen + timedelta(hours=12))))  # fmt: skip
+    s = state([], routes=[route], tasks=(Task("sync", DS_B, "", "vm/100", "", DS_A, start, True),))
+    bar = {"kind": "sync", "end": None, "group": "vm/100", "host": DS_B[0], "store": DS_B[1], "ns": "",
+           "start": start, "src_host": DS_A[0], "upid": "UPID:pull", "route_id": 5,
+           "expected_end": start + timedelta(hours=24)}  # fmt: skip
+    # 24 h of work, 4 done: 8 more fit before the window closes, the other 12 after it opens again
+    assert dryrun.running_end(bar, s) == reopen + timedelta(hours=12)
+    assert bar["open_spans"] == route.open_spans
+    assert dryrun.running_end(bar | {"expected_end": None}, s) is None  # nothing stored either: nothing is said
+
+
 def test_a_resumed_pull_takes_its_pace_from_the_disks_it_really_fetched(monkeypatch) -> None:
     """Seen live: one disk through at a known rate, four more to go, and the bar still said "takes longer than
     estimated" against a flat hour. What is left: each open disk by its size at the measured pace, the one
