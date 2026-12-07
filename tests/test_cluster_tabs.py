@@ -109,7 +109,13 @@ class ClusterTabsTest(ClusterPageCase):
         db.replace_scheduled_jobs(
             ("cluster", self.cid),
             [
-                {"kind": "backup", "job_id": "backup-old", "storage": "pbs-a", "schedule": "21:00", "enabled": False},
+                {
+                    "kind": "backup",
+                    "job_id": "backup-old",
+                    "storage": "pbs-a",
+                    "schedule": "mon 04:56",
+                    "enabled": False,
+                },
                 {"kind": "backup", "job_id": "bs-emg-d-0123456789", "storage": "pbs-b", "schedule": "sat 03:00"},
             ],
         )
@@ -117,7 +123,7 @@ class ClusterTabsTest(ClusterPageCase):
         box = ops[ops.index('id="jobs"') :].split("</fieldset>")[0]
         self.assertIn("pbs-b", box)
         self.assertIn("sat 03:00", box)
-        self.assertNotIn("21:00", box)
+        self.assertNotIn("mon 04:56", box)  # a schedule no clock time on the page can look like
         self.assertNotIn("jobs-collisions-title", box)
 
     def test_the_operation_tab_is_marked_for_what_the_box_warns_about(self) -> None:

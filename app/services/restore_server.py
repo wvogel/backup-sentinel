@@ -838,8 +838,8 @@ class RestoreServer:
 
         tag = uuid.uuid4().hex[:8]
         name = f"bstest-{tag}"
-        resfile = f"/tmp/bsentinel-fio-{tag}.json"  # clean JSON result (--output)
-        etafile = f"/tmp/bsentinel-fio-{tag}.eta"  # live fio status lines
+        resfile = f"/tmp/bsentinel-fio-{tag}.json"  # nosec B108 - clean JSON result (--output)
+        etafile = f"/tmp/bsentinel-fio-{tag}.eta"  # nosec B108 - live fio status lines
         self._free_bench_volumes(storage)  # clear any leaked volume from a dead run
         volid = self._alloc_bench_volume(storage, size_gb)
         try:
@@ -1315,9 +1315,9 @@ class RestoreServer:
         written to a side file. The password comes from a 0600 env file sourced in
         the shell (never on argv, never logged). Progress is best-effort: any
         percent pbs-restore prints is folded into the overall bar."""
-        log = f"/tmp/bsentinel-pbsrestore-{restore_vmid}-{dev}.log"
+        log = f"/tmp/bsentinel-pbsrestore-{restore_vmid}-{dev}.log"  # nosec B108
         rc = f"{log}.rc"
-        envf = f"/tmp/bsentinel-pbsenv-{restore_vmid}-{dev}"
+        envf = f"/tmp/bsentinel-pbsenv-{restore_vmid}-{dev}"  # nosec B108
         ns = f"--ns {shlex.quote(creds['namespace'])} " if creds.get("namespace") else ""
         keyf = f"--keyfile {shlex.quote(creds['keyfile'])} " if creds.get("keyfile") else ""
         fidx = f"drive-{dev}.img.fidx"
@@ -1405,7 +1405,7 @@ class RestoreServer:
         block-buffers and only flushed at the very end — freezing progress at 0%
         until completion). A container uses the ``lxc`` endpoint with
         ``-ostemplate`` (pct restore); a VM the ``qemu`` endpoint with ``-archive``."""
-        out = f"/tmp/bsentinel-restore-{vmid}.log"
+        out = f"/tmp/bsentinel-restore-{vmid}.log"  # nosec B108
         # No name override here: PVE ignores it on an archive restore, and the guest
         # is renamed by rewrite_config_for_sandbox once the restore lock clears.
         if guest_type == "lxc":
@@ -2117,7 +2117,7 @@ class RestoreServer:
             )
 
         try:
-            with urllib.request.urlopen(request(agent_token(mgmt_ip, self.agent_scope)), timeout=timeout) as resp:
+            with urllib.request.urlopen(request(agent_token(mgmt_ip, self.agent_scope)), timeout=timeout) as resp:  # nosec B310 - _agent_url is http://<helper>
                 raw = resp.read()
         except urllib.error.HTTPError as exc:
             # The agent catches its own exceptions and returns {"error", "trace"}
@@ -2151,7 +2151,7 @@ class RestoreServer:
         deadline = now() + deadline_seconds
         while now() < deadline:
             try:
-                with urllib.request.urlopen(self._agent_url(mgmt_ip, "/health"), timeout=2) as resp:
+                with urllib.request.urlopen(self._agent_url(mgmt_ip, "/health"), timeout=2) as resp:  # nosec B310
                     if resp.status == 200:
                         return
             except Exception as exc:
@@ -2702,7 +2702,8 @@ class ParamikoSsh:
         return client
 
     def run(self, command: str) -> str:
-        _stdin, stdout, stderr = self._open().exec_command(command, timeout=120)
+        # Bandit flags every exec_command. The commands are built in this module, none is taken from a request.
+        _stdin, stdout, stderr = self._open().exec_command(command, timeout=120)  # nosec B601
         out = stdout.read().decode()
         err = stderr.read().decode()
         if stdout.channel.recv_exit_status() != 0:

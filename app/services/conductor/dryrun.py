@@ -634,6 +634,13 @@ def timeline(
         end = run["finished_at"] or (
             run["started_at"] + timedelta(seconds=run["duration_seconds"]) if run["duration_seconds"] else None
         )
+        # A listed backup (status ok/failed) without a duration is OVER: its duration comes from the vzdump log,
+        # which is read once the whole task has ended - for a PVE job backing up many guests (an emergency job,
+        # a job not Sentinel's) long after this guest was done. Never drawn as still running: its end is not
+        # known yet, so it is a mark at its start.
+        end_unknown = end is None and run["status"] in ("ok", "failed")
+        if end_unknown:
+            end = run["started_at"]
         if (end is not None and end < since) or f"node:{run['node']}" not in lane_ids:
             continue
         group = f"{'ct' if run['guest_type'] == 'lxc' else 'vm'}/{run['vmid']}"
@@ -645,6 +652,7 @@ def timeline(
                 "guest": run["name"],
                 "start": run["started_at"],
                 "end": end,
+                "end_unknown": end_unknown,
                 "ok": None if run["status"] not in ("ok", "failed") else run["status"] == "ok",
             }
         )

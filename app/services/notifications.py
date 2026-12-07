@@ -190,7 +190,7 @@ def _send_gotify_raw(title: str, message: str, priority: int) -> bool:
         method="POST",
     )
     try:
-        with request.urlopen(req, timeout=10):
+        with request.urlopen(req, timeout=10):  # nosec B310 - http(s) only, checked above
             pass
         logger.info("Gotify notification sent: %s", title[:80])
         return True

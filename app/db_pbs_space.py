@@ -82,6 +82,7 @@ def forget_pbs_chunks(pbs_id: int) -> set[Group]:
     """Drop what is kept of snapshots that are gone (pruned). Returns the
     guests that lost one: their chunks have to be counted again."""
     with connect() as conn, conn.cursor() as cur:
+        # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
         cur.execute(
             f"""
             DELETE FROM pbs_snapshot_chunks s
@@ -89,16 +90,17 @@ def forget_pbs_chunks(pbs_id: int) -> set[Group]:
                 SELECT 1 FROM pbs_snapshots WHERE {_SAME_GROUP} AND backup_time = s.backup_time
             )
             RETURNING store, ns, backup_type, backup_id
-            """,
+            """,  # nosec B608
             (pbs_id,),
         )
         lost = {(r["store"], r["ns"], r["backup_type"], r["backup_id"]) for r in cur.fetchall()}
+        # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
         cur.execute(
             f"""
             DELETE FROM pbs_group_chunks s
             WHERE s.pbs_id = %s AND NOT EXISTS (SELECT 1 FROM pbs_snapshots WHERE {_SAME_GROUP})
             RETURNING store, ns, backup_type, backup_id
-            """,
+            """,  # nosec B608
             (pbs_id,),
         )
         lost |= {(r["store"], r["ns"], r["backup_type"], r["backup_id"]) for r in cur.fetchall()}
@@ -111,9 +113,11 @@ def load_pbs_group_chunks(pbs_id: int, group: Group) -> tuple[bytes, dict[int, b
     key = (pbs_id, *group)
     where = "pbs_id = %s AND store = %s AND ns = %s AND backup_type = %s AND backup_id = %s"
     with connect() as conn, conn.cursor() as cur:
-        cur.execute(f"SELECT digests FROM pbs_group_chunks WHERE {where}", key)
+        # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
+        cur.execute(f"SELECT digests FROM pbs_group_chunks WHERE {where}", key)  # nosec B608
         row = cur.fetchone()
-        cur.execute(f"SELECT backup_time, bitmap FROM pbs_snapshot_chunks WHERE {where}", key)
+        # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
+        cur.execute(f"SELECT backup_time, bitmap FROM pbs_snapshot_chunks WHERE {where}", key)  # nosec B608
         return bytes(row["digests"]) if row else b"", {r["backup_time"]: bytes(r["bitmap"]) for r in cur.fetchall()}
 
 
@@ -122,8 +126,10 @@ def save_pbs_group_chunks(pbs_id: int, group: Group, digests: bytes, chunks: int
     key = (pbs_id, *group)
     where = "pbs_id = %s AND store = %s AND ns = %s AND backup_type = %s AND backup_id = %s"
     with connect() as conn, conn.cursor() as cur:
-        cur.execute(f"DELETE FROM pbs_snapshot_chunks WHERE {where}", key)
-        cur.execute(f"DELETE FROM pbs_group_chunks WHERE {where}", key)
+        # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
+        cur.execute(f"DELETE FROM pbs_snapshot_chunks WHERE {where}", key)  # nosec B608
+        # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
+        cur.execute(f"DELETE FROM pbs_group_chunks WHERE {where}", key)  # nosec B608
         if bitmaps:
             cur.execute(
                 """
@@ -212,6 +218,7 @@ def pbs_space_groups(pbs_id: int, store: str) -> list[dict[str, Any]]:
     """The guests with snapshots on a datastore: how many snapshots, for how
     many the chunks are known, and the chunk counts."""
     with connect() as conn, conn.cursor() as cur:
+        # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
         cur.execute(
             f"""
             SELECT s.ns, s.backup_type, s.backup_id,
@@ -223,7 +230,7 @@ def pbs_space_groups(pbs_id: int, store: str) -> list[dict[str, Any]]:
             FROM pbs_snapshots s
             WHERE s.pbs_id = %s AND s.store = %s AND s.finished
             GROUP BY s.pbs_id, s.store, s.ns, s.backup_type, s.backup_id
-            """,
+            """,  # nosec B608
             (pbs_id, store),
         )
         return list(cur.fetchall())

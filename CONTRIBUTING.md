@@ -59,6 +59,19 @@ ruff check app tests scripts
 ruff format app tests scripts
 ```
 
+### Security scanners
+
+The GitLab pipeline runs Semgrep and Bandit over `app` (stage `security`); a finding fails the pipeline. Locally:
+
+```bash
+bandit -r app -ll -ii
+semgrep scan --config p/python --config p/secrets --config p/default --severity ERROR --error app
+```
+
+Fix a real finding. One that was read and is none gets a marker with the rule on its line
+(`# nosec B608`, `# nosemgrep: <rule id>` on the line above) and, where it is not obvious, a word on why.
+SQL: column names only from fixed lists in the code, every value bound (`%s`).
+
 ### Pre-commit Hooks
 
 ```bash

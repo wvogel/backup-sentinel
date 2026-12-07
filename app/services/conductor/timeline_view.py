@@ -53,8 +53,12 @@ BAR_H = 10
 PITCH = 14
 PAD = 3
 MAX_LEVELS = 6
-# A bar of a few minutes stays visible (percent of the window; the stroke of the bar adds to it).
-MIN_PCT = 0.3
+# A short bar stays visible by its stroke; its width is the time it took, down to about half a minute of the
+# 36-hour window. (0.3 until v4.20.8: six and a half minutes - backups of a minute each, one after the other,
+# overlapped, were stacked and looked as if they had run side by side.) No gap is added between two bars of a
+# level for the same reason: what ran one after the other is drawn on one line.
+MIN_PCT = 0.02
+GAP_PCT = 0.0
 # Reasons the planner gives; a kind started without one gets this sentence instead.
 DEFAULT_REASON = {
     kind: f"conductor.reason_kind.{kind}"
@@ -527,6 +531,8 @@ def _real_tip(
                 lines.append(t("activity.eta", when=_clock(guess, tz, True)))
             else:
                 lines.append(t("conductor.rt_guess_late" if late else "conductor.rt_guess", end=_clock(guess, tz, True)))  # fmt: skip
+    elif bar.get("end_unknown"):  # over, its duration not read yet (the log of the whole PVE task)
+        lines.append(t("conductor.rt_range_over", start=_clock(start, tz, True)))
     else:
         same_day = end.astimezone(tz).date() == start.astimezone(tz).date()
         if kind in INSTANT and (end - start) < timedelta(minutes=2):
@@ -671,7 +677,7 @@ def _place(items: list[dict[str, Any]]) -> int:
             level = min(len(ends), MAX_LEVELS - 1)
             if level == len(ends):
                 ends.append(0.0)
-        ends[level] = max(ends[level], left + float(item["w"]) + 0.15 + float(item.get("pad", 0)))
+        ends[level] = max(ends[level], left + float(item["w"]) + GAP_PCT + float(item.get("pad", 0)))
         item["y"] = PAD + level * PITCH
     return max(1, len(ends))
 

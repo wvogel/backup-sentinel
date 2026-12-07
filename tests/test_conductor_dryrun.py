@@ -527,6 +527,28 @@ class TimelineTests(unittest.TestCase):
             ]
         )
 
+    def test_a_listed_backup_without_a_duration_is_over_not_running(self) -> None:
+        # A PVE job backing up many guests: the snapshot is listed, the duration comes with the log of the whole
+        # task. Seen live 2026-12-07 (the emergency jobs): every such guest was drawn as running until "now".
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO backup_events (vm_id, started_at, status, source, size_bytes)"
+                " SELECT id, %s, 'ok', 'pbs', 1000 FROM vms WHERE vmid = 100",
+                (NOW - timedelta(hours=2),),
+            )
+            cur.execute(
+                "INSERT INTO backup_events (vm_id, started_at, status, source)"
+                " SELECT id, %s, 'running', 'pve' FROM vms WHERE vmid = 100",
+                (NOW - timedelta(minutes=5),),
+            )
+            conn.commit()
+        data = dryrun.timeline(self.cid, NOW - timedelta(hours=24), NOW + timedelta(hours=12), now=NOW)
+        runs = {r["start"]: r for r in data["real"] if r["kind"] == "backup" and r["lane"].startswith("node:")}
+        over = runs[NOW - timedelta(hours=2)]
+        self.assertEqual((over["end"], over["end_unknown"], over["ok"]), (NOW - timedelta(hours=2), True, True))
+        still = runs[NOW - timedelta(minutes=5)]
+        self.assertEqual((still["end"], still["end_unknown"], still["ok"]), (None, False, None))
+
     def test_timeline_shape(self) -> None:
         data = dryrun.timeline(self.cid, NOW - timedelta(hours=24), NOW + timedelta(hours=12), now=NOW)
         self.assertEqual(

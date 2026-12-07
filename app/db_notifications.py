@@ -15,6 +15,7 @@ def try_claim_dedup(dedup_key: str, ttl_seconds: int | None = 86400) -> bool:
     expires = "'infinity'::timestamptz" if ttl_seconds is None else "now() + make_interval(secs => %s)"
     params: tuple = (dedup_key,) if ttl_seconds is None else (dedup_key, ttl_seconds)
     with connect() as conn, conn.cursor() as cur:
+        # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
         cur.execute(
             f"""
             INSERT INTO notification_dedup (dedup_key, sent_at, expires_at)
@@ -23,7 +24,7 @@ def try_claim_dedup(dedup_key: str, ttl_seconds: int | None = 86400) -> bool:
               SET sent_at = EXCLUDED.sent_at, expires_at = EXCLUDED.expires_at
               WHERE notification_dedup.expires_at IS NULL OR notification_dedup.expires_at <= now()
             RETURNING dedup_key
-            """,
+            """,  # nosec B608
             params,
         )
         row = cur.fetchone()
@@ -75,11 +76,13 @@ def list_notification_logs(
     where_sql = " AND ".join(where_clauses)
 
     with connect() as conn, conn.cursor() as cur:
+        # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
         cur.execute(
-            f"SELECT count(*) AS cnt FROM notification_log WHERE {where_sql}",
+            f"SELECT count(*) AS cnt FROM notification_log WHERE {where_sql}",  # nosec B608
             tuple(params),
         )
         total = cur.fetchone()["cnt"]
+        # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
         cur.execute(
             f"""
             SELECT id, notification_type, title, message, cluster_name, channel, created_at
@@ -87,7 +90,7 @@ def list_notification_logs(
             WHERE {where_sql}
             ORDER BY created_at DESC
             LIMIT %s OFFSET %s
-            """,
+            """,  # nosec B608
             (*tuple(params), limit, offset),
         )
         rows = [NotificationLogRow(**row) for row in cur.fetchall()]

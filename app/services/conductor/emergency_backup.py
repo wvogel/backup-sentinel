@@ -118,7 +118,7 @@ class RemoveResult:
 
 
 def job_id(storage: str, cadence: str) -> str:
-    return f"{JOB_PREFIX}{'w' if cadence == 'weekly' else 'd'}-{hashlib.sha1(storage.encode()).hexdigest()[:10]}"
+    return f"{JOB_PREFIX}{'w' if cadence == 'weekly' else 'd'}-{hashlib.sha1(storage.encode(), usedforsecurity=False).hexdigest()[:10]}"
 
 
 def _cadence(guest: EmGuest) -> str:

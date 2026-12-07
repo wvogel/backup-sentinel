@@ -183,6 +183,27 @@ class PositionTests(ViewTestCase):
         self.assertFalse(view["legend_elsewhere"])
         self.assertFalse(view["legend_running"])
 
+    def test_short_backups_one_after_the_other_stay_on_one_level(self) -> None:
+        # A minute each, back to back: until v4.20.8 the minimum width (6.5 minutes) made them overlap, they
+        # were stacked and looked as if they had run side by side.
+        start = NOW - timedelta(hours=3)
+        runs = [
+            real(
+                "backup", start + timedelta(minutes=i), start + timedelta(minutes=i, seconds=55), group=f"vm/{100 + i}"
+            )
+            for i in range(6)
+        ]
+        bars = row_bars(build(data(real=runs)), DS, False)
+        self.assertEqual({bar["y"] for bar in bars}, {tv.PAD})
+        self.assertLess(max(float(bar["w"]) for bar in bars), 0.05)
+
+    def test_a_backup_that_is_over_without_a_known_end_is_not_drawn_running(self) -> None:
+        over = real("backup", NOW - timedelta(hours=2), NOW - timedelta(hours=2)) | {"end_unknown": True}
+        (bar,) = row_bars(build(data(real=[over])), DS, False)
+        self.assertNotIn("is-running", bar["cls"])
+        self.assertEqual(float(bar["w"]), tv.MIN_PCT)
+        self.assertIn("over (its duration follows", bar["tip"])
+
     def test_a_task_of_a_few_minutes_keeps_a_minimum_width(self) -> None:
         view = build(
             data(real=[real("gc", NOW - timedelta(hours=3), NOW - timedelta(hours=3) + timedelta(seconds=40))])

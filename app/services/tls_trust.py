@@ -192,7 +192,8 @@ def _contexts() -> tuple[ssl.SSLContext, ssl.SSLContext]:
         _verifying = ssl.create_default_context()
         # Handshake without CA check — the fingerprint is checked right after it
         # (check()), before the connection is used for anything.
-        _unverified = ssl._create_unverified_context()
+        # nosemgrep: python.lang.security.unverified-ssl-context.unverified-ssl-context
+        _unverified = ssl._create_unverified_context()  # nosec B323
     return _verifying, _unverified  # type: ignore[return-value]
 
 

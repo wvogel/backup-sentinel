@@ -304,6 +304,7 @@ def _upsert(table: str, key: dict[str, Any], fields: dict[str, Any]) -> None:
     else:
         sql += f"ON CONFLICT ({', '.join(key)}) DO NOTHING"
     with connect() as conn, conn.cursor() as cur:
+        # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
         cur.execute(sql, params)
         conn.commit()
 
@@ -315,7 +316,7 @@ def list_cluster_guests(cluster_id: int) -> list[dict[str, Any]]:
 
     with connect() as conn, conn.cursor() as cur:
         cur.execute(
-            "SELECT v.id, v.vmid, v.name, v.node_name, v.guest_type, v.is_template, v.backup_kind, v.missing_since,"
+            "SELECT v.id, v.vmid, v.name, v.node_name, v.guest_type, v.is_template, v.backup_kind, v.missing_since,"  # nosec B608
             f" {gone_sql('v')} AS gone FROM vms v WHERE v.cluster_id = %s ORDER BY v.vmid",
             (cluster_id,),
         )
@@ -361,6 +362,7 @@ def upsert_guest_conductor(vm_id: int, **fields: Any) -> None:
     _checked(fields, _GUEST_FIELDS)
     columns = list(fields)
     with connect() as conn, conn.cursor() as cur:
+        # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
         cur.execute(
             "INSERT INTO vm_policies (vm_id, owner_name, criticality, restore_interval_days, restore_required,"
             f" rpo_hours, notes{''.join(', ' + c for c in columns)})"
@@ -464,6 +466,7 @@ def upsert_conductor_route(**fields: Any) -> int:
     columns = list(values)
     updates = [c for c in columns if c not in _ROUTE_KEYS]
     with connect() as conn, conn.cursor() as cur:
+        # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
         cur.execute(
             f"INSERT INTO conductor_route ({', '.join(columns)}) VALUES ({', '.join(['%s'] * len(columns))})"
             f" ON CONFLICT ({', '.join(_ROUTE_KEYS)}) DO UPDATE SET "
@@ -482,8 +485,9 @@ def update_conductor_route(route_id: int, **fields: Any) -> None:
         return
     values = _wrap(fields, _ROUTE_JSON)
     with connect() as conn, conn.cursor() as cur:
+        # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
         cur.execute(
-            "UPDATE conductor_route SET " + ", ".join(f"{c} = %s" for c in values) + " WHERE id = %s",
+            "UPDATE conductor_route SET " + ", ".join(f"{c} = %s" for c in values) + " WHERE id = %s",  # nosec B608
             [*values.values(), route_id],
         )
         conn.commit()
@@ -678,8 +682,9 @@ def record_own_task(
         _TASK_JSON,
     )
     with connect() as conn, conn.cursor() as cur:
+        # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
         cur.execute(
-            f"INSERT INTO conductor_tasks ({', '.join(fields)}) VALUES ({', '.join(['%s'] * len(fields))}) RETURNING id",
+            f"INSERT INTO conductor_tasks ({', '.join(fields)}) VALUES ({', '.join(['%s'] * len(fields))}) RETURNING id",  # nosec B608
             list(fields.values()),
         )
         task_id = cur.fetchone()["id"]
@@ -710,7 +715,8 @@ def note_own_task_log(task_id: int, excerpt: str | None, group_snapshots: list[i
     if not sets:
         return
     with connect() as conn, conn.cursor() as cur:
-        cur.execute(f"UPDATE conductor_tasks SET {', '.join(sets)} WHERE id = %s", (*values, task_id))
+        # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
+        cur.execute(f"UPDATE conductor_tasks SET {', '.join(sets)} WHERE id = %s", (*values, task_id))  # nosec B608
         conn.commit()
 
 
@@ -757,7 +763,7 @@ def list_own_tasks_for_stores(stores: Collection[tuple[str, str]], since: dateti
     hosts, names = zip(*sorted(stores), strict=True)
     with connect() as conn, conn.cursor() as cur:
         cur.execute(
-            f"SELECT {_OWN_TASK_COLUMNS} FROM conductor_tasks"
+            f"SELECT {_OWN_TASK_COLUMNS} FROM conductor_tasks"  # nosec B608
             " WHERE (pbs_host, store) IN (SELECT * FROM unnest(%s::text[], %s::text[]))"
             " AND (started_at >= %s OR ended_at IS NULL OR ended_at >= %s) ORDER BY id",
             (list(hosts), list(names), since, since),
@@ -770,7 +776,8 @@ def list_own_tasks_by_ids(ids: Collection[int]) -> list[dict[str, Any]]:
     if not ids:
         return []
     with connect() as conn, conn.cursor() as cur:
-        cur.execute(f"SELECT {_OWN_TASK_COLUMNS} FROM conductor_tasks WHERE id = ANY(%s) ORDER BY id", (sorted(ids),))
+        # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
+        cur.execute(f"SELECT {_OWN_TASK_COLUMNS} FROM conductor_tasks WHERE id = ANY(%s) ORDER BY id", (sorted(ids),))  # nosec B608
         return [dict(row) for row in cur.fetchall()]
 
 
@@ -881,8 +888,9 @@ def remember_takeover(pbs_host: str, store: str, kind: str, job_id: str, origina
 
 def list_takeover(pbs_host: str, store: str, *, open_only: bool = True) -> list[dict[str, Any]]:
     with connect() as conn, conn.cursor() as cur:
+        # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
         cur.execute(
-            "SELECT * FROM conductor_takeover WHERE pbs_host = %s AND store = %s"
+            "SELECT * FROM conductor_takeover WHERE pbs_host = %s AND store = %s"  # nosec B608
             + (" AND restored_at IS NULL" if open_only else "")
             + " ORDER BY id",
             (pbs_host, store),
@@ -972,6 +980,7 @@ def list_pve_retention(cluster_id: int | None = None, *, open_only: bool = True)
     if open_only:
         query += " AND restored_at IS NULL"
     with connect() as conn, conn.cursor() as cur:
+        # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
         cur.execute(query + " ORDER BY id", args)
         return [dict(row) for row in cur.fetchall()]
 
@@ -1196,7 +1205,7 @@ def insert_conductor_decisions(rows: list[dict[str, Any]]) -> None:
         return
     with connect() as conn, conn.cursor() as cur:
         cur.executemany(
-            f"INSERT INTO conductor_decisions ({', '.join(_DECISION_COLUMNS)})"
+            f"INSERT INTO conductor_decisions ({', '.join(_DECISION_COLUMNS)})"  # nosec B608
             f" VALUES ({', '.join(['%s'] * len(_DECISION_COLUMNS))})",
             [tuple((row.get(c) or "") if c == "src_ns" else row.get(c) for c in _DECISION_COLUMNS) for row in rows],
         )
@@ -1350,8 +1359,9 @@ def list_route_jobs(route_id: int | None = None, *, kind: str | None = None, ope
     if open_only:
         where.append("restored_at IS NULL")
     with connect() as conn, conn.cursor() as cur:
+        # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
         cur.execute(
-            "SELECT * FROM conductor_route_jobs" + (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY id",
+            "SELECT * FROM conductor_route_jobs" + (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY id",  # nosec B608
             params,
         )
         return [dict(row) for row in cur.fetchall()]

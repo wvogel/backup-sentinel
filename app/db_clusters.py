@@ -100,7 +100,8 @@ def encrypt_stored_secrets() -> tuple[int, list[str]]:
 
     with connect() as conn, conn.cursor() as cur:
         for table, columns in (("clusters", _CLUSTER_SECRETS), ("pbs_connections", _PBS_SECRETS)):
-            cur.execute(f"SELECT id, {', '.join(columns)} FROM {table}")
+            # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
+            cur.execute(f"SELECT id, {', '.join(columns)} FROM {table}")  # nosec B608
             for row in cur.fetchall():
                 for column in columns:
                     value = row[column]
@@ -108,7 +109,8 @@ def encrypt_stored_secrets() -> tuple[int, list[str]]:
                         continue
                     sealed = proper(value, f"{table}.{column}#{row['id']}")
                     if sealed != value:
-                        cur.execute(f"UPDATE {table} SET {column} = %s WHERE id = %s", (sealed, row["id"]))
+                        # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
+                        cur.execute(f"UPDATE {table} SET {column} = %s WHERE id = %s", (sealed, row["id"]))  # nosec B608
                         changed += 1
         cur.execute("SELECT key, value FROM app_settings WHERE key = ANY(%s)", (list(_SETTING_SECRETS),))
         for row in cur.fetchall():
@@ -306,7 +308,7 @@ def gone_guests(vm_ids: list[int]) -> list[dict[str, Any]]:
         return []
     with connect() as conn, conn.cursor() as cur:
         cur.execute(
-            f"SELECT v.id, v.vmid, v.name, v.missing_since FROM vms v WHERE v.id = ANY(%s) AND {gone_sql('v')}"
+            f"SELECT v.id, v.vmid, v.name, v.missing_since FROM vms v WHERE v.id = ANY(%s) AND {gone_sql('v')}"  # nosec B608
             " ORDER BY v.vmid",
             (vm_ids,),
         )
@@ -777,7 +779,7 @@ def replace_pbs_sync_jobs(pbs_id: int, jobs: list[dict[str, Any]]) -> None:
     with connect() as conn, conn.cursor() as cur:
         cur.execute("DELETE FROM pbs_sync_jobs WHERE pbs_id = %s", (pbs_id,))
         cur.executemany(
-            f"INSERT INTO pbs_sync_jobs (pbs_id, {columns}) VALUES ({placeholders}) ON CONFLICT DO NOTHING",
+            f"INSERT INTO pbs_sync_jobs (pbs_id, {columns}) VALUES ({placeholders}) ON CONFLICT DO NOTHING",  # nosec B608
             [(pbs_id, *(bool(job.get(c)) if c == "own" else job.get(c) for c in _SYNC_JOB_COLUMNS)) for job in jobs],
         )
         conn.commit()

@@ -1194,6 +1194,7 @@
   "conductor.rt_chart_label": "Zeitleiste der geplanten Jobs und des Dry-Runs",
   "conductor.rt_range": "{start} – {end} · {duration}",
   "conductor.rt_range_running": "{start} – läuft",
+  "conductor.rt_range_over": "{start} – beendet (Dauer folgt mit dem Log des PVE-Tasks)",
   "conductor.rt_guess": "≈ bis {end}",
   "conductor.rt_guess_late": "dauert länger als geschätzt (≈ {end})",
   "conductor.rt_legend_guess": "Schätzung: läuft voraussichtlich noch so lange",

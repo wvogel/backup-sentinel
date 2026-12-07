@@ -26,3 +26,17 @@ class BrandLogoTests(unittest.TestCase):
 
     def test_wordmark_ships_with_the_app(self):
         self.assertTrue(email_assets.wordmark_png().startswith(b"\x89PNG"))
+
+
+class LogoUrlSchemeTests(unittest.TestCase):
+    def test_a_logo_url_that_is_not_http_is_not_opened(self) -> None:
+        with mock.patch.object(email_assets.urllib_request, "urlopen") as urlopen:
+            self.assertIsNone(email_assets.brand_logo_png("file:///etc/hostname"))
+        urlopen.assert_not_called()
+
+    def test_a_report_asset_that_is_not_http_is_not_opened(self) -> None:
+        from app.services import nis2_render
+
+        with mock.patch.object(nis2_render.urllib_request, "urlopen") as urlopen:
+            self.assertIsNone(nis2_render._data_uri("file:///etc/hostname"))
+        urlopen.assert_not_called()

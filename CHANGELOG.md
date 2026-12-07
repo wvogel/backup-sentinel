@@ -5,6 +5,17 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.20.9] - 2026-12-07
+
+### Fixed
+- Run tab, timeline: a backup of a PVE job that is not Sentinel's was drawn as still running after it had ended. PVE's job log gives a guest's duration only once the whole job is over, so every guest of a job with several guests stayed "running" until then. Such a backup is now drawn as over at its start, and its tooltip says that the duration follows with the job's log.
+- Run tab, timeline: short backups were drawn far too wide (at least 0.3 % of the 36 hours, about 6.5 minutes) and with a gap that pushed backups following each other onto separate levels, so a job that backs up one guest after the other looked like many backups at once. The minimum width is now 0.02 % (about 26 seconds) and there is no extra gap.
+
+### Security
+- The logo for e-mails and the assets of the NIS2 report are fetched from `http(s)` URLs only (a `file:` URL in the configuration is refused).
+- The hash in the emergency jobs' ids is marked as not security-relevant (`usedforsecurity=False`; the ids stay the same).
+- Semgrep and Bandit (GitLab stage `security`) pass, and from now on a finding fails the pipeline instead of only warning: the remaining findings were read one by one and are marked in the code as checked (`nosemgrep`, `nosec`) - SQL whose column names come from fixed lists in the code and whose values are bound, the certificate fetch whose fingerprint is checked right after the handshake, paths on the restore host, the helper agent's listener.
+
 ## [v4.20.8] - 2026-12-07
 
 ### Fixed

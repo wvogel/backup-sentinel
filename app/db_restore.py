@@ -105,7 +105,8 @@ def update_run(run_id: int, **fields: Any) -> None:
         values.append(Jsonb(v) if c in ("checks", "disk_progress") and v is not None else v)
     assignments = ", ".join(f"{c} = %s" for c in cols)
     with connect() as conn, conn.cursor() as cur:
-        cur.execute(f"UPDATE restore_runs SET {assignments} WHERE id = %s", (*values, run_id))
+        # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
+        cur.execute(f"UPDATE restore_runs SET {assignments} WHERE id = %s", (*values, run_id))  # nosec B608
         conn.commit()
 
 
@@ -177,6 +178,7 @@ def count_runs(
     """Total rows matching the same filter as ``list_runs`` — for pagination."""
     where, params = _runs_filter(status, trigger, cluster, vm_query)
     with connect() as conn, conn.cursor() as cur:
+        # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
         cur.execute(f"SELECT COUNT(*) AS n {_RUNS_JOIN}{where}", params)
         return int(cur.fetchone()["n"])
 
@@ -184,6 +186,7 @@ def count_runs(
 def run_filter_clusters() -> list[str]:
     """Distinct cluster names that have runs — populates the cluster filter."""
     with connect() as conn, conn.cursor() as cur:
+        # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
         cur.execute(
             f"SELECT DISTINCT c.name {_RUNS_JOIN} WHERE c.name IS NOT NULL ORDER BY c.name",
         )
@@ -535,7 +538,8 @@ def record_run_result(
             sets.append("phase_timings = %s")
             params.append(Jsonb(phase_timings))
         params.append(run_id)
-        cur.execute(f"UPDATE restore_runs SET {', '.join(sets)} WHERE id = %s", params)
+        # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
+        cur.execute(f"UPDATE restore_runs SET {', '.join(sets)} WHERE id = %s", params)  # nosec B608
         conn.commit()
     return test_id
 

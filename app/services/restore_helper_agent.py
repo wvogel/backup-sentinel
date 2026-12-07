@@ -341,7 +341,8 @@ class _Handler(BaseHTTPRequestHandler):
 
 
 def serve(port: int = AGENT_PORT) -> None:
-    ThreadingHTTPServer(("0.0.0.0", port), _Handler).serve_forever()
+    # The helper VM exists for one test run; the agent has to answer on its management leg, token-protected.
+    ThreadingHTTPServer(("0.0.0.0", port), _Handler).serve_forever()  # nosec B104
 
 
 if __name__ == "__main__":

@@ -1194,6 +1194,7 @@
   "conductor.rt_chart_label": "Timeline of the scheduled jobs and the dry run",
   "conductor.rt_range": "{start} – {end} · {duration}",
   "conductor.rt_range_running": "{start} – running",
+  "conductor.rt_range_over": "{start} – over (its duration follows with the PVE task's log)",
   "conductor.rt_guess": "≈ until {end}",
   "conductor.rt_guess_late": "takes longer than estimated (≈ {end})",
   "conductor.rt_legend_guess": "Estimate: will probably run this long",

@@ -34,17 +34,21 @@ def list_maintenance(cluster_id: int | None = None) -> list[dict[str, Any]]:
     """Every window (of one cluster), oldest first."""
     with connect() as conn, conn.cursor() as cur:
         if cluster_id is None:
-            cur.execute(f"SELECT {_COLUMNS} FROM conductor_maintenance ORDER BY cluster_id, id")
+            # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
+            cur.execute(f"SELECT {_COLUMNS} FROM conductor_maintenance ORDER BY cluster_id, id")  # nosec B608
         else:
+            # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
             cur.execute(
-                f"SELECT {_COLUMNS} FROM conductor_maintenance WHERE cluster_id = %s ORDER BY id", (cluster_id,)
+                f"SELECT {_COLUMNS} FROM conductor_maintenance WHERE cluster_id = %s ORDER BY id",  # nosec B608
+                (cluster_id,),
             )
         return [dict(row) for row in cur.fetchall()]
 
 
 def get_maintenance(window_id: int) -> dict[str, Any] | None:
     with connect() as conn, conn.cursor() as cur:
-        cur.execute(f"SELECT {_COLUMNS} FROM conductor_maintenance WHERE id = %s", (window_id,))
+        # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
+        cur.execute(f"SELECT {_COLUMNS} FROM conductor_maintenance WHERE id = %s", (window_id,))  # nosec B608
         row = cur.fetchone()
         return dict(row) if row else None
 

@@ -86,8 +86,9 @@ def record_own_backup(
 def open_own_backups(cluster_id: int | None = None) -> list[dict[str, Any]]:
     """Own backups not ended yet (of one cluster, or of all), oldest first."""
     with connect() as conn, conn.cursor() as cur:
+        # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
         cur.execute(
-            "SELECT * FROM conductor_tasks WHERE kind = %s AND ended_at IS NULL AND cluster_id IS NOT NULL"
+            "SELECT * FROM conductor_tasks WHERE kind = %s AND ended_at IS NULL AND cluster_id IS NOT NULL"  # nosec B608
             + (" AND cluster_id = %s" if cluster_id is not None else "")
             + " ORDER BY id",
             (BACKUP, cluster_id) if cluster_id is not None else (BACKUP,),
@@ -98,8 +99,9 @@ def open_own_backups(cluster_id: int | None = None) -> list[dict[str, Any]]:
 def list_own_backups(since: datetime, cluster_id: int | None = None) -> list[dict[str, Any]]:
     """Own backups started or ended at or after `since`, plus every open one, oldest first."""
     with connect() as conn, conn.cursor() as cur:
+        # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
         cur.execute(
-            "SELECT * FROM conductor_tasks WHERE kind = %s AND cluster_id IS NOT NULL"
+            "SELECT * FROM conductor_tasks WHERE kind = %s AND cluster_id IS NOT NULL"  # nosec B608
             " AND (started_at >= %s OR ended_at >= %s OR ended_at IS NULL)"
             + (" AND cluster_id = %s" if cluster_id is not None else "")
             + " ORDER BY id",
@@ -140,8 +142,9 @@ def remember_cluster_takeover(cluster_id: int, kind: str, job_id: str, original:
 def list_cluster_takeover(cluster_id: int, *, kind: str | None = None, open_only: bool = True) -> list[dict[str, Any]]:
     kinds = [kind] if kind else list(_CLUSTER_KINDS)
     with connect() as conn, conn.cursor() as cur:
+        # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
         cur.execute(
-            "SELECT * FROM conductor_takeover WHERE cluster_id = %s AND kind = ANY(%s)"
+            "SELECT * FROM conductor_takeover WHERE cluster_id = %s AND kind = ANY(%s)"  # nosec B608
             + (" AND restored_at IS NULL" if open_only else "")
             + " ORDER BY id",
             (cluster_id, kinds),

@@ -112,3 +112,11 @@ deploy:
       curl -f --show-error -X POST "$url"
       echo " -> OK"
     done
+
+# Semgrep and Bandit come from it/ci-templates (/security.yml), where a finding only warns. In this project a
+# finding fails the pipeline: fix it, or mark it in the code as checked (`# nosemgrep: <rule>`, `# nosec <id>`).
+semgrep:
+  allow_failure: false
+
+bandit:
+  allow_failure: false

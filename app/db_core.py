@@ -571,6 +571,7 @@ def init_db() -> None:
                 ("retention_weekly", "JSONB"),
                 ("retention_offsite", "JSONB"),
             ):
+                # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
                 cur.execute(f"ALTER TABLE conductor_pbs ADD COLUMN IF NOT EXISTS {column} {kind}")
             # What the conductor's dry run decided (app.services.conductor.dryrun):
             # one row per decision; a start is a virtual task until virtual_end.
@@ -674,6 +675,7 @@ def init_db() -> None:
             cur.execute("ALTER TABLE conductor_decisions ADD COLUMN IF NOT EXISTS snapshot_time TIMESTAMPTZ")
             cur.execute("ALTER TABLE conductor_decisions ADD COLUMN IF NOT EXISTS src_ns TEXT NOT NULL DEFAULT ''")
             for column in ("src_host", "src_store", "src_ns"):
+                # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
                 cur.execute(f"ALTER TABLE conductor_tasks ADD COLUMN IF NOT EXISTS {column} TEXT NOT NULL DEFAULT ''")
             # Decisions per day for the reports (migration 38).
             cur.execute(

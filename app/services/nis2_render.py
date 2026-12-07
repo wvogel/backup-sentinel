@@ -80,8 +80,10 @@ def _data_uri(url: str) -> str | None:
             return _asset_cache[url]
     uri = None
     try:
+        if not url.lower().startswith(("https://", "http://")):
+            raise ValueError("not an http(s) URL")
         req = urllib_request.Request(url, headers={"Accept": "*/*", "User-Agent": "backup-sentinel"})
-        with urllib_request.urlopen(req, timeout=5) as resp:
+        with urllib_request.urlopen(req, timeout=5) as resp:  # nosec B310 - http(s) only, checked above
             ctype = resp.headers.get_content_type() or "application/octet-stream"
             if url.lower().endswith(".woff2"):
                 ctype = "font/woff2"
@@ -117,7 +119,8 @@ def ring_svg(pct: int | None, tone: str | None, pal: Palette, size: int = 100, s
     c = 2 * math.pi * r
     dash = c * (pct or 0) / 100
     label = "–" if pct is None else f"{pct}%"
-    return Markup(
+    # Built from numbers and palette colours only.
+    return Markup(  # nosec B704
         f'<svg class="ring" width="{size}" height="{size}" viewBox="0 0 {size} {size}">'
         f'<circle cx="{size / 2}" cy="{size / 2}" r="{r}" fill="none" stroke="{pal.track}" stroke-width="{stroke}"/>'
         f'<circle cx="{size / 2}" cy="{size / 2}" r="{r}" fill="none" stroke="{pal.tone(tone)}" stroke-width="{stroke}"'
@@ -189,7 +192,7 @@ def trend_svg(
     for i, lab in enumerate(labels):
         out.append(f'<text x="{pl + i * step + step / 2:.1f}" y="{h - 4}" text-anchor="middle">{escape(lab)}</text>')
     out.append("</svg>")
-    return Markup("".join(out))
+    return Markup("".join(out))  # nosec B704 - numbers and colours; labels are escaped above
 
 
 def donut_svg(parts: list[tuple[int, str]], pal: Palette, size: int = 92, stroke: int = 15) -> Markup:
@@ -215,7 +218,7 @@ def donut_svg(parts: list[tuple[int, str]], pal: Palette, size: int = 92, stroke
         f'<text x="{size / 2}" y="{size / 2 + 6}" text-anchor="middle" font-size="17" font-weight="700"'
         f' fill="{pal.primary}">{total}</text></svg>'
     )
-    return Markup("".join(out))
+    return Markup("".join(out))  # nosec B704 - numbers and colours; labels are escaped above
 
 
 def _wordmark_png() -> str | None:

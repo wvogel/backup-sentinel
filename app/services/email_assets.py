@@ -37,8 +37,10 @@ def _read_logo(url: str) -> tuple[bytes, str]:
         if not APP_BASE_URL:
             raise ValueError("relative logo URL needs APP_URL")
         url = APP_BASE_URL.rstrip("/") + url
+    if not url.lower().startswith(("https://", "http://")):
+        raise ValueError(f"logo URL is not an http(s) URL: {url}")
     req = urllib_request.Request(url, headers={"Accept": "image/*"})
-    with urllib_request.urlopen(req, timeout=5) as resp:
+    with urllib_request.urlopen(req, timeout=5) as resp:  # nosec B310 - http(s) only, checked above
         return resp.read(), resp.headers.get("Content-Type", "")
 
 
