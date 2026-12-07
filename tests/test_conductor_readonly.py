@@ -347,7 +347,7 @@ PBS_WRITE_USERS = {
     PACKAGE / "takeover.py",  # stage 2, task 9: disables and restores the jobs it takes over
     PACKAGE / "emergency.py",  # stage 2, task 10: creates, pushes and deletes its own emergency prune jobs
     # --- stage 4: offsite ---
-    PACKAGE / "sync_exec.py",  # prepares, runs and aborts Sentinel's own pulls; deletes idle own slot jobs
+    PACKAGE / "sync_exec.py",  # prepares, runs and aborts Backup Sentinel's own pulls; deletes idle own slot jobs
     PACKAGE / "emergency_sync.py",  # creates, pushes and deletes a route's emergency sync job
     PACKAGE / "route_takeover.py",  # removes and restores the schedule of a route's sync jobs; slot 0
     # --- end stage 4 ---
@@ -467,7 +467,7 @@ class WriterUsers(unittest.TestCase):
 
 # Who may use the PVE writer (task 9d): the service module of the two routes "In PVE abstellen" and
 # "PVE-Aufbewahrung wiederherstellen" and (stage 3) the three backup modules: starting and aborting own backups,
-# the cluster's takeover and hand-back, Sentinel's own emergency backup jobs. Exactly these paths (asserted by
+# the cluster's takeover and hand-back, Backup Sentinel's own emergency backup jobs. Exactly these paths (asserted by
 # path, a file that does not exist yet is no exception). Any other reference anywhere in app/ is reported.
 PVE_RETENTION_USER = PACKAGE / "pve_retention.py"
 PVE_BACKUP_USERS = {PACKAGE / "backup_exec.py", PACKAGE / "cluster_takeover.py", PACKAGE / "emergency_backup.py"}

@@ -18,7 +18,7 @@ def classify_schedule(schedule: str) -> str:
 
     if "daily" in lowered:
         return "daily"
-    # Sentinel's own emergency jobs: a day range to the month end (daily), with a weekday (weekly).
+    # Backup Sentinel's own emergency jobs: a day range to the month end (daily), with a weekday (weekly).
     if re.fullmatch(r"(mon|tue|wed|thu|fri|sat|sun) \d{4}-\d{2}-\d{2}\.\.\d{2} \d{1,2}:\d{2}", lowered):
         return "weekly"
     if re.fullmatch(r"\d{4}-\d{2}-\d{2}\.\.\d{2} \d{1,2}:\d{2}", lowered):

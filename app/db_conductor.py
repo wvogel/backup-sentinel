@@ -556,7 +556,7 @@ def conductor_dry_run_active() -> bool:
 
 
 def conductor_active() -> bool:
-    """Whether any datastore or (stage 3) any cluster is in mode `active` (Sentinel conducts it)."""
+    """Whether any datastore or (stage 3) any cluster is in mode `active` (Backup Sentinel conducts it)."""
     with connect() as conn, conn.cursor() as cur:
         cur.execute(
             "SELECT EXISTS (SELECT 1 FROM conductor_datastore WHERE mode = 'active')"
@@ -626,7 +626,7 @@ def try_named_lock(name: str, key: str) -> Iterator[bool]:
                     pass  # the connection closes below: that releases it as well
 
 
-# --- What Sentinel started itself, the switches and the takeover (stage 2) ---
+# --- What Backup Sentinel started itself, the switches and the takeover (stage 2) ---
 
 _TASK_JSON = {"keep"}
 
@@ -652,7 +652,7 @@ def record_own_task(
     route_id: int | None = None,
     job_id: str = "",
 ) -> int:
-    """Remember a task Sentinel started on a PBS; returns its id. The UPID is unique when not empty.
+    """Remember a task Backup Sentinel started on a PBS; returns its id. The UPID is unique when not empty.
     `route_id`, `job_id` (stage 4): an own pull's route and the slot job that ran it.
     `pbs_connection_id`: the registration that started it (status and abort go through the same one).
     `src_*`: a protect/unprotect's source namespace - which source snapshot the protection follows."""
@@ -782,7 +782,7 @@ def list_own_tasks_by_ids(ids: Collection[int]) -> list[dict[str, Any]]:
 
 
 def own_tasks_exist(stores: Collection[tuple[str, str]], since: datetime) -> bool:
-    """Whether Sentinel started a task on one of the given (pbs_host, store)s at or after `since`."""
+    """Whether Backup Sentinel started a task on one of the given (pbs_host, store)s at or after `since`."""
     if not stores:
         return False
     hosts, names = zip(*sorted(stores), strict=True)
@@ -818,7 +818,7 @@ def note_own_task(task_id: int, detail: str) -> None:
 
 def trim_own_tasks(older_than: datetime) -> int:
     """Delete own tasks that started before `older_than` and have ended - except protect/unprotect (they are
-    the provenance of Sentinel's protections and are kept for good). Returns how many rows went."""
+    the provenance of Backup Sentinel's protections and are kept for good). Returns how many rows went."""
     with connect() as conn, conn.cursor() as cur:
         cur.execute(
             "DELETE FROM conductor_tasks WHERE started_at < %s AND ended_at IS NOT NULL"
@@ -832,7 +832,7 @@ def trim_own_tasks(older_than: datetime) -> int:
 
 def list_own_protections() -> list[dict[str, Any]]:
     """Every own protect / unprotect that succeeded or whose outcome is unknown (not the refused ones),
-    however old (a protection Sentinel set years ago is still its own to take back), oldest first."""
+    however old (a protection Backup Sentinel set years ago is still its own to take back), oldest first."""
     with connect() as conn, conn.cursor() as cur:
         cur.execute(
             "SELECT id, pbs_host, store, ns, grp, snapshot_time, kind, ok, src_host, src_store, src_ns"
@@ -922,12 +922,12 @@ def pve_object_key(kind: str, object_id: str) -> str:
 def remember_pve_retention(
     cluster_id: int, kind: str, object_id: str, original: str | None, by: str, at: datetime, raw: Any = None
 ) -> tuple[int, bool]:
-    """Remember a PVE storage's or backup job's original `prune-backups` (None: it had none) BEFORE Sentinel
+    """Remember a PVE storage's or backup job's original `prune-backups` (None: it had none) BEFORE Backup Sentinel
     switches it off: `original` in its canonical property-string form, `raw` as PVE answered it (a string for a
-    storage, an object for a job). One open row per (cluster, object): when one is open already (Sentinel switched it off
+    storage, an object for a job). One open row per (cluster, object): when one is open already (Backup Sentinel switched it off
     before and a human switched it on again), its remembered value is REPLACED by this one - the value read just
     before this write, the one a human set last - and the one it replaces is kept as `previous_prune_backups`. A
-    `keep-all=1` (Sentinel's own value) never replaces a remembered one (the writer refuses such an object before
+    `keep-all=1` (Backup Sentinel's own value) never replaces a remembered one (the writer refuses such an object before
     it calls this anyway). Returns (row id, whether it was created now)."""
     if kind not in ("storage", "job"):
         raise ValueError(f"not a PVE object kind: {kind!r}")
@@ -993,7 +993,7 @@ def get_takeover(takeover_id: int) -> dict[str, Any] | None:
 
 
 def set_pve_storage_prune(cluster_id: int, storage_id: str, text: str) -> None:
-    """Store a PVE storage's retention as read back after Sentinel's write (the sync replaces it later)."""
+    """Store a PVE storage's retention as read back after Backup Sentinel's write (the sync replaces it later)."""
     with connect() as conn, conn.cursor() as cur:
         cur.execute(
             "UPDATE pve_storages SET prune_backups = %s WHERE cluster_id = %s AND storage_id = %s",
@@ -1003,7 +1003,7 @@ def set_pve_storage_prune(cluster_id: int, storage_id: str, text: str) -> None:
 
 
 def set_backup_job_prune(cluster_id: int, job_id: str, text: str | None) -> None:
-    """Store a PVE backup job's `prune-backups` as read back after Sentinel's write (None: it has none) in its
+    """Store a PVE backup job's `prune-backups` as read back after Backup Sentinel's write (None: it has none) in its
     stored raw config."""
     with connect() as conn, conn.cursor() as cur:
         if text is None:
@@ -1325,7 +1325,7 @@ def conductor_routes_dry_run() -> bool:
 
 
 def conductor_routes_active() -> bool:
-    """Whether any route is switched to `active` (Sentinel pulls for it)."""
+    """Whether any route is switched to `active` (Backup Sentinel pulls for it)."""
     with connect() as conn, conn.cursor() as cur:
         cur.execute("SELECT EXISTS (SELECT 1 FROM conductor_route WHERE mode = 'active') AS active")
         return bool(cur.fetchone()["active"])

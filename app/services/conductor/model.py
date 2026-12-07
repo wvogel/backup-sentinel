@@ -26,7 +26,7 @@ class Task:
     `cluster_id` and `node`; a task seen only on a PBS carries `node=""` (it
     then occupies a datastore slot but no node). A backup task with a node name
     and `cluster_id None` blocks that node name in every cluster.
-    `ours` is required so that a foreign task is never taken for Sentinel's.
+    `ours` is required so that a foreign task is never taken for Backup Sentinel's.
     """
 
     kind: str  # backup | sync | verify | gc | prune | restore
@@ -101,7 +101,7 @@ class Guest:
 @dataclass(frozen=True, slots=True)
 class Copy:
     """A guest's backup group and where a route copies it (any cluster, whatever its switch: the offsite
-    datastore's switch decides what Sentinel does with the copy). From the database, not from PVE."""
+    datastore's switch decides what Backup Sentinel does with the copy). From the database, not from PVE."""
 
     cluster_id: int
     vmid: int
@@ -112,7 +112,7 @@ class Copy:
 @dataclass(frozen=True, slots=True)
 class Datastore:
     key: DsKey
-    mode: str  # off | dry_run | active (prune/GC/verify by Sentinel)
+    mode: str  # off | dry_run | active (prune/GC/verify by Backup Sentinel)
     slow: bool
     gc_interval_days: int
     verify_recheck_days: int
@@ -217,7 +217,7 @@ class State:
     # group -> its resolved retention (keep-* -> count), from the settings
     # chain (`settings.resolve_retention`). A group without one is not pruned.
     retention: Mapping[GroupKey, Mapping[str, int]] = field(default_factory=dict)
-    # (offsite group, snapshot time) whose protection Sentinel set itself -> the
+    # (offsite group, snapshot time) whose protection Backup Sentinel set itself -> the
     # source namespace it was set for (stored with the own task, provenance):
     # its latest successful own protect/unprotect of that snapshot is a protect.
     # Only such a protection is ever removed again (a human's never), and only
@@ -241,10 +241,10 @@ class State:
     # planner judges each one (`planner.restore_verdicts`) and emits no action.
     restore_queue: tuple[RestoreWant, ...] = ()
     # group -> seconds its last successful verify took (the observer's `verify_est`, from the task history with
-    # Sentinel's own tasks merged in): how long a verify of it would run (`planner.verify_wait`).
+    # Backup Sentinel's own tasks merged in): how long a verify of it would run (`planner.verify_wait`).
     verify_est_s: Mapping[GroupKey, int] = field(default_factory=dict)
     # datastore -> start of the latest verify there (any group, whoever started it; from the task history with
-    # Sentinel's own tasks merged in): whether the backup day's first verify has started (`planner._verify_order`).
+    # Backup Sentinel's own tasks merged in): whether the backup day's first verify has started (`planner._verify_order`).
     last_verify_start: Mapping[DsKey, datetime] = field(default_factory=dict)
     # Interrupted pulls: offsite group -> when the current streak of own pulls aborted at the window end began
     # (the first abort's end, else its start). Only while the group's LATEST own pull is such an abort and none

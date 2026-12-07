@@ -175,7 +175,7 @@ def _routes(
         raw = _raw(job)
         if str(raw.get("sync-direction") or "pull") != "pull" or not raw.get("remote"):
             continue
-        # stage 4: Sentinel's own pull slot and emergency sync jobs are no route of their own
+        # stage 4: Backup Sentinel's own pull slot and emergency sync jobs are no route of their own
         if str(raw.get("id") or job.get("job_id") or "").startswith("bs-") and str(
             raw.get("comment") or job.get("comment") or ""
         ).startswith(OWN_MARK):

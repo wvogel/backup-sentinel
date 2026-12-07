@@ -1,21 +1,21 @@
 """One replication line per route in the cluster diagram (pure).
 
-The stored PBS sync jobs (`pbs_sync_jobs`) include Sentinel's own: the schedule-less pull slot jobs
+The stored PBS sync jobs (`pbs_sync_jobs`) include Backup Sentinel's own: the schedule-less pull slot jobs
 (`bs-pull-…`) and the route's emergency sync job (`bs-esync-…`). They are not replications of their own: they
 copy what the route copies. So the diagram's job list is reduced to one line per place (offsite PBS, store,
 namespace, remote, remote store, remote namespace, direction):
 
-- a job is Sentinel's own by its id prefix AND its comment mark (`own`, set when the job list is read,
-  `pbs._own_sync_job`), or - for a row stored before that flag existed - by its id prefix AND Sentinel's own
+- a job is Backup Sentinel's own by its id prefix AND its comment mark (`own`, set when the job list is read,
+  `pbs._own_sync_job`), or - for a row stored before that flag existed - by its id prefix AND Backup Sentinel's own
   record of exactly that job on that PBS (a pull slot or the route's emergency sync job). An id alone never;
 - an own job never gets a line of its own beside a foreign (taken-over) job of the same place; a place with
   own jobs only keeps ONE line (a pull slot job first, else the emergency job);
-- the line of a route Sentinel pulls (mode active) shows the LATEST of the job's last run and Sentinel's own
+- the line of a route Backup Sentinel pulls (mode active) shows the LATEST of the job's last run and Backup Sentinel's own
   last successful pull on that route (from the own-task table); an own pull that failed after both is shown
   failed with its time; an own pull still open shows the line running. `sentinel` marks such a line (its
-  tooltip names the route only: Sentinel pulling is the norm);
-- the line of a route Sentinel knows but does not pull (mode dry run or off) carries `not_sentinel` = that mode
-  (the exception: the tooltip says "Nicht von Sentinel gezogen (Dry-Run)" / "(aus)").
+  tooltip names the route only: Backup Sentinel pulling is the norm);
+- the line of a route Backup Sentinel knows but does not pull (mode dry run or off) carries `not_sentinel` = that mode
+  (the exception: the tooltip says "Nicht von Backup Sentinel gezogen (Dry-Run)" / "(aus)").
 """
 
 from __future__ import annotations
@@ -99,7 +99,7 @@ def one_line_per_route(
     pulls: Mapping[int, Mapping[str, Any]],
 ) -> list[dict[str, Any]]:
     """The stored sync jobs as the diagram draws them (see the module docstring). `hosts`: PBS connection id ->
-    PBS host; `recorded`: (PBS host, job id) of Sentinel's pull slots and open emergency sync jobs; `routes`:
+    PBS host; `recorded`: (PBS host, job id) of Backup Sentinel's pull slots and open emergency sync jobs; `routes`:
     `conductor_route` rows; `pulls`: route id -> {"last_ok", "last_failed", "open_since", "open_upid"}."""
     rows = [dict(j) for j in jobs]
     routes = list(routes)
@@ -118,7 +118,7 @@ def one_line_per_route(
         route = _route_of(line, hosts, routes)
         if route is None:
             continue
-        if route.get("mode") != "active":  # the exception: a route Sentinel knows but does not pull
+        if route.get("mode") != "active":  # the exception: a route Backup Sentinel knows but does not pull
             line["not_sentinel"] = route.get("mode") or "off"
             continue
         line["sentinel"] = True

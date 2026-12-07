@@ -1,8 +1,8 @@
-"""What the observer adds for Sentinel's own pulls (stage 4): called once at the end of every observation.
+"""What the observer adds for Backup Sentinel's own pulls (stage 4): called once at the end of every observation.
 
 PBS records a sync job run per NAMESPACE (`syncjob`, worker id without a group), so on its own the observation
-cannot tell which group one of Sentinel's pull slot jobs is pulling, nor that a group was pulled this cycle
-before the hourly task-history sync stored it. This fills that in from Sentinel's own records:
+cannot tell which group one of Backup Sentinel's pull slot jobs is pulling, nor that a group was pulled this cycle
+before the hourly task-history sync stored it. This fills that in from Backup Sentinel's own records:
 
 (a) a running sync with an own UPID names the own row's group;
 (b) a running sync of a pull slot job (its `job_id`) that started after the slot was prepared (2 minutes
@@ -62,8 +62,8 @@ def apply(
     token_ids: frozenset[str],
     now: datetime,
 ) -> State:
-    """The state with Sentinel's own pulls laid in (see the module docstring). `token_ids` (Sentinel's
-    tokens) is kept for the logs of the caller; a slot job is Sentinel's by its id and MARK, whoever ran it."""
+    """The state with Backup Sentinel's own pulls laid in (see the module docstring). `token_ids` (Backup Sentinel's
+    tokens) is kept for the logs of the caller; a slot job is Backup Sentinel's by its id and MARK, whoever ran it."""
     from app.services.conductor.observer import backoff_until  # the observer imports this module
 
     pulls = [r for r in own_rows if r["kind"] == "sync"]
@@ -121,7 +121,7 @@ def apply(
 
 
 def _window_end_abort(row: Mapping[str, Any]) -> bool:
-    """An own pull Sentinel aborted at the window end that did not end OK after all (PBS may finish it before
+    """An own pull Backup Sentinel aborted at the window end that did not end OK after all (PBS may finish it before
     the abort lands: then it is a completed pull)."""
     return row["ok"] is not True and str(row.get("detail") or "").startswith(WINDOW_END_DETAIL)
 

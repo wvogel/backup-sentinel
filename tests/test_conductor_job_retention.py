@@ -1,4 +1,4 @@
-"""What today's prune jobs keep per namespace, whether Sentinel would keep less, and "do not prune" in the
+"""What today's prune jobs keep per namespace, whether Backup Sentinel would keep less, and "do not prune" in the
 retention chain (pure: no database)."""
 
 import unittest
@@ -320,7 +320,7 @@ class PbsPruneSelection(unittest.TestCase):
 
 class Simulation(unittest.TestCase):
     """Task 9c: which rule decides - a chronological REPLAY on a regular history: PVE prunes after each backup,
-    the PBS jobs and (on an ACTIVE datastore) Sentinel once a day; each prunes what the others left."""
+    the PBS jobs and (on an ACTIVE datastore) Backup Sentinel once a day; each prunes what the others left."""
 
     NOW = datetime(2026, 11, 29, 22, 0, tzinfo=UTC)
 
@@ -359,7 +359,7 @@ class Simulation(unittest.TestCase):
         self.assertEqual(found.combined.count, found.pbs.count)
 
     def test_alone_and_rules_that_keep_everything(self) -> None:
-        found = self.sim({"keep-last": 3}, [{}], {})  # a job without keep, Sentinel "do not prune"
+        found = self.sim({"keep-last": 3}, [{}], {})  # a job without keep, Backup Sentinel "do not prune"
         self.assertEqual((found.verdict, found.others_prune), ("decisive", False))
         self.assertIsNone(found.pbs)  # no PBS job prunes there
 

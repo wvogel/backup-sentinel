@@ -1,4 +1,4 @@
-"""Switching a cluster to `active` and handing it back (stage 3): Sentinel then runs the cluster's backups.
+"""Switching a cluster to `active` and handing it back (stage 3): Backup Sentinel then runs the cluster's backups.
 
 `take(cluster_id, by, now, confirmed=...)` - the checked takeover, in this order, under a named lock per cluster
 and the engine's advisory lock (so no tick and no push runs in between):
@@ -6,7 +6,7 @@ and the engine's advisory lock (so no tick and no push runs in between):
 1. the gate: the fresh readiness checklist (`readiness.check_cluster(fresh=True)`, groups DRY_RUN and ACTIVE,
    with `readiness_backup`'s rows): any row that is not ready and not informational refuses - nothing is sent;
 2. the coverage (D8, one target per guest), computed fresh: every (guest, storage) pair an ENABLED job covers
-   today that Sentinel will not back up afterwards must be in `confirmed` (the tokens "<vmid>@<storage>" the
+   today that Backup Sentinel will not back up afterwards must be in `confirmed` (the tokens "<vmid>@<storage>" the
    admin ticked in the preview); a pair not confirmed - also one new since the preview - refuses;
 3. `emergency_backup.ensure`: every emergency backup job the cluster needs exists with a confirmed schedule,
    else it stops here (nothing of the cluster's own jobs was touched);
@@ -83,14 +83,14 @@ class Coverage:
 
 @dataclass(frozen=True)
 class Changed:
-    """A guest Sentinel backs up differently from today's jobs: `new` (no job covers it today) or `cadence`
-    (its job's cadence differs from Sentinel's). Confirmed like a dropped pair (`token`)."""
+    """A guest Backup Sentinel backs up differently from today's jobs: `new` (no job covers it today) or `cadence`
+    (its job's cadence differs from Backup Sentinel's). Confirmed like a dropped pair (`token`)."""
 
     vmid: int
     name: str
     kind: str  # "new" | "cadence"
     before: str  # the job's cadence ("" for new)
-    after: str  # Sentinel's cadence
+    after: str  # Backup Sentinel's cadence
 
     @property
     def token(self) -> str:
@@ -151,7 +151,7 @@ def coverage_of(
     all_vmids: set[int],
     places: Mapping[str, str] | None = None,
 ) -> Coverage:
-    """Per guest the ONE target Sentinel will use, and every (guest, storage) pair an enabled job covers today
+    """Per guest the ONE target Backup Sentinel will use, and every (guest, storage) pair an enabled job covers today
     that differs from it (D8)."""
     places = places or {}
     guests = sorted(guests, key=lambda g: g["vmid"])
@@ -235,7 +235,7 @@ def coverage(cluster_id: int, jobs: list[dict[str, Any]] | None = None) -> Cover
 
 
 def to_disable(jobs: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """ALL enabled backup jobs of the cluster that are not Sentinel's own (D8: none is left running)."""
+    """ALL enabled backup jobs of the cluster that are not Backup Sentinel's own (D8: none is left running)."""
     return [dict(j) for j in sorted(jobs, key=lambda j: str(j.get("id") or "")) if enabled(j)
             and not pve_write.is_own_job(j)]  # fmt: skip
 
@@ -286,7 +286,7 @@ def owner_warnings(cluster_id: int, cov: Coverage | None = None) -> list[OwnerWa
 
 
 def gate_of(checks: Iterable[Check]) -> list[Check]:
-    """The rows that refuse the takeover: of the rows Sentinel's own backups need
+    """The rows that refuse the takeover: of the rows Backup Sentinel's own backups need
     (`readiness_backup.blocks_activation`, an explicit allow-list), every one that is not ready and not
     informational. Every other row is shown, never refuses."""
     from app.services.conductor import readiness_backup
@@ -433,7 +433,9 @@ def _take(cluster_id: int, by: str, now: datetime, confirmed: set[str], t: Any) 
             if jid not in remembered_open:  # an open row keeps the true original (an earlier take stopped half-way)
                 row_id = db.remember_cluster_takeover(cluster_id, KIND, jid, job, now)
             switch = pve_write.set_backup_job_enabled(cluster, jid, False)
-            if not switch.sent:  # I3: off already (someone switched it off since the preview): Sentinel changed nothing
+            if (
+                not switch.sent
+            ):  # I3: off already (someone switched it off since the preview): Backup Sentinel changed nothing
                 if row_id is not None:
                     db.mark_restored(row_id, now)
                 continue
@@ -572,7 +574,7 @@ def no_return(cluster_id: int, by: str, now: datetime) -> bool:
     """Close the hand-back of an ACTIVE cluster for good (the button "Kein Zurück"): from now on `hand_back`
     refuses, the box offers no hand-back and the tab "Betrieb" shows no takeover checklist. The remembered PVE
     jobs are DISCARDED (their rows closed; in PVE they stay switched off as they are): the emergency backup jobs
-    are Sentinel's own from then on - a new one takes nothing from a former job, and the next push removes what
+    are Backup Sentinel's own from then on - a new one takes nothing from a former job, and the next push removes what
     an existing one once took over (`emergency_backup.CARRIED_KEYS`). False: the cluster is not active, or it
     was closed already."""
     with db.try_named_lock(LOCK_NAME, str(cluster_id)) as got:
@@ -650,7 +652,7 @@ def page_view(cluster_id: int, now: datetime) -> dict[str, Any]:
 
 def expected_from_conductor(cluster_id: int, vms: list[dict[str, Any]]) -> bool:
     """For a cluster in `active` the guests' expected backup kind and storages come from the CONDUCTOR (its jobs
-    are switched off, only Sentinel's emergency jobs are left): `backup_kind` daily/weekly (hourly counts as
+    are switched off, only Backup Sentinel's emergency jobs are left): `backup_kind` daily/weekly (hourly counts as
     daily) or none, `backup_storages` the one target. Returns whether it applied (other clusters: untouched)."""
     if db.get_conductor_cluster(cluster_id).get("mode") != "active":
         return False

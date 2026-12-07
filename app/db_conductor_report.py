@@ -36,7 +36,7 @@ def rollup_decision_days(since_day: date, tz: str) -> int:
 
 
 def own_tasks_between(start: datetime, end: datetime) -> list[dict[str, Any]]:
-    """Sentinel's own tasks started in [start, end), oldest first."""
+    """Backup Sentinel's own tasks started in [start, end), oldest first."""
     with connect() as conn, conn.cursor() as cur:
         cur.execute(
             "SELECT pbs_host, store, ns, grp, kind, started_at, ended_at, ok, detail, snapshot_time"
@@ -69,8 +69,8 @@ def conductor_audit_between(start: datetime, end: datetime) -> list[dict[str, An
 
 
 def route_pull_states() -> dict[int, dict[str, Any]]:
-    """Per route: the end of Sentinel's last successful and last failed own pull, and the start and UPID of
-    an own pull still open (the cluster diagram's line of a route Sentinel pulls; DB only)."""
+    """Per route: the end of Backup Sentinel's last successful and last failed own pull, and the start and UPID of
+    an own pull still open (the cluster diagram's line of a route Backup Sentinel pulls; DB only)."""
     with connect() as conn, conn.cursor() as cur:
         cur.execute(
             "SELECT route_id, MAX(ended_at) FILTER (WHERE ok) AS last_ok,"

@@ -1,4 +1,4 @@
-"""backup_exec: Sentinel starts, settles and aborts the backups of a cluster in `active` (stage 3). Against the
+"""backup_exec: Backup Sentinel starts, settles and aborts the backups of a cluster in `active` (stage 3). Against the
 fake PVE and the database (gated: TRUNCATEs tables); the PBS's running tasks are a list of the test's."""
 
 import os
@@ -301,7 +301,7 @@ class StartAndSettle(ExecCase):
         assert len(self.posts()) == 1  # one start beside the verify, not two
 
     def test_running_pulls_take_no_backup_slot_also_on_a_slow_datastore(self) -> None:
-        # stage 4: Sentinel's own pulls (and foreign syncs) out of and into the datastore never hold a backup
+        # stage 4: Backup Sentinel's own pulls (and foreign syncs) out of and into the datastore never hold a backup
         pull = {"kind": "sync", "store": STORE, "ns": "", "group": "vm/900", "upid": "UPID:pull-a"}
         self.pbs_tasks = [pull, {**pull, "group": "vm/901", "upid": "UPID:pull-b"}]
         self.act(self.action(100), self.action(101, "pve-node-2"), obs=self.obs(slow=True))
@@ -642,7 +642,7 @@ class NightWindow(EndToEnd):
         for when in (self.at("07:05", day=30), self.at("12:00", day=30), self.at("18:31", day=30)):
             assert "101" not in self.tick_at(when)
         assert [c for c in self.fake.writes() if c[0] == "DELETE"] == []  # never aborted for the window
-        assert self.own(101)["ended_at"] is None  # still running, still Sentinel's
+        assert self.own(101)["ended_at"] is None  # still running, still Backup Sentinel's
         assert "101" not in [p[2]["vmid"] for p in self.posts()[1:]]  # not started again while it runs
 
 

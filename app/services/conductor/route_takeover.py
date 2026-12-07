@@ -1,14 +1,14 @@
 """A route switched to `active` through a checked takeover of its sync jobs, and handed back (stage 4).
 
 `take(route_id, by, now, confirmed=)`: the fresh checklist (`route_readiness.check_route`) must have no ✗ and
-no ? (a confirmable ✗ - Sentinel would copy less than today, D7 - only with the admin's explicit confirmation,
+no ? (a confirmable ✗ - Backup Sentinel would copy less than today, D7 - only with the admin's explicit confirmation,
 audited). Then, under the engine's lock (a tick does not run meanwhile): every exact sync job of the route is
 REMEMBERED (its configuration as read, owner and schedule included) and only then loses its `schedule` (sync
 jobs have no `disable`); the route's emergency sync job is created; slot 0 is prepared; the route is set to
 `active`. A write failing half-way stops there: the mode stays, the result names what was already switched off,
 and the hand-back undoes it (it is remembered).
 
-`hand_back(route_id, by, now)`: the route goes back to Dry-Run FIRST (no new pull from then on); Sentinel's own
+`hand_back(route_id, by, now)`: the route goes back to Dry-Run FIRST (no new pull from then on); Backup Sentinel's own
 running pulls are NOT aborted (D4); each remembered job is restored exactly to its remembered schedule - unless
 it is gone, has a schedule again, or anything else of it changed since: then it is left as it is, reported
 (WARNING, audit) and closed. The emergency sync job is removed; idle slot jobs are deleted (busy ones by the
@@ -131,7 +131,7 @@ def _take(route_id: int, by: str, now: datetime, confirmed: bool) -> RouteTakeRe
     result.ok = True
     details = f"mode {old} -> active; disabled: {', '.join(result.disabled) or '-'}"
     if confirmed and any(c.confirm for c in checks if c.ok is False):
-        details += "; confirmed: Sentinel copies less than today's jobs"
+        details += "; confirmed: Backup Sentinel copies less than today's jobs"
     if result.emergency_pending:
         details += "; emergency sync job left to the next push"
     _audit(by, "conductor.route_activate", _target(route), details)

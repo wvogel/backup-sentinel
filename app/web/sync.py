@@ -517,7 +517,7 @@ def record_pve_storages(cluster: dict, storages: list[dict] | None) -> None:
     except Exception as exc:
         logger.warning("Storing the storages of %s failed: %s", cluster["name"], exc)
         return
-    try:  # a storage/job Sentinel switched off in PVE that no longer exists: its row can never be restored
+    try:  # a storage/job Backup Sentinel switched off in PVE that no longer exists: its row can never be restored
         from app.services.conductor import pve_retention
 
         pve_retention.close_gone(cluster["id"], datetime.now(UTC))
@@ -708,7 +708,7 @@ def weekly_report_email(*, inline_images: bool = True) -> tuple[str, str, str, d
     stats = db.weekly_backup_stats(now - timedelta(days=7))
     vm_rows = db.vm_governance_rows()
     report = weekly_report.collect(vm_rows, datastores, stats, now, db.cluster_summaries(vm_rows=vm_rows))
-    if (conductor := conductor_report.weekly_section(now)) is not None:  # stage 5: what Sentinel ran itself
+    if (conductor := conductor_report.weekly_section(now)) is not None:  # stage 5: what Backup Sentinel ran itself
         report.infos.append(conductor)
     pngs = {"wordmark": email_assets.wordmark_png()}
     if logo := email_assets.brand_logo_png():
@@ -912,7 +912,7 @@ def conductor_tick() -> None:
         _emergency_failure = failure
     else:
         _emergency_failure = None
-    # --- stage 3: Sentinel's emergency backup jobs on PVE (a try of its own) ---
+    # --- stage 3: Backup Sentinel's emergency backup jobs on PVE (a try of its own) ---
     try:
         emergency_backup.push(now)
     except Exception as exc:

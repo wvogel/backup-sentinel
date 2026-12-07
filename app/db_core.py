@@ -663,7 +663,7 @@ def init_db() -> None:
             cur.execute(
                 "CREATE INDEX IF NOT EXISTS idx_conductor_takeover_store ON conductor_takeover (pbs_host, store)"
             )
-            # PVE's own retention switched off by Sentinel (migration 30): per cluster, one open row per object.
+            # PVE's own retention switched off by Backup Sentinel (migration 30): per cluster, one open row per object.
             cur.execute("ALTER TABLE conductor_takeover ADD COLUMN IF NOT EXISTS cluster_id BIGINT")
             cur.execute(
                 "CREATE UNIQUE INDEX IF NOT EXISTS idx_conductor_takeover_pve ON conductor_takeover (cluster_id, job_id)"
@@ -717,7 +717,7 @@ def init_db() -> None:
             cur.execute("ALTER TABLE pbs_sync_jobs ADD COLUMN IF NOT EXISTS remote_pbs_id BIGINT")
             cur.execute("ALTER TABLE pbs_sync_jobs ADD COLUMN IF NOT EXISTS running_since TIMESTAMPTZ")
             cur.execute("ALTER TABLE pbs_sync_jobs ADD COLUMN IF NOT EXISTS running_upid TEXT")
-            # Sentinel's own pull slot / emergency sync jobs (migration 39).
+            # Backup Sentinel's own pull slot / emergency sync jobs (migration 39).
             cur.execute("ALTER TABLE pbs_sync_jobs ADD COLUMN IF NOT EXISTS own BOOLEAN NOT NULL DEFAULT FALSE")
             # Progress is asked live and never stored (column of v2.26–v2.29).
             cur.execute("ALTER TABLE pbs_sync_jobs DROP COLUMN IF EXISTS running_percent")

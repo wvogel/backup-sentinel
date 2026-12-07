@@ -118,7 +118,7 @@ class RunBoxTest(ClusterPageCase):
     def test_just_switched_on_says_so(self) -> None:
         box = self.box()
         self.assertIn("No decisions yet – the first round runs within a minute.", box)
-        self.assertIn("At the moment Sentinel would not start anything.", box)
+        self.assertIn("At the moment Backup Sentinel would not start anything.", box)
 
     def test_virtual_bars_are_hatched_real_ones_are_not(self) -> None:
         start = self.now - timedelta(hours=2)
@@ -157,7 +157,7 @@ class RunBoxTest(ClusterPageCase):
             ),
             decision(self.cid, "start_sync", self.now - timedelta(minutes=5), self.now + timedelta(hours=1)),
         )
-        self.assertIn("Sentinel would now be running 2 backups and 1 sync.", self.box(VIEWER))
+        self.assertIn("Backup Sentinel would now be running 2 backups and 1 sync.", self.box(VIEWER))
 
     def test_the_table_lists_the_latest_decisions_newest_first(self) -> None:
         rows = [
@@ -234,7 +234,7 @@ class RunBoxTest(ClusterPageCase):
             self.assertNotIn("aria-label", bar)  # derived from data-tooltip there
             self.assertIn("data-tooltip", bar)
         self.assertNotIn('role="presentation"', html)
-        self.assertIn('role="group" aria-label="node-a: Sentinel"', html)
+        self.assertIn('role="group" aria-label="node-a: Backup Sentinel"', html)
         script = (ROOT / "static/js/run-box.js").read_text()
         for needle in (
             "ArrowLeft",
@@ -314,10 +314,10 @@ class RunBoxTest(ClusterPageCase):
         set_language("de")
         run = self.box()
         self.assertIn("<legend>Dry-Run <span", run)
-        self.assertIn("Im Moment würde Sentinel nichts starten.", run)
+        self.assertIn("Im Moment würde Backup Sentinel nichts starten.", run)
         self.assertIn("Jobs heute", run)
 
-    # --- a datastore in active: what Sentinel really did ---
+    # --- a datastore in active: what Backup Sentinel really did ---
 
     def activate(self) -> None:
         db.set_conductor_cluster(self.cid, mode="off")
@@ -334,8 +334,8 @@ class RunBoxTest(ClusterPageCase):
             self.assertIn("data-run-fragment", self.page(headers))
             box = self.box(headers)
             self.assertIn("<legend>Activity <span", box)
-            self.assertIn("Sentinel is not running anything at the moment.", box)
-            self.assertNotIn("rt-chip is-active", box)  # Sentinel conducting is the norm: no chip says so
+            self.assertIn("Backup Sentinel is not running anything at the moment.", box)
+            self.assertNotIn("rt-chip is-active", box)  # Backup Sentinel conducting is the norm: no chip says so
             self.assertNotIn(">active</span>", box)
             self.assertNotIn('data-lane="node:', box)
             lane = box[
@@ -360,10 +360,10 @@ class RunBoxTest(ClusterPageCase):
         chart = run[run.index('class="rt-chart"') : run.index('class="rt-legend"')]
         self.assertEqual(len(re.findall(r'<rect class="rt-bar[^"]*is-gc', chart)), 1)
         self.assertIn("is-own", chart)
-        # Sentinel is the norm: no S beside the bar, no "started by Sentinel" in its text or the legend
+        # Backup Sentinel is the norm: no S beside the bar, no "started by Backup Sentinel" in its text or the legend
         self.assertNotIn(">S</text>", chart)
-        self.assertNotIn("Started by Sentinel", chart)
-        self.assertNotIn("started by Sentinel", run)
+        self.assertNotIn("Started by Backup Sentinel", chart)
+        self.assertNotIn("started by Backup Sentinel", run)
         self.assertNotIn("is-foreign", chart)
 
     def test_the_decision_list_shows_results_and_held_actions(self) -> None:
@@ -397,7 +397,7 @@ class RunBoxTest(ClusterPageCase):
                              ns="", grp="vm/100", upid="UPID:pve-node-1:x", started_at=self.now - timedelta(minutes=3))  # fmt: skip
         self.decide(decision(None, "start_verify", self.now - timedelta(minutes=5), self.now + timedelta(hours=1)))
         line = timeline_view.lines_by_cluster(self.now)[self.cid]
-        self.assertEqual(line, "1 backup is running right now. Dry run: Sentinel would now be running 1 verify.")
+        self.assertEqual(line, "1 backup is running right now. Dry run: Backup Sentinel would now be running 1 verify.")
         box = self.box()
         self.assertIn("1 backup is running right now.", box)
         # the reverse: the cluster in dry run, its datastore active with an own verifyning
@@ -410,7 +410,7 @@ class RunBoxTest(ClusterPageCase):
         self.decide(decision(self.cid, "start_backup", self.now - timedelta(minutes=5), self.now + timedelta(hours=1)))
         self.assertEqual(
             timeline_view.lines_by_cluster(self.now)[self.cid],
-            "1 verify is running right now. Dry run: Sentinel would now be running 1 backup.",
+            "1 verify is running right now. Dry run: Backup Sentinel would now be running 1 backup.",
         )
 
     def test_an_active_cluster_shows_its_night_in_one_line(self) -> None:
@@ -511,7 +511,7 @@ class RunBoxTest(ClusterPageCase):
         with mock.patch("app.db.list_own_tasks", side_effect=AssertionError("unbounded read")):
             self.box()
 
-    # --- Sentinel is the norm: the exception is marked; zoom and pan ---
+    # --- Backup Sentinel is the norm: the exception is marked; zoom and pan ---
 
     def test_a_verify_not_sentinels_on_an_active_datastore_is_drawn_dashed_and_listed_foreign(self) -> None:
         self.activate()
@@ -521,18 +521,18 @@ class RunBoxTest(ClusterPageCase):
         chart = run[run.index('class="rt-chart"') : run.index('class="rt-legend"')]
         (bar,) = re.findall(r'<rect class="rt-bar[^"]*is-verify[^>]*>', chart)
         self.assertIn("is-foreign", bar)
-        self.assertIn('data-tooltip="Not started by Sentinel\nVerify', bar)
+        self.assertIn('data-tooltip="Not started by Backup Sentinel\nVerify', bar)
         legend = run[run.index('class="rt-legend"') :]
-        self.assertIn("dashed: not started by Sentinel", legend)
+        self.assertIn("dashed: not started by Backup Sentinel", legend)
         self.assertIn("rt-swatch is-real is-ink is-foreign", legend)
         jobs = re.search(r'<table class="rt-table rt-rows">.*?</table>', run, re.S).group(0)
         self.assertIn('<span class="rt-foreign" aria-hidden="true">foreign</span>', jobs)
-        self.assertIn('<span class="sr-only">Not started by Sentinel</span>', jobs)
+        self.assertIn('<span class="sr-only">Not started by Backup Sentinel</span>', jobs)
         from app.i18n import set_language
 
         set_language("de")
         run = self.box()
-        self.assertIn("gestrichelt: nicht von Sentinel gestartet", run)
+        self.assertIn("gestrichelt: nicht von Backup Sentinel gestartet", run)
         self.assertIn(">fremd</span>", run)
 
     def test_the_toolbar_zooms_the_track_and_survives_the_refresh(self) -> None:

@@ -1,10 +1,10 @@
-"""The readiness rows of stage 3 (backups by Sentinel on a cluster), registered in readiness.py's ACTIVE group.
+"""The readiness rows of stage 3 (backups by Backup Sentinel on a cluster), registered in readiness.py's ACTIVE group.
 
 - `cluster_dry_run`: the cluster is in dry run (no minimum time: the operator removed it on 2026-11-29) or active;
 - `target_conflicts` (D8): no guest whose target is undecided (the jobs write it to several storages and it has
   no setting of its own: the guest table's "entscheiden");
 - `cluster_jobs`: in dry run one note listing every enabled PVE backup job (all are switched off by the
-  takeover), a legacy `vzdump.cron` job ✗; when active ✗ per enabled job that is not Sentinel's own (drift);
+  takeover), a legacy `vzdump.cron` job ✗; when active ✗ per enabled job that is not Backup Sentinel's own (drift);
 - `hourly_retention` (D3): every hourly guest's resolved retention keeps hourly snapshots (keep-hourly);
 - `emergency_backup`: when active ✗ per wanted emergency job missing on PVE, per job not pushed for two days, per
   schedule text PVE did not confirm; in dry run a note listing the jobs the takeover will create, and that
@@ -23,7 +23,7 @@ from app.services.conductor import proposal_store
 from app.services.conductor.readiness import Check, Context, _Reader
 from app.services.conductor.settings import MARK
 
-_OWN_PREFIX = "bs-emg-"  # (the PVE writer's OWN_JOB_PREFIX) a job of Sentinel's own: this prefix AND the mark
+_OWN_PREFIX = "bs-emg-"  # (the PVE writer's OWN_JOB_PREFIX) a job of Backup Sentinel's own: this prefix AND the mark
 
 
 def _own(job: dict) -> bool:
@@ -179,7 +179,7 @@ CHECKS: dict[str, Callable[[Context, _Reader], list[Check]]] = {
 }
 
 
-# --- what Sentinel's own backups need of the guests' TARGETS (only those) ---
+# --- what Backup Sentinel's own backups need of the guests' TARGETS (only those) ---
 
 
 def _targets(ctx: Context) -> list[dict]:
@@ -194,7 +194,7 @@ def _targets(ctx: Context) -> list[dict]:
 
 def _target_pbs(ctx: Context, rd: _Reader) -> list[Check]:
     """Each target PBS answers, and its connection may list every task (Sys.Audit on /system/tasks): without
-    that Sentinel cannot see the datastore's backup slots and starts nothing there."""
+    that Backup Sentinel cannot see the datastore's backup slots and starts nothing there."""
     from app.services import job_view
     from app.services.conductor.executor import connection_for
 
@@ -282,7 +282,7 @@ def _target_keep(ctx: Context, rd: _Reader) -> list[Check]:
 
 
 def _backup_rights(ctx: Context, rd: _Reader) -> list[Check]:
-    """R7: the PVE token's rights Sentinel's backups need - VM.Backup on /vms, Sys.Modify on / (the job changes,
+    """R7: the PVE token's rights Backup Sentinel's backups need - VM.Backup on /vms, Sys.Modify on / (the job changes,
     performance/bwlimit), Datastore.AllocateSpace and Datastore.Allocate on the TARGET storages (the vzdump; the
     emergency jobs are created there), Datastore.AllocateSpace on the fleecing storages. (Datastore.Allocate on
     the storages of the jobs to switch off: row `cluster_jobs`.) Not every PBS storage of the cluster."""

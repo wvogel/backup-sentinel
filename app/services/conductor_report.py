@@ -1,10 +1,10 @@
-"""Conductor activity for the reports (stage 5): what Sentinel ran itself, what it held back on purpose,
+"""Conductor activity for the reports (stage 5): what Backup Sentinel ran itself, what it held back on purpose,
 and every switch and takeover — per datastore, for a period.
 
 `summarize(...)` is pure; `section(...)` reads (no call to PVE or PBS) and summarizes. Counting rules (the
 operator's report rules):
 
-- per datastore and kind: carried out (ok), failed, aborted, outcome unknown — from Sentinel's own tasks
+- per datastore and kind: carried out (ok), failed, aborted, outcome unknown — from Backup Sentinel's own tasks
   (`conductor_tasks`) started in the period; a running one is not counted. A failed, aborted or unknown
   attempt followed later in the period by a successful one of the same group, kind and snapshot is
   superseded and not counted at all;
@@ -264,7 +264,7 @@ def _route_events(
     tz: ZoneInfo,
 ) -> list[dict[str, Any]]:  # fmt: skip
     """Stage 4's events of one route: its switch, and for a takeover / hand-back the PBS sync jobs whose
-    schedule Sentinel took away / gave back (ids only) and the emergency sync job created / removed. A takeover
+    schedule Backup Sentinel took away / gave back (ids only) and the emergency sync job created / removed. A takeover
     stopped half-way is no takeover, but the jobs it already took over are listed (they were changed)."""
     details = str(row.get("details") or "")
     shown, stores = _route_target(str(row.get("target") or ""), names)
@@ -537,7 +537,7 @@ def weekly_lines(section_data: Mapping[str, Any] | None) -> list[tuple[str, str]
 
 
 def weekly_section(now: datetime) -> Any:
-    """The weekly report's section "what Sentinel ran itself" over the last WEEKLY_DAYS days (a
+    """The weekly report's section "what Backup Sentinel ran itself" over the last WEEKLY_DAYS days (a
     `weekly_report.Section`), or None when nothing happened. Never raises: the weekly mail goes out without
     it when it cannot be read (logged)."""
     import logging

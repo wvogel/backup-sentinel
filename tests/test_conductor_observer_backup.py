@@ -1,4 +1,4 @@
-"""The observer sees Sentinel's own backups on PVE and the clusters' switches (stage 3; gated: TRUNCATEs tables,
+"""The observer sees Backup Sentinel's own backups on PVE and the clusters' switches (stage 3; gated: TRUNCATEs tables,
 every API fetcher is patched)."""
 
 import os

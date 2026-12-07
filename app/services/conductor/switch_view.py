@@ -68,7 +68,7 @@ def describe(row: Mapping[str, Any] | None, now: datetime) -> str:
 
 
 def nav_state(now: datetime) -> str:
-    """The marker at the Backup nav item by the operator's switch and Sentinel's own work: stopped | paused |
+    """The marker at the Backup nav item by the operator's switch and Backup Sentinel's own work: stopped | paused |
     running (an own task is open) | "" (the dry run is the caller's to add; nothing conducted and no switch
     set: no marker, as in production today)."""
     sw = global_switch(db.list_switches(), now)["state"]

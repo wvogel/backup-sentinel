@@ -395,7 +395,7 @@ def _settle_one(
         ok, detail = None, (f"{detail}: unknown" if detail else "unknown")
     elif exit_text == "OK" or exit_text.startswith("WARNINGS"):  # PBS's own reading of a task's end
         ok, detail = True, (detail or (exit_text if exit_text != "OK" else ""))
-    elif detail.startswith(ABORT_PREFIX):  # Sentinel aborted it: no result, and no failure to back off from
+    elif detail.startswith(ABORT_PREFIX):  # Backup Sentinel aborted it: no result, and no failure to back off from
         ok, detail = None, f"{detail}: {exit_text}"
     elif "abort" in exit_text.lower():  # aborted by someone else ("abort requested - aborting task"): no failure
         ok, detail = None, exit_text
@@ -676,7 +676,7 @@ class _Run:
         return False
 
     def abort_on_stop(self) -> None:
-        """Global stop: every own OPEN verify, whatever its datastore's mode now (stop ends what Sentinel
+        """Global stop: every own OPEN verify, whatever its datastore's mode now (stop ends what Backup Sentinel
         started), once - the detail remembers it. Never a GC."""
         for upid, own in sorted(self.own.items(), key=lambda item: item[1]["id"]):
             if own["kind"] != "verify" or self._sent_already(own):
@@ -819,7 +819,7 @@ class _Run:
 
     def _live_flag_allows(self, action: Action, conn: Mapping[str, Any], snapshot: datetime) -> bool:
         """The live flag decides, not the listing: a protect only of a copy PBS shows unprotected now (one
-        already protected is left alone and NOT recorded - a human's protection never becomes Sentinel's);
+        already protected is left alone and NOT recorded - a human's protection never becomes Backup Sentinel's);
         an unprotect only while the SOURCE (read through its own PBS's connection) shows a live `false`.
         Unreadable: nothing. A live `true` holds the action for `_LIVE_HOLD` without asking again (the planner
         plans it every minute; the hold only delays, never adds, a write)."""

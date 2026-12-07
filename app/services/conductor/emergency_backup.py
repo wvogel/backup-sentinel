@@ -1,28 +1,32 @@
-"""Sentinel's emergency backup jobs on PVE: a dead-man's switch for every cluster switched to `active` (stage 3).
+"""Backup Sentinel's emergency backup jobs on PVE: a dead-man's switch for every cluster switched to `active` (stage 3).
 
-While Sentinel runs a cluster's backups itself, the cluster's own PVE backup jobs are disabled (the takeover).
-So that a Sentinel that dies does not leave the guests without backups, Sentinel keeps ONE PVE backup job of its
+While Backup Sentinel runs a cluster's backups itself, the cluster's own PVE backup jobs are disabled (the takeover).
+So that a Backup Sentinel that dies does not leave the guests without backups, Backup Sentinel keeps ONE PVE backup job of its
 own per target storage and cadence (`daily`, `weekly`): id `bs-emg-<d|w>-<sha1(storage)[:10]>`, comment `COMMENT`,
-`mode=snapshot`, `remove=0` (pruning stays Sentinel's), `repeat-missed=0`, the cluster's default fleecing (a
+`mode=snapshot`, `remove=0` (pruning stays Backup Sentinel's), `repeat-missed=0`, the cluster's default fleecing (a
 guest's or node's own fleecing cannot be expressed in a shared job: accepted), `notification-mode=
 notification-system` (as on the real jobs, live facts; whether that reaches a person: fact 6, readiness asks).
-Each guest is in the job of its ONE Sentinel target: the default storage's daily job selects `all=1` and excludes
+Each guest is in the job of its ONE Backup Sentinel target: the default storage's daily job selects `all=1` and excludes
 every guest not in it (no backup, templates, other target, weekly), every other job lists its guests (`vmid=`);
 an empty list makes no job. Hourly guests are in the daily job (no hourly emergency job: accepted). The jobs carry
 the `notes-template` and `performance` of the taken-over job of the same storage and cadence, nothing else of it.
 
 The schedule is a DAY RANGE to the end of the month, `YYYY-MM-DD..<last> HH:MM` (weekly `<wkd> YYYY-MM-DD..<last>
 HH:MM`), in the time zone of the cluster's first online node (`GET /nodes/{node}/time`, seen live). While
-Sentinel is alive `push` moves the start forward so the job never fires: at night (from `start + 2 h` to the
-night's end) the daily job's fire time is `ceil_hour(now + 2 h)` (a Sentinel dying at night is replaced about
+Backup Sentinel is alive `push` moves the start forward so the job never fires: at night (from `start + 2 h` to the
+night's end) the daily job's fire time is `ceil_hour(now + 2 h)` (a Backup Sentinel dying at night is replaced about
 2 hours later), in the day the next `start + 2 h` at or after `now + 2 h` - but when `now + 2 h` already lies in
-the coming night, `ceil_hour(now + 2 h)` (deviation from the plan's text: otherwise a Sentinel dying between
+the coming night, `ceil_hour(now + 2 h)` (deviation from the plan's text: otherwise a Backup Sentinel dying between
 the backup day's start and the night window would leave that night uncovered). The weekly job fires on the
 weekly day at `start + 2 h`. Each schedule text is checked with `GET /cluster/jobs/schedule-analyze` before it
 is written: its first event must be the intended fire time (60 s slack), else nothing is written, a WARNING is
 logged once a day and readiness says so. At most one schedule write per job per hour at night and per day
-otherwise - and always when the written fire time is less than an hour ahead (so it never fires while Sentinel
-is alive). Accepted limitations: the recurrence ends at the end of that calendar month; after Sentinel's death
+otherwise - and always when the written fire time is less than an hour ahead (so it never fires while Backup Sentinel
+is alive). A daily job whose guests ALL have their own backup of this backup day (started at or after the day's
+start, ended well) has nothing left to save that night: its fire time is the next evening's `start + 2 h`, not
+two hours from now (2026-12-07: jobs that fired at 20:30 saved every guest a second time, two hours after
+Backup Sentinel had). A schedule that cannot be moved (PVE refuses or does not confirm) is told at once
+(`emergency_backup_not_moved`: which jobs, why, when they fire). Accepted limitations: the recurrence ends at the end of that calendar month; after Backup Sentinel's death
 all nodes start their backups at the same time.
 
 `push(now)` runs in every conductor tick (`app.web.sync.conductor_tick`, right after the emergency prune jobs,
@@ -32,11 +36,11 @@ the cluster's stop skip it: the emergency jobs take over; pause pushes on) and e
 off (an open `pve_backup_job` row) its jobs are kept current (nothing created), else they are removed. Missing jobs are created
 (remembered BEFORE the create), the guests/exclude/fleecing are updated when they differ, own jobs no longer
 wanted are deleted (their rows closed). Errors are logged once per job per day; one cluster's failure never
-stops another's. Only a job with OWN_JOB_PREFIX whose comment starts with the mark is Sentinel's: anything else
+stops another's. Only a job with OWN_JOB_PREFIX whose comment starts with the mark is Backup Sentinel's: anything else
 is never written or deleted (the writer refuses as well).
 
 `is_emergency_run(cluster_id, started)`: whether a finished scheduled run (id "", user root@pam) started within
-10 minutes after a fire time of a schedule text Sentinel wrote or found on its own job (remembered per job, also
+10 minutes after a fire time of a schedule text Backup Sentinel wrote or found on its own job (remembered per job, also
 the text a push overwrote): the observer then lets that node settle until the snapshots are listed.
 """
 
@@ -106,6 +110,8 @@ class WantedJob:
 class EnsureResult:
     created: list[str] = field(default_factory=list)
     failed: list[str] = field(default_factory=list)
+    # (job id, the schedule PVE still has, why) of every job whose schedule this push wanted to move and could not
+    not_moved: list[tuple[str, str, str]] = field(default_factory=list)
 
 
 @dataclass
@@ -163,8 +169,12 @@ def _wall(day: Any, at: time, tz: ZoneInfo) -> datetime:
     return datetime.combine(day, at, tz)
 
 
-def fire_time(cadence: str, now: datetime, tz: ZoneInfo, start: time, night_end: time, weekly_day: int) -> datetime:
-    """When the job is to fire if Sentinel stops pushing now (UTC; wall clock in `tz`, see the module docstring)."""
+def fire_time(
+    cadence: str, now: datetime, tz: ZoneInfo, start: time, night_end: time, weekly_day: int, *, done: bool = False
+) -> datetime:
+    """When the job is to fire if Backup Sentinel stops pushing now (UTC; wall clock in `tz`, see the module docstring).
+    `done`: every guest of the (daily) job has its backup of this backup day already - nothing is left for the
+    job to save this night, so it waits for the next evening."""
     local = now.astimezone(tz)
     earliest = local + OFFSET
     fire_at = _plus(start, OFFSET)
@@ -177,7 +187,7 @@ def fire_time(cadence: str, now: datetime, tz: ZoneInfo, start: time, night_end:
             day += timedelta(days=1)
         raise AssertionError("no weekly day within two weeks")
     candidate = _ceil_hour(earliest)
-    if _in_night(candidate, fire_at, night_end):  # at night, or the coming night: about two hours from now
+    if not done and _in_night(candidate, fire_at, night_end):  # at night, or the coming night: ~2 h from now
         return candidate.astimezone(UTC)
     day = earliest.date()
     while _wall(day, fire_at, tz) < earliest:
@@ -194,7 +204,7 @@ def schedule_text(cadence: str, fire: datetime, tz: ZoneInfo) -> str:
 
 
 def occurrences(text: str, tz: ZoneInfo) -> list[datetime]:
-    """The fire times (UTC) of a schedule text of the forms Sentinel writes; [] for any other text."""
+    """The fire times (UTC) of a schedule text of the forms Backup Sentinel writes; [] for any other text."""
     found = _TEXT.fullmatch(str(text or "").strip())
     if not found:
         return []
@@ -217,7 +227,7 @@ CARRIED_KEYS = ("notes-template", "performance")  # what `job_spec` takes over f
 
 
 def job_spec(w: WantedJob, schedule: str, carried: Mapping[str, Any] | None = None) -> dict[str, str]:
-    """The properties of the job as Sentinel creates it (`carried`: the taken-over job it stands in for)."""
+    """The properties of the job as Backup Sentinel creates it (`carried`: the taken-over job it stands in for)."""
     spec = {
         "storage": w.storage,
         "schedule": schedule,
@@ -342,6 +352,8 @@ class _Cluster:
     wanted: list[WantedJob]
     carried: dict[tuple[str, str], Mapping[str, Any]]
     own: bool = False  # the hand-back is closed ("Kein Zurück"): nothing of a former PVE job is kept
+    covered: frozenset[int] = frozenset()  # the guests the emergency jobs back up (for an `all` job's guests)
+    saved: frozenset[int] = frozenset()  # the guests with a successful own backup started in this backup day
 
 
 def _time_of(value: Any) -> time:
@@ -408,11 +420,33 @@ def _load(cid: int, now: datetime, jobs: Iterable[Mapping[str, Any]] | None = No
     app = app_defaults.load()
     settings = {**stored, **{f: chain.resolve_cluster_value(f, stored, app).value
                              for f in ("start_time", "night_end", "weekly_day")}}  # fmt: skip
-    wanted = wanted_jobs(guests_of(cid, settings), stored.get("default_storage"), stored.get("default_fleecing") or "")
-    return _Cluster(cid, row, stored.get("mode") or "off", _zone(cid, row, now), _time_of(settings["start_time"]),
+    guests = guests_of(cid, settings)
+    wanted = wanted_jobs(guests, stored.get("default_storage"), stored.get("default_fleecing") or "")
+    tz, start = _zone(cid, row, now), _time_of(settings["start_time"])
+    return _Cluster(cid, row, stored.get("mode") or "off", tz, start,
                     _time_of(settings["night_end"]), int(settings["weekly_day"]), wanted,
                     carried_from(jobs) if jobs is not None else _carried(cid),
-                    bool(stored.get("no_return_at")))  # fmt: skip
+                    bool(stored.get("no_return_at")),
+                    frozenset(g.vmid for g in guests if g.backup and not g.template and g.storage),
+                    _saved(cid, observer.day_start(now, tz, start)))  # fmt: skip
+
+
+def _saved(cid: int, since: datetime) -> frozenset[int]:
+    """The guests whose own backup started at or after `since` (the backup day's start) and ended well."""
+    return frozenset(
+        int(r["vmid"])
+        for r in db.list_own_backups(since, cid)
+        if r.get("ok") is True and r.get("vmid") is not None and r["started_at"] >= since
+    )
+
+
+def _done(c: _Cluster, w: WantedJob) -> bool:
+    """Whether every guest of the daily job `w` has its backup of this backup day (then it waits for the next
+    evening). Never for a weekly job, and never without guests."""
+    if w.cadence != "daily":
+        return False
+    guests = (c.covered - set(w.exclude)) if w.all else set(w.vmids)
+    return bool(guests) and guests <= c.saved
 
 
 def wanted_for(cluster_id: int, now: datetime) -> list[WantedJob]:
@@ -470,7 +504,7 @@ def _remember_written(c: _Cluster, jid: str, text: str, fire: datetime, now: dat
 
 
 def _apply(c: _Cluster, w: WantedJob, live: Mapping[str, Any] | None, now: datetime, result: EnsureResult) -> None:
-    fire = fire_time(w.cadence, now, c.tz, c.start, c.night_end, c.weekly_day)
+    fire = fire_time(w.cadence, now, c.tz, c.start, c.night_end, c.weekly_day, done=_done(c, w))
     text = schedule_text(w.cadence, fire, c.tz)
     if live is None:
         if not _confirmed(c, w.job_id, text, fire, now):
@@ -483,13 +517,13 @@ def _apply(c: _Cluster, w: WantedJob, live: Mapping[str, Any] | None, now: datet
         result.created.append(w.job_id)
         return
     _remember_text(c.id, w.job_id, str(live.get("schedule") or ""), now)  # the text this push may overwrite
-    # The schedule FIRST: it is what keeps the job from firing while Sentinel is alive. Nothing else this push
+    # The schedule FIRST: it is what keeps the job from firing while Backup Sentinel is alive. Nothing else this push
     # wants to change on the job may stand in its way (2026-12-07: PVE refused the notes template of v4.20.1 on
     # every job, the push ended there each minute, and at 20:00 every emergency job fired).
     _push_schedule(c, w, live, text, fire, now, result)
     changes, delete = selection_changes(_selection(live), _selection(job_spec(w, text)))
     notes = str(live.get("notes-template") or "")
-    if c.own:  # what the job once took over from a former PVE job goes: as a job Sentinel creates
+    if c.own:  # what the job once took over from a former PVE job goes: as a job Backup Sentinel creates
         if live.get("performance") not in (None, ""):
             delete = sorted({*delete, "performance"})
         if notes != job_options.DEFAULT_NOTES:
@@ -516,11 +550,42 @@ def _push_schedule(
         return
     if not _schedule_due(c, w.job_id, fire, now):
         return
+    have = str(live.get("schedule") or "")
     if not _confirmed(c, w.job_id, text, fire, now):
         result.failed.append(w.job_id)
+        result.not_moved.append((w.job_id, have, f"PVE does not confirm the schedule {text!r}"))
         return
-    pve_write.update_own_backup_job(c.row, w.job_id, {"schedule": text})
+    try:
+        pve_write.update_own_backup_job(c.row, w.job_id, {"schedule": text})
+    except (APIError, ValueError) as exc:
+        result.not_moved.append((w.job_id, have, str(exc)))
+        raise
     _remember_written(c, w.job_id, text, fire, now)
+
+
+SOON = timedelta(hours=2)
+
+
+def _alarm_not_moved(c: _Cluster, not_moved: list[tuple[str, str, str]], now: datetime) -> None:
+    """A schedule that could not be moved: the job fires at the time PVE still has although Backup Sentinel is
+    alive. Told at once (once per cluster and fire time), and once more when that time is less than SOON away."""
+    from app.services import notifications
+
+    fires = [min((f for f in occurrences(text, c.tz) if f > now), default=None) for _jid, text, _why in not_moved]
+    first = min((f for f in fires if f is not None), default=None)
+    when = f"{first.astimezone(c.tz):%Y-%m-%d %H:%M}" if first is not None else "?"
+    soon = first is not None and first - now < SOON
+    try:
+        notifications.notify_conductor(
+            "emergency_backup_not_moved",
+            f"{c.row.get('name') or c.id}",
+            f"{when}{' !' if soon else ''}",
+            jobs=", ".join(sorted(j for j, _t, _w in not_moved)),
+            when=when,
+            why=not_moved[0][2][:300],
+        )
+    except Exception:
+        logger.exception("Conductor: notification emergency_backup_not_moved failed")
 
 
 def _sync(c: _Cluster, now: datetime, *, create: bool) -> EnsureResult:
@@ -535,6 +600,8 @@ def _sync(c: _Cluster, now: datetime, *, create: bool) -> EnsureResult:
         except (APIError, ValueError) as exc:
             result.failed.append(w.job_id)
             _warn(("job", c.id, w.job_id), f"emergency backup job {w.job_id} of cluster {c.id}: {exc}", now)
+    if result.not_moved:
+        _alarm_not_moved(c, result.not_moved, now)
     wanted = {w.job_id for w in c.wanted}
     for jid in sorted(set(live) - wanted):
         try:
@@ -707,7 +774,7 @@ def ensure(
 
 
 def remove(cluster_id: int, *, locked: bool = False) -> RemoveResult:
-    """Delete Sentinel's own emergency jobs of the cluster (the hand-back) and close their rows; only own jobs."""
+    """Delete Backup Sentinel's own emergency jobs of the cluster (the hand-back) and close their rows; only own jobs."""
     now = datetime.now(UTC)
     try:
         result = _remove(cluster_id, now) if locked else _locked(lambda: _remove(cluster_id, now), "removing the"
@@ -732,7 +799,7 @@ def stale(cluster_id: int, now: datetime) -> list[str]:
 
 
 def is_emergency_run(cluster_id: int, started: datetime) -> bool:
-    """Whether a scheduled run that started at `started` is one of Sentinel's own emergency jobs firing (see the
+    """Whether a scheduled run that started at `started` is one of Backup Sentinel's own emergency jobs firing (see the
     module docstring)."""
     with _mem:
         texts = [(jid, text) for (cid, jid), seen in _texts.items() if cid == cluster_id for text in seen]

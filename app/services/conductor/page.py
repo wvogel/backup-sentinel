@@ -301,7 +301,7 @@ def _route_switch(route: Mapping[str, Any]) -> dict[str, Any] | None:
 
 
 def _pve_left() -> dict[tuple[str, str], list[dict[str, Any]]]:
-    """What Sentinel switched off in PVE, per datastore its clusters back up into (the hand-back dialogs), read
+    """What Backup Sentinel switched off in PVE, per datastore its clusters back up into (the hand-back dialogs), read
     once per page."""
     from app.services.conductor import pve_retention  # it reaches pve_prune, which imports this module
 
@@ -577,7 +577,7 @@ def _retention_block(
 
 
 def unplaced_counts(hosts: Mapping[int, str], route_rows: list[dict[str, Any]]) -> dict[tuple[str, str, str], int]:
-    """(host, store, ns) -> how many LISTED groups there Sentinel does not prune because their guest has no backup
+    """(host, store, ns) -> how many LISTED groups there Backup Sentinel does not prune because their guest has no backup
     target (no backup, a template, the target unknown): the observer's `unplaced` keys (every registered
     cluster's guests, in the namespaces its cluster writes into), counted where such a group really lies.
     The same DB-only computation as the observer's (no PBS or PVE call); {} when it cannot be read."""

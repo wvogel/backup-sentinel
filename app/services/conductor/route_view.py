@@ -1,6 +1,6 @@
 """What the datastore dialog shows of a route's own switch (stage 4): the state line with the buttons, and the
 confirm box of "Aktiv schalten …" (the fresh checklist, the sync jobs that will lose their schedule, the
-confirmation when Sentinel would copy less than today, the emergency sync job's first fire time). Texts are
+confirmation when Backup Sentinel would copy less than today, the emergency sync job's first fire time). Texts are
 translated here; reads only."""
 
 from __future__ import annotations

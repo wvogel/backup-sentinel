@@ -181,7 +181,7 @@ class PveRetentionCase(unittest.TestCase):
         self.synced(NOW + timedelta(hours=1))
         card = pve_retention.cards(self.cluster, pve_prune.entries(self.cid))[("storage", "pbs-a")]
         self.assertEqual(card["state"], "re_enabled")
-        self.assertIn("wurde in PVE wieder eingeschaltet (von Sentinel abgestellt am 29.11.2026", card["text"])
+        self.assertIn("wurde in PVE wieder eingeschaltet (von Backup Sentinel abgestellt am 29.11.2026", card["text"])
         first = db.list_pve_retention(self.cid)[0]["id"]
         outcome = pve_retention.switch_off(
             self.cluster, "storage", "pbs-a", "dave@example.com", NOW + timedelta(hours=2)
@@ -198,7 +198,7 @@ class PveRetentionCase(unittest.TestCase):
         self.assertIn("keep-last=5 -> keep-all=1", audit)
         self.assertIn("remembered original replaced: keep-last=3,keep-daily=7 -> keep-last=5", audit)
         self.assertIn("keep-last=5", pve_retention.restore_confirm(row))
-        # switching off again while it still shows Sentinel's keep-all=1 never overwrites what is remembered
+        # switching off again while it still shows Backup Sentinel's keep-all=1 never overwrites what is remembered
         again = pve_retention.switch_off(self.cluster, "storage", "pbs-a", ADMIN, NOW + timedelta(hours=3))
         self.assertNotEqual(again.code, "off")
         (row,) = db.list_pve_retention(self.cid)
@@ -412,17 +412,17 @@ class PveRetentionCase(unittest.TestCase):
         rights = pve_retention.rights(self.cluster, [("storage", "pbs-a"), ("job", "backup-2")])
         self.assertEqual(
             rights.reason("storage", "pbs-a"),
-            "Dem Sentinel-Token fehlt Datastore.Allocate auf /storage – proxmox-bootstrap.sh --conductor",
+            "Dem Backup-Sentinel-Token fehlt Datastore.Allocate auf /storage – proxmox-bootstrap.sh --conductor",
         )
         self.assertEqual(
             rights.reason("job", "backup-2"),
-            "Dem Sentinel-Token fehlt Sys.Modify auf / – proxmox-bootstrap.sh --conductor",
+            "Dem Backup-Sentinel-Token fehlt Sys.Modify auf / – proxmox-bootstrap.sh --conductor",
         )
 
     def test_rights_that_cannot_be_read_disable_the_button_too(self) -> None:
         self.fake.deny("/access")
         rights = pve_retention.rights(self.cluster, [("storage", "pbs-a")])
-        self.assertIn("Rechte des Sentinel-Tokens nicht lesbar", rights.reason("storage", "pbs-a"))
+        self.assertIn("Rechte des Backup-Sentinel-Tokens nicht lesbar", rights.reason("storage", "pbs-a"))
 
     # ----- the confirm box: before / after ---------------------------------------------
 
@@ -466,7 +466,7 @@ class PveRetentionCase(unittest.TestCase):
         db.set_conductor_datastore(HOST, STORE, mode="active")
         (line,) = pve_retention.consequence(self.entry("storage", "pbs-a"), NOW)
         self.assertEqual(line["before"], line["after"])  # the same rule: the same
-        self.assertIn("danach gilt nur noch: Sentinel (letzte 3)", line["text"])
+        self.assertIn("danach gilt nur noch: Backup Sentinel (letzte 3)", line["text"])
         self.assertFalse(line["more"])
         self.assertEqual(line["warning"], "")
 

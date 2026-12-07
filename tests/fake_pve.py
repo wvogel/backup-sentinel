@@ -24,7 +24,7 @@ Stage 3 (backups; docs/conductor-pve-api.md, section "Stage 3"): nodes, guests a
   guest's task ends `job errors`, a task started while another vzdump runs on the node ends with the lock timeout.
 - `GET /nodes/{node}/tasks`, `GET /nodes/{node}/tasks/{upid}/status`, `DELETE /nodes/{node}/tasks/{upid}` (owner,
   else `Sys.Modify` on `/nodes/{node}`), `GET /cluster/resources`, `GET|POST /cluster/backup`,
-  `DELETE /cluster/backup/{id}`, `GET /cluster/jobs/schedule-analyze` (the calendar forms Sentinel writes),
+  `DELETE /cluster/backup/{id}`, `GET /cluster/jobs/schedule-analyze` (the calendar forms Backup Sentinel writes),
   `GET /nodes/{node}/time`, `GET /version`.
 - Job configs answer as seen live (PVE 9.2): `enabled` 0/1, `fleecing` and `performance` as JSON objects.
 
@@ -76,7 +76,7 @@ _JOB_PARAMS = {
     "prune-backups", "quiet", "remove", "repeat-missed", "schedule", "script", "starttime", "stdexcludes", "stop",
     "stopwait", "storage", "tmpdir", "vmid", "zstd",
 }  # fmt: skip
-# POST /nodes/{node}/vzdump: what Sentinel may send (a narrower set than the schema on purpose: anything else, e.g.
+# POST /nodes/{node}/vzdump: what Backup Sentinel may send (a narrower set than the schema on purpose: anything else, e.g.
 # `job-id`, `ionice`, `prune-backups`, `all`, `stop`, is a 400 here, so a test catches a writer that sends it).
 _VZDUMP_PARAMS = {
     "vmid", "storage", "mode", "remove", "fleecing", "lockwait", "notification-mode", "notes-template",
@@ -86,7 +86,7 @@ _NOTIFICATION_MODES = ("auto", "legacy-sendmail", "notification-system", "none")
 _LOCK_TIMEOUT = "can't acquire lock '/var/run/vzdump.lock' - got timeout"
 _WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 _HM = r"(?P<h>\d{1,2}):(?P<m>\d{2})"
-# The calendar forms the fake evaluates (pve_cal.adoc; the ones Sentinel writes and the ones seen on real jobs).
+# The calendar forms the fake evaluates (pve_cal.adoc; the ones Backup Sentinel writes and the ones seen on real jobs).
 _CALENDAR = (
     re.compile(rf"{_HM}"),
     re.compile(rf"(?P<wd>{'|'.join(_WEEKDAYS)}) {_HM}"),

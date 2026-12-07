@@ -248,7 +248,7 @@ class TakeoverTestCase(unittest.TestCase):
         (audit,) = self.audits("conductor.activate")
         self.assertIn(f"confirmed stricter retention: {STORE}/a", audit["new_value"])
         a = db.get_conductor_namespace(HOST, STORE, "a")
-        self.assertEqual(a["retention_weekly"], {"keep-weekly": 5})  # Sentinel's own setting stays
+        self.assertEqual(a["retention_weekly"], {"keep-weekly": 5})  # Backup Sentinel's own setting stays
 
     def test_pruning_where_no_job_prunes_today_is_stricter(self) -> None:
         db.set_conductor_namespace(HOST, STORE, "", {"keep-last": 10}, None)
@@ -733,7 +733,7 @@ class TakeoverTestCase(unittest.TestCase):
         self.assertEqual(root["pve_adopt"], {"keep-daily": 7})
         (row,) = [r for r in view["rows"] if r["key"].startswith("ds_pve:")]
         self.assertEqual(
-            row["confirm_label"], "PVE prunt weiter selbst – Sentinels Aufbewahrung gilt dort nur zusätzlich."
+            row["confirm_label"], "PVE prunt weiter selbst – Backup Sentinels Aufbewahrung gilt dort nur zusätzlich."
         )
 
     def test_identical_pve_rules_can_be_adopted_different_ones_cannot(self) -> None:

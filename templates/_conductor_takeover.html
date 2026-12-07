@@ -1,6 +1,6 @@
 {#- The confirm box of switching a datastore to active (loaded into its dialog when it opens; admins only).
     `tv` is app/services/conductor/takeover_view.py preview_of: the fresh checklist, what will be switched
-    off, the retention per namespace (today's job vs Sentinel's) with a confirmation per stricter one.
+    off, the retention per namespace (today's job vs Backup Sentinel's) with a confirmation per stricter one.
     The submit button stays disabled while a row other than a confirmed stricter retention is not ready
     (static/js/conductor.js; the server refuses the same). -#}
 {% macro rows(list) %}

@@ -1,4 +1,4 @@
-{#- Appendix: what Sentinel ran itself (stage 5; app/services/conductor_report.py). Every row and every event is
+{#- Appendix: what Backup Sentinel ran itself (stage 5; app/services/conductor_report.py). Every row and every event is
     listed (no cap), dates without a time of day, no detail text; cells wrap, nothing is cut. -#}
 {%- macro word(prefix, value) -%}{%- set key = prefix ~ value -%}{%- set text = tr(key) -%}{{ value if text == 'nis2.' ~ key else text }}{%- endmacro -%}
 {%- macro count(value) -%}{{ '–' if value is none else value }}{%- endmacro -%}

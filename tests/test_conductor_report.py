@@ -257,7 +257,7 @@ class Outcome(unittest.TestCase):
 
 
 class StageThree(unittest.TestCase):
-    """Sentinel's own backups (stage 3) and the cluster's takeover events."""
+    """Backup Sentinel's own backups (stage 3) and the cluster's takeover events."""
 
     def backup(self, **kw):
         return t("backup", **kw)
@@ -384,7 +384,7 @@ class StageThree(unittest.TestCase):
 
 
 class StageFour(unittest.TestCase):
-    """Sentinel's own pulls (stage 4) and the route's takeover events."""
+    """Backup Sentinel's own pulls (stage 4) and the route's takeover events."""
 
     ROUTE = f"{HOST}/store-a -> {HOST}/store-b/offsite"
 

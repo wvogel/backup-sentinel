@@ -1,7 +1,7 @@
 """The conductor's observer: the complete `State` the planner gets every cycle.
 
 Everything comes from the database (what the hourly sync stored, what
-Sentinel started itself, the operator's switches) except what runs right now:
+Backup Sentinel started itself, the operator's switches) except what runs right now:
 one read of the running tasks and of the datastores' maintenance mode per
 physical PBS, and per cluster in a conductor mode its running vzdump tasks
 (the cached read the cluster page shares) and its recent task list (guest
@@ -1113,7 +1113,7 @@ def _merge_backups(pve: list[Task], pbs: list[Task], guests: list[Guest]) -> lis
     return merged + rest
 
 
-# --- what Sentinel did itself and the operator's switches ---
+# --- what Backup Sentinel did itself and the operator's switches ---
 
 _OWN_KINDS = ("gc", "prune", "verify")
 
@@ -1185,7 +1185,7 @@ def match_own(
 
 
 def _with_own(history: _History, own: list[dict[str, Any]]) -> dict[str, list[Mapping[str, Any]]]:
-    """GC, prune and verify rows of the stored history with Sentinel's own tasks
+    """GC, prune and verify rows of the stored history with Backup Sentinel's own tasks
     merged in, one row per task (matching: `match_own`). When both show the task
     finished, PBS's row stands; a finished own row replaces an unfinished history
     row (the history may still show it running)."""
@@ -1655,7 +1655,7 @@ def _switches(now: datetime) -> tuple[datetime | None, bool, dict[str, datetime]
 # A cluster in `active`: its nodes' finished vzdump runs of the last RECENT_SPAN, read every RECENT_EVERY seconds.
 RECENT_EVERY = 300.0
 RECENT_SPAN = timedelta(hours=3)
-# After a run of one of Sentinel's emergency jobs ended on a node: nothing new starts there for this long (its
+# After a run of one of Backup Sentinel's emergency jobs ended on a node: nothing new starts there for this long (its
 # guests' snapshots appear only after the next listing).
 EMERGENCY_SETTLE = timedelta(minutes=70)
 # An own backup that ended OK counts as the group's backup until the listing shows a snapshot this close to it.
@@ -1860,7 +1860,7 @@ def _failure_counts(
     now: datetime,
 ) -> dict[tuple[int, int], int]:
     """(cluster, vmid) -> failed attempts started in [the cluster's start, its end) (no end: until now): the
-    stored PVE failures and Sentinel's own."""
+    stored PVE failures and Backup Sentinel's own."""
     stored = list(stored)
     out: dict[tuple[int, int], int] = {}
     for row in stored:
@@ -2188,7 +2188,7 @@ def _observe(now: datetime) -> Observation:
     # Every registered cluster's guests from the database (retention and the offsite copies): once per tick.
     retention_guests = _retention_guests(clusters, settings, hosts, route_rows)
     copies = _copies(retention_guests)
-    # The datastores that matter: Sentinel's own duties and where guests back up and copy to, and the
+    # The datastores that matter: Backup Sentinel's own duties and where guests back up and copy to, and the
     # source of every copy on a conducted offsite datastore (its protection follows that source).
     stores: set[DsKey] = {k for k, d in stored_ds.items() if d["mode"] != "off"}
     stores |= {(g.target[0], g.target[1]) for g in guests if g.target}
@@ -2232,7 +2232,7 @@ def _observe(now: datetime) -> Observation:
             f"datastore {key[0]}/{key[1]}: {ds_down.get(key, '')}; not observed, nothing starts there",
         )
     tasks = _merge_backups([t for p in parts for t in p.tasks], pbs_tasks, guests)
-    # What Sentinel started itself: read every tick (it changes between two syncs).
+    # What Backup Sentinel started itself: read every tick (it changes between two syncs).
     own_rows = db.list_own_tasks(now - timedelta(days=HISTORY_DAYS))  # includes every one still open
     # --- restore tests (stage 5): a running restore test occupies its source datastore while it reads; a PBS
     # `reader` that is the source side of a pull is the pull, not a restore ---
@@ -2450,7 +2450,7 @@ def _observe(now: datetime) -> Observation:
         verify_est_s=verify_est,  # how long a verify of a group runs: a verify waits for a write inside it
         last_verify_start=_last_verify_start(merged["verify"]),
     )
-    # --- stage 4: offsite --- Sentinel's own pulls: their groups, last pulls, back-off and estimates
+    # --- stage 4: offsite --- Backup Sentinel's own pulls: their groups, last pulls, back-off and estimates
     state = offsite_observe.apply(
         state,
         own_rows,

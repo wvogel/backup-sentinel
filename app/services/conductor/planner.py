@@ -55,7 +55,7 @@ group without one is not pruned, no default is invented here.
 
 Protection follows the source (spec "Protected snapshots"): a duty of the
 OFFSITE datastore's switch. A finished copy whose source snapshot (same guest,
-same backup time) is protected gets `protect`; a copy Sentinel protected itself
+same backup time) is protected gets `protect`; a copy Backup Sentinel protected itself
 (`State.own_protected`) whose source snapshot still exists, is known
 unprotected and whose source datastore is readable gets `unprotect`. A flag
 that is unknown (`Snap.protected None`) decides nothing. These are metadata
@@ -77,7 +77,7 @@ verify"). The first startable one occupies its source datastore as a heavy
 no action: the restore queue starts the run itself and only asks the planner
 (`restore_gate`). The planner never aborts a restore test, nor anything for one.
 
-Aborts are emitted only for tasks Sentinel started (`ours`): a sync whose route
+Aborts are emitted only for tasks Backup Sentinel started (`ours`): a sync whose route
 window closed (or whose guest's route no longer exists). Never for a backup, verify, GC, prune or restore, and
 never because of a pause or stop (that is the executor's business). A verify is not aborted for a backup: beside a
 running verify a slow datastore takes one backup writer instead of two (`backup_slots`).
@@ -335,7 +335,7 @@ class _Ctx:
         return self._writers
 
     def maintained(self) -> list[Datastore]:
-        """Datastores whose duties (prune, GC, verify) Sentinel may start now."""
+        """Datastores whose duties (prune, GC, verify) Backup Sentinel may start now."""
         return [d for d in sorted(self.datastores.values(), key=lambda d: d.key) if _duties_allowed(self, d)]
 
 
@@ -492,7 +492,7 @@ def _plan_backups(ctx: _Ctx) -> None:
         )
 
 
-# --- aborts (only these two, only for Sentinel's own tasks) ---
+# --- aborts (only these two, only for Backup Sentinel's own tasks) ---
 
 
 def _abort(ctx: _Ctx, t: Task, reason: str) -> None:
@@ -1301,7 +1301,7 @@ def _reportable(state: State, c: Copy) -> bool:
 def protected_without_copy(state: State) -> list[NoCopy]:
     """Per offsite group: the snapshots protected at the source that have no copy at all on the offsite
     namespace although the group was pulled successfully after them (a newer one may simply not be due
-    yet) - Sentinel does not fetch them (a pull cannot select one older snapshot). Only where the offsite
+    yet) - Backup Sentinel does not fetch them (a pull cannot select one older snapshot). Only where the offsite
     datastore is in dry run or active and both datastores are readable; an unknown flag is not reported."""
     out = []
     for c in _copies(state):
@@ -1321,7 +1321,7 @@ def protected_without_copy(state: State) -> list[NoCopy]:
 
 def unknown_protections(state: State) -> list[tuple[Copy, int]]:
     """Per offsite group: copies the listing shows protected after an own protect of unknown outcome while
-    the source is no longer protected - whether Sentinel set it cannot be told, so it stays (for a human
+    the source is no longer protected - whether Backup Sentinel set it cannot be told, so it stays (for a human
     to lift if wanted)."""
     out = []
     for c in _copies(state):

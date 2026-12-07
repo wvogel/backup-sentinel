@@ -99,7 +99,7 @@ class DrainGateTest(unittest.TestCase):
         self.assertEqual(self.ran, [small])
 
     def test_an_active_cluster_alone_gates_nothing(self):
-        # stage 3: Sentinel runs the cluster's backups, its source datastore stays off - the queue is as before
+        # stage 3: Backup Sentinel runs the cluster's backups, its source datastore stays off - the queue is as before
         db.set_conductor_cluster(self.cid, mode="active")
         self.tick_gc_on_ds1()
         server = _TwoStoreServer(avail=10**6, size_by_vmid={100: 10, 101: 10})

@@ -471,7 +471,7 @@ CONDUCTOR_KINDS = {
     "emergency_ran": 7,
     "emergency_stale": 7,
     "protected_no_copy": 6,
-    # --- stage 3: Sentinel's own backups on PVE (texts: conductor_backup.notify_<kind>_title/_message) ---
+    # --- stage 3: Backup Sentinel's own backups on PVE (texts: conductor_backup.notify_<kind>_title/_message) ---
     "backup_failed": 7,
     "backup_unknown": 7,
     "backup_failed_twice": 8,
@@ -481,8 +481,9 @@ CONDUCTOR_KINDS = {
     "backup_guest_locked": 7,
     "emergency_backup_firing": 8,
     "hourly_missed": 7,  # D1: no hourly run of a guest succeeded in the whole daytime window
-    "emergency_backup_ran": 7,  # one of Sentinel's emergency backup jobs fired (once per run)
-    "foreign_backup_job": 6,  # an enabled PVE backup job not Sentinel's on an active cluster (once a day)
+    "emergency_backup_ran": 7,  # one of Backup Sentinel's emergency backup jobs fired (once per run)
+    "emergency_backup_not_moved": 9,  # a schedule push failed: the job fires though Backup Sentinel is alive
+    "foreign_backup_job": 6,  # an enabled PVE backup job not Backup Sentinel's on an active cluster (once a day)
     "backup_target_unreachable": 6,  # a target PBS of an active cluster not reachable at night (once a night)
     # --- end stage 3 ---
     # --- stage 4: offsite ---
@@ -501,7 +502,7 @@ CONDUCTOR_KINDS = {
 _CONDUCTOR_PER_DETAIL = {
     "verify_corrupt", "emergency_ran", "backup_failed", "backup_unknown", "backup_failed_twice", "backup_missed",
     "backup_refused", "backup_guest_locked", "emergency_backup_firing", "hourly_missed", "emergency_backup_ran",
-    "foreign_backup_job", "backup_target_unreachable",
+    "emergency_backup_not_moved", "foreign_backup_job", "backup_target_unreachable",
     "offsite_emergency_ran",  # stage 4: offsite
 }  # fmt: skip
 _CONDUCTOR_BACKUP = {
@@ -515,6 +516,7 @@ _CONDUCTOR_BACKUP = {
     "emergency_backup_firing",
     "hourly_missed",
     "emergency_backup_ran",
+    "emergency_backup_not_moved",
     "foreign_backup_job",
     "backup_target_unreachable",
 }  # stage 3

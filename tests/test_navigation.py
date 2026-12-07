@@ -70,7 +70,7 @@ def test_conductor_state_from_the_modes():
     from app.services.conductor import switch_view
     from app.web import common
 
-    # nothing of Sentinel's own runs and no switch is set: whatever an earlier test left in the database
+    # nothing of Backup Sentinel's own runs and no switch is set: whatever an earlier test left in the database
     quiet = mock.patch.object(switch_view, "nav_state", return_value="")
     with quiet, mock.patch.object(common, "_dry_run_active", return_value=True):
         assert common._conductor_state() == "dry_run"

@@ -389,7 +389,7 @@ def watching(cluster_id: int) -> bool:
 def _watching(
     jobs: list[tuple[dict[str, Any], Place]], hosts: Mapping[int, str], targets: list[dict[str, Any]]
 ) -> bool:
-    """The one rule of the page's load and of its poll (seen live: the poll left Sentinel's own pulls out and
+    """The one rule of the page's load and of its poll (seen live: the poll left Backup Sentinel's own pulls out and
     slowed the page down to two minutes while three of them ran)."""
     if any(j.get("running_since") or j.get("running_upid") for j, _s in jobs):
         return True
@@ -416,7 +416,7 @@ def _pull_jobs(
     stores = {(proposal_store.target_host(t, hosts), t["datastore"]) for t in targets}
     known = {c["id"] for c in conns}
     jobs = []
-    own = _own_slot_jobs(conns, hosts)  # stage 4: Sentinel's pull slot jobs, as prepared for their group
+    own = _own_slot_jobs(conns, hosts)  # stage 4: Backup Sentinel's pull slot jobs, as prepared for their group
     for job in [j for j in db.list_pbs_sync_jobs() if (j["pbs_id"], j["job_id"]) not in own] + list(own.values()):
         source = job_source(job, hosts) if job.get("direction") == "pull" else None
         if source and source[:2] in stores and job["pbs_id"] in known:
@@ -428,7 +428,7 @@ def _pull_jobs(
 def _own_slot_jobs(conns: list[dict[str, Any]], hosts: Mapping[int, str]) -> dict[tuple[int, str], dict[str, Any]]:
     """(pbs_id, job id) -> a job-like dict per pull slot of a route: its prepared namespaces, the route's remote
     and source. It replaces the stored row of the same job (the hourly job sync stores it without the group's
-    namespaces, or not yet at all), so "offsite läuft" follows Sentinel's own pulls from their first minute."""
+    namespaces, or not yet at all), so "offsite läuft" follows Backup Sentinel's own pulls from their first minute."""
     slots = db.list_pull_slots()
     if not slots:
         return {}

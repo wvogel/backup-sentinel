@@ -1,7 +1,7 @@
 """How long a verify or a first pull will take, guessed from sizes (operator design 2026-12-06). Pure.
 
 A verify: what it reads (`data_bytes` of the snapshots it takes) times the datastore's pace, learned from
-Sentinel's own finished verifies there (`verify_rates`: seconds per byte, the median of the latest ones). A
+Backup Sentinel's own finished verifies there (`verify_rates`: seconds per byte, the median of the latest ones). A
 datastore without one of its own borrows the median of the others.
 
 A first pull of a group: the newest source snapshot's size (a pull copies with `transfer-last=1`) over the
@@ -55,7 +55,7 @@ def _seconds(row: Mapping[str, Any]) -> float:
 
 
 def verify_rates(own_rows: Iterable[Mapping[str, Any]], snaps: Mapping[GroupKey, Sequence[Snap]]) -> dict[DsKey, float]:
-    """Datastore -> seconds per byte, from Sentinel's finished verifies there. What a verify read: what its
+    """Datastore -> seconds per byte, from Backup Sentinel's finished verifies there. What a verify read: what its
     estimate assumed (`est_bytes`), else - a verify of one snapshot started before that was stored - the
     snapshot's size while it is still listed."""
     found: dict[DsKey, list[tuple[datetime, float]]] = {}

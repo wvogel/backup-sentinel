@@ -29,8 +29,8 @@ def guests_by_storage(storages_by_vmid: dict[int, list[str]]) -> dict[str, set[i
 
 
 def sync_job_lines(connections: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The stored sync jobs as the diagram draws them: one line per route, Sentinel's own pull slot and
-    emergency sync jobs folded into it, the line of a route Sentinel pulls showing its own pulls
+    """The stored sync jobs as the diagram draws them: one line per route, Backup Sentinel's own pull slot and
+    emergency sync jobs folded into it, the line of a route Backup Sentinel pulls showing its own pulls
     (conductor.route_lines; DB only). The stored list as it is when that cannot be read."""
     jobs = db.list_pbs_sync_jobs()
     try:
@@ -45,7 +45,7 @@ def sync_job_lines(connections: list[dict[str, Any]]) -> list[dict[str, Any]]:
             jobs, hosts, recorded, db.list_conductor_routes(), db_conductor_report.route_pull_states()
         )
     except Exception:
-        logger.exception("Folding Sentinel's own sync jobs into the diagram failed; the stored jobs are shown")
+        logger.exception("Folding Backup Sentinel's own sync jobs into the diagram failed; the stored jobs are shown")
         return jobs
 
 

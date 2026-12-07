@@ -1,4 +1,4 @@
-"""Stage 4: the executor pulls a guest's group through Sentinel's own slot job (gated: TRUNCATEs tables)."""
+"""Stage 4: the executor pulls a guest's group through Backup Sentinel's own slot job (gated: TRUNCATEs tables)."""
 
 import os
 import unittest
@@ -134,7 +134,7 @@ def test_window_end_aborts_an_own_pull_exactly_once(w) -> None:
     assert own["detail"].startswith("aborted: window_end")
     w.tick(NOW + timedelta(minutes=3))
     (own,) = syncs(w)
-    assert own["ended_at"] is not None and own["ok"] is None  # aborted by Sentinel: no failure to back off from
+    assert own["ended_at"] is not None and own["ok"] is None  # aborted by Backup Sentinel: no failure to back off from
 
 
 def test_global_stop_aborts_own_pulls_and_pause_does_not(w) -> None:

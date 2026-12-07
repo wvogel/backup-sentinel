@@ -59,7 +59,7 @@ def _restore_dashboard_panel() -> dict | None:
 
 
 def _maintenance(cluster_id: int) -> dict | None:
-    """For a cluster whose backups Sentinel conducts: how many datastores of its diagram Sentinel also
+    """For a cluster whose backups Backup Sentinel conducts: how many datastores of its diagram Backup Sentinel also
     maintains (prune, GC, verify - switched to active) and which are still left to the PBS jobs. DB only."""
     try:
         from app.services import topology_store
@@ -77,7 +77,7 @@ def _maintenance(cluster_id: int) -> dict | None:
 
 
 def _own_running() -> timeline_view.OwnRunning | None:
-    """Sentinel's open own tasks, read once for the lines and the pulls of this page (None: each reads itself
+    """Backup Sentinel's open own tasks, read once for the lines and the pulls of this page (None: each reads itself
     and reports its own failure)."""
     try:
         return timeline_view.OwnRunning()
@@ -96,7 +96,7 @@ def _dry_run_lines(now: datetime, running: timeline_view.OwnRunning | None = Non
 
 
 def _own_pulls(running: timeline_view.OwnRunning | None = None) -> dict[int, list[str]]:
-    """cluster id → Sentinel's running pulls (none when it cannot be read)."""
+    """cluster id → Backup Sentinel's running pulls (none when it cannot be read)."""
     try:
         return timeline_view.own_pulls_by_cluster(running)
     except Exception:
@@ -182,7 +182,7 @@ def dashboard(request: Request) -> HTMLResponse:
     except Exception:
         logger.exception("The PVE retention of the clusters could not be read")
         pve_counts = {}
-    try:  # clusters whose backups Sentinel conducts (switched to active): a shield before the name
+    try:  # clusters whose backups Backup Sentinel conducts (switched to active): a shield before the name
         conducted = {row["cluster_id"] for row in db.list_conductor_clusters() if row.get("mode") == "active"}
     except Exception:
         logger.exception("The conductor modes of the clusters could not be read")
@@ -215,7 +215,7 @@ def dashboard(request: Request) -> HTMLResponse:
         ]
         # Replication (PBS sync jobs) running into this cluster's datastores,
         # from the precomputed diagram: one stored row per cluster, no PBS call.
-        # Where Sentinel pulls, every running pull counts (a route runs several at once), not the route once.
+        # Where Backup Sentinel pulls, every running pull counts (a route runs several at once), not the route once.
         summary["running_syncs"] = own_pulls.get(cid) or (sync_progress.running_syncs(cid) if cid is not None else [])
         summary["dry_run_line"] = dry_run_lines.get(cid, "")
         summary["pve_prune_count"] = pve_counts.get(cid, 0)

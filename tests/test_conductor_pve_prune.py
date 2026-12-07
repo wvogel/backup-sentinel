@@ -243,7 +243,7 @@ class PvePruneCase(unittest.TestCase):
         db.set_conductor_namespace(HOST, STORE, "berlin", {"keep-daily": 8, "keep-monthly": 1}, None)
         (entry,) = pve_prune.entries(self.cid)
         (line,) = pve_prune.sentences(entry)
-        self.assertIn("Sentinel (Dry-Run) würde allein", line["sentence"])
+        self.assertIn("Backup Sentinel (Dry-Run) würde allein", line["sentence"])
         self.assertIn("PVE und der PBS-Job begrenzen", line["sentence"])
         db.set_conductor_datastore(HOST, STORE, mode="active")
         (line,) = pve_prune.sentences(entry)
@@ -258,7 +258,7 @@ class PvePruneCase(unittest.TestCase):
         self.assertEqual(
             (found.pve.count, found.pbs.count, found.combined.count, found.verdict), (3, 30, 3, "decisive")
         )
-        # Sentinel's retention counts once the datastore is ACTIVE (a dry run prunes nothing).
+        # Backup Sentinel's retention counts once the datastore is ACTIVE (a dry run prunes nothing).
         db.set_conductor_datastore(HOST, STORE, mode="active")
         db.set_conductor_namespace(HOST, STORE, "berlin", {"keep-last": 2}, None)
         found = pve_prune.compare(entry)["daily"]

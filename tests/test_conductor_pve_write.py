@@ -97,8 +97,8 @@ def test_both_shapes_read_the_same():
     [
         (pve_write.storage_keep_all, ("local",), "not a PBS storage"),
         (pve_write.storage_keep_all, ("pbs-old",), "maxfiles"),
-        (pve_write.restore_storage, ("pbs-a", "keep-last=3"), "not as Sentinel left it"),
-        (pve_write.restore_job, ("backup-1", None), "not as Sentinel left it"),
+        (pve_write.restore_storage, ("pbs-a", "keep-last=3"), "not as Backup Sentinel left it"),
+        (pve_write.restore_job, ("backup-1", None), "not as Backup Sentinel left it"),
     ],
 )
 def test_refusals_after_the_read_send_nothing(fake, call, args, words):

@@ -124,7 +124,7 @@ class TakeCase(unittest.TestCase):
 
 class Take(TakeCase):
     def test_an_unconfirmed_change_refuses(self) -> None:
-        self.fake.jobs["backup-a"]["exclude"] = "102"  # 102 is no longer in any job: new in Sentinel's backups
+        self.fake.jobs["backup-a"]["exclude"] = "102"  # 102 is no longer in any job: new in Backup Sentinel's backups
         result = self.take()
         self.assertEqual([c.key for c in result.refused], ["changed:new:102:>daily"])
         self.assertEqual(self.fake.writes(), [])
@@ -276,7 +276,7 @@ class HandBack(TakeCase):
 
 class NoReturn(TakeCase):
     """The button "Kein Zurück": the hand-back of an active cluster is closed for good; the remembered PVE jobs
-    are discarded (they stay off in PVE) and the emergency jobs are Sentinel's own."""
+    are discarded (they stay off in PVE) and the emergency jobs are Backup Sentinel's own."""
 
     def test_only_an_active_cluster_can_be_closed(self) -> None:
         self.assertFalse(ct.no_return(self.cid, BY, NOW))
@@ -318,7 +318,7 @@ class CoverageLive(TakeCase):
 
 
 class GateAllowList(unittest.TestCase):
-    """The cluster's activation blocks only on what Sentinel's own backups need."""
+    """The cluster's activation blocks only on what Backup Sentinel's own backups need."""
 
     def rows(self, *checks):
         return [c.key for c in ct.gate_of(checks)]
@@ -439,7 +439,7 @@ class TakeEdges(TakeCase):
         self.assertTrue(self.take().done)
         self.assertEqual([r["job_id"] for r in db.list_cluster_takeover(self.cid, kind="pve_backup_job")], ["backup-a"])
         ct.hand_back(self.cid, BY, NOW + timedelta(hours=1))
-        self.assertEqual(str(self.fake.jobs["backup-b"]["enabled"]), "0")  # stays off: Sentinel never changed it
+        self.assertEqual(str(self.fake.jobs["backup-b"]["enabled"]), "0")  # stays off: Backup Sentinel never changed it
 
     def test_the_emergency_jobs_carry_notes_and_performance_of_the_jobs_taken_over(self) -> None:
         self.fake.jobs["backup-a"]["performance"] = "max-workers=4"
@@ -477,7 +477,7 @@ class TakeEdges(TakeCase):
                 raise ct.APIError("HTTP 400: Parameter verification failed.")
 
         self.fake.before.append(refuse)
-        emergency_backup.reset()  # a restarted Sentinel: nothing remembered about what it wrote
+        emergency_backup.reset()  # a restarted Backup Sentinel: nothing remembered about what it wrote
         with self.assertLogs(emergency_backup.logger, "WARNING"):
             emergency_backup.ensure(self.cid, NOW + timedelta(days=1, hours=11))  # the next evening
         self.assertNotEqual(self.fake.jobs[jid]["schedule"], before)
@@ -504,7 +504,7 @@ class Monitoring(TakeCase):
         own = {"id": "bs-emg-d-0123456789", "comment": emergency_backup.COMMENT, "schedule": "fri 2026-12-04..31 20:30",
                "all": 1, "storage": "pbs-a", "enabled": 1}  # fmt: skip
         vms = [{"vmid": v, "node_name": "pve-node-1", "is_template": False} for v in (100, 101, 102)]
-        self.assertEqual(infer_backup_kind_by_vmid(vms, [own]), {})  # Sentinel's own job says nothing
+        self.assertEqual(infer_backup_kind_by_vmid(vms, [own]), {})  # Backup Sentinel's own job says nothing
         self.assertEqual(job_storages_by_vmid(vms, [own]), {})
         self.assertFalse(ct.expected_from_conductor(self.cid, vms))  # dry run: as the jobs say
         db.set_conductor_cluster(self.cid, mode="active")

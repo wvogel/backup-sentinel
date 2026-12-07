@@ -514,7 +514,7 @@ class RefusalTests(ExecutorTestCase):
 
 class CrashAndAbortTests(ExecutorTestCase):
     def test_crash_between_post_and_record(self) -> None:
-        # The GC was started by Sentinel's own token, then the process died before recording it.
+        # The GC was started by Backup Sentinel's own token, then the process died before recording it.
         upid = self.fake.request("POST", f"/api2/json/admin/datastore/{STORE}/gc")
         stale = self.obs(extra=())  # an observation of a minute ago, before the GC
         stale = replace(stale, state=replace(stale.state, tasks=()))
@@ -551,7 +551,7 @@ class CrashAndAbortTests(ExecutorTestCase):
         self.assertEqual(self.notified, [])  # an aborted verify is no corrupt snapshot
 
     def test_an_own_verify_pbs_reports_aborted_is_no_failure(self) -> None:
-        # Not aborted by Sentinel (e.g. in the PBS GUI): PBS's word for it is matched generously, no failure.
+        # Not aborted by Backup Sentinel (e.g. in the PBS GUI): PBS's word for it is matched generously, no failure.
         self.snapshot()
         self.act([verify()])
         upid = self.fake.tasks[-1]["upid"]

@@ -323,7 +323,7 @@ aside {
   background: var(--header-bg, transparent);
   pointer-events: none;
 }
-/* The operator's switch and Sentinel's own work at the Backup item: the SHAPE says it (colour only helps) -
+/* The operator's switch and Backup Sentinel's own work at the Backup item: the SHAPE says it (colour only helps) -
    running = filled dot, paused = two bars, stopped = filled square; the tooltip and aria-label carry the words. */
 .header-nav-area.conductor-running::after,
 .header-nav-area.conductor-paused::after,
@@ -1194,14 +1194,14 @@ pre {
   gap: 8px;
 }
 
-/* A cluster whose backups Sentinel conducts: a shield before its name (text in aria-label and tooltip). */
+/* A cluster whose backups Backup Sentinel conducts: a shield before its name (text in aria-label and tooltip). */
 .conducted-shield { display: inline-flex; vertical-align: -0.18em; margin-right: 0.35rem; }
 .conducted-shield svg { width: 1.15em; height: 1.15em; }
 /* the logo's two colours: the orange stroke and the steel one (static/logo.svg) */
 .conducted-shield-body { stroke: #ef7b2d; fill: rgba(239, 123, 45, .14); }
 .conducted-shield-check { stroke: #667788; stroke-width: 2.6; }
 html[data-theme="dark"] .conducted-shield-check { stroke: #c7ced8; }
-/* beside it: the datastores of the cluster's diagram - maintained by Sentinel too (logo colours, a check),
+/* beside it: the datastores of the cluster's diagram - maintained by Backup Sentinel too (logo colours, a check),
    or still left to the PBS jobs (dashed, muted, an exclamation mark; the tooltip names them) */
 .conducted-store { display: inline-flex; vertical-align: -0.18em; margin-right: 0.35rem; }
 .conducted-store svg { width: 1.15em; height: 1.15em; }
@@ -3288,7 +3288,7 @@ html[data-theme="dark"] .node-filter-button.is-active {
   max-width: 100%;
 }
 
-/* A datastore Sentinel maintains itself: the shield before its name. */
+/* A datastore Backup Sentinel maintains itself: the shield before its name. */
 .topo-name-gear .conducted-shield { margin: 0; flex: none; }
 /* with the shield the name keeps its line (the box grows with it instead of breaking the name letter by letter) */
 .topo-store-name .topo-name-gear:has(.conducted-shield) .topo-name-text { white-space: nowrap; overflow-wrap: normal; }
@@ -5023,7 +5023,7 @@ button.topo-gear svg { width: 13px; height: 13px; }
 .offsite-state.is-pending::before { content: "○"; margin-right: 5px; }
 
 /* — Backup conductor: the dry run (Run tab) —
-   One lane per node and datastore, two rows each: "Jobs heute" filled, "Sentinel"
+   One lane per node and datastore, two rows each: "Jobs heute" filled, "Backup Sentinel"
    hatched, in the colour of the kind. x is time, linear; positions are SVG
    attributes in percent (the CSP forbids style attributes). A bar's stroke
    keeps a task of a few minutes visible. */
@@ -5147,7 +5147,7 @@ button.topo-gear svg { width: 13px; height: 13px; }
 .rt-bar,
 .rt-swatch { stroke-width: 2; cursor: default; }
 .rt-lane .rt-bar { height: 10px; rx: 2px; } /* once here, not in every bar's markup */
-/* The whole bar answers the pointer, also one drawn without a fill (another cluster's, not Sentinel's, the
+/* The whole bar answers the pointer, also one drawn without a fill (another cluster's, not Backup Sentinel's, the
    estimate): by default an unfilled shape reacts on its outline only. */
 .rt-lane .rt-bar,
 .rt-lane .rt-guess { pointer-events: all; }
@@ -5227,14 +5227,14 @@ button.topo-gear svg { width: 13px; height: 13px; }
 .rt-guess.is-sync { stroke: var(--kind-sync); }
 .rt-guess.is-verify { stroke: var(--kind-verify); }
 .rt-guess.is-gc { stroke: var(--kind-gc); }
-/* Sentinel is the norm: its own tasks are solid like the real ones, without a mark. The exception, a task
-   that is not Sentinel's where Sentinel conducts its kind: no fill, a dashed outline in the kind's colour
-   (red when it failed; the tooltip and the aria text open with "Not started by Sentinel"). */
+/* Backup Sentinel is the norm: its own tasks are solid like the real ones, without a mark. The exception, a task
+   that is not Backup Sentinel's where Backup Sentinel conducts its kind: no fill, a dashed outline in the kind's colour
+   (red when it failed; the tooltip and the aria text open with "Not started by Backup Sentinel"). */
 .rt-bar.is-real.is-foreign,
 .rt-swatch.is-real.is-foreign { fill: none; stroke-width: 2; stroke-dasharray: 4 2; }
 .rt-bar.is-real.is-foreign.is-tick { stroke-width: 4; stroke-dasharray: 3 2; }
 /* Another cluster's task on a datastore both use: the outline alone, in the kind's colour; while it runs,
-   the moving hatch without the fill - as for a task that is not Sentinel's (dashed outline). */
+   the moving hatch without the fill - as for a task that is not Backup Sentinel's (dashed outline). */
 .rt-bar.is-real.is-elsewhere,
 .rt-swatch.is-real.is-elsewhere { fill: none; stroke-width: 1.5; }
 .rt-bar.is-real.is-foreign.is-running.is-backup,

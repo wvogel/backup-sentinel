@@ -577,7 +577,7 @@ class Scenarios(unittest.TestCase):
         duties = [a for t, a in log if stop <= t < go and a.kind in ("start_verify", "prune")]
         self.assertTrue(duties, "datastore duties are not held by a cluster's switch")
         by_stop = [i for i in intervals(w, "backup") if i.aborted_by == "stop"]
-        self.assertTrue(by_stop, "stop aborts what Sentinel started")
+        self.assertTrue(by_stop, "stop aborts what Backup Sentinel started")
         for i in by_stop:
             again = [a for t, a in starts(log, group=i.group[3]) if t >= go]
             self.assertEqual([a.reason for a in again], ["due_daily"], "a stop is no failure")

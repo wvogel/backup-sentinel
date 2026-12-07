@@ -1,8 +1,8 @@
-"""The vzdump options Sentinel's run of a guest carries over from the guest's PVE backup job (stage 3; no I/O).
+"""The vzdump options Backup Sentinel's run of a guest carries over from the guest's PVE backup job (stage 3; no I/O).
 
-Sentinel's own run must make the snapshot the job would have made (live facts, "consequences" 2): the job's
+Backup Sentinel's own run must make the snapshot the job would have made (live facts, "consequences" 2): the job's
 `mode`, `notes-template`, `performance` and `bwlimit`, and its `fleecing` - unless the guest has a fleecing of
-its own in Sentinel, which wins; without one in the job the node's / cluster's applies. The job is the one of the
+its own in Backup Sentinel, which wins; without one in the job the node's / cluster's applies. The job is the one of the
 taken-over jobs (their configs as PVE answered them when they were disabled: `fleecing`/`performance` objects,
 `exclude`/`vmid` comma strings) that writes to the guest's target storage and covers the guest, daily before
 weekly as the guest's cadence asks, then the lowest id. A guest no job mentions (a guest added since) takes that
@@ -129,7 +129,7 @@ def fleecing_text(value: Any) -> str | None:
 
 
 def sentinel_fleecing(value: str | None) -> str | None:
-    """A fleecing setting of Sentinel's chain (a storage id, "" = off, None = not set) as vzdump takes it."""
+    """A fleecing setting of Backup Sentinel's chain (a storage id, "" = off, None = not set) as vzdump takes it."""
     if value is None:
         return None
     return f"1,storage={value}" if value else "0"
@@ -145,7 +145,7 @@ def for_guest(
     fallback_fleecing: str,
 ) -> VzdumpOptions:
     """The options of the guest's run (see the module docstring). `fleecing_override`: the guest's own fleecing in
-    Sentinel (None: none); `fallback_fleecing`: the node's / cluster's ("" = off)."""
+    Backup Sentinel (None: none); `fallback_fleecing`: the node's / cluster's ("" = off)."""
     job = job_for(vmid, storage, cadence, list(jobs), all_vmids)
     fleecing = sentinel_fleecing(fleecing_override)
     if job is None:

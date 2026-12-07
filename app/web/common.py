@@ -379,7 +379,7 @@ def _dry_run_active() -> bool:
 
 def _conductor_state() -> str:
     """Marker on the Backup area: "stopped" / "paused" (the operator's switch), "running" (something of
-    Sentinel's own runs), "dry_run", else "" - no marker at all."""
+    Backup Sentinel's own runs), "dry_run", else "" - no marker at all."""
     try:
         from datetime import UTC, datetime
 

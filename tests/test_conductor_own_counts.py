@@ -1,4 +1,4 @@
-"""What Sentinel runs right now for ONE cluster: another cluster's pull into a shared offsite datastore is not
+"""What Backup Sentinel runs right now for ONE cluster: another cluster's pull into a shared offsite datastore is not
 counted (seen live: four clusters each said "3 syncs running" for the same three pulls). Pure."""
 
 from datetime import UTC, datetime

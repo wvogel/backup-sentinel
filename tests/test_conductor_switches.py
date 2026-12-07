@@ -326,7 +326,7 @@ class NavMarkerTests(SwitchTestCase):
             set_language(saved)
 
     def test_the_marker_is_rendered_with_words(self) -> None:
-        for state, word in (("running", "Sentinel arbeitet"), ("paused", "Pausiert"), ("stopped", "Gestoppt")):
+        for state, word in (("running", "Backup Sentinel arbeitet"), ("paused", "Pausiert"), ("stopped", "Gestoppt")):
             html = self.render(state)
             self.assertIn(f"conductor-{state}", html)
             self.assertIn(f'aria-label="Backup · {word}"', html)

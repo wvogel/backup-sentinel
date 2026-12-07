@@ -1,4 +1,4 @@
-"""Stage 3: a cluster switched to active (Sentinel runs its backups), handed back, paused, stopped, continued;
+"""Stage 3: a cluster switched to active (Backup Sentinel runs its backups), handed back, paused, stopped, continued;
 its maintenance windows (created, changed, deleted, ended now).
 
 Admin only (state-changing requests default to admin, app.web.auth; the preview is an admin read). Every change is
@@ -156,7 +156,7 @@ async def pause(request: Request, cluster_slug: str) -> RedirectResponse:
 
 @router.post("/clusters/{cluster_slug}/conductor/stop")
 async def stop(request: Request, cluster_slug: str) -> RedirectResponse:
-    """The cluster's own stop until "continue": Sentinel's running backups of the cluster are aborted, the emergency
+    """The cluster's own stop until "continue": Backup Sentinel's running backups of the cluster are aborted, the emergency
     jobs are no longer pushed (they take over after their time)."""
 
     def handle() -> RedirectResponse:

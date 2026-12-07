@@ -389,7 +389,7 @@ def test_a_foreign_job_is_neither_rescheduled_nor_deleted(fake: FakePbs) -> None
         lambda: pbs_write.set_job_schedule(CONN, "verify", "v-12345678-0001", "hourly"),
         lambda: pbs_write.delete_own_job(CONN, "verify", "v-12345678-0001"),
     ):
-        with pytest.raises(ValueError, match="not Sentinel's own"):
+        with pytest.raises(ValueError, match="not Backup Sentinel's own"):
             call()
     assert writes(fake) == []
     assert set(fake.jobs["prune"]) == {"s-12345678-0001"} and set(fake.jobs["verify"]) == {"v-12345678-0001"}
@@ -397,7 +397,7 @@ def test_a_foreign_job_is_neither_rescheduled_nor_deleted(fake: FakePbs) -> None
 
 def test_delete_refuses_a_job_without_the_mark(fake: FakePbs) -> None:
     fake.add_job("prune", "s-12345678-0001", store="nas-a", schedule="daily", comment="backup-sentinel-not")
-    # "backup-sentinel-not" contains the mark as text: that is Sentinel's by the contract (substring), so use
+    # "backup-sentinel-not" contains the mark as text: that is Backup Sentinel's by the contract (substring), so use
     # a comment that really lacks it
     fake.jobs["prune"]["s-12345678-0001"]["comment"] = "someone else"
     with pytest.raises(ValueError):
@@ -565,9 +565,9 @@ def test_a_prune_job_run_of_an_emergency_job_with_depth_zero_leaves_a_child_name
 )
 def test_only_a_bs_job_whose_comment_starts_with_the_mark_is_ours(fake: FakePbs, job_id: str, comment: str) -> None:
     fake.add_job("prune", job_id, store="nas-a", schedule="daily", comment=comment)
-    with pytest.raises(ValueError, match="not Sentinel's own"):
+    with pytest.raises(ValueError, match="not Backup Sentinel's own"):
         pbs_write.delete_own_job(CONN, "prune", job_id)
-    with pytest.raises(ValueError, match="not Sentinel's own"):
+    with pytest.raises(ValueError, match="not Backup Sentinel's own"):
         pbs_write.set_job_schedule(CONN, "prune", job_id, "hourly")
     assert writes(fake) == []
 
@@ -776,7 +776,7 @@ def test_set_own_prune_retention_sets_first_then_removes_one_option_per_call(fak
 
 def test_set_own_prune_retention_refuses_a_foreign_job_and_an_empty_retention(fake: FakePbs) -> None:
     fake.add_job("prune", "s-12345678-0001", store="nas-a", schedule="daily", comment="the operator's job")
-    with pytest.raises(ValueError, match="not Sentinel's own"):
+    with pytest.raises(ValueError, match="not Backup Sentinel's own"):
         pbs_write.set_own_prune_retention(CONN, "s-12345678-0001", {"keep-last": 1}, max_depth=0)
     fake.add_job("prune", "bs-emg-1", store="nas-a", schedule="daily", comment=f"{MARK} emergency")
     with pytest.raises(ValueError):

@@ -1,8 +1,8 @@
 {#- The dry-run box of the Run tab (read-only, all roles). `run` is the view model of
     app/services/conductor/timeline_view.py: positions in percent, texts and tooltips
     are done there. The chart is inline SVG (ADR 0004): x is time, linear; a row of
-    bars is "Jobs heute" (filled) or "Sentinel" (hatched). Sentinel is the norm: its own bars carry no mark;
-    a bar that is not Sentinel's where Sentinel conducts its kind is drawn as the exception (dashed outline,
+    bars is "Jobs heute" (filled) or "Backup Sentinel" (hatched). Backup Sentinel is the norm: its own bars carry no mark;
+    a bar that is not Backup Sentinel's where Backup Sentinel conducts its kind is drawn as the exception (dashed outline,
     "is-foreign"). The same fragment is served on its own for the refresh (static/js/run-box.js), which also
     zooms and pans the chart (the toolbar; the track column widens, x stays in percent). The cluster's maintenance
     windows are bands (`run.maint_bands`, percent like the bars) in the axis and behind the node lanes' bars. -#}

@@ -14,8 +14,8 @@ from app.services.job_collisions import Collision, find_collisions
 logger = logging.getLogger(__name__)
 WINDOW = timedelta(days=7)
 KIND_ORDER = {"backup": 0, "sync": 1, "prune": 2, "verify": 3, "gc": 4}
-# Sentinel's safety net: the emergency backup and prune jobs (`bs-emg-…`) and the emergency sync job of an offsite
-# route (`bs-esync-…`). They fire only when Sentinel stops pushing them on. Its on-demand pull jobs (`bs-pull-…`,
+# Backup Sentinel's safety net: the emergency backup and prune jobs (`bs-emg-…`) and the emergency sync job of an offsite
+# route (`bs-esync-…`). They fire only when Backup Sentinel stops pushing them on. Its on-demand pull jobs (`bs-pull-…`,
 # no schedule) are not among them.
 EMERGENCY_PREFIXES = ("bs-emg-", "bs-esync-")
 
@@ -84,9 +84,9 @@ def build_view(
 ) -> dict[str, Any] | None:
     """Jobs grouped PVE first, then one group per PBS host (`hosts`: PBS id -> host; one PBS registered twice -
     one token per cluster - is listed once, its identical rows once); collisions newest first.
-    `emergency`: the same groups with Sentinel's emergency jobs only (what the page lists while the cluster is
-    active: its former jobs are switched off then). `own`: Sentinel's emergency backup and sync jobs, which the
-    job inventory leaves out on purpose (rows of the same shape, from Sentinel's own records): they are listed
+    `emergency`: the same groups with Backup Sentinel's emergency jobs only (what the page lists while the cluster is
+    active: its former jobs are switched off then). `own`: Backup Sentinel's emergency backup and sync jobs, which the
+    job inventory leaves out on purpose (rows of the same shape, from Backup Sentinel's own records): they are listed
     in `emergency` only. `places`: the (PBS host, datastore, namespace) this cluster's backups and offsite copies
     live in - `emergency` then lists an emergency prune job only for one of them (a PBS serves other clusters
     too); None: no filter. None when there is nothing scheduled to show."""
@@ -171,9 +171,9 @@ def own_places(cluster_id: int) -> set[tuple[Hashable, str, str]] | None:
 
 
 def own_emergency_jobs(cluster_id: int) -> list[dict[str, Any]]:
-    """Sentinel's emergency backup jobs in PVE and the emergency sync jobs of the cluster's offsite routes, as
-    job rows. The inventory (`scheduled_jobs`) leaves Sentinel's own PVE jobs and sync jobs out on purpose - they
-    are no jobs to take over or to plan around -, so they come from Sentinel's own records: the open takeover
+    """Backup Sentinel's emergency backup jobs in PVE and the emergency sync jobs of the cluster's offsite routes, as
+    job rows. The inventory (`scheduled_jobs`) leaves Backup Sentinel's own PVE jobs and sync jobs out on purpose - they
+    are no jobs to take over or to plan around -, so they come from Backup Sentinel's own records: the open takeover
     rows and the route jobs. The backup job's schedule is the text last seen on the job ("" until the first tick
     after a start). A failure lists none."""
     from app import db

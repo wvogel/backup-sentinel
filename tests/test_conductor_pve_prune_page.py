@@ -87,7 +87,7 @@ class PvePrunePage(ClusterPageCase):
         self.addCleanup(self._mode_off)
         html = self.client.get("/", headers=ADMIN).text
         self.assertIn('class="conducted-shield" role="img"', html)
-        self.assertIn("Sentinel conducts this cluster", html)
+        self.assertIn("Backup Sentinel conducts this cluster", html)
 
     def _mode_off(self) -> None:
         with db.connect() as conn, conn.cursor() as cur:

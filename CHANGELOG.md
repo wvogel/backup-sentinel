@@ -5,6 +5,18 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.20.10] - 2026-12-07
+
+### Changed
+- A daily emergency backup job whose guests all have their backup of this backup day from Backup Sentinel waits for the next evening (start + 2 h) instead of standing two hours ahead all night: there is nothing left for it to save. On 2026-12-07 the jobs that fired (v4.20.8) saved every guest a second time, two hours after Backup Sentinel had.
+- The product is called Backup Sentinel everywhere: interface texts, notifications, documentation and the code's comments no longer say just "Sentinel". Texts Backup Sentinel wrote into PVE and PBS to mark its own jobs stay as they are.
+
+### Added
+- Notification "Emergency jobs are not moved" (priority 9): when Backup Sentinel cannot move an emergency job's schedule (PVE refuses or does not confirm it), it says so at once - which jobs, PVE's reason, and when they will fire - and once more when that time is less than two hours away. The older notification ("not moved for more than 2 days") gave neither reason nor time.
+
+### Fixed
+- A test that depended on the product's name not containing the word "Backup".
+
 ## [v4.20.9] - 2026-12-07
 
 ### Fixed

@@ -611,7 +611,7 @@ def _with_query(url: str, **params: str) -> str:
 @router.get("/conductor/datastore/activate-preview", response_class=HTMLResponse)
 def activate_preview(request: Request, pbs: str = "", store: str = "", next: str = "") -> HTMLResponse:
     """The confirm box of a takeover (admins only; GET requests to the PBS only): the fresh checklist, the
-    jobs and the schedule that will be switched off, and the retention per namespace, today vs Sentinel."""
+    jobs and the schedule that will be switched off, and the retention per namespace, today vs Backup Sentinel."""
     if getattr(request.state, "role", "admin") != "admin":
         raise HTTPException(status_code=403, detail="Forbidden")
     try:
@@ -807,8 +807,8 @@ async def pbs_continue(request: Request) -> RedirectResponse:
 
 @router.post("/conductor/datastore/adopt-pve")
 async def adopt_pve_retention(request: Request) -> RedirectResponse:
-    """Adopt PVE's own retention for ONE namespace as Sentinel's (its daily and weekly rows), from the takeover
-    confirm box (task 9c): only when exactly one PVE rule prunes there. Writes Sentinel's namespace rows only -
+    """Adopt PVE's own retention for ONE namespace as Backup Sentinel's (its daily and weekly rows), from the takeover
+    confirm box (task 9c): only when exactly one PVE rule prunes there. Writes Backup Sentinel's namespace rows only -
     nothing in PVE, nothing on the PBS. Audited."""
     form = await request.form()
 

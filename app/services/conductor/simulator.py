@@ -25,7 +25,7 @@ snapshot named (or, with none named, every finished snapshot of the group) is
 verified. A snapshot `corrupt()` marks fails its next verification (the task
 then fails too, as on PBS). A prune keeps the
 newest `keep["keep-last"]` finished snapshots and is refused without `keep`.
-A stop aborts what Sentinel started, never a GC.
+A stop aborts what Backup Sentinel started, never a GC.
 """
 
 from __future__ import annotations
@@ -260,7 +260,7 @@ class World:
         self.corrupted: dict[tuple[GroupKey, datetime], int] = {}  # snapshot -> verifications left to fail
         self.verify_attempts: list[tuple[datetime, GroupKey, datetime, bool]] = []  # (at, group, snapshot, ok)
         self.last_prune: dict[GroupKey, datetime] = {}
-        # (group, snapshot time) Sentinel protected itself -> the source namespace it was set for
+        # (group, snapshot time) Backup Sentinel protected itself -> the source namespace it was set for
         self.own_protected: dict[tuple[GroupKey, datetime], tuple[str, str, str]] = {}
         self.last_sync: dict[GroupKey, datetime] = {}
         self.verify_est: dict[GroupKey, int] = {}  # group -> seconds its last successful verify took
@@ -815,7 +815,7 @@ class World:
         self._events.sort(key=lambda e: (e[0], e[1]))
 
     def fail_next(self, kind: str, vmid: int, times: int = 1) -> None:
-        """The next `times` tasks of `kind` (backup, sync, verify) Sentinel starts for the guest fail."""
+        """The next `times` tasks of `kind` (backup, sync, verify) Backup Sentinel starts for the guest fail."""
         self._fail[(kind, vmid)] = self._fail.get((kind, vmid), 0) + times
 
     def node_offline(self, name: str, cluster_id: int = 1) -> None:
@@ -850,7 +850,7 @@ class World:
         cluster_id: int | None = None,
         src: DsKey | None = None,
     ) -> RunningTask:
-        """A task Sentinel did not start (emergency job, manual, other cluster):
+        """A task Backup Sentinel did not start (emergency job, manual, other cluster):
         backup, sync, verify, gc or restore. A foreign backup leaves its
         snapshot like ours does, a foreign sync its copy."""
         if kind not in ("backup", "sync", "verify", "gc", "restore"):
@@ -917,7 +917,7 @@ class World:
         self._hold("pause", cluster_id, until)
 
     def stop(self, cluster_id: int | None = None) -> None:
-        """What the executor does on stop: start nothing, abort what Sentinel
+        """What the executor does on stop: start nothing, abort what Backup Sentinel
         started (per cluster: its backups and pulls; globally also verifies; never a GC)."""
         if cluster_id is None:
             self.global_stopped = True
@@ -951,7 +951,7 @@ class World:
             event(self)
 
     def _reborn(self) -> World:
-        """A world rebuilt from nothing but the facts (a restarted Sentinel
+        """A world rebuilt from nothing but the facts (a restarted Backup Sentinel
         observing the same machines): no log, history or pending events, and
         no object shared with the running world."""
         events, history, log = self._events, self.history, self.log

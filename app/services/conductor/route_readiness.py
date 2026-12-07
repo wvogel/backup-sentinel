@@ -7,7 +7,7 @@ Rows (keys): `route_pbs` (the pulling PBS reachable, PBS ≥ MIN_PULL_PBS, may l
 Remote.Read on `/remote/<remote>/<source store>`), `route_owner` (per offsite group its owner; ✗ when a pull
 would fail PBS's exact owner check), `route_remote`, `route_source`, `route_dry_run` (in Dry-Run, no minimum time), `route_jobs`
 (✗ on a job that overlaps the route; lists the exact ones that lose their schedule), `route_coverage` (✗
-confirmable when Sentinel would copy less than today), `route_protection` (info), and for an active route
+confirmable when Backup Sentinel would copy less than today), `route_protection` (info), and for an active route
 `route_drift`.
 """
 
@@ -77,7 +77,7 @@ def matching_jobs(
 ) -> tuple[list[dict], list[dict]]:
     """(exact, overlapping) sync jobs of a route. Exact: pull jobs on the offsite PBS with the route's store, ns,
     remote, remote-store and remote-ns. Overlapping: other pull jobs into the same store whose namespace range
-    meets the route's, and push jobs on the source PBS towards the offsite store. Sentinel's own jobs are
+    meets the route's, and push jobs on the source PBS towards the offsite store. Backup Sentinel's own jobs are
     neither. Each job dict carries `host` (or `pbs_id`, resolved through `hosts`)."""
     exact, overlapping = [], []
     for job in jobs:
@@ -165,7 +165,7 @@ def _pulls(route: Mapping[str, Any], ns: str, group: str, guests: Iterable[Guest
 
 
 def copies_more(job: Mapping[str, Any]) -> bool:
-    """Today's job copies snapshots Sentinel will not: not exactly `transfer-last=1`, or without `encrypted-only`
+    """Today's job copies snapshots Backup Sentinel will not: not exactly `transfer-last=1`, or without `encrypted-only`
     or `verified-only`."""
     try:
         last = int(job.get("transfer-last") or 0)
@@ -182,10 +182,10 @@ def uncovered(
     copies: Iterable[Copy],
 ) -> list[tuple[str, str]]:
     """(group, why) of every source group today's exact jobs copy (namespaces below theirs down to their
-    `max-depth`, their filters applied as PBS does) that Sentinel would not pull: `no_guest`, `cluster_off` (a
+    `max-depth`, their filters applied as PBS does) that Backup Sentinel would not pull: `no_guest`, `cluster_off` (a
     guest whose cluster is not observed), `offsite_elsewhere` (its guest's offsite route is another one, or none),
-    `unencrypted` (today's job copies it without encrypted-only; Sentinel pulls encrypted snapshots only). Plus
-    ("*", "copies_more") when an exact job copies more snapshots than Sentinel will (`copies_more`). A group in a
+    `unencrypted` (today's job copies it without encrypted-only; Backup Sentinel pulls encrypted snapshots only). Plus
+    ("*", "copies_more") when an exact job copies more snapshots than Backup Sentinel will (`copies_more`). A group in a
     sub-namespace is named `ns/group` relative to the route's source namespace."""
     guests, copies = list(guests), list(copies)
     out: list[tuple[str, str]] = []
@@ -211,7 +211,7 @@ def uncovered(
 
 
 def newly_pulled(route: Mapping[str, Any], jobs: list[dict], guests: Iterable[Guest]) -> list[str]:
-    """Groups Sentinel will pull (a guest's offsite route is this one) that today's exact jobs exclude: the
+    """Groups Backup Sentinel will pull (a guest's offsite route is this one) that today's exact jobs exclude: the
     preview shows the difference (live: jobs carry `exclude:group:vm/N`)."""
     if not jobs:
         return []
@@ -498,7 +498,7 @@ def drift(route: Mapping[str, Any], live: tuple[list[dict], list[dict], list[dic
 
 
 def token_slug(token_id: str) -> str:
-    """The cluster slug in Sentinel's token id `backup-sentinel@pbs!<slug>-collector` (`<slug>` when another
+    """The cluster slug in Backup Sentinel's token id `backup-sentinel@pbs!<slug>-collector` (`<slug>` when another
     form): the bootstrap command names exactly the token the check used."""
     name = token_id.rpartition("!")[2]
     return name.removesuffix("-collector") if name.endswith("-collector") and name != "-collector" else "<slug>"

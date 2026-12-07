@@ -1,4 +1,4 @@
-"""Sentinel starts, settles and aborts the backups of a cluster switched to `active` (stage 3).
+"""Backup Sentinel starts, settles and aborts the backups of a cluster switched to `active` (stage 3).
 
 `act(actions, obs, now)` is called by the executor once per tick with the real plan's `start_backup` actions
 (`engine.active_actions` lets through only those of a cluster in mode `active`). It never raises. In this order:
@@ -9,7 +9,7 @@
    closed as lost. A start whose answer never came (no UPID) takes the UPID of the vzdump of its guest on its node
    started by this connection right after the record, or is closed "not started" after UNKNOWN_TICKS ticks.
 2. `abort_on_stop`: on a global stop or the cluster's own stop, every own OPEN backup of that cluster is aborted,
-   once (never a task Sentinel did not start: the writer refuses another user's UPID). Pause aborts nothing.
+   once (never a task Backup Sentinel did not start: the writer refuses another user's UPID). Pause aborts nothing.
 3. each start, checked LIVE in this order, each failure a held decision row with its reason (REASONS): an open own
    backup of the guest (`own_open`); the cluster's token (`no_connection`); the guest on PVE now (gone, moved,
    locked, a template); a vzdump running on the node (`node_busy` - also the guard after a crash between the POST
@@ -229,7 +229,7 @@ def result_of(exitstatus: str | None, detail: str) -> tuple[bool | None, str]:
         detail = ""
     if exitstatus is None:
         return None, f"{detail}: unknown" if detail else "unknown"
-    if detail.startswith(ABORT_PREFIX):  # Sentinel aborted it: no result, no failed attempt
+    if detail.startswith(ABORT_PREFIX):  # Backup Sentinel aborted it: no result, no failed attempt
         return None, f"{detail}: {exitstatus}"[:_DETAIL_MAX]
     if _LOCK_TEXT in exitstatus:  # fact 2: gave up on the node's lock - the node was busy, not a failure
         return False, f"{LOCK_DETAIL}: {exitstatus}"[:_DETAIL_MAX]
@@ -344,7 +344,7 @@ def _hourly_all_in_maintenance(c: Cluster, plan: Any, day: Any, tz: Any, start: 
 
 
 def _notify_emergency_runs(obs: Observation, now: datetime, names: Mapping[int, str]) -> None:
-    """L2: a finished run of one of Sentinel's emergency backup jobs on an active cluster's node (the scheduled
+    """L2: a finished run of one of Backup Sentinel's emergency backup jobs on an active cluster's node (the scheduled
     run, id "" and user root@pam, `emergency_backup.is_emergency_run`) - once per run. From the finished runs the
     observer reads anyway (cached, `observer._recent_runs`)."""
     from zoneinfo import ZoneInfo
@@ -377,7 +377,7 @@ def _notify_emergency_runs(obs: Observation, now: datetime, names: Mapping[int, 
 
 
 def _notify_foreign_jobs(obs: Observation, now: datetime, names: Mapping[int, str]) -> None:
-    """L2: an enabled PVE backup job that is not Sentinel's on an active cluster (the takeover switched them all
+    """L2: an enabled PVE backup job that is not Backup Sentinel's on an active cluster (the takeover switched them all
     off: someone switched one on or made a new one) - from the stored job inventory, once per job and day."""
     from app.services.conductor import emergency_backup
 

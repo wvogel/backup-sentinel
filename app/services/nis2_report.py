@@ -450,7 +450,7 @@ def build_nis2_report(
         "trend_months": months,
         "overall": overall,
         "clusters": cluster_details,
-        # Stage 5: what Sentinel ran itself in the period (None: nothing, or older than the own tasks reach).
+        # Stage 5: what Backup Sentinel ran itself in the period (None: nothing, or older than the own tasks reach).
         "conductor": _conductor_section(period, now, tz),
     }
 

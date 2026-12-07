@@ -1,5 +1,5 @@
 """With only dry-run switches the production tick (app.web.sync.conductor_tick: emergency prune push, emergency
-backup push, engine with the executor) sends ZERO non-GET calls to PVE and PBS - also with Sentinel's stage-3
+backup push, engine with the executor) sends ZERO non-GET calls to PVE and PBS - also with Backup Sentinel's stage-3
 modules in place and backups due (gated: TRUNCATEs tables)."""
 
 import os

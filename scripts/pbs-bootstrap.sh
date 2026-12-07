@@ -26,10 +26,10 @@ garbage collection. DatastoreAdmin could also delete snapshots and groups;
 Backup Sentinel has no call that does. A datastore is only conducted once an
 admin switches it to "active" in Backup Sentinel.
   --conductor-remote REMOTE/STORE (on the PULLING, offsite PBS, with --conductor naming its offsite
-             datastore): lets Sentinel pull a route itself once an admin switches the route to "active".
+             datastore): lets Backup Sentinel pull a route itself once an admin switches the route to "active".
              It gives the role RemoteSyncOperator (Remote.Audit + Remote.Read) on exactly
              /remote/REMOTE/STORE - one line per source datastore, never the whole remote; PBS checks
-             Remote.Read on that path. Sentinel never sends remove-vanished and never changes a group's owner.
+             Remote.Read on that path. Backup Sentinel never sends remove-vanished and never changes a group's owner.
   --revoke   remove exactly these ACL lines again
   --dry-run  print what would be done and change nothing
 EOF

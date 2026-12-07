@@ -216,7 +216,7 @@ class TopologyTests(unittest.TestCase):
         self.assertEqual(len([e for e in topo["edges"] if e["kind"] == "sync"]), 1)
 
     def test_target_resolved_at_sync_time_joins_the_registered_pbs(self) -> None:
-        # PVE knows the PBS as pbs-dresden, Sentinel as mgm-pbs-dresden.
+        # PVE knows the PBS as pbs-dresden, Backup Sentinel as mgm-pbs-dresden.
         mgm = conn(8, 50, "mgm-pbs-dresden")
         berlin = conn(9, 50, "pbs-berlin", fingerprint="AA:01")
         side = {**target("pbs-dresden", "nas-b0-volume1"), "pbs_id": 8}

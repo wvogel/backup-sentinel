@@ -17,7 +17,7 @@ A start, in this order - any "no" leaves one decision row with its reason and no
    and what this tick started (`guard_one_start`);
 6. a free slot `0 … min(pulls_per_direction, MAX_SLOTS) − 1`: its job neither running nor named by an open
    own pull → else `offsite_no_free_slot`; a slot job that does not exist yet is created (row first); a job
-   with a slot's id that is not Sentinel's (no MARK) is never touched (`offsite_slot_scheduled` when an own
+   with a slot's id that is not Backup Sentinel's (no MARK) is never touched (`offsite_slot_scheduled` when an own
    one carries a schedule);
 7. the group's owner, read fresh (owners are mixed within a namespace); no group yet → the route owner;
    unreadable → `offsite_owner_unreadable`;
@@ -415,7 +415,7 @@ def _start(run: Any, action: Action) -> None:
         run.row(action, reason=executor.GUARD_ONE_START)
         return
     if action.src and (on_link := run.obs.state.pulls_per_link.get(host)) is not None:
-        # The limit per link, counted live: Sentinel's own pulls from this source (their slot job names the route).
+        # The limit per link, counted live: Backup Sentinel's own pulls from this source (their slot job names the route).
         from_src = {r["id"] for r in db.list_conductor_routes() if r["src_host"] == action.src[0]}
         link = (action.src[0], host)
         live = sum(

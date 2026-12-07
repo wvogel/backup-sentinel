@@ -1,6 +1,6 @@
 """What the datastore dialog shows of the takeover: the confirm box of "Aktiv schalten …" (the fresh
 checklist, exactly which jobs and which schedule are switched off, the retention per namespace today vs
-Sentinel's) and the state line with the hand-back's list of what will be switched on again. Texts are
+Backup Sentinel's) and the state line with the hand-back's list of what will be switched on again. Texts are
 translated here; reads only (the checklist asks the PBS with GET requests)."""
 
 from __future__ import annotations
@@ -84,7 +84,7 @@ def _namespace(store: str, plan: readiness.NsPlan) -> dict[str, Any]:
         "state": state,
         "word": word,
         "today": readiness.today_text(plan.today),
-        # What Sentinel keeps once it has taken over: an adopted retention replaces what it would inherit.
+        # What Backup Sentinel keeps once it has taken over: an adopted retention replaces what it would inherit.
         "sentinel": (
             [{"label": t("conductor.ret_offsite"), "keep": t("takeover.follows", root=plan.follows)}]
             if plan.follows
@@ -157,7 +157,7 @@ def dialog_state(
     row: Mapping[str, Any], open_rows: list[Mapping[str, Any]], pve: list[dict[str, Any]] | None = None
 ) -> dict[str, Any]:
     """The takeover part of a datastore dialog: its mode, since when it is active, and what a hand-back
-    switches on again (the open takeover rows; also after a takeover stopped half-way). `pve`: what Sentinel
+    switches on again (the open takeover rows; also after a takeover stopped half-way). `pve`: what Backup Sentinel
     switched off in PVE for clusters backing up into this datastore (pve_retention.for_datastore) - the
     hand-back dialog OFFERS to restore each, never does it by itself."""
     mode = row.get("mode") or "off"

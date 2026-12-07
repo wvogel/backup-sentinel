@@ -403,7 +403,7 @@ def dedupe_nodes(nodes: list[dict[str, str]]) -> list[dict[str, str]]:
 
 def sentinel_own_job(job: Mapping[str, Any]) -> bool:
     """One of Backup Sentinel's own emergency backup jobs (id prefix AND comment mark): it stands in for the
-    conductor only while Sentinel is gone, so it says nothing about a guest's expected backups."""
+    conductor only while Backup Sentinel is gone, so it says nothing about a guest's expected backups."""
     return str(job.get("id") or "").startswith("bs-emg-") and str(job.get("comment") or "").startswith(
         "backup-sentinel"
     )

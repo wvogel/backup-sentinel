@@ -1,4 +1,4 @@
-"""Sentinel's emergency backup jobs on PVE (stage 3): which jobs, when they would fire, the schedule text, and the
+"""Backup Sentinel's emergency backup jobs on PVE (stage 3): which jobs, when they would fire, the schedule text, and the
 push against the fake PVE (gated part: TRUNCATEs tables)."""
 
 import os
@@ -85,8 +85,20 @@ class FireTime(unittest.TestCase):
         self.assertEqual(fire(local(2026, 12, 7, 12, 0)), local(2026, 12, 7, 20, 30))
         self.assertEqual(fire(local(2026, 12, 7, 18, 0)), local(2026, 12, 7, 20, 30))
         # Deviation (documented): at 19:00 now + 2 h lies in the coming night, so the job fires about 2 h later,
-        # not tomorrow 20:30 - a Sentinel dying at 19:00 must not leave that night without backups.
+        # not tomorrow 20:30 - a Backup Sentinel dying at 19:00 must not leave that night without backups.
         self.assertEqual(fire(local(2026, 12, 7, 19, 0)), local(2026, 12, 7, 21, 0))
+
+    def test_a_daily_job_whose_guests_are_all_saved_waits_for_the_next_evening(self) -> None:
+        def done(now: datetime, cadence: str = "daily") -> datetime:
+            utc = now.astimezone(UTC)
+            return eb.fire_time(cadence, utc, BERLIN, START, NIGHT_END, FRIDAY, done=True).astimezone(BERLIN)
+
+        self.assertEqual(done(local(2026, 12, 7, 19, 55)), local(2026, 12, 8, 20, 30))  # the run just ended
+        self.assertEqual(done(local(2026, 12, 7, 23, 0)), local(2026, 12, 8, 20, 30))
+        self.assertEqual(done(local(2026, 12, 8, 3, 0)), local(2026, 12, 8, 20, 30))  # still that backup day
+        self.assertEqual(done(local(2026, 12, 31, 21, 0)), local(2027, 1, 1, 20, 30))  # across the month's end
+        # a weekly job is never "done": it follows its weekly day as before
+        self.assertEqual(done(local(2026, 12, 1, 12, 0), "weekly"), fire(local(2026, 12, 1, 12, 0), "weekly"))
 
     def test_weekly_fire_time_is_the_next_weekly_day(self) -> None:
         self.assertEqual(fire(local(2026, 12, 1, 12, 0), "weekly"), local(2026, 12, 4, 20, 30))  # Tue -> Fri
@@ -201,6 +213,71 @@ class PushTests(PushCase):
         self.assertEqual(jobs[weekly]["schedule"], "fri 2026-12-11..31 20:30")
         self.assertEqual(jobs[other]["vmid"], "102")
         self.assertEqual(self.rows(), sorted(jobs))
+
+    def _saved(self, vmid: int, at: datetime, ok: bool = True) -> None:
+        db.record_own_backup(cluster_id=self.cid, node="pve-node-1", vmid=vmid, pbs_host="pbs-frankfurt.example.com",
+                             store="nas-x1-volume1", ns="", grp=f"vm/{vmid}", upid=f"UPID:{vmid}:{at:%d%H%M}", started_at=at,
+                             ended_at=at + timedelta(minutes=5), ok=ok)  # fmt: skip
+
+    def test_a_job_whose_guests_are_all_saved_this_evening_moves_to_the_next_evening(self) -> None:
+        """Through the stored own backups (2026-12-07: the jobs fired at 20:30 and saved every guest a second
+        time, two hours after the guests' own backups)."""
+        evening = local(2026, 12, 7, 20, 0).astimezone(UTC)
+        self.fake.now = evening
+        eb.push(evening)
+        daily, other = eb.job_id("pbs-a", "daily"), eb.job_id("pbs-b", "daily")
+        self.assertEqual(self.own_jobs()[daily]["schedule"], "2026-12-07..31 22:00")  # nobody saved yet
+        self._saved(100, local(2026, 12, 7, 18, 31).astimezone(UTC))  # pbs-a's only daily guest: done
+        self._saved(102, local(2026, 12, 7, 18, 40).astimezone(UTC), ok=False)  # pbs-b's guest failed
+        self._saved(102, local(2026, 12, 6, 18, 40).astimezone(UTC))  # yesterday's does not count
+        later = evening + timedelta(hours=1, minutes=5)
+        self.fake.now = later
+        eb.push(later)
+        jobs = self.own_jobs()
+        self.assertEqual(jobs[daily]["schedule"], "2026-12-08..31 20:30")
+        self.assertEqual(jobs[other]["schedule"], "2026-12-08..31 00:00")  # still about two hours ahead
+        # the next evening the day is new: nothing is saved yet, the job is two hours ahead again
+        nxt = local(2026, 12, 8, 19, 40).astimezone(UTC)
+        self.fake.now = nxt
+        eb.push(nxt)
+        self.assertEqual(self.own_jobs()[daily]["schedule"], "2026-12-08..31 22:00")
+
+    def test_a_schedule_that_cannot_be_moved_is_told_at_once_with_jobs_reason_and_fire_time(self) -> None:
+        sent = []
+        self.mp.setattr("app.services.notifications.notify_conductor",
+                        lambda k, s, d="", **p: sent.append((k, s, d, p)))  # fmt: skip
+        self.fake.now = DAY
+        eb.push(DAY)  # the jobs exist: the daily ones fire tonight 20:30
+        real = eb.pve_write.update_own_backup_job
+
+        def refuse(row, jid, changes, **kw):
+            if "schedule" in changes:
+                raise eb.APIError("PVE HTTP 400: Parameter verification failed.")
+            return real(row, jid, changes, **kw)
+
+        self.mp.setattr(eb.pve_write, "update_own_backup_job", refuse)
+        at = local(2026, 12, 7, 19, 31).astimezone(UTC)  # less than an hour ahead: the push has to move them
+        self.fake.now = at
+        eb.push(at)
+        self.assertEqual(len(sent), 1)
+        kind, subject, detail, params = sent[0]
+        self.assertEqual((kind, subject, detail), ("emergency_backup_not_moved", "pve-berlin", "2026-12-07 20:30 !"))
+        self.assertEqual(params["jobs"], ", ".join(sorted([eb.job_id("pbs-a", "daily"), eb.job_id("pbs-b", "daily")])))
+        self.assertEqual(params["when"], "2026-12-07 20:30")
+        self.assertIn("HTTP 400", params["why"])
+
+    def test_after_a_restart_the_first_push_moves_a_schedule_that_is_about_to_fire(self) -> None:
+        """A deployment in the minute a push was due: nothing is remembered after the start, the first tick
+        reads the job and moves it."""
+        self.fake.now = DAY
+        eb.push(DAY)
+        daily = eb.job_id("pbs-a", "daily")
+        self.assertEqual(self.own_jobs()[daily]["schedule"], "2026-12-07..31 20:30")
+        eb.reset()  # the restart
+        at = local(2026, 12, 7, 20, 29).astimezone(UTC)  # one minute before it fires
+        self.fake.now = at
+        eb.push(at)
+        self.assertEqual(self.own_jobs()[daily]["schedule"], "2026-12-07..31 23:00")
 
     def test_across_a_month_end_no_job_is_ever_left_to_fire_while_sentinel_is_alive(self) -> None:
         start = local(2026, 11, 30, 4, 20).astimezone(UTC)

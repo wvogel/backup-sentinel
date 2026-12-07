@@ -2,12 +2,12 @@
 
 After each vzdump PVE prunes that guest's group on the PBS when the PBS storage (`prune-backups`, legacy
 `maxfiles`) or the backup job (`prune-backups`, overriding the storage's for the job's guests) carries a
-retention; `keep-all=1` means PVE does not prune. These prunes bypass Sentinel. This module finds them from
+retention; `keep-all=1` means PVE does not prune. These prunes bypass Backup Sentinel. This module finds them from
 what the regular cluster sync stored (`pve_storages.prune_backups`, the backup jobs' raw config in
 `scheduled_jobs`) - never a PVE call from a web request - and compares each with the other rules in force in
 its namespace by SIMULATION (`job_retention.simulate`: PBS's own prune selection on a regular history of one
 snapshot a day or a week): the enabled PBS prune jobs covering it and, where the datastore is in dry run or
-active, Sentinel's resolved retention - each alone and all together, and which one decides.
+active, Backup Sentinel's resolved retention - each alone and all together, and which one decides.
 
 `entries(cluster_id)` - one per storage or job that prunes; `compare(entry)` - per cadence the simulated kept sets (`job_retention.simulate`), `sentences(entry)` - them in
 words;
@@ -165,13 +165,13 @@ def for_datastore(host: str, store: str) -> list[Entry]:
 
 
 def _pbs_keeps(place: Place) -> list[dict[str, int]]:
-    """The keep values of the enabled, scheduled PBS prune jobs (not Sentinel's own) covering the namespace; a job
+    """The keep values of the enabled, scheduled PBS prune jobs (not Backup Sentinel's own) covering the namespace; a job
     without any keep option keeps everything (`{}`)."""
     return [keep for _job_id, keep in pbs_rules(place)]
 
 
 def pbs_rules(place: Place) -> list[tuple[str, dict[str, int]]]:
-    """(job id, keep values) of the enabled, scheduled PBS prune jobs (not Sentinel's own) covering the
+    """(job id, keep values) of the enabled, scheduled PBS prune jobs (not Backup Sentinel's own) covering the
     namespace; a job without any keep option keeps everything (`{}`)."""
     hosts = proposal_store.pbs_hosts()
     keeps, seen = [], set()
@@ -200,7 +200,7 @@ def sentinel_keep(place: Place, cadence: str) -> dict[str, int] | None:
 
 
 def _sentinel_keep(place: Place, cadence: str) -> dict[str, int] | None:
-    """Sentinel's resolved retention for a cadence where the datastore is in dry run or active (None: not in
+    """Backup Sentinel's resolved retention for a cadence where the datastore is in dry run or active (None: not in
     force; `{}`: it keeps everything - "do not prune")."""
     mode = db.get_conductor_datastore(*place[:2]).get("mode") or "off"
     if mode not in ("dry_run", "active"):
@@ -211,7 +211,7 @@ def _sentinel_keep(place: Place, cadence: str) -> dict[str, int] | None:
 
 
 def compare(entry: Entry, now: datetime | None = None) -> dict[str, job_retention.Simulated]:
-    """Per cadence of the guests covered: PVE alone, the PBS jobs together, Sentinel (in force only on an ACTIVE
+    """Per cadence of the guests covered: PVE alone, the PBS jobs together, Backup Sentinel (in force only on an ACTIVE
     datastore; in a dry run what it WOULD keep), all together - by `job_retention.simulate` (a chronological
     replay on a regular history, cached)."""
     if entry.unknown:
@@ -248,7 +248,7 @@ def _alone(kept: job_retention.Kept, now: datetime) -> str:
 
 def sentence(found: job_retention.Simulated, cadence: str, pbs_jobs: int, now: datetime) -> str:
     """ "Bei täglichen Sicherungen behält PVE allein 3 (bis 2 Tage zurück) · der PBS-Job allein 36 (bis ca. 6 Monate
-    zurück) · zusammen bleiben 3 → PVE ist die ausschlaggebende Regel." Sentinel in a dry run is shown as what it
+    zurück) · zusammen bleiben 3 → PVE ist die ausschlaggebende Regel." Backup Sentinel in a dry run is shown as what it
     WOULD keep; it is not among the rules in force."""
     pbs_name = "one" if pbs_jobs == 1 else "many"
     parts = [t("pve_prune.part_pve", kept=_alone(found.pve, now))]
@@ -336,9 +336,9 @@ def item(entry: Entry, names: Mapping[str, str]) -> dict[str, Any]:
 
 
 def box(cluster: Mapping[str, Any], admin: bool = False) -> dict[str, Any] | None:
-    """The warning box "PVE prunt selbst" of the cluster page (None: PVE prunes nowhere and Sentinel switched
+    """The warning box "PVE prunt selbst" of the cluster page (None: PVE prunes nowhere and Backup Sentinel switched
     nothing off). Per storage/job its card state (task 9d, app.services.conductor.pve_retention); for an admin
-    also the token's rights (the button's disabled reason) and the confirm box's numbers. `off`: what Sentinel
+    also the token's rights (the button's disabled reason) and the confirm box's numbers. `off`: what Backup Sentinel
     switched off in PVE (to restore). `unreadable`: the storages whose retention is not known - one muted line,
     no card, not counted."""
     from app.services.conductor import pve_retention  # it builds on this module

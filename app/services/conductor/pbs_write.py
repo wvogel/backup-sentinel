@@ -11,14 +11,14 @@ docs/conductor-pbs-api.md. The rules this module enforces by construction:
   snapshots only by a retention of valid `keep-*` options (each a whole number
   >= 1, at least one), never without one.
 - A garbage collection is never aborted (`abort_task` refuses it).
-- A job Sentinel did not create is only disabled and restored (`set_job_disabled`)
+- A job Backup Sentinel did not create is only disabled and restored (`set_job_disabled`)
   and nothing else of it is touched; a job is changed or deleted only when its
   comment carries `settings.MARK`.
 - A refusal of the module itself is a `ValueError` and nothing is sent; PBS's
   refusal is an `APIError` with `.status`. An `APIError` WITHOUT `.status` (timeout, connection lost)
   means "unknown: the PBS may have done it" - observe, do not repeat. One try, no retry: a write is
   not blindly repeatable (the next cycle observes and decides again).
-- A job of Sentinel's own has an id starting with `bs-` AND a comment starting with `MARK`. Edits of any
+- A job of Backup Sentinel's own has an id starting with `bs-` AND a comment starting with `MARK`. Edits of any
   job read its configuration first and send that read's `digest`, so a change made in between is
   refused by PBS instead of overwritten.
 
@@ -54,9 +54,9 @@ _UPID = re.compile(
     r":(?P<task_id>[0-9A-Fa-f]{8,16}):(?P<starttime>[0-9A-Fa-f]{8}):(?P<wtype>[^:\s]+):(?P<wid>[^:\s]*)"
     r":(?P<authid>[^:\s]+):"
 )
-# The only tasks Sentinel aborts: a verify it started (a verify through the API is `verify` for a store or
+# The only tasks Backup Sentinel aborts: a verify it started (a verify through the API is `verify` for a store or
 # namespace, `verify_group`, `verify_snapshot`; source admin/datastore.rs). Everything else - a GC (a half
-# swept chunk store costs days), a backup, a sync, a prune, a verification JOB - is never aborted by Sentinel.
+# swept chunk store costs days), a backup, a sync, a prune, a verification JOB - is never aborted by Backup Sentinel.
 _ABORTABLE = {"verify", "verify_group", "verify_snapshot"}
 _JOB_KINDS = ("prune", "verify", "sync")
 OWN_JOB_PREFIX = "bs-"
@@ -200,15 +200,17 @@ def _job_path(kind: str, job_id: str) -> str:
 
 
 def _own_job(conn: Mapping[str, Any], kind: str, job_id: str) -> tuple[dict[str, Any], str]:
-    """(configuration, digest) of a job of Sentinel's own; refuses (ValueError) unless the id starts with `bs-`
+    """(configuration, digest) of a job of Backup Sentinel's own; refuses (ValueError) unless the id starts with `bs-`
     and the comment starts with MARK. Only a GET goes out; any error of it (a 400, 403, 404, 500 alike) means
     "cannot confirm it is ours" and propagates as the APIError of that GET."""
     path = _job_path(kind, job_id)
     if not job_id.startswith(OWN_JOB_PREFIX):
-        raise ValueError(f"{kind} job {job_id} is not Sentinel's own (its id does not start with {OWN_JOB_PREFIX!r})")
+        raise ValueError(
+            f"{kind} job {job_id} is not Backup Sentinel's own (its id does not start with {OWN_JOB_PREFIX!r})"
+        )
     job, digest = _read_config(conn, path)
     if not str(job.get("comment") or "").startswith(MARK):
-        raise ValueError(f"{kind} job {job_id} is not Sentinel's own (its comment does not start with {MARK!r})")
+        raise ValueError(f"{kind} job {job_id} is not Backup Sentinel's own (its comment does not start with {MARK!r})")
     return job, digest
 
 
@@ -448,12 +450,12 @@ def create_prune_job(
     *,
     max_depth: int,
 ) -> None:
-    """Create a prune job of Sentinel's own: its id starts with `bs-`, its comment with MARK, its retention is
+    """Create a prune job of Backup Sentinel's own: its id starts with `bs-`, its comment with MARK, its retention is
     a valid one, and `max-depth` is always sent (0 = this namespace only; without it PBS would prune every
     namespace below `ns`, which is why it is a required keyword)."""
     _name("job id", job_id)
     if not job_id.startswith(OWN_JOB_PREFIX):
-        raise ValueError(f"the id of a job of Sentinel's own starts with {OWN_JOB_PREFIX!r}: {job_id!r}")
+        raise ValueError(f"the id of a job of Backup Sentinel's own starts with {OWN_JOB_PREFIX!r}: {job_id!r}")
     _name("datastore", store)
     data = {"id": job_id, "store": store, "schedule": _schedule(schedule)}
     if _ns(ns):
@@ -467,7 +469,7 @@ def create_prune_job(
 def set_job_schedule(
     conn: Mapping[str, Any], kind: Literal["prune", "verify", "sync"], job_id: str, schedule: str
 ) -> None:
-    """Change the schedule of a job of Sentinel's own (refused for any other: id without `bs-` or a comment not
+    """Change the schedule of a job of Backup Sentinel's own (refused for any other: id without `bs-` or a comment not
     starting with MARK). The digest of the read goes with the write."""
     path = _job_path(kind, job_id)
     value = _schedule(schedule)
@@ -476,7 +478,7 @@ def set_job_schedule(
 
 
 def set_own_prune_retention(conn: Mapping[str, Any], job_id: str, keep: Mapping[str, int], *, max_depth: int) -> None:
-    """Make the retention of a prune job of Sentinel's own exactly `keep` (a valid one) and its `max-depth`
+    """Make the retention of a prune job of Backup Sentinel's own exactly `keep` (a valid one) and its `max-depth`
     `max_depth` (refused for any other job, like `set_job_schedule`).
 
     One PUT sets every wanted keep option and the depth; each option the job has but `keep` lacks is removed
@@ -495,7 +497,7 @@ def set_own_prune_retention(conn: Mapping[str, Any], job_id: str, keep: Mapping[
 
 
 def delete_own_job(conn: Mapping[str, Any], kind: Literal["prune", "verify", "sync"], job_id: str) -> None:
-    """Delete a job Sentinel created (refused unless id and comment say so). Never a foreign job. The digest of
+    """Delete a job Backup Sentinel created (refused unless id and comment say so). Never a foreign job. The digest of
     the read goes in the query of the DELETE."""
     path = _job_path(kind, job_id)
     _, digest = _own_job(conn, kind, job_id)
@@ -504,7 +506,7 @@ def delete_own_job(conn: Mapping[str, Any], kind: Literal["prune", "verify", "sy
 
 # ----- sync (stage 4) -------------------------------------------------------------------
 #
-# Sentinel pulls a guest's group onto the offsite PBS through a sync job of its OWN without a schedule, one
+# Backup Sentinel pulls a guest's group onto the offsite PBS through a sync job of its OWN without a schedule, one
 # per route slot, prepared right before each run (group filter, namespaces, owner) and run on demand. Why not
 # `POST /pull`, and why the owner is set to the group's existing one: docs/conductor-pbs-api.md, "Stage 4:
 # pulls". `remove-vanished` is never sent as true; no call here changes a group's owner.
@@ -544,7 +546,7 @@ def _rate(rate_in: str) -> str:
 def _prefixed(job_id: str, prefix: str) -> str:
     _name("job id", job_id)
     if not job_id.startswith(prefix):
-        raise ValueError(f"the id of this job of Sentinel's own starts with {prefix!r}: {job_id!r}")
+        raise ValueError(f"the id of this job of Backup Sentinel's own starts with {prefix!r}: {job_id!r}")
     return job_id
 
 
@@ -566,7 +568,7 @@ def create_pull_job(
     encrypted_only: bool = True,
     verified_only: bool = True,
 ) -> None:
-    """Create a pull slot job of Sentinel's own (`bs-pull-…`): NO schedule (whatever state a crash leaves it in,
+    """Create a pull slot job of Backup Sentinel's own (`bs-pull-…`): NO schedule (whatever state a crash leaves it in,
     it never fires by itself), `max-depth=0`, `transfer-last=1`, `remove-vanished=0`, `verified-only` and
     `encrypted-only` as the taken-over job had them (live: both true on every real job; default true), the
     comment with MARK. Group filter and namespaces come with `prepare_pull` before each run."""
@@ -667,7 +669,7 @@ def run_pull(conn: Mapping[str, Any], job_id: str, *, expect: Mapping[str, str])
     (`expect`: store, remote, remote_store, ns, remote_ns, group, owner, encrypted_only, verified_only): one group
     filter `group:<group>`, that owner, those namespaces, `transfer-last=1`, `max-depth=0`, the two flags as
     prepared, no schedule, `remove-vanished` not set - else refused (ValueError, nothing sent): a
-    human's edit between prepare and run must not make Sentinel pull something else. Refused for a job that is
+    human's edit between prepare and run must not make Backup Sentinel pull something else. Refused for a job that is
     not ours.
 
     An `APIError` without `.status` (timeout, connection lost) means "unknown": the PBS may have started it.
@@ -737,7 +739,7 @@ def create_emergency_sync_job(
     comment: str,
     encrypted_only: bool = True,
 ) -> None:
-    """Create a route's emergency sync job (`bs-esync-…`): it fires once at `schedule` (a date) if Sentinel has
+    """Create a route's emergency sync job (`bs-esync-…`): it fires once at `schedule` (a date) if Backup Sentinel has
     gone silent. `transfer-last=1`, `encrypted-only` as today's job had it (default 1), `verified-only=0` (a fallback copies the newest encrypted
     snapshot even when its verify is due), `remove-vanished=0`; every filter as its own repeated `group-filter`
     key; `max-depth` as the taken-over job had it (None: not sent = full depth)."""
@@ -776,7 +778,7 @@ def set_own_sync_filters(conn: Mapping[str, Any], job_id: str, filters: Sequence
     (`delete=group-filter`). A pull slot job gets its one filter only through `prepare_pull`. The digest of the
     read goes with the write."""
     if not job_id.startswith(EMERGENCY_SYNC_PREFIX):
-        raise ValueError(f"sync job {job_id!r} is not one of Sentinel's own emergency sync jobs")
+        raise ValueError(f"sync job {job_id!r} is not one of Backup Sentinel's own emergency sync jobs")
     wanted = _filters(filters, own=False)
     _, digest = _own_job(conn, "sync", job_id)
     path = _job_path("sync", job_id)

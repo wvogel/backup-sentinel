@@ -27,7 +27,7 @@ Paths below are relative to `/api2/json`. Parameters are form-encoded by
 | **Prune one group** `POST /admin/datastore/{store}/prune` | `backup-type`, `backup-id` (both required), `ns`, `keep-last/hourly/daily/weekly/monthly/yearly` (integer **>= 1**), `dry-run`, `use-task` | `Datastore.Modify` on `/datastore/{store}[/{ns}]`, or `Datastore.Prune` plus group ownership | without `use-task`: a **list** `[{backup-type, backup-id, backup-time, keep, protected}]`, the call blocks until done; `ns` is on the rows of a **dry run** in a non-root namespace only, a real synchronous result never carries it (row shape: *source*, the schema leaves the answer shape loose). With `use-task=1`: a UPID. With `dry-run=1`: the same list, nothing deleted, no task |
 | **Protect a snapshot** `PUT /admin/datastore/{store}/protected` | `backup-type`, `backup-id`, `backup-time` (epoch, >= 1), `protected` (boolean), all required; `ns` only when not root | `Datastore.Modify` on `/datastore/{store}[/{ns}]`, or `Datastore.Backup` plus group ownership | `null`. An unknown snapshot: 400 `snapshot vm/100/<time> does not exist!` (*source*, `update_protection`). A protected snapshot is never pruned and takes no keep slot |
 | **Query protection** `GET /admin/datastore/{store}/protected` | `backup-type`, `backup-id`, `backup-time`, `ns` | `Datastore.Audit` on `/datastore/{store}[/{ns}]`, or `Datastore.Backup` plus ownership | the schema says `null`, the *source* returns the flag as a boolean |
-| **Notes of a snapshot** `GET` / `PUT /admin/datastore/{store}/notes` | `backup-type`, `backup-id`, `backup-time`, `ns`; `PUT` also `notes` (text; the snapshot listing shows its first line as `comment`) | `GET`: `Datastore.Audit` on `/datastore/{store}[/{ns}]`, or `Datastore.Backup` plus ownership. `PUT`: `Datastore.Modify`, or `Datastore.Backup` plus ownership | `GET`: the notes as text; `PUT`: `null`. Stored in the manifest's unprotected part, so a pull carries them for a snapshot it copies anew. Sentinel writes them only where they are empty (v4.20.1; the rights are from the schema, not yet seen refused live) |
+| **Notes of a snapshot** `GET` / `PUT /admin/datastore/{store}/notes` | `backup-type`, `backup-id`, `backup-time`, `ns`; `PUT` also `notes` (text; the snapshot listing shows its first line as `comment`) | `GET`: `Datastore.Audit` on `/datastore/{store}[/{ns}]`, or `Datastore.Backup` plus ownership. `PUT`: `Datastore.Modify`, or `Datastore.Backup` plus ownership | `GET`: the notes as text; `PUT`: `null`. Stored in the manifest's unprotected part, so a pull carries them for a snapshot it copies anew. Backup Sentinel writes them only where they are empty (v4.20.1; the rights are from the schema, not yet seen refused live) |
 | **Abort a task** `DELETE /nodes/{node}/tasks/{upid}` | `node` may be `localhost` | own tasks, or `Sys.Modify` on `/system/tasks` | `null`. "Try to stop": the task ends with an error status; poll the status call |
 | **Task status** `GET /nodes/{node}/tasks/{upid}/status` | none | own tasks, or `Sys.Audit` on `/system/tasks` | `{upid, node, pid, pstart, starttime, type, id, user, tokenid?, status: "running"\|"stopped", endtime?, exitstatus?}`; `exitstatus` is `'OK'`, `'Error: <msg>'` or `'unknown'` |
 | **Task list** `GET /nodes/{node}/tasks` | `running`, `limit` (default 50, 0 = all), `start`, `since`, `until`, `typefilter` (substring), `store`, `userfilter`, `errors`, `statusfilter` | own tasks, other users' only with `Sys.Audit` on `/system/tasks` | `[{upid, node, pid, pstart, starttime, endtime?, status?, user, worker_type, worker_id}]` (the shape `fetch_running_tasks`/`fetch_pbs_task_history` parse) |
@@ -125,21 +125,21 @@ past, replace it with the daily expression (`*-*-* HH:MM`, or `daily` for
 rule evaluated each cycle. PBS checks all schedules once a minute.
 Examples from the docs: `sat 03:00`, `mon..fri 02:00`, `*-*-* 02:00`, `Sat *-1..7 15:00`.
 
-**Sentinel's emergency prune job (Task 10, A5)** uses the date form only: `YYYY-MM-DD 03:00`, the first 03:00 at
-least 7 days after the last sign of life, pushed forward once a day while Sentinel runs (the string changes once
+**Backup Sentinel's emergency prune job (Task 10, A5)** uses the date form only: `YYYY-MM-DD 03:00`, the first 03:00 at
+least 7 days after the last sign of life, pushed forward once a day while Backup Sentinel runs (the string changes once
 a day, at 03:00). One job per namespace of an active datastore, `max-depth=0`, id `bs-emg-<24 hex>` (a hash of
 store and namespace; a further generation when a foreign job holds the id), comment `backup-sentinel emergency
 prune — do not edit`. Its keep is built from the observer's own per-group resolution: per option the most
 generous value over every group of the namespace and its default; a namespace where any group gets no retention
 for a lasting reason (do not prune, no retention row, a guest without target, conflicting claims) gets NO job,
-and readiness lists it ("Kein Notfall-Prune für …"). Accepted limitations: without Sentinel it fires ONCE, 7 days
+and readiness lists it ("Kein Notfall-Prune für …"). Accepted limitations: without Backup Sentinel it fires ONCE, 7 days
 after the last sign of life, not daily. A calendar event has no timezone: PBS reads it in its own zone, which
-Sentinel reads once a day (`GET /nodes/localhost/time` → `timezone`, schema; not seen live yet) and computes the
+Backup Sentinel reads once a day (`GET /nodes/localhost/time` → `timezone`, schema; not seen live yet) and computes the
 date in - then the job never fires earlier than 7 days after the last push. When the zone cannot be read, the
 app's zone (`BSENTINEL_DEFAULT_TIMEZONE`) is used and the error is at most the offset between the two zones. A
 datastore whose hand-back did not complete keeps its emergency job pushed until it does. A job not pushed for 2
 days raises `conductor_emergency_stale` and a ✗ row. A run shows as `prunejob` with the store as worker id;
-Sentinel attributes it through the job configuration and announces it (`conductor_emergency_ran`).
+Backup Sentinel attributes it through the job configuration and announces it (`conductor_emergency_ran`).
 
 **(e) Privileges, one line each** (ACL path `/datastore/{store}` unless said):
 GC start `Datastore.Modify`; GC status `Datastore.Audit`; verify
@@ -150,12 +150,12 @@ GC start `Datastore.Modify`; GC status `Datastore.Audit`; verify
 `/system/tasks`; prune job read `Datastore.Audit`, write `Datastore.Modify`;
 verify job read `Datastore.Audit`/`Datastore.Verify`, write `Datastore.Verify`;
 datastore config read `Datastore.Audit`, write `Datastore.Modify`; groups and
-snapshots `Datastore.Audit`. Sentinel's token is not the owner of the groups
+snapshots `Datastore.Audit`. Backup Sentinel's token is not the owner of the groups
 (backups come from PVE), so the owner alternatives do not apply: the token
 needs `Datastore.Modify` and `Datastore.Verify` on `/datastore/{store}` (with
 propagate). Which built-in role bundles these is not read from the schema.
 Delete of a prune job asks `Datastore.Verify` in the schema (probably a doc
-slip); Sentinel never deletes a job.
+slip); Backup Sentinel never deletes a job.
 
 **(f) A finished task's exit status:** `GET /nodes/localhost/tasks/{upid}/status`
 → `status: "stopped"` and `exitstatus: "OK"` or `"Error: <msg>"`; while
@@ -166,7 +166,7 @@ errors as text); `fetch_pbs_task_history` already reads it.
 **(g) Prune job `max-depth` (schema).** `max-depth` is "how many levels of namespaces should be operated on:
 `0` = no recursion, empty = automatic full recursion" (0..7). A prune job with `ns` but without `max-depth`
 therefore prunes that namespace AND every namespace below it, and one without `ns` covers the whole store.
-Sentinel's own prune job always sends `max-depth` (`create_prune_job(..., max_depth=)` is a required keyword;
+Backup Sentinel's own prune job always sends `max-depth` (`create_prune_job(..., max_depth=)` is a required keyword;
 the emergency job of a namespace passes 0). Comment: at most 128 characters, no control characters (schema).
 The fake's prune-job run (`run_job("prune", id)`, effect when the task finishes OK) follows this: the job's `ns`
 plus sub-namespaces down to `max-depth`, the job's own keep values, nothing without a keep, protected kept.
@@ -175,11 +175,11 @@ plus sub-namespaces down to `max-depth`, the job's own keep values, nothing with
 the TOP level of the answer, next to `data`: `{"data": {...}, "digest": "<64 hex>"}`; it covers the whole
 configuration FILE, so any change to any job of that kind changes it. `PUT` (and `DELETE` of a job) take
 `digest`; a stale one is refused with HTTP 400 `detected modified configuration - file changed by other user? Try
-again.` (*source*, `detect_modified_configuration_file`). Sentinel reads before every config edit and sends the
+again.` (*source*, `detect_modified_configuration_file`). Backup Sentinel reads before every config edit and sends the
 digest of that read; `DELETE` carries it in the query string. A missing job answers as a plain config
 error (HTTP 400 in the fake; the status is not seen live and the code never branches on it).
 
-**(i) Which tasks Sentinel aborts (allow-list).** Only worker types `verify`, `verify_group`, `verify_snapshot`
+**(i) Which tasks Backup Sentinel aborts (allow-list).** Only worker types `verify`, `verify_group`, `verify_snapshot`
 (source `admin/datastore.rs`: the worker type of a verify started through the API by scope). Refused by
 construction: `garbage_collection` (a half-swept chunk store costs days), backup/reader, sync, `prune`,
 `prunejob`, `verificationjob` and anything else. The UPID must match the schema pattern as a whole; the worker
@@ -242,7 +242,7 @@ out of the repo):
 - **seen live (PBS 4.2):** PBS has only built-in roles. `Datastore.Modify` (GC, prune of foreign-owned groups,
   datastore and prune-job config) exists only in `DatastoreAdmin`; `Datastore.Verify` in `DatastoreAdmin` and
   `DatastorePowerUser`. The conductor's token therefore needs `DatastoreAdmin` on `/datastore/<store>` of each
-  conducted datastore; this role could also delete snapshots and groups, and Sentinel has no call that does.
+  conducted datastore; this role could also delete snapshots and groups, and Backup Sentinel has no call that does.
   A task is aborted without `Sys.Modify` only by the auth-id that started it: start and abort with the same
   connection.
 
@@ -284,7 +284,7 @@ out of the repo):
 
 ## Stage 4: pulls
 
-What Sentinel sends to the **pulling (offsite) PBS** for a route switched to *active*, and why. Every call
+What Backup Sentinel sends to the **pulling (offsite) PBS** for a route switched to *active*, and why. Every call
 lives in `app/services/conductor/pbs_write.py`, section `sync (stage 4)`.
 
 ### The pull primitive: an own sync job per route slot, not `POST /pull`
@@ -293,13 +293,13 @@ lives in `app/services/conductor/pbs_write.py`, section `sync (stage 4)`.
   `owner` parameter. `server/pull.rs` (`pull_ns`) compares owners **exactly**: `params.owner != owner` ends
   the group with `sync group … failed - owner check failed`. Offsite groups belong to the old jobs' owners
   (`root@pam`, `backup@pbs`; owners are **mixed within one namespace**, seen live), so a one-off pull of an
-  existing group would fail unless Sentinel changed the group's owner - which it never does
+  existing group would fail unless Backup Sentinel changed the group's owner - which it never does
   (`change-owner` is never sent; a test scans the writer for it).
 - A one-off pull is worker type `sync` with the target **store** as its only id: neither namespace nor group
   can be read back. A job run is `syncjob` with worker id `remote:remote-store:store:ns:job-id`
   (`server/sync.rs`, `do_sync_job`), so the job id is readable from the task list (`job_id` in
   `fetch_running_tasks` / `fetch_pbs_task_history` rows).
-- So every pull is a run of a Sentinel-owned sync job **without schedule** (`bs-pull-<route key>-<slot>`,
+- So every pull is a run of a Backup Sentinel-owned sync job **without schedule** (`bs-pull-<route key>-<slot>`,
   comment starting with `MARK`), one per slot (a job cannot run twice at once: PBS refuses
   `job … is already running`). Right before each run one PUT (with the read's digest) sets
   `group-filter=group:<group>`, `owner` = **the group's current owner** (read per group from
@@ -318,7 +318,7 @@ lives in `app/services/conductor/pbs_write.py`, section `sync (stage 4)`.
 - Job config: `Datastore.Audit` + `Datastore.Backup` on the job's ACL path; `remove-vanished=1` would need
   `Datastore.Prune` - never sent.
 - Abort (`DELETE /nodes/localhost/tasks/{upid}`): without `Sys.Modify` only the auth-id that started the task.
-  A run Sentinel starts carries its token's auth-id (the endpoint passes the caller to `do_sync_job`);
+  A run Backup Sentinel starts carries its token's auth-id (the endpoint passes the caller to `do_sync_job`);
   scheduled runs and GUI runs are `root@pam`'s (live) and are never aborted.
 
 ### Filters and the order of filters (D3)

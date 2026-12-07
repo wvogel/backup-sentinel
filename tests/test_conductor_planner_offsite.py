@@ -192,7 +192,7 @@ def _active_both(guests, *, datastores, snaps=None, **kw):
 
 def test_an_own_pull_on_a_slow_datastore_holds_no_backup_and_two_writers_start() -> None:
     due = [guest(101, "pve-node-2", ds=DS_A), guest(102, "pve-node-3", ds=DS_A)]
-    pull = sync_task(100, upid="UPID:own-pull")  # Sentinel's own pull out of DS_A into DS_B
+    pull = sync_task(100, upid="UPID:own-pull")  # Backup Sentinel's own pull out of DS_A into DS_B
     for slow in ((DS_A,), (DS_A, DS_B)):
         stores = [ds(k, slow=k in slow, mode="active") for k in (DS_A, DS_B)]
         s = _active_both(due, datastores=stores, tasks=[pull], snaps={})
@@ -203,7 +203,7 @@ def test_an_own_pull_on_a_slow_datastore_holds_no_backup_and_two_writers_start()
 
 def test_an_own_backup_on_a_slow_end_holds_the_active_routes_pull_and_on_a_fast_one_does_not() -> None:
     g = sguest(100)
-    backup = backup_task(200, "pve-node-9", ds_key=DS_A)  # Sentinel's own backup of the active cluster
+    backup = backup_task(200, "pve-node-9", ds_key=DS_A)  # Backup Sentinel's own backup of the active cluster
     for slow_end in (DS_A, DS_B):
         on_end = replace(backup, ds=slow_end)
         stores = [ds(k, slow=k == slow_end, mode="active") for k in (DS_A, DS_B)]

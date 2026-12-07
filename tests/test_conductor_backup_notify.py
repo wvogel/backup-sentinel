@@ -1,4 +1,4 @@
-"""Notifications of Sentinel's own backups (stage 3; gated: database)."""
+"""Notifications of Backup Sentinel's own backups (stage 3; gated: database)."""
 
 import os
 import unittest

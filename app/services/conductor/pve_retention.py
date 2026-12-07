@@ -278,7 +278,7 @@ def before_after(
 def consequence(entry: pve_prune.Entry, now: datetime | None = None) -> list[dict[str, Any]]:
     """Per cadence of the guests covered: BEFORE (all rules that prune there) and AFTER (without this PVE
     rule), as numbers and a sentence, with the two warnings (AFTER keeps more; nothing prunes any more).
-    Sentinel's retention counts only where the datastore is active (a dry run prunes nothing)."""
+    Backup Sentinel's retention counts only where the datastore is active (a dry run prunes nothing)."""
     now = now or datetime.now(UTC)
     pbs = [(job_id, keep) for job_id, keep in pve_prune.pbs_rules(entry.place) if keep]
     mode = pve_prune.mode_of(entry.place)
@@ -357,9 +357,9 @@ def _original_text(row: Mapping[str, Any]) -> str:
 def cards(
     cluster: Mapping[str, Any], entries: Iterable[pve_prune.Entry], granted: Rights | None = None
 ) -> dict[tuple[str, str], dict[str, Any]]:
-    """Per storage/job that prunes now: the state of its card. `on` (never switched off by Sentinel),
-    `re_enabled` (Sentinel switched it off and a sync since shows a retention again), `pending` (switched off,
-    not confirmed by a sync yet), `not_taken` (the outcome of Sentinel's write was unknown and a sync since shows
+    """Per storage/job that prunes now: the state of its card. `on` (never switched off by Backup Sentinel),
+    `re_enabled` (Backup Sentinel switched it off and a sync since shows a retention again), `pending` (switched off,
+    not confirmed by a sync yet), `not_taken` (the outcome of Backup Sentinel's write was unknown and a sync since shows
     it still prunes). `reason`: why the button is disabled ('' = it is not; an older vzdump.cron job and a
     storage with the legacy `maxfiles` are changed in PVE by hand)."""
     rows = _rows(cluster["id"])
@@ -407,7 +407,7 @@ def cards(
 def off_items(
     cluster: Mapping[str, Any], entries: Iterable[pve_prune.Entry], granted: Rights | None = None
 ) -> list[dict[str, Any]]:
-    """The storages/jobs Sentinel switched off that keep everything now (per the stored data): `off` (a sync
+    """The storages/jobs Backup Sentinel switched off that keep everything now (per the stored data): `off` (a sync
     since confirms it) or `off_unconfirmed`; each with its row to restore."""
     pruning = {(e.kind, e.ident) for e in entries}
     items = []

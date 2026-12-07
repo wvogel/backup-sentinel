@@ -9,7 +9,7 @@ It switches off PVE's own pruning on the PBS - and puts it back. Nothing else: t
 
 Every call reads the object first (`GET` of the same path) and refuses (`ValueError`, nothing sent) anything
 that is not exactly this change on an object of the expected kind: a storage that is not `pbs`, a storage with
-the legacy `maxfiles`, an object that keeps everything already (switch off), an object no longer as Sentinel
+the legacy `maxfiles`, an object that keeps everything already (switch off), an object no longer as Backup Sentinel
 left it (restore: it must carry `keep-all=1`), an original that is not a plain `prune-backups` value. A storage's
 read carries storage.cfg's `digest`, which goes with the write (PVE refuses a change made in between); a backup
 job has none in PVE (schema and source), so it goes without. After the write the object is read again: the
@@ -27,8 +27,8 @@ Stage 3 (backups) adds exactly these calls, each as narrow, validated and refusi
   UPID of this guest on this node, else `NotStarted` (PVE answers "OK" for a guest on another node).
 - `abort_backup`: `DELETE /nodes/{node}/tasks/{upid}` of a vzdump started by this connection's user/token only.
 - `set_backup_job_enabled`: `PUT /cluster/backup/{id}` with only `enabled=0|1` (takeover / hand-back); never of
-  one of Sentinel's own jobs, never of a legacy `vzdump.cron` job.
-- `create_own_backup_job`, `update_own_backup_job`, `delete_own_backup_job`: Sentinel's emergency backup jobs
+  one of Backup Sentinel's own jobs, never of a legacy `vzdump.cron` job.
+- `create_own_backup_job`, `update_own_backup_job`, `delete_own_backup_job`: Backup Sentinel's emergency backup jobs
   (`POST /cluster/backup`, `PUT`, `DELETE /cluster/backup/{id}`), only an id with OWN_JOB_PREFIX whose comment
   starts with the MARK - a job of that id that exists and lacks the mark is never touched.
 
@@ -89,7 +89,7 @@ class AlreadyKeepAll(ValueError):
 
 
 class NotAsLeft(ValueError):
-    """Restore refused: the object no longer carries what Sentinel set (a human changed it); nothing sent."""
+    """Restore refused: the object no longer carries what Backup Sentinel set (a human changed it); nothing sent."""
 
 
 @dataclass(frozen=True)
@@ -248,7 +248,9 @@ def _restore(
     if now == original:
         return Change(now, now, True, sent=False)
     if now != KEEP_ALL:
-        raise NotAsLeft(f"{path} is not as Sentinel left it (now {now or 'none'}, not {KEEP_ALL}); not overwritten")
+        raise NotAsLeft(
+            f"{path} is not as Backup Sentinel left it (now {now or 'none'}, not {KEEP_ALL}); not overwritten"
+        )
     data = {_FIELD: original} if original is not None else {"delete": _FIELD}
     _send(cluster, path, f"restore prune-backups ({now} -> {original or 'none'})", {**data, **guard})
     after, read_back = _read_back(cluster, path)
@@ -346,7 +348,7 @@ _CREATE_KEYS = frozenset({"storage", "schedule", "all", "exclude", "vmid", "mode
                           "notification-mode", "comment", "enabled", "notes-template", "performance"})  # fmt: skip
 _UPDATE_KEYS = frozenset({"schedule", "all", "exclude", "vmid", "fleecing", "storage", "notes-template"})
 # performance: what an emergency job once took over from a former PVE job; removed again when the cluster's
-# hand-back is closed (emergency_backup: the job is then Sentinel's own from end to end). Its notes-template
+# hand-back is closed (emergency_backup: the job is then Backup Sentinel's own from end to end). Its notes-template
 # is then set back to the guest's name (v4.20.1), never removed: a snapshot without a comment is a bare group.
 _DELETE_KEYS = frozenset({"exclude", "vmid", "fleecing", "performance"})
 
@@ -360,11 +362,11 @@ class NotStarted(Exception):
 
 
 class NotOwn(ValueError):
-    """A backup job that is not Sentinel's own (id prefix AND comment mark): refused, nothing sent."""
+    """A backup job that is not Backup Sentinel's own (id prefix AND comment mark): refused, nothing sent."""
 
 
 class OwnJob(ValueError):
-    """One of Sentinel's own backup jobs (id prefix AND comment mark): not switched on/off as a takeover."""
+    """One of Backup Sentinel's own backup jobs (id prefix AND comment mark): not switched on/off as a takeover."""
 
 
 @dataclass(frozen=True)
@@ -475,17 +477,17 @@ def _enabled(config: Mapping[str, Any]) -> bool:
 
 
 def is_own_job(config: Mapping[str, Any]) -> bool:
-    """Sentinel's own backup job: id prefix AND a comment starting with the mark."""
+    """Backup Sentinel's own backup job: id prefix AND a comment starting with the mark."""
     return str(config.get("id") or "").startswith(OWN_JOB_PREFIX) and str(config.get("comment") or "").startswith(MARK)
 
 
 def set_backup_job_enabled(cluster: Mapping[str, Any], job_id: str, enabled: bool) -> JobSwitch:
     """Switch a (foreign) backup job on or off - only `enabled=0|1` is sent. Read first; a job that looks like
-    Sentinel's own (`OwnJob`), a legacy one (`LegacyJob`) or one with a dumpdir is refused. Already as wanted:
+    Backup Sentinel's own (`OwnJob`), a legacy one (`LegacyJob`) or one with a dumpdir is refused. Already as wanted:
     nothing sent."""
     path, config = _job(cluster, job_id)
     if is_own_job(config):  # prefix AND mark, as the takeover's list (a look-alike is foreign: switched like any)
-        raise OwnJob(f"backup job {job_id} is Sentinel's own; not switched")
+        raise OwnJob(f"backup job {job_id} is Backup Sentinel's own; not switched")
     before = _enabled(config)
     if before == bool(enabled):
         return JobSwitch(before, before, True, False, dict(config))
@@ -512,7 +514,7 @@ def _own_spec(spec: Mapping[str, str], allowed: Collection[str]) -> dict[str, st
         elif key in ("vmid", "exclude") and not _VMID_LIST.fullmatch(value):
             raise ValueError(f"{key}: {value!r} is not a list of guest ids")
         elif key == "schedule" and not _SCHEDULE.fullmatch(value):
-            raise ValueError(f"schedule: {value!r} is not a calendar event Sentinel writes")
+            raise ValueError(f"schedule: {value!r} is not a calendar event Backup Sentinel writes")
         elif key == "mode" and value not in _MODES:
             raise ValueError(f"mode: {value!r}")
         elif key == "fleecing":
@@ -520,7 +522,7 @@ def _own_spec(spec: Mapping[str, str], allowed: Collection[str]) -> dict[str, st
         elif key in ("all", "enabled", "repeat-missed") and value not in ("0", "1"):
             raise ValueError(f"{key}: {value!r} is not 0 or 1")
         elif key == "remove" and value != "0":
-            raise ValueError("remove: Sentinel's jobs never prune (remove=0)")
+            raise ValueError("remove: Backup Sentinel's jobs never prune (remove=0)")
         elif key == "notification-mode" and value not in _NOTIFICATION:
             raise ValueError(f"notification-mode: {value!r}")
         elif key == "performance" and not _PERFORMANCE.fullmatch(value):
@@ -538,7 +540,7 @@ def _own_id(job_id: str) -> str:
 
 
 def create_own_backup_job(cluster: Mapping[str, Any], job_id: str, spec: Mapping[str, str]) -> None:
-    """Create one of Sentinel's own backup jobs. Refused (nothing sent): an id without OWN_JOB_PREFIX, a spec key
+    """Create one of Backup Sentinel's own backup jobs. Refused (nothing sent): an id without OWN_JOB_PREFIX, a spec key
     outside the list, a comment without the mark, an existing job of that id (the job list is read first)."""
     _own_id(job_id)
     data = _own_spec(spec, _CREATE_KEYS)
@@ -562,14 +564,14 @@ def _own_job(cluster: Mapping[str, Any], job_id: str) -> tuple[str, dict[str, An
     _own_id(job_id)
     path, config = _job(cluster, job_id)
     if not is_own_job(config):
-        raise NotOwn(f"backup job {job_id} does not carry Sentinel's mark; not touched")
+        raise NotOwn(f"backup job {job_id} does not carry Backup Sentinel's mark; not touched")
     return path, config
 
 
 def update_own_backup_job(
     cluster: Mapping[str, Any], job_id: str, changes: Mapping[str, str], delete: Collection[str] = ()
 ) -> None:
-    """Change one of Sentinel's own backup jobs (read first; only an own job; only the listed keys)."""
+    """Change one of Backup Sentinel's own backup jobs (read first; only an own job; only the listed keys)."""
     data = _own_spec(changes, _UPDATE_KEYS)
     gone = sorted(set(delete))
     if set(gone) - _DELETE_KEYS or set(gone) & set(data):
@@ -583,6 +585,6 @@ def update_own_backup_job(
 
 
 def delete_own_backup_job(cluster: Mapping[str, Any], job_id: str) -> None:
-    """Delete one of Sentinel's own backup jobs (read first; refused unless own)."""
+    """Delete one of Backup Sentinel's own backup jobs (read first; refused unless own)."""
     path, _config = _own_job(cluster, job_id)
     _send(cluster, path, f"delete own backup job {job_id}", {}, method="DELETE")

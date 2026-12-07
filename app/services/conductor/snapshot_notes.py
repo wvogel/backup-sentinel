@@ -40,7 +40,7 @@ def wanted(
 ) -> list[Unnamed]:
     """`rows`: the listed snapshots without a comment, newest first (`db.list_unnamed_snapshots`); `hosts`:
     PBS registration -> physical host (one PBS may be registered several times and lists a snapshot once per
-    registration); `active`: the datastores Sentinel conducts; `name_of`: `guest_names.by_place`."""
+    registration); `active`: the datastores Backup Sentinel conducts; `name_of`: `guest_names.by_place`."""
     allowed = set(active)
     found: dict[tuple[GroupKey, int], list[int]] = {}
     for row in rows:

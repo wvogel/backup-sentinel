@@ -1,6 +1,6 @@
 {#- Scheduled jobs of the cluster (PVE backup jobs, PBS jobs) and where they collided
     in the last 7 days. `jobs_view` comes from app/services/job_view.py. With `jobs_emergency` (the cluster is
-    active, tab "Betrieb"): only Sentinel's emergency jobs - the former jobs are switched off and of no interest,
+    active, tab "Betrieb"): only Backup Sentinel's emergency jobs - the former jobs are switched off and of no interest,
     and nothing scheduled can collide. -#}
 {% macro line(c) -%}
   {%- set same_day = (c.start|datetime_local('%d.%m.')) == (c.end|datetime_local('%d.%m.')) -%}

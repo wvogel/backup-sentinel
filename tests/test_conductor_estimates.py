@@ -304,7 +304,7 @@ def test_a_running_backup_ends_when_its_own_log_says(monkeypatch) -> None:
     no_pace = bar | {"group": "vm/104"}  # nothing read of it yet: the guess stays
     other = bar | {"lane": "ds:pbs-a:tank", "cluster_id": 8}  # another cluster's on a shared datastore: not this vm/103
     done = bar | {"end": NOW}
-    # Seen live: Sentinel's own running backup is drawn on its datastore's lane and kept the old guess
+    # Seen live: Backup Sentinel's own running backup is drawn on its datastore's lane and kept the old guess
     own = bar | {"lane": "ds:pbs-a:tank", "cluster_id": 7}
     real = [bar, no_pace, other, done, own]
     dryrun._measure_backups(real, 7, NOW)

@@ -637,7 +637,7 @@ class ForeignJobs(unittest.TestCase):
 
 
 class ForeignDuties(unittest.TestCase):
-    """Prune/verify jobs and GC schedules without Sentinel's mark on a datastore under conduction."""
+    """Prune/verify jobs and GC schedules without Backup Sentinel's mark on a datastore under conduction."""
 
     def setUp(self) -> None:
         set_language("en")

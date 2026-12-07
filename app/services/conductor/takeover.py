@@ -1,6 +1,6 @@
 """Switching a datastore to `active` (takeover) and back (hand-back).
 
-From `active` on, Sentinel itself runs prune, garbage collection and verify on the datastore. Before it
+From `active` on, Backup Sentinel itself runs prune, garbage collection and verify on the datastore. Before it
 does, the takeover disables what does that today and remembers it:
 
 `take(pbs_host, store, by, now, confirmed=...)`
@@ -10,7 +10,7 @@ does, the takeover disables what does that today and remembers it:
 2. for each enabled and scheduled foreign prune job, each scheduled foreign verify job and the GC
    schedule: remembers it (`db.remember_takeover`) BEFORE the write that disables it. A job that was off
    already is neither remembered nor touched (and so never switched on by a hand-back);
-3. adopts today's retention where Sentinel has no setting of its own for a namespace (A3): the jobs' keep
+3. adopts today's retention where Backup Sentinel has no setting of its own for a namespace (A3): the jobs' keep
    values become the namespace's daily and weekly rows, a namespace no job prunes today (or a job without
    any keep-* covers) becomes "do not prune";
 4. sets the mode to `active`, then calls `emergency.ensure` (Task 10: assessed as an active datastore; when it
@@ -26,7 +26,7 @@ refusal stops.
 
 `hand_back(pbs_host, store, by, now)`: under the engine's advisory lock (waiting at most `LOCK_WAIT` for a
 tick in progress; else nothing is done, `tick_busy`) mode -> `dry_run` first (nothing new starts) and aborts
-Sentinel's own running verifies (never a GC); then, without the lock, restores every remembered job and schedule - one that is gone or was
+Backup Sentinel's own running verifies (never a GC); then, without the lock, restores every remembered job and schedule - one that is gone or was
 changed on the PBS since is left alone and reported in `skipped` (a gone one is closed; a changed one stays
 open with the marker `skipped` and is closed by a later hand-back once it is back as remembered and switched
 on), calls `emergency.remove` only when everything was restored (else the emergency job stays: it is then
@@ -228,7 +228,7 @@ def _remove_gc(conn: Mapping[str, Any], host: str, store: str, schedule: str, no
 
 
 def _adopt(insp: Inspection) -> list[str]:
-    """Today's retention for every namespace without a setting of Sentinel's own (A3)."""
+    """Today's retention for every namespace without a setting of Backup Sentinel's own (A3)."""
     adopted = []
     for plan in insp.namespaces:
         if plan.adopt == "keep":
@@ -376,7 +376,7 @@ def _restore(conn: Mapping[str, Any], store: str, row: Mapping[str, Any]) -> str
 
 
 def _abort_own_verifies(host: str, store: str) -> list[str]:
-    """Abort Sentinel's own open verifies of the datastore, through the connection that started each.
+    """Abort Backup Sentinel's own open verifies of the datastore, through the connection that started each.
     Never a GC (the writer refuses anything but a verify as well)."""
     conns = {c["id"]: c for c in db.list_pbs_connections() if c.get("api_token_id") and c.get("api_token_secret")}
     aborted = []
@@ -485,7 +485,7 @@ def _release_emergency(pbs_host: str, store: str) -> bool:
 def dismiss(pbs_host: str, store: str, takeover_id: int, by: str, now: datetime) -> DismissResult:
     """Close ONE open takeover row without touching the PBS: a job a hand-back left alone because it was
     changed there (`skipped: "changed"`), on a datastore that is not active; the admin has checked it on the
-    PBS and takes it from here - Sentinel does NOT switch it on. Anything else is refused (nothing changed):
+    PBS and takes it from here - Backup Sentinel does NOT switch it on. Anything else is refused (nothing changed):
     another datastore's row, an unchanged row, an emergency job's row, an active datastore. Audited with the
     item's kind, job id and the remembered original. When it was the last open item, the emergency prune jobs
     go (`_release_emergency`)."""
@@ -505,7 +505,7 @@ def dismiss(pbs_host: str, store: str, takeover_id: int, by: str, now: datetime)
         original = json.dumps(row.get("original") or {}, sort_keys=True, default=str)
         result = DismissResult(ok=True, emergency_left=_release_emergency(pbs_host, store))
         details = (
-            f"{row['kind']} {row.get('job_id') or ''}: marked done by hand, NOT switched on by Sentinel; "
+            f"{row['kind']} {row.get('job_id') or ''}: marked done by hand, NOT switched on by Backup Sentinel; "
             f"remembered original: {original}"
         )
         if result.emergency_left:

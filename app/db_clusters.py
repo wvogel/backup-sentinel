@@ -769,7 +769,7 @@ _SYNC_JOB_COLUMNS = (
     "remote_pbs_id",
     "running_since",
     "running_upid",
-    "own",  # migration 39: Sentinel's own pull slot / emergency sync job
+    "own",  # migration 39: Backup Sentinel's own pull slot / emergency sync job
 )
 
 

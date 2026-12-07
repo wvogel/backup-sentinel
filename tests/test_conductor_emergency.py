@@ -1,4 +1,4 @@
-"""Sentinel's emergency prune jobs (dead-man's switch): the pure parts, the push against the fake PBS and the
+"""Backup Sentinel's emergency prune jobs (dead-man's switch): the pure parts, the push against the fake PBS and the
 database (gated: TRUNCATEs tables), the hand-back and the return from an emergency."""
 
 import logging
@@ -60,7 +60,7 @@ class PureTests(unittest.TestCase):
         self.assertEqual(emergency.keep_for([daily], []), daily)
 
     def test_the_job_fires_after_days_nothing_pruned_and_must_not_delete_more_then_either(self) -> None:
-        # rev2: a daily history pruned by {keep-monthly 8} up to a month's end, then 7 days without Sentinel:
+        # rev2: a daily history pruned by {keep-monthly 8} up to a month's end, then 7 days without Backup Sentinel:
         # the merged job takes the new week's slots and deletes the only snapshot of the old month.
         sources = [{"keep-monthly": 8}, {"keep-daily": 1, "keep-weekly": 2}]
         keep = emergency.keep_for([], sources)
@@ -113,7 +113,7 @@ class PureTests(unittest.TestCase):
         history = [
             row("prune", NOW - timedelta(days=1)),  # before
             row("prune", later),
-            row("prune", later, group="vm/100"),  # a group prune: Sentinel's or someone's, no job run
+            row("prune", later, group="vm/100"),  # a group prune: Backup Sentinel's or someone's, no job run
             row("gc", later),
             row("prune", later + timedelta(hours=1), ended=False),  # still running
         ]
@@ -664,7 +664,7 @@ class PushTestCase(unittest.TestCase):
         vm_id = self.guest(self.cid, 101, "a")
         self.push()
         self.assertIn(emergency.job_id(STORE, "a"), self.fake.jobs["prune"])
-        self.db.upsert_guest_conductor(vm_id, c_backup="none")  # Sentinel never prunes its old group again
+        self.db.upsert_guest_conductor(vm_id, c_backup="none")  # Backup Sentinel never prunes its old group again
         self.push(NOW + timedelta(minutes=1))
         self.assertNotIn(emergency.job_id(STORE, "a"), self.fake.jobs["prune"])
         self.assertIn(emergency.job_id(STORE, ""), self.fake.jobs["prune"])
@@ -734,7 +734,7 @@ class PushTestCase(unittest.TestCase):
         with mock.patch.object(notifications, "send_gotify", side_effect=lambda **kw: sent.append(kw)):
             self.push(NOW + timedelta(hours=2))
         self.assertEqual([m["notification_type"] for m in sent], ["conductor_emergency_ran"])
-        self.assertNotIn("7", sent[0]["message"].split("\n")[0])  # M5: no claim that Sentinel was away
+        self.assertNotIn("7", sent[0]["message"].split("\n")[0])  # M5: no claim that Backup Sentinel was away
 
     def test_the_pbs_timezone_is_used_and_the_app_zone_without_it(self) -> None:
         late = datetime(2026, 11, 29, 23, 30, tzinfo=UTC)  # Berlin 00:30 on the 30th, Tokyo 08:30

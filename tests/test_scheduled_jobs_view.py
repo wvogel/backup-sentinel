@@ -266,7 +266,7 @@ def _stub_own_records(monkeypatch):
 
 
 def test_sentinels_own_backup_and_sync_jobs_come_from_its_records(monkeypatch):
-    # The inventory leaves Sentinel's own PVE jobs and sync jobs out: the list takes them from the takeover rows
+    # The inventory leaves Backup Sentinel's own PVE jobs and sync jobs out: the list takes them from the takeover rows
     # and the route jobs (an active cluster showed only the emergency prune jobs).
     _stub_own_records(monkeypatch)
     own = job_view.own_emergency_jobs(1)

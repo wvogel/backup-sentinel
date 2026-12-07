@@ -150,7 +150,7 @@ class SharedDatastoreTimelineTests(unittest.TestCase):
             conn.commit()
 
     def test_an_own_backup_into_a_namespace_is_drawn_once(self) -> None:
-        # PBS names no namespace in a backup task's id: its history row of Sentinel's own backup has ns ""
+        # PBS names no namespace in a backup task's id: its history row of Backup Sentinel's own backup has ns ""
         self.clear_own_tasks()
         self.addCleanup(self.clear_own_tasks)
         self.targets("a", "b")

@@ -158,7 +158,7 @@ class DryRunWritesNothing(unittest.TestCase):
             cur.execute("SELECT DISTINCT kind, mode FROM conductor_decisions")
             recorded = {(r["kind"], r["mode"]) for r in cur.fetchall()}
             cur.execute("SELECT count(*) AS n FROM conductor_tasks")
-            self.assertEqual(cur.fetchone()["n"], 0)  # nothing of Sentinel's own was started
+            self.assertEqual(cur.fetchone()["n"], 0)  # nothing of Backup Sentinel's own was started
         # The work was due: the dry run recorded it (and nothing ran as "active").
         for kind in ("start_verify", "start_gc", "prune", "protect"):
             self.assertIn((kind, "dry_run"), recorded, recorded)

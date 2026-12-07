@@ -1,4 +1,4 @@
-"""Stage 4: which sync jobs belong to a route, what Sentinel would copy less than today (pure), and the route's
+"""Stage 4: which sync jobs belong to a route, what Backup Sentinel would copy less than today (pure), and the route's
 checklist against the fakes (gated)."""
 
 import os
@@ -273,4 +273,4 @@ def test_a_guest_gone_from_pve_is_no_copy_less_than_today() -> None:
     from dataclasses import replace
 
     gone = replace(guest(100, ds=SRC, offsite=DST, offsite_ns="site-a", route_id=1), gone=True)
-    assert rr.uncovered(ROUTE, [EXACT], ["vm/100"], [gone], []) == []  # Sentinel still pulls it (its last copy)
+    assert rr.uncovered(ROUTE, [EXACT], ["vm/100"], [gone], []) == []  # Backup Sentinel still pulls it (its last copy)

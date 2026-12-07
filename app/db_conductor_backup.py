@@ -1,4 +1,4 @@
-"""The conductor's backups on Proxmox VE (stage 3): Sentinel's own backups, the clusters' switches and what a
+"""The conductor's backups on Proxmox VE (stage 3): Backup Sentinel's own backups, the clusters' switches and what a
 cluster's takeover disabled or created (migration 32).
 
 - An own backup is a `conductor_tasks` row of kind `backup` with the guest's `cluster_id`, `node` and `vmid` and
@@ -64,7 +64,7 @@ def record_own_backup(
     ended_at: datetime | None = None,
     ok: bool | None = None,
 ) -> int:
-    """Remember a backup Sentinel starts (BEFORE the start: `upid` "" and detail "starting"); returns its id.
+    """Remember a backup Backup Sentinel starts (BEFORE the start: `upid` "" and detail "starting"); returns its id.
     Raises `OwnBackupOpen` when the guest has one open already."""
     try:
         with connect() as conn, conn.cursor() as cur:
@@ -112,7 +112,7 @@ def list_own_backups(since: datetime, cluster_id: int | None = None) -> list[dic
 
 def ok_backup_vmids(cluster_id: int, since: datetime, until: datetime | None = None) -> set[int]:
     """The cluster's guests (vmids) with an OK backup in `backup_events` that started in [since, until) - whoever
-    ran it (an emergency job, a PVE job, a manual run, Sentinel)."""
+    ran it (an emergency job, a PVE job, a manual run, Backup Sentinel)."""
     with connect() as conn, conn.cursor() as cur:
         cur.execute(
             "SELECT DISTINCT v.vmid FROM backup_events be JOIN vms v ON v.id = be.vm_id"

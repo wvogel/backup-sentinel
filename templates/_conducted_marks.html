@@ -1,4 +1,4 @@
-{#- A cluster whose backups Sentinel conducts: the shield, and beside it whether Sentinel also maintains the
+{#- A cluster whose backups Backup Sentinel conducts: the shield, and beside it whether Backup Sentinel also maintains the
     datastores of its diagram (start page card and cluster page header). -#}
 {% macro marks(conducted, maintenance) -%}
 {% if conducted %}<span class="conducted-shield" role="img" aria-label="{{ t('dashboard.conducted') }}" data-tooltip="{{ t('dashboard.conducted') }}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path class="conducted-shield-body" d="M12 3l7 3v5c0 4.6-2.9 8.3-7 10-4.1-1.700-7-5.400-7-10V6l7-3z"/><path class="conducted-shield-check" d="M8.800 12.200l2.300 2.300 4.200-4.600"/></svg></span>{% endif %}

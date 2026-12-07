@@ -1,4 +1,4 @@
-"""The conductor's dry run: every minute, plan as if Sentinel were in charge
+"""The conductor's dry run: every minute, plan as if Backup Sentinel were in charge
 and record what it would start — nothing is started or changed anywhere.
 
 `record(obs, now)` (the second half of `engine.tick`): overlay the virtual
@@ -8,7 +8,7 @@ its estimated end; once ended, its effect (a snapshot,
 a verification, a pull, a GC, a prune) is laid over what is observed until
 real data supersedes it, so the next plan moves on instead of deciding the
 same thing every minute. The real scheduled jobs keep running meanwhile: the
-dry run shows what Sentinel would start at each moment, given reality so far.
+dry run shows what Backup Sentinel would start at each moment, given reality so far.
 
 `timeline(...)` gives the cluster page what it needs to draw both side by side.
 """
@@ -78,7 +78,7 @@ def overlay(
     still running occupy their node and slots; the ended ones (at most
     EFFECT_DAYS old, not aborted) leave their effect until real data
     supersedes it. A prune counts from its decision on; a protect / unprotect
-    sets the copy's flag (and makes it Sentinel's own protection, or no longer)."""
+    sets the copy's flag (and makes it Backup Sentinel's own protection, or no longer)."""
     now = state.now
     horizon = now - timedelta(days=EFFECT_DAYS)
     running: list[Task] = []
@@ -358,7 +358,7 @@ def _measure_backups(real: list[dict[str, Any]], cluster_id: int, now: datetime)
     its earlier runs did - what is known now beats the guess made at its start. Its log gives a pace: the end
     extrapolated from it. Before that (the first percent of a large guest takes a while) the log already says
     how much there is to back up: that over the pace of the guest's earlier backups. Nothing is asked here."""
-    # on its node's lane, or Sentinel's own backup of this cluster on its datastore's lane (another cluster's
+    # on its node's lane, or Backup Sentinel's own backup of this cluster on its datastore's lane (another cluster's
     # vm/103 on a shared datastore is not this cluster's)
     waiting = [b for b in real if b["kind"] == "backup" and b["end"] is None
                and (b["lane"].startswith("node:") or b.get("cluster_id") == cluster_id)]  # fmt: skip
@@ -449,7 +449,7 @@ def record(obs: observer.Observation, now: datetime) -> dict[GroupKey, str]:
     """The dry-run half of a cycle (see the module docstring): lay the dry
     run's virtual tasks over the observation, plan, record what a switch in
     dry run would start. A datastore in mode `active` gets no rows (its real
-    tasks are Sentinel's own). Returns the groups on datastores in dry run whose
+    tasks are Backup Sentinel's own). Returns the groups on datastores in dry run whose
     verify waits for a write of them (`planner.verify_waits`), for the Run tab."""
     with _lock:
         rows = db.list_conductor_decisions(now - timedelta(days=EFFECT_DAYS), mode=MODE)
@@ -636,7 +636,7 @@ def timeline(
         )
         # A listed backup (status ok/failed) without a duration is OVER: its duration comes from the vzdump log,
         # which is read once the whole task has ended - for a PVE job backing up many guests (an emergency job,
-        # a job not Sentinel's) long after this guest was done. Never drawn as still running: its end is not
+        # a job not Backup Sentinel's) long after this guest was done. Never drawn as still running: its end is not
         # known yet, so it is a mark at its start.
         end_unknown = end is None and run["status"] in ("ok", "failed")
         if end_unknown:
@@ -658,8 +658,8 @@ def timeline(
         )
     pbs_ids = [i for i, h in host_of.items() if h in {s[0] for s in stores}]
     seen: set[tuple[str, str]] = set()
-    # Sentinel's own tasks: two bounded queries (this window's, filtered to the diagram's datastores in
-    # SQL; whether there is any in OWN_DAYS). A task is drawn ONCE, as Sentinel's: the PBS history row
+    # Backup Sentinel's own tasks: two bounded queries (this window's, filtered to the diagram's datastores in
+    # SQL; whether there is any in OWN_DAYS). A task is drawn ONCE, as Backup Sentinel's: the PBS history row
     # of the same task (same UPID, or for a task without UPID the same group and start: the
     # observer's matcher) is dropped.
     own_tasks = db.list_own_tasks_for_stores(stores, since)
@@ -696,7 +696,7 @@ def timeline(
     for i, task in enumerate(history):
         if i in taken or task["started"] >= until or (task["ended"] is not None and task["ended"] < since):
             continue
-        # a guest of this cluster (a backup of it on an active cluster that is not Sentinel's is the exception):
+        # a guest of this cluster (a backup of it on an active cluster that is not Backup Sentinel's is the exception):
         # by its namespace or this cluster's PVE run, never by the bare vmid (another cluster's vm/100 on a shared
         # datastore is not this cluster's vm/100)
         mine = task["group"] in names and owns_group(
@@ -727,7 +727,7 @@ def timeline(
         # (its vm/100 is not this cluster's) and never on this cluster's node of the same name
         other_cluster = own.get("cluster_id") is not None and own.get("cluster_id") != cluster_id
         if own["kind"] == "backup" and not other_cluster and f"node:{own.get('node')}" in lane_ids:
-            # --- stage 3: Sentinel's own backup on its node's lane; the run the PVE sync stored of it goes ---
+            # --- stage 3: Backup Sentinel's own backup on its node's lane; the run the PVE sync stored of it goes ---
             lane = f"node:{own['node']}"
             real = [r for r in real if not (r["lane"] == lane and r["kind"] == "backup" and not r.get("ours")
                     and r["group"] == own["grp"] and abs(r["start"] - own["started_at"]) <= timedelta(minutes=5))]  # fmt: skip
@@ -904,7 +904,7 @@ def timeline(
         "virtual": virtual,
         "decisions": decisions,
         "active_decisions": active_decisions,
-        # Sentinel started something on a datastore of the diagram in the last OWN_DAYS days
+        # Backup Sentinel started something on a datastore of the diagram in the last OWN_DAYS days
         "own_recent": own_recent,
         # (place, group) -> the guest's name where the place says whose it is (never by the bare vmid), else None
         "guest_name": guest_name_of,

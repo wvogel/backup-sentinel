@@ -1,5 +1,5 @@
-"""Stage 4: "offsite läuft" follows Sentinel's own pulls (its slot jobs) before the hourly job sync stores them,
-and the offsite lane of a route shows own pulls as Sentinel's (gated: TRUNCATEs tables)."""
+"""Stage 4: "offsite läuft" follows Backup Sentinel's own pulls (its slot jobs) before the hourly job sync stores them,
+and the offsite lane of a route shows own pulls as Backup Sentinel's (gated: TRUNCATEs tables)."""
 
 import os
 import unittest
@@ -64,6 +64,6 @@ def test_the_offsite_lane_of_an_active_route_shows_own_pulls_solid_with_s(w) -> 
     assert executor.OUTCOME_UNKNOWN not in timeline_view.HELD_REASONS
     (own,) = [r for r in w.own() if r["kind"] == "sync"]
     rows = db.list_own_tasks_for_stores([(own["pbs_host"], own["store"])], NOW - timedelta(hours=1))
-    assert [r["kind"] for r in rows] == ["sync"]  # the timeline draws it as Sentinel's own bar ("S")
+    assert [r["kind"] for r in rows] == ["sync"]  # the timeline draws it as Backup Sentinel's own bar ("S")
     # Seen live: without its route the bar's expected end ran straight through the closed window hours.
     assert own["route_id"] is not None and rows[0]["route_id"] == own["route_id"] and rows[0]["src_ns"] == own["src_ns"]

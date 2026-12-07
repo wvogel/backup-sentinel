@@ -1,9 +1,9 @@
-"""What today's PBS prune jobs keep per namespace, and whether Sentinel would keep less (pure: no DB, no
+"""What today's PBS prune jobs keep per namespace, and whether Backup Sentinel would keep less (pure: no DB, no
 network, no clock).
 
-Used by the takeover checklist (app.services.conductor.readiness `inspect_datastore`): before Sentinel
+Used by the takeover checklist (app.services.conductor.readiness `inspect_datastore`): before Backup Sentinel
 disables the prune jobs of a datastore it compares, per namespace, the retention the jobs apply today with
-the one Sentinel would apply, and adopts the jobs' retention where Sentinel has no setting of its own.
+the one Backup Sentinel would apply, and adopts the jobs' retention where Backup Sentinel has no setting of its own.
 
 Rules (PBS 4.2, seen live; docs/conductor-pbs-api.md (g)):
 - a prune job covers its `ns` (absent = the root) and the namespaces below it down to `max-depth`
@@ -11,12 +11,12 @@ Rules (PBS 4.2, seen live; docs/conductor-pbs-api.md (g)):
 - a job without any `keep-*` prunes nothing ("keeps everything");
 - several jobs covering one namespace: the most generous value per keep option (a job that keeps
   everything wins);
-- Sentinel is STRICTER than today when nothing is pruned today (no job, or a job that keeps everything) and
-  Sentinel would prune at all, or when it is not shown to keep at least what today's jobs keep (`loses`).
+- Backup Sentinel is STRICTER than today when nothing is pruned today (no job, or a job that keeps everything) and
+  Backup Sentinel would prune at all, or when it is not shown to keep at least what today's jobs keep (`loses`).
   PBS's prune is NOT monotone in its options: a snapshot one option marks REMOVE is skipped by every later
   option, so "a value >= in every option, or more options" does NOT mean "keeps a superset" (`{keep-monthly 5}`
   -> `{keep-monthly 5, keep-weekly 1}` can delete the only snapshot of a month). Not stricter is therefore only
-  the same option set with every value >= (a single job), or a simulation that finds no loss. Sentinel keeping
+  the same option set with every value >= (a single job), or a simulation that finds no loss. Backup Sentinel keeping
   everything (no retention, "do not prune") is never stricter.
 """
 
@@ -104,8 +104,8 @@ def today(jobs: Iterable[Mapping[str, Any]], ns: str) -> Today:
 
 
 def stricter(now: Today, sentinel: Mapping[str, int] | None) -> bool:
-    """Whether Sentinel's retention (None or {} = it prunes nothing) could keep less than today's jobs: True when
-    today nothing is pruned and Sentinel prunes, else `loses(today's jobs, sentinel)`. False means: the same
+    """Whether Backup Sentinel's retention (None or {} = it prunes nothing) could keep less than today's jobs: True when
+    today nothing is pruned and Backup Sentinel prunes, else `loses(today's jobs, sentinel)`. False means: the same
     option set as the one job with every value >=, or the simulation found no loss."""
     if not sentinel:
         return False
@@ -196,7 +196,7 @@ def _loss(rules: tuple, mine: tuple) -> bool:
 
 def gap_loses(rule: Mapping[str, int], job: Mapping[str, int] | None, gap_days: int) -> bool:
     """Whether a prune JOB `job` that fires ONCE on a group `rule` has pruned until some moment, after `gap_days`
-    days in which nothing pruned (the emergency job: Sentinel is gone, the backups go on), could delete a
+    days in which nothing pruned (the emergency job: Backup Sentinel is gone, the backups go on), could delete a
     snapshot `rule` would keep - kept by `rule` applied once to that state, or by `rule`'s own regular pruning over
     the gap. Identical keep values: never; `job` empty (keeps everything): never; an invalid keep set: True. Else a
     simulation on the synthetic histories (`_histories`), at every point, with the next snapshots of `gap_days`
@@ -389,7 +389,7 @@ def kept(
 def replay(times: Iterable[datetime], rules: Iterable[Mapping[str, int]], tz: tzinfo = UTC) -> set[datetime]:
     """What really remains when every rule prunes the same group over time: the snapshots in chronological
     order; after each one PVE's rule (first in `rules`; it prunes right after the backup) and then the others
-    (the PBS jobs and Sentinel prune once a day - with one snapshot a day or a week, pruning after each one is
+    (the PBS jobs and Backup Sentinel prune once a day - with one snapshot a day or a week, pruning after each one is
     the same, a prune of an unchanged set changes nothing). Each rule prunes what the others left, so its
     keep-last/keep-daily reaches further back next time. Rules that keep everything do not prune."""
     pruning = [dict(r) for r in rules if r]
@@ -430,7 +430,7 @@ class Kept:
 class Simulated:
     """`verdict`: "decisive" (what remains is exactly what PVE alone keeps, and less than the other rules keep),
     "laxer" (PVE has no effect: what remains is exactly what the other rules keep), "both" (several rules limit
-    it). `pbs` None: no PBS job prunes there; `sentinel` None: Sentinel's retention is not in force there (it
+    it). `pbs` None: no PBS job prunes there; `sentinel` None: Backup Sentinel's retention is not in force there (it
     prunes only on an ACTIVE datastore); `sentinel_dry`: what it WOULD keep alone in a dry run."""
 
     pve: Kept
@@ -457,7 +457,7 @@ def simulate(
     sentinel_active: bool = True,
 ) -> Simulated:
     """Which rule decides in a namespace for one cadence: PVE's retention, the PBS prune jobs covering it (all of
-    them run), and Sentinel's resolved retention (None: none; in force only when `sentinel_active`) - each alone
+    them run), and Backup Sentinel's resolved retention (None: none; in force only when `sentinel_active`) - each alone
     and all together, by `replay`. Cached per (rules, cadence, hour of `now`, tz)."""
     hour = now.replace(minute=0, second=0, microsecond=0)
     return _simulate(

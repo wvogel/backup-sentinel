@@ -210,7 +210,7 @@ class RunTabAndLog(ClusterPageCase):
 
     @staticmethod
     def _forget() -> None:
-        """Own tasks of "now" would make the next run's page tests see Sentinel at work (the database stays)."""
+        """Own tasks of "now" would make the next run's page tests see Backup Sentinel at work (the database stays)."""
         with db.connect() as conn, conn.cursor() as cur:
             cur.execute("TRUNCATE conductor_decisions, conductor_tasks RESTART IDENTITY")
             conn.commit()

@@ -118,7 +118,7 @@ def box(cluster_id: int, now: datetime) -> dict[str, Any]:
 
 
 def _running_backups(cluster_id: int, running_rows: Iterable[Mapping[str, Any]], now: datetime) -> list[str]:
-    """ "Noch laufend: Backup von {guest} seit {time}" for every backup of the cluster still running: Sentinel's
+    """ "Noch laufend: Backup von {guest} seit {time}" for every backup of the cluster still running: Backup Sentinel's
     own open ones and those the page found running (a PVE job's)."""
     tz = _tz()
     names = {g["vmid"]: g.get("name") or str(g["vmid"]) for g in db.list_cluster_guests(cluster_id)}

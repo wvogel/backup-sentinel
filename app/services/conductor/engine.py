@@ -37,7 +37,7 @@ logger = logging.getLogger(__name__)
 # pg advisory lock key of the conductor's tick ("BSCO").
 CONDUCTOR_LOCK_ID = 0x4253434F
 # Own tasks (conductor_tasks) are kept this long, then trimmed by the tick; protect/unprotect never (they are
-# the provenance of Sentinel's protections). Longer than anything reads back (observer/executor: 35 days).
+# the provenance of Backup Sentinel's protections). Longer than anything reads back (observer/executor: 35 days).
 OWN_TASK_KEEP_DAYS = 90
 # Kinds the executor may get in stage 2, gated by the datastore's switch (protect / unprotect: the
 # OFFSITE datastore's, the one the action names). Backups and syncs (dryrun._CLUSTER_KINDS) never reach
@@ -170,7 +170,7 @@ def active_actions(actions: Iterable[Action], state: State) -> list[Action]:
             # An own verify or (stage 4) an own pull: GC is never aborted, a foreign task never.
             if task is not None and task.ours and task.kind == "verify" and task.ds in active:
                 chosen.append(action)
-            # --- stage 4: offsite --- an own pull (any route: window end ends what Sentinel started)
+            # --- stage 4: offsite --- an own pull (any route: window end ends what Backup Sentinel started)
             elif task is not None and task.ours and task.kind == "sync":
                 chosen.append(action)
             # --- end stage 4 ---

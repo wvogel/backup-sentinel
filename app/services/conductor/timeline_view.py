@@ -41,7 +41,7 @@ TICK_HOURS = 3
 LATEST_DECISIONS = 30
 KINDS = ("backup", "sync", "verify", "gc", "prune")
 # Any other kind of PBS task is drawn as "other". Protect / unprotect (a snapshot's flag, set by
-# Sentinel only) appear in the legend only when drawn.
+# Backup Sentinel only) appear in the legend only when drawn.
 KNOWN = (*KINDS, "restore", "protect", "unprotect")
 INSTANT = dryrun.INSTANT  # no duration: drawn as a tick at their moment
 MAX_BARS = 150  # per row of a lane; beyond that the ones nearest to "now" stay
@@ -76,10 +76,10 @@ _REFUSAL_REASONS = (backup_exec.PERMISSION_HELD, backup_exec.START_REFUSED)
 # --- stage 4: offsite --- the pull executor's reasons hold a start too
 HELD_REASONS |= frozenset(sync_exec.REASONS)
 # --- end stage 4 ---
-# What an active datastore hands to Sentinel (protect / unprotect are Sentinel's only).
+# What an active datastore hands to Backup Sentinel (protect / unprotect are Backup Sentinel's only).
 DS_DUTIES = ("prune", "gc", "verify", "protect", "unprotect")
 STARTS = ("backup", "sync", "verify", "gc")  # held "not started"; the others (prune, protect, abort) "not carried out"
-OWN_DAYS = dryrun.OWN_DAYS  # the box is offered while Sentinel has own tasks this recent
+OWN_DAYS = dryrun.OWN_DAYS  # the box is offered while Backup Sentinel has own tasks this recent
 
 
 @dataclass(frozen=True)
@@ -97,8 +97,8 @@ class Info:
     night: Mapping[str, int] | None = None  # an active cluster's night so far (`night_counts`)
     night_lists: list[dict[str, Any]] = field(default_factory=list)  # its open and failed guests (`night_lists`)
     day: Mapping[str, int] | None = None  # stage 3 (D1): today's hourly runs (`day_counts`)
-    # The datastores whose offsite routes into them are all active (Sentinel pulls them): a sync there that is
-    # not Sentinel's is the exception and drawn as such.
+    # The datastores whose offsite routes into them are all active (Backup Sentinel pulls them): a sync there that is
+    # not Backup Sentinel's is the exception and drawn as such.
     sync_active: Collection[tuple[str, str]] = ()
     # Groups not verified again: their last own verify failed and nothing changed since (observer.verify_unchanged()).
     unchanged: Collection[tuple[str, str, str, str]] = ()
@@ -190,7 +190,7 @@ def headline(counts: Mapping[str, int]) -> str:
 
 
 def own_headline(counts: Mapping[str, int]) -> str:
-    """What Sentinel really runs right now (own open tasks on active datastores)."""
+    """What Backup Sentinel really runs right now (own open tasks on active datastores)."""
     what = running_text(counts)
     if not what:
         return t("conductor.rt_own_none")
@@ -206,7 +206,7 @@ def dry_headline(counts: Mapping[str, int]) -> str:
 
 def dashboard_line(counts: Mapping[str, int] | None, own: Mapping[str, int] | None = None) -> str:
     """The start page's line: the headline of the box, behind a short label; `counts` None: no dry run
-    in the cluster. The real part (`own`: what Sentinel runs on an active datastore) comes first and
+    in the cluster. The real part (`own`: what Backup Sentinel runs on an active datastore) comes first and
     only when something runs."""
     parts = []
     if running_text(own or {}):
@@ -214,8 +214,8 @@ def dashboard_line(counts: Mapping[str, int] | None, own: Mapping[str, int] | No
     if counts is not None:
         sentence = headline(counts)
         # After the colon a sentence goes on in lower case where the language does so
-        # (not for the name Sentinel).
-        if t("conductor.rt_dash_lower") == "1" and not sentence.startswith("Sentinel"):
+        # (not for the name Backup Sentinel).
+        if t("conductor.rt_dash_lower") == "1" and not sentence.startswith("Backup Sentinel"):
             sentence = sentence[:1].lower() + sentence[1:]
         parts.append(f"{t('conductor.rt_dash_prefix')} {sentence}")
     return " ".join(parts)
@@ -356,13 +356,13 @@ def _outcome(task: Mapping[str, Any] | None) -> str:
     if task["ok"] is False:
         return "failed"
     detail = str(task.get("detail") or "")
-    # Sentinel's abort ("aborted: <reason>", "aborted on stop"), or PBS's own word for one ("abort requested -
-    # aborting task"; seen live v3.43.8: an own verify Sentinel aborted was listed as "outcome unknown").
+    # Backup Sentinel's abort ("aborted: <reason>", "aborted on stop"), or PBS's own word for one ("abort requested -
+    # aborting task"; seen live v3.43.8: an own verify Backup Sentinel aborted was listed as "outcome unknown").
     return "aborted" if detail.startswith(executor.ABORT_PREFIX) or "abort" in detail.lower() else "unknown"
 
 
 def _abort_reason(detail: str) -> str:
-    """Why Sentinel aborted an own task, as text ("" when it was not Sentinel or the reason has no text)."""
+    """Why Backup Sentinel aborted an own task, as text ("" when it was not Backup Sentinel or the reason has no text)."""
     if detail.startswith(executor.STOP_DETAIL):
         return t("conductor.reason.global_stop")
     if not detail.startswith(f"{executor.ABORT_PREFIX}: "):
@@ -373,7 +373,7 @@ def _abort_reason(detail: str) -> str:
 
 
 def _outcome_text(outcome: str, detail: str, why: bool = False) -> str:
-    """An own task's outcome; `why`: an abort by Sentinel with its reason (the task list and the bar; the
+    """An own task's outcome; `why`: an abort by Backup Sentinel with its reason (the task list and the bar; the
     decisions table has the abort's own row with it)."""
     if outcome == "failed" and detail:
         return t("conductor.rt_exec_failed_detail", detail=detail)
@@ -507,9 +507,9 @@ def _real_tip(
     place: str = "",
     now: datetime | None = None,
 ) -> str:
-    """A real bar's text. Sentinel is the norm: `foreign` (not Sentinel's, where Sentinel conducts the kind)
-    opens it with "Not started by Sentinel"; `own_note` (Sentinel's own on a lane where it does not conduct
-    the kind, e.g. after a switch back) says "Started by Sentinel". `place`: where it ran with its namespace
+    """A real bar's text. Backup Sentinel is the norm: `foreign` (not Backup Sentinel's, where Backup Sentinel conducts the kind)
+    opens it with "Not started by Backup Sentinel"; `own_note` (Backup Sentinel's own on a lane where it does not conduct
+    the kind, e.g. after a switch back) says "Started by Backup Sentinel". `place`: where it ran with its namespace
     (`_real_place`), under the times as in a planned bar's text."""
     kind = _kind(bar["kind"])
     what = t(f"conductor.rt_kind_{kind}")
@@ -712,7 +712,7 @@ def _bar(
             classes.append("is-muted")
         if outcome == "aborted":
             cut = _num(min(100.0, x + w))
-    # Sentinel is the norm: its own bars carry no mark; a count marks an aggregate (whoever started it).
+    # Backup Sentinel is the norm: its own bars carry no mark; a count marks an aggregate (whoever started it).
     count = int(src.get("agg") or 1)
     mark = f"×{count}" if count > 1 else ""
     # A task still running with an estimate of its end: the rest of it, dotted, from now to there (a guess).
@@ -778,7 +778,7 @@ def _notes(
     named = _guest_namer(data)
     hosts = {lane["host"] for lane in _ds_lane_ids(data)}
     nodes = {lane["label"] for lane in data["lanes"] if lane["kind"] == "node"}
-    # Sentinel conducting is the norm: a note names only what it does NOT conduct.
+    # Backup Sentinel conducting is the norm: a note names only what it does NOT conduct.
     if info.cluster_mode == "active":  # its backups are conducted (seen live: the note said "off")
         if dry_ds:
             notes.append({"cls": "info", "text": t("conductor.rt_note_ds_dry")})
@@ -900,7 +900,7 @@ def _hour(moment: datetime, tz: tzinfo) -> datetime:
 
 
 def _aggregate_ticks(source: list[Mapping[str, Any]], tz: tzinfo) -> list[Mapping[str, Any]]:
-    """Ticks of one kind and one origin (Sentinel's or not) that ran fine within one local hour become ONE
+    """Ticks of one kind and one origin (Backup Sentinel's or not) that ran fine within one local hour become ONE
     tick with a count. A failed, aborted or unknown one stays single (it must be seen)."""
     groups: dict[tuple, list[Mapping[str, Any]]] = {}
     rest: list[Mapping[str, Any]] = []
@@ -956,7 +956,7 @@ def _real_jobs(
 ) -> tuple[list[dict[str, Any]], int]:
     """The real tasks as text, newest first, at most MAX_JOBS (and how many more
     there were). A backup seen on its node and on the datastore is listed once.
-    `foreign` tells a task that is not Sentinel's where Sentinel conducts its kind (marked "foreign")."""
+    `foreign` tells a task that is not Backup Sentinel's where Backup Sentinel conducts its kind (marked "foreign")."""
     on_datastore: dict[str, list[datetime]] = {}
     for r in real:
         if r["kind"] == "backup" and r["lane"].startswith("ds:"):
@@ -989,7 +989,7 @@ def _real_jobs(
         kind = _kind(r["kind"])
         result = "running" if r["end"] is None else ("failed" if r["ok"] is False else "ok")
         if r.get("ours") and result == "ok" and r["ok"] is None:
-            result = _outcome(r)  # aborted (by Sentinel: with its reason) or unknown
+            result = _outcome(r)  # aborted (by Backup Sentinel: with its reason) or unknown
         log = log_block(r.get("task_id"), r.get("excerpt")) if r.get("ours") and result != "running" else None
         why = (log or {}).get("reason") or ""
         rows.append(
@@ -1024,7 +1024,7 @@ def _own_counts(
     cluster_id: int | None = None,
     shown: Collection[str] | None = None,
 ) -> dict[str, int]:
-    """Sentinel's own open tasks on the given lanes, per kind that counts - and the cluster's own backups on any
+    """Backup Sentinel's own open tasks on the given lanes, per kind that counts - and the cluster's own backups on any
     lane (an active cluster backing up to a datastore in dry run: they are real all the same). A pull counts
     only when its source is a datastore of this diagram too (`shown`: every lane): another cluster's pull into a
     shared offsite datastore is not this cluster's."""
@@ -1067,7 +1067,7 @@ LOUD = ("held", "failed", "aborted", "unknown")  # a row that needs a look: neve
 
 
 def _abort_tip(detail: str) -> str:
-    """The hover of an aborted row: Sentinel's abort with its reason, else just the word (not Sentinel's)."""
+    """The hover of an aborted row: Backup Sentinel's abort with its reason, else just the word (not Backup Sentinel's)."""
     reason = _abort_reason(detail)
     return (
         "\n".join([t("conductor.rt_state_abort_sent"), reason.rstrip(".")])
@@ -1079,7 +1079,7 @@ def _abort_tip(detail: str) -> str:
 def _rows(
     decisions: Iterable[Mapping[str, Any]], jobs: Iterable[Mapping[str, Any]], cut: int = 0
 ) -> tuple[list[dict[str, Any]], int]:
-    """The one table of the box (operator decision 2026-12-04): what Sentinel decided (would start, did, held
+    """The one table of the box (operator decision 2026-12-04): what Backup Sentinel decided (would start, did, held
     back) and the real tasks no decision stands for, newest first, at most MAX_ROWS (rows that need a look are
     never cut). An abort has no row of its own: the aborted task says it in its hover. A row's status is a symbol
     (`key`); `text` beside it only where it adds something (why not started, why failed), `tip` in its hover."""
@@ -1139,9 +1139,9 @@ NIGHT_KEYS = ("due", "done", "running", "open", "failed")
 
 def night_states(due: Collection[int], rows: Iterable[Mapping[str, Any]]) -> dict[int, tuple[str, list]]:
     """vmid -> (state, its own backups since the night began, oldest first) of an active cluster's night: `due` the
-    guests it backs up tonight, `rows` Sentinel's own backups of the cluster since the night began. A guest is done
+    guests it backs up tonight, `rows` Backup Sentinel's own backups of the cluster since the night began. A guest is done
     (an own backup ended OK), running (one open), failed (its last one failed as an attempt, none OK) or open (none
-    of these yet). A guest Sentinel backed up although not counted as due (a weekly one carried over) counts as
+    of these yet). A guest Backup Sentinel backed up although not counted as due (a weekly one carried over) counts as
     due."""
     by_guest: dict[int, list[Mapping[str, Any]]] = {}
     for row in sorted(rows, key=lambda r: (r["started_at"], r["id"])):
@@ -1436,7 +1436,7 @@ def _backup_place(place: str) -> tuple[str, str, str, str]:
 def load_gone(vm_rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """The cluster's guests no longer in PVE (`db_clusters.gone_sql`) with what is left of them, from the
     database: vmid, name, the last backup's time and per place the snapshots there and, where the PBS's
-    snapshot index files were counted (`pbs_space`), how much the group takes. Sentinel never deletes them."""
+    snapshot index files were counted (`pbs_space`), how much the group takes. Backup Sentinel never deletes them."""
     from app.services import human_format, pbs_space
 
     gone = sorted((vm for vm in vm_rows if vm.get("gone")), key=lambda vm: vm["vmid"])
@@ -1496,7 +1496,7 @@ def build(
 ) -> dict[str, Any] | None:
     """The box of the Run tab from `dryrun.timeline()`'s data; None when
     neither the cluster nor one of its datastores is in dry run or active, and
-    Sentinel has no tasks of its own on them (`data["own_recent"]`)."""
+    Backup Sentinel has no tasks of its own on them (`data["own_recent"]`)."""
     tz = tz or ZoneInfo(DEFAULT_TIMEZONE)
     words = _Names(names)
     ds_lanes = _ds_lane_ids(data)
@@ -1531,7 +1531,7 @@ def build(
     sync_active = set(info.sync_active)
 
     def conducted(src: Mapping[str, Any]) -> bool:
-        """Whether Sentinel conducts this kind of task on the bar's lane: an active datastore's prune, GC and
+        """Whether Backup Sentinel conducts this kind of task on the bar's lane: an active datastore's prune, GC and
         verify; an active cluster's backups (of its own guests: `cluster_guest`, or an own backup); a sync into a
         datastore whose routes are all active. Node lanes are shown in a cluster dry run only: never."""
         lane = lane_by_id.get(src["lane"])
@@ -1546,10 +1546,10 @@ def build(
         return False
 
     def foreign(src: Mapping[str, Any]) -> bool:
-        """A real task that is not Sentinel's where Sentinel conducts its kind: the exception."""
+        """A real task that is not Backup Sentinel's where Backup Sentinel conducts its kind: the exception."""
         return not src.get("ours") and conducted(src)
 
-    # The chip "Dry-Run" marks the exception: only in a box that also shows what Sentinel conducts.
+    # The chip "Dry-Run" marks the exception: only in a box that also shows what Backup Sentinel conducts.
     chip_dry = bool(active_lanes) or info.cluster_mode == "active"
 
     data = {**data, "real": _with_live_gc(data["real"], lane_by_id)}
@@ -1567,7 +1567,7 @@ def build(
         lane_active = lane["id"] in active_lanes
         for virtual, source in ((False, data["real"]), (True, data["virtual"])):
             if virtual and lane_active:
-                continue  # an active datastore draws what Sentinel did, never what it would do
+                continue  # an active datastore draws what Backup Sentinel did, never what it would do
             bars = []
             lane_source = [src for src in source if src["lane"] == lane["id"]]
             if not virtual:
@@ -1669,7 +1669,7 @@ def build(
     jobs, jobs_more = _real_jobs(data["real"], lane_names, tz, foreign)
     rows, rows_more = _rows(every, jobs, jobs_more)
 
-    # Headline: what Sentinel really runs (active datastores), and what it would run (dry run).
+    # Headline: what Backup Sentinel really runs (active datastores), and what it would run (dry run).
     parts_text: list[dict[str, str]] = []
     if active_lanes or running_text(own_counts):
         parts_text.append({"text": own_headline(own_counts), "since": ""})
@@ -1677,12 +1677,12 @@ def build(
     if dry_on:
         parts_text.append({"text": dry_headline(counts) if active_lanes else headline(counts), "since": dry_since})
     switched_back = not dry_on and not active_lanes
-    if switched_back:  # nothing is on any more; what Sentinel did meanwhile is still shown
+    if switched_back:  # nothing is on any more; what Backup Sentinel did meanwhile is still shown
         parts_text.append({"text": t("conductor.rt_switched_back", days=OWN_DAYS), "since": ""})
     used_own = any(r.get("ours") and r["lane"] in lane_names for r in data["real"])
     show_active = bool(active_lanes) or bool(active_rows) or used_own or bool(data.get("own_recent"))
-    # "filled: scheduled jobs" only where the old world still runs: a lane Sentinel does not conduct (node lanes
-    # of a cluster dry run, datastores in dry run or off), or a filled bar that is neither Sentinel's nor foreign.
+    # "filled: scheduled jobs" only where the old world still runs: a lane Backup Sentinel does not conduct (node lanes
+    # of a cluster dry run, datastores in dry run or off), or a filled bar that is neither Backup Sentinel's nor foreign.
     plain_lanes = any(
         lane["kind"] == "node" or (lane["kind"] == "datastore" and lane["mode"] != "active") for lane in lanes
     )
@@ -1802,7 +1802,7 @@ def _own_stores(topology: Mapping[str, Any], connections: list[Mapping[str, Any]
 
 def dry_run_on(cluster_id: int, topology: Mapping[str, Any], connections: list[Mapping[str, Any]]) -> bool:
     """Whether the Run tab offers the box: the cluster or one of the datastores of its diagram is in dry
-    run or active, or Sentinel started a task there in the last OWN_DAYS days (a few small queries; the
+    run or active, or Backup Sentinel started a task there in the last OWN_DAYS days (a few small queries; the
     cluster page asks this before it offers the box)."""
     if db.get_conductor_cluster(cluster_id)["mode"] == "dry_run":
         return True
@@ -1958,7 +1958,7 @@ def gone_box(cluster_id: int) -> list[dict[str, Any]]:
 
 
 class OwnRunning:
-    """Sentinel's open own tasks with what places them in a cluster's diagram, read once for one page: the
+    """Backup Sentinel's open own tasks with what places them in a cluster's diagram, read once for one page: the
     start page asks for the counts and for the pulls (before: the same three tables twice). The PBS
     connections and the diagrams are read only when asked - without an open task nobody asks."""
 
@@ -1981,7 +1981,7 @@ class OwnRunning:
 
 
 def own_counts_by_cluster(now: datetime, running: OwnRunning | None = None) -> dict[int, dict[str, int]]:
-    """cluster id → what Sentinel really runs right now: its own backups of the cluster, and its own tasks on the
+    """cluster id → what Backup Sentinel really runs right now: its own backups of the cluster, and its own tasks on the
     active datastores of the cluster's diagram - a pull only when its source is in the diagram too (only
     clusters where something runs). `running`: the open own tasks already read for this page."""
     running = running or OwnRunning()
@@ -2026,7 +2026,7 @@ def own_counts_by_cluster(now: datetime, running: OwnRunning | None = None) -> d
 
 
 def own_pulls_by_cluster(running: OwnRunning | None = None) -> dict[int, list[str]]:
-    """cluster id → Sentinel's pulls that run right now, one line each ("NAME vm/100: source → offsite | ns"):
+    """cluster id → Backup Sentinel's pulls that run right now, one line each ("NAME vm/100: source → offsite | ns"):
     the start page's replication badge counts pulls, not routes. A pull is the cluster's when its offsite and
     its source datastore are both in the cluster's diagram (as `own_counts_by_cluster` counts it)."""
     running = running or OwnRunning()
@@ -2048,7 +2048,7 @@ def own_pulls_by_cluster(running: OwnRunning | None = None) -> dict[int, list[st
 
 
 def lines_by_cluster(now: datetime, running: OwnRunning | None = None) -> dict[int, str]:
-    """The start page's line per cluster: the dry run's part and/or what Sentinel really runs."""
+    """The start page's line per cluster: the dry run's part and/or what Backup Sentinel really runs."""
     dry = counts_by_cluster(now)
     own = own_counts_by_cluster(now, running)
     return {cid: dashboard_line(dry.get(cid), own.get(cid)) for cid in sorted(set(dry) | set(own))}

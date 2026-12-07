@@ -1,4 +1,4 @@
-"""Restore tests beside Sentinel's own pulls (stage 5 on top of stage 4, pure planner).
+"""Restore tests beside Backup Sentinel's own pulls (stage 5 on top of stage 4, pure planner).
 
 A restore test reads its SOURCE datastore; a pull reads its source datastore too (and writes the offsite
 one). The rule: a pull goes first (backup > sync > restore test). On a SLOW datastore a queued restore test

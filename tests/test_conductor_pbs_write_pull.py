@@ -1,4 +1,4 @@
-"""Stage 4: the writer's calls for Sentinel's own pull jobs and the emergency sync job (against the fake, which
+"""Stage 4: the writer's calls for Backup Sentinel's own pull jobs and the emergency sync job (against the fake, which
 answers by the PBS schema), and what they refuse before anything is sent."""
 
 import ast

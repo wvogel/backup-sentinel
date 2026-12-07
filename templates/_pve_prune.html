@@ -1,7 +1,7 @@
 {#- "PVE prunt selbst" (task 9c, read-only): the PVE storages and backup jobs of this cluster that make PVE prune
     on a PBS after each backup, each with its keep values, the guests it covers and, per namespace, which rule
     decides there. Task 9d: per card the button "In PVE abstellen" (admins; disabled with the reason while the
-    token lacks a right) with its confirm box, the state of an earlier switch-off, and the storages/jobs Sentinel
+    token lacks a right) with its confirm box, the state of an earlier switch-off, and the storages/jobs Backup Sentinel
     switched off (to restore); one muted line for the storages whose retention is not known. `pve_box` is app/services/conductor/pve_prune.py box(); shown to admins and
     operators. -#}
 {%- set back = '/clusters/' ~ cluster.slug ~ '#pve-prune' %}

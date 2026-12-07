@@ -816,7 +816,7 @@ _JOB_CONFIGS = (
 
 
 def _own_sync_job(row: Mapping[str, Any]) -> bool:
-    """A sync job of Sentinel's own (stage 4): id `bs-pull-…` / `bs-esync-…` AND a comment with the mark."""
+    """A sync job of Backup Sentinel's own (stage 4): id `bs-pull-…` / `bs-esync-…` AND a comment with the mark."""
     from app.services.conductor.settings import MARK
 
     return str(row.get("id") or "").startswith(("bs-pull-", "bs-esync-")) and str(row.get("comment") or "").startswith(
@@ -852,7 +852,7 @@ def fetch_pbs_job_configs(conn: dict[str, Any], failed: dict[str, str] | None = 
                 if not row.get("id"):
                     continue
                 if kind == "sync" and _own_sync_job(row):
-                    continue  # stage 4: Sentinel's own pull slot / emergency sync jobs are not inventoried
+                    continue  # stage 4: Backup Sentinel's own pull slot / emergency sync jobs are not inventoried
                 job_id, store, ns = str(row["id"]), str(row.get("store") or ""), str(row.get("ns") or "")
                 schedule = str(row.get("schedule") or "")
             jobs.append(

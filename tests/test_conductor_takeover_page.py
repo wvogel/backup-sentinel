@@ -134,7 +134,7 @@ class TakeoverDialog(ClusterPageCase):
         part = self.dialog(self.page(ADMIN))
         self.assertIn('action="/conductor/datastore/takeover-dismiss"', part)
         self.assertIn(f'name="takeover_id" value="{row_id}"', part)
-        self.assertIn("Sentinel will NOT switch it on", part)
+        self.assertIn("Backup Sentinel will NOT switch it on", part)
         self.assertNotIn("Switch to active …", part)
         db.mark_restored(row_id, NOW)
         self.assertIn("Switch to active …", self.dialog(self.page(ADMIN)))

@@ -1,5 +1,5 @@
-"""One diagram line per route (v4.0.0 candidate): Sentinel's own pull slot and emergency sync jobs never get
-lines of their own; the line of a route Sentinel pulls shows its own pulls. Pure, then one page render
+"""One diagram line per route (v4.0.0 candidate): Backup Sentinel's own pull slot and emergency sync jobs never get
+lines of their own; the line of a route Backup Sentinel pulls shows its own pulls. Pure, then one page render
 (DB-gated). Neutral names only."""
 
 import os
@@ -52,7 +52,7 @@ class RouteLines(unittest.TestCase):
     def test_an_idle_slot_job_without_namespaces_is_folded_into_its_routes_line(self):
         # seen live (v4.0.0): the taken-over job copies into a namespace, the idle slot job carries none yet
         taken = {**job("s-1"), "ns": "site-a"}
-        slot = job(PULL, own=True, last=None)  # ns "" until Sentinel prepares a pull
+        slot = job(PULL, own=True, last=None)  # ns "" until Backup Sentinel prepares a pull
         route = {**ROUTE, "dst_ns": "site-a"}
         (line,) = lines([taken, slot], routes=(route,))
         self.assertEqual(line["job_id"], "s-1")
@@ -82,9 +82,9 @@ class RouteLines(unittest.TestCase):
         self.assertEqual((line["job_id"], line["last_run_state"]), (PULL, "OK"))
 
     def test_an_id_alone_never_makes_a_job_sentinels(self):
-        foreign = job(PULL, own=False)  # bs-pull-… without the mark and without Sentinel's record of it
+        foreign = job(PULL, own=False)  # bs-pull-… without the mark and without Backup Sentinel's record of it
         self.assertEqual([j["job_id"] for j in lines([job("s-1"), foreign])], [PULL, "s-1"])
-        # a row stored before the flag existed: its id AND Sentinel's own record of exactly that job
+        # a row stored before the flag existed: its id AND Backup Sentinel's own record of exactly that job
         self.assertEqual([j["job_id"] for j in lines([job("s-1"), foreign], recorded={(OFF, PULL)})], ["s-1"])
 
     def test_a_route_not_active_keeps_its_jobs_last_run_and_no_sentinel_mark(self):
@@ -141,9 +141,9 @@ class RouteLinePage(unittest.TestCase):
         page = case.client.get("/clusters/a", headers=ADMIN).text
         sync_lines = re.findall(r'<div class="topo-sync topo-state-(\w+)"', page)
         self.assertEqual(sync_lines, ["ok"], sync_lines)
-        # Sentinel pulling is the norm: the line's tooltip names the route only
+        # Backup Sentinel pulling is the norm: the line's tooltip names the route only
         (tip,) = re.findall(r'<div class="topo-sync [^>]*data-tooltip="([^"]*)"', page)
         self.assertTrue(tip.startswith("Route pbs-a/store-a → store-c"), tip)
-        self.assertNotIn("Sentinel", tip)
+        self.assertNotIn("Backup Sentinel", tip)
         self.assertNotIn(pull, page)
         self.assertNotIn(esync, page)

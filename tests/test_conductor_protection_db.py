@@ -177,11 +177,11 @@ class MigrationTests(Base):
 
         old = NOW - timedelta(days=400)
         t3, t4 = NOW - timedelta(days=1), NOW - timedelta(hours=5)
-        record("protect", T1, True, old)  # years ago: still Sentinel's
+        record("protect", T1, True, old)  # years ago: still Backup Sentinel's
         record("protect", T2, True, old)
         record("unprotect", T2, True, NOW - timedelta(days=1))  # taken back
-        record("unprotect", T1, None, NOW)  # outcome unknown: still Sentinel's
-        record("protect", t3, False, NOW)  # refused: not Sentinel's
+        record("unprotect", T1, None, NOW)  # outcome unknown: still Backup Sentinel's
+        record("protect", t3, False, NOW)  # refused: not Backup Sentinel's
         record("protect", t4, None, NOW, src="other")  # unknown outcome, never succeeded
         own, unknown = observer._own_protected()
         self.assertEqual(own, {(COPY, T1): (SRC_HOST, SRC_STORE, "")})
@@ -399,7 +399,7 @@ class NotificationTests(Base):
         self.assertEqual([s["notification_type"] for s in sent],
                          ["conductor_protected_no_copy", "conductor_gc_failed", "conductor_protected_no_copy"])  # fmt: skip
         self.assertIn("2 ", sent[0]["message"])
-        self.assertIn("NICHT", sent[0]["message"])  # Sentinel does not fetch them
+        self.assertIn("NICHT", sent[0]["message"])  # Backup Sentinel does not fetch them
 
     def test_a_claim_lasts_its_own_ttl_whatever_other_claims_clean_up(self) -> None:
         from app.db_notifications import try_claim_dedup
@@ -516,7 +516,7 @@ class EndToEndTests(Base):
         self.tick(NOW + timedelta(minutes=1), listing=False)  # the listing does not show it yet: the overlay
         self.tick(NOW + timedelta(minutes=2))  # the listing shows it
         self.assertEqual(len(self.puts()), 1)
-        # unprotected at the source: Sentinel takes its own protection back, once
+        # unprotected at the source: Backup Sentinel takes its own protection back, once
         self.src.request("PUT", f"/api2/json/admin/datastore/{SRC_STORE}/protected",
                          {"backup-type": "vm", "backup-id": "100", "backup-time": str(int(T1.timestamp())),
                           "protected": "0"})  # fmt: skip

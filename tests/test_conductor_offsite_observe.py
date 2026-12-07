@@ -1,4 +1,4 @@
-"""Stage 4: the observation sees Sentinel's own pulls (offsite_observe.apply, pure; observer._sync_history)."""
+"""Stage 4: the observation sees Backup Sentinel's own pulls (offsite_observe.apply, pure; observer._sync_history)."""
 
 from dataclasses import replace
 from datetime import timedelta

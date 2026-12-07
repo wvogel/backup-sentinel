@@ -33,7 +33,7 @@ def copy_windows() -> dict[str, int]:
             """
             SELECT LOWER(p.name) AS server, j.schedule
             FROM pbs_sync_jobs j JOIN pbs_connections p ON p.id = j.pbs_id
-            WHERE j.direction = 'pull' AND NOT j.own  -- Sentinel's own slot/emergency jobs copy the route's
+            WHERE j.direction = 'pull' AND NOT j.own  -- Backup Sentinel's own slot/emergency jobs copy the route's
             """
         )
         windows: dict[str, int] = {}

@@ -1153,7 +1153,7 @@ class ObserverTestCase(unittest.TestCase):
             obs.verify_failed[("pbs-a.example.de", "store-a", "", "vm/100")], {at: at + timedelta(hours=1)}
         )
 
-    # --- stage 2: what Sentinel did itself, the switches, the datastore's maintenance mode ---
+    # --- stage 2: what Backup Sentinel did itself, the switches, the datastore's maintenance mode ---
 
     A = ("pbs-a.example.de", "store-a")
 
@@ -1614,7 +1614,7 @@ class ObserverTestCase(unittest.TestCase):
         offsite, primary = self.offsite_setup()
         at = NOW - timedelta(days=1)
         self.snapshot(self.pbs_a, "store-a", "vm/100", at)
-        self.snapshot(self.pbs_a, "store-a", "vm/555", at)  # no guest Sentinel knows
+        self.snapshot(self.pbs_a, "store-a", "vm/555", at)  # no guest Backup Sentinel knows
         self.snapshot(self.pbs_b, "store-b", "vm/100", at)
         self.snapshot(self.pbs_b, "store-b", "vm/777", at)  # someone else's copy in the pull namespace
         unknown, foreign_copy = (*self.A, "", "vm/555"), (*self.B, "", "vm/777")

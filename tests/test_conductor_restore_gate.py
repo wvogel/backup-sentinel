@@ -192,7 +192,7 @@ class GateTest(GateCase):
         self.assertEqual((answer.hold, answer.reason), (True, "restore_wait_busy_slow"))
 
     def test_a_backup_the_last_plan_started_holds_only_a_slow_datastore(self):
-        # stage 3: Sentinel's own backup started a moment ago (not yet observed running)
+        # stage 3: Backup Sentinel's own backup started a moment ago (not yet observed running)
         self.mode("active")
         backup = Action(kind="start_backup", ds=DSK, group="vm/101", node="pve1", cluster_id=self.cid)
         self.tick(datastores=[ds(DSK, slow=True, last_gc_end=RECENT_GC)], actions=[backup])

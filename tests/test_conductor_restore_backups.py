@@ -1,4 +1,4 @@
-"""Restore tests beside Sentinel's own backups (stage 5 on top of stage 3, pure planner).
+"""Restore tests beside Backup Sentinel's own backups (stage 5 on top of stage 3, pure planner).
 
 The rule: a backup always starts (a restore test never takes a backup slot or a node); on a SLOW datastore a
 restore test waits while a backup runs there or is chosen in the same plan (`restore_wait_busy_slow`), on a

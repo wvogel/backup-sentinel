@@ -133,7 +133,9 @@ class PveRetentionPage(ClusterPageCase):
         html = self.page(ADMIN)
         button = re.search(r"<button[^>]*pve-retention-off[^>]*>", html).group(0)
         self.assertIn("disabled", button)
-        self.assertIn("Sentinel's token lacks Datastore.Allocate on /storage – proxmox-bootstrap.sh --conductor", html)
+        self.assertIn(
+            "Backup Sentinel's token lacks Datastore.Allocate on /storage – proxmox-bootstrap.sh --conductor", html
+        )
         self.assertNotIn('<dialog class="log-dialog conductor-dialog pve-retention-dialog"', html)
 
     def test_rights_that_cannot_be_read_disable_it_as_well(self) -> None:
@@ -142,7 +144,7 @@ class PveRetentionPage(ClusterPageCase):
         pve_retention.wait_for_rights()
         html = self.page(ADMIN)
         self.assertIn("disabled", re.search(r"<button[^>]*pve-retention-off[^>]*>", html).group(0))
-        self.assertIn("The rights of Sentinel's token cannot be read", html)
+        self.assertIn("The rights of Backup Sentinel's token cannot be read", html)
 
     # ----- the routes ------------------------------------------------------------------
 
@@ -165,7 +167,7 @@ class PveRetentionPage(ClusterPageCase):
         html = self.page(ADMIN, "?pve=off&pve_what=storage%3Apbs-a")
         box = self.card(html)
         self.assertIn("Switched off in PVE: Storage pbs-a now keeps every backup.", box)
-        self.assertIn("PVE's retention (switched off by Sentinel)", box)  # no warning left: the off-only box
+        self.assertIn("PVE's retention (switched off by Backup Sentinel)", box)  # no warning left: the off-only box
         self.assertIn("switched off in PVE on", box)
         self.assertIn("by alice@example.com – the next PVE sync confirms it", box)
         self.assertIn("before: keep-last=3", box)
@@ -176,7 +178,7 @@ class PveRetentionPage(ClusterPageCase):
         self.stored("keep-daily=7")
         self.synced(datetime.now(UTC) + timedelta(minutes=5))
         box = self.card(self.page(ADMIN))
-        self.assertIn("was switched on again in PVE (switched off by Sentinel on", box)
+        self.assertIn("was switched on again in PVE (switched off by Backup Sentinel on", box)
         self.assertIn('data-open-dialog="pve-off-storage-pbs_2da"', box)  # the button again
         # switched off again, then restored: the value the human set LAST comes back, and the box says so
         self.off()

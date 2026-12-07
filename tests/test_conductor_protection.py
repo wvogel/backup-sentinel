@@ -1,5 +1,5 @@
 """Protection follows the source (task 10b): the offsite copy of a snapshot protected at the source is
-protected too; Sentinel removes only a protection it set itself (pure: planner and simulator)."""
+protected too; Backup Sentinel removes only a protection it set itself (pure: planner and simulator)."""
 
 import unittest
 from dataclasses import replace
@@ -171,7 +171,7 @@ class RuleTests(unittest.TestCase):
                                         reason="source_protected", src=DS_A, src_ns=""))  # fmt: skip
 
     def test_an_unprotect_needs_the_recorded_source(self):
-        # Sentinel protected the copy because of DS_A; the guest now backs up to DS_C (a local sync A -> C
+        # Backup Sentinel protected the copy because of DS_A; the guest now backs up to DS_C (a local sync A -> C
         # carried the times over, unprotected): DS_C is not the source of that protection - nothing
         moved = replace(guest(100, ds=DS_C, offsite=DS_B, route_id=1))
         s = pstate([snap(T1, True)], [snap(T1, True)], own={(COPY, T1): SRC[:3]})
@@ -184,7 +184,7 @@ class RuleTests(unittest.TestCase):
             last_prune={**s.last_prune, MOVED: NOW},
         )
         self.assertEqual(protections(plan(s)), [])
-        # back to DS_A, and unprotected there: Sentinel takes its protection back
+        # back to DS_A, and unprotected there: Backup Sentinel takes its protection back
         back = pstate([snap(T1, False)], [snap(T1, True)], own={(COPY, T1): SRC[:3]})
         self.assertEqual(protections(plan(back)), [unprotect(T1)])
         (action,) = [a for a in plan(back) if a.kind == "unprotect"]
@@ -280,7 +280,7 @@ class SimulatorTests(unittest.TestCase):
         self.assertTrue(next(s for s in w.state().snaps[COPY] if s.time == T1).protected)
         self.assertIn((COPY, T1), w.state().own_protected)
         self.assertEqual([a for a in plan(w.state()) if a.kind in ("protect", "unprotect")], [])
-        # unprotected at the source: Sentinel takes back its own protection, and nothing after that
+        # unprotected at the source: Backup Sentinel takes back its own protection, and nothing after that
         w.set_protected(SRC, T1, False)
         actions = [a for a in plan(w.state()) if a.kind == "unprotect"]
         self.assertEqual(len(actions), 1)

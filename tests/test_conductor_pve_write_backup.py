@@ -1,5 +1,5 @@
 """The PVE writer's stage-3 calls (backups): a vzdump per guest with exactly the agreed parameters, the abort of
-an own backup, a backup job switched on/off, Sentinel's own emergency jobs created, changed and deleted - each
+an own backup, a backup job switched on/off, Backup Sentinel's own emergency jobs created, changed and deleted - each
 validated and refused before anything is sent. Against tests/fake_pve.py."""
 
 import logging

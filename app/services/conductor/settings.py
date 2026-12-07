@@ -38,7 +38,7 @@ DEFAULT_WINDOWS: list[dict] = [{"from": [4, "18:00"], "to": [0, "07:00"]}] + [
 
 DEFAULT_CYCLE: list = [4, "18:00"]  # the weekly sync cycle starts Friday evening
 GC_INTERVAL_DAYS = 7
-# The mark in the comment of every job and schedule Sentinel itself owns; one without it is foreign.
+# The mark in the comment of every job and schedule Backup Sentinel itself owns; one without it is foreign.
 MARK = "backup-sentinel"
 # A GC is "due" from the last one the task history shows; the history holds HISTORY_DAYS, so a longer
 # interval could never be satisfied from it (GC would be always due). One constant for the observer and the sync.

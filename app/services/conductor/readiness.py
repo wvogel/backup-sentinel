@@ -65,7 +65,7 @@ ACTIVE = (
     "emergency",
     "pve_prunes",
 )
-# Notes that belong to the dry-run group but are no check (not counted): PBS not registered in Sentinel;
+# Notes that belong to the dry-run group but are no check (not counted): PBS not registered in Backup Sentinel;
 # a snapshot protected at the source without an offsite copy (a pull cannot fetch it, stage 4).
 INFO = ("pbs_unregistered", "protected_copy")
 
@@ -302,7 +302,7 @@ def _each(items: Iterable[Any], fn: Callable[[Any], list[Check]]) -> list[Check]
 
 
 def _registered(ctx: Context) -> list[Pbs]:
-    """The PBS Sentinel holds a token for; the others are only listed (pbs_unregistered)."""
+    """The PBS Backup Sentinel holds a token for; the others are only listed (pbs_unregistered)."""
     return [p for p in ctx.pbs if p.conns]
 
 
@@ -626,8 +626,8 @@ _DUTY_KINDS = ("prune", "verify", "gc")
 
 
 def _foreign_duties(ctx: Context, rd: _Reader) -> list[Check]:
-    """Datastores Sentinel conducts (dry run or active) that still carry a prune or verify job or a GC schedule
-    without Sentinel's mark. Active: missing (the job and Sentinel would both work); dry run: a note only.
+    """Datastores Backup Sentinel conducts (dry run or active) that still carry a prune or verify job or a GC schedule
+    without Backup Sentinel's mark. Active: missing (the job and Backup Sentinel would both work); dry run: a note only.
     A job without a schedule never starts by itself, so it is no duty even when enabled."""
     title = t("readiness.foreign_duties_title")
     host_of = {int(c["id"]): p.host for p in ctx.pbs for c in p.conns if c.get("id") is not None}
@@ -691,7 +691,7 @@ def _foreign_duties(ctx: Context, rd: _Reader) -> list[Check]:
 
 def _pve_prunes(ctx: Context, rd: _Reader) -> list[Check]:
     """Drift guard (task 9c, A8): a PVE storage or backup job of this cluster that (still or again) carries a
-    retention for an ACTIVE datastore - PVE prunes there after every backup, past Sentinel. From stored data
+    retention for an ACTIVE datastore - PVE prunes there after every backup, past Backup Sentinel. From stored data
     (the cluster sync), no PVE call. A namespace set to "do not prune" is named: PVE prunes it anyway."""
     title = t("readiness.pve_prunes_title")
     active = {k for k, m in ctx.ds_modes.items() if m == "active"}
@@ -724,7 +724,7 @@ def _pve_prunes(ctx: Context, rd: _Reader) -> list[Check]:
 
 
 def _emergency(ctx: Context, rd: _Reader | None) -> list[Check]:
-    """Per active datastore: the namespaces WITHOUT an emergency prune job (info: if Sentinel dies nothing
+    """Per active datastore: the namespaces WITHOUT an emergency prune job (info: if Backup Sentinel dies nothing
     prunes there) and those whose job is wanted but absent on the PBS (missing). Per active datastore and per one still being handed back (open emergency rows): each
     emergency job not pushed for more than 2 days (missing; during a global stop an info row instead - the
     jobs are not pushed then on purpose). From the database only."""
@@ -828,7 +828,7 @@ _CHECKS["pbs_unregistered"] = _pbs_unregistered
 
 def _protected_copy(ctx: Context, rd: _Reader | None) -> list[Check]:
     """Protection of the offsite copies, notes only (never counted, nothing blocked), nothing when all is
-    well: per offsite group the snapshots protected at the source without an offsite copy (Sentinel does not
+    well: per offsite group the snapshots protected at the source without an offsite copy (Backup Sentinel does not
     fetch them; "i" while the offsite datastore is in dry run, a warning when active), an offsite group fed
     from more than one source (its protection is not managed) and copies protected by an own protect of
     unknown outcome whose source is no longer protected (they stay)."""
@@ -1122,7 +1122,7 @@ def view(checks: list[Check]) -> dict[str, Any]:
 # No minimum time in dry run before "Aktiv schalten" (the operator removed the 24 h minimum on 2026-11-29): the
 # datastore must be in dry run; looking at the dry run first is advice, not a gate.
 MIN_DRY_RUN_HOURS = 0
-OWN_JOB_PREFIX = "bs-"  # (pbs_write.OWN_JOB_PREFIX) a job of Sentinel's own: this id prefix AND the mark
+OWN_JOB_PREFIX = "bs-"  # (pbs_write.OWN_JOB_PREFIX) a job of Backup Sentinel's own: this id prefix AND the mark
 # The rows of a datastore's checklist, in the shown order.
 DATASTORE = (
     "ds_reachable",
@@ -1142,16 +1142,16 @@ DS_ROLE = "DatastoreAdmin"
 
 @dataclass(frozen=True)
 class NsPlan:
-    """One namespace of the datastore at takeover: what today's prune jobs keep there, what Sentinel would
+    """One namespace of the datastore at takeover: what today's prune jobs keep there, what Backup Sentinel would
     keep (per cadence: daily and weekly guests, or the offsite copies of a namespace a sync writes into),
     and what the takeover does (`adopt`: "keep" = the jobs' keep values become the daily and weekly rows,
-    "no_prune" = "do not prune", "" = Sentinel's own setting stays)."""
+    "no_prune" = "do not prune", "" = Backup Sentinel's own setting stays)."""
 
     ns: str
     pull: bool
     today: job_retention.Today
     sentinel: tuple[tuple[str, dict[str, int]], ...]  # (kind, resolved retention; {} = prunes nothing)
-    own: bool  # Sentinel has a setting of its own for the namespace
+    own: bool  # Backup Sentinel has a setting of its own for the namespace
     adopt: str
     stricter: bool
     overrides: int  # guests of the namespace with a retention of their own (not compared)
@@ -1519,7 +1519,7 @@ def _inspect(host: str, store: str, now: datetime, conn: Mapping[str, Any] | Non
     foreign_verify = [j for j in verify_rows if not _own_job(j)]
     prune = [j for j in foreign_prune if not _disabled(j) and str(j.get("schedule") or "").strip()]
     verify = [j for j in foreign_verify if str(j.get("schedule") or "").strip()]
-    # Jobs Sentinel switched off itself (an open takeover row, e.g. after a takeover stopped half-way) are not
+    # Jobs Backup Sentinel switched off itself (an open takeover row, e.g. after a takeover stopped half-way) are not
     # "already off": their remembered configuration still counts for today's retention.
     mine = {(r["kind"], str(r["job_id"])): r for r in base["open_takeover"]}
     left_off = tuple(
@@ -1660,7 +1660,7 @@ def datastore_rows(checks: Iterable[Check]) -> list[dict[str, Any]]:
     return rows
 
 
-# --- stage 3: the rows of a cluster's takeover (Sentinel runs its backups), app/services/conductor/readiness_backup.py ---
+# --- stage 3: the rows of a cluster's takeover (Backup Sentinel runs its backups), app/services/conductor/readiness_backup.py ---
 from app.services.conductor import readiness_backup  # noqa: E402 - it uses this module's Check, Context, _Reader
 
 _CHECKS.update(readiness_backup.CHECKS)

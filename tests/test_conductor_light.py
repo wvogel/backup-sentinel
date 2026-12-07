@@ -88,7 +88,7 @@ class LightTests(unittest.TestCase):
         self.assertEqual((light.color, light.lines[0].kind), ("yellow", "due_gc"))
         later = NOW - timedelta(days=7) + timedelta(hours=2)
         self.assertEqual(pbs_light(state(last_gc_end=later), [], HOST, NOW).color, "green")
-        # a datastore Sentinel does not conduct says nothing about its GC
+        # a datastore Backup Sentinel does not conduct says nothing about its GC
         self.assertEqual(pbs_light(state(last_gc_end=soon, mode="off"), [], HOST, NOW).color, "green")
 
     def test_free_from_only_with_an_estimate_for_every_running_task(self) -> None:

@@ -1,9 +1,9 @@
-"""The ids of Sentinel's own sync jobs on an offsite PBS (pure, stage 4).
+"""The ids of Backup Sentinel's own sync jobs on an offsite PBS (pure, stage 4).
 
 A route (source datastore/namespace -> offsite datastore/namespace) gets up to MAX_SLOTS pull slot jobs
 (`bs-pull-<key>-<slot>`, no schedule, run on demand) and one emergency sync job (`bs-esync-<key>`, fires
-once if Sentinel goes silent). `<key>` is the first 16 hex digits of the SHA-256 of the route's six place
-fields, so the id is stable and fits PBS's 32 characters. An id alone never makes a job Sentinel's: the
+once if Backup Sentinel goes silent). `<key>` is the first 16 hex digits of the SHA-256 of the route's six place
+fields, so the id is stable and fits PBS's 32 characters. An id alone never makes a job Backup Sentinel's: the
 writer also requires the comment to start with MARK.
 """
 

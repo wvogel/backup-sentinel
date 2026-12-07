@@ -1,8 +1,8 @@
 """The emergency sync job of a route switched to `active` (stage 4): a dead-man's switch on the offsite PBS.
 
-While Sentinel pulls a route itself, the route's old sync jobs have no schedule. If Sentinel goes silent, the
+While Backup Sentinel pulls a route itself, the route's old sync jobs have no schedule. If Backup Sentinel goes silent, the
 route's own emergency sync job (`bs-esync-<route key>`, comment starting with MARK) fires ONCE at
-`schedule(now)`: the first route cycle start + 2 h that lies at least 2 h ahead. While Sentinel is alive,
+`schedule(now)`: the first route cycle start + 2 h that lies at least 2 h ahead. While Backup Sentinel is alive,
 `push` moves that date forward every tick (in practice one write a week, when a cycle start has passed), and
 keeps its group filters as wanted. It copies like the old job: `transfer-last=1`, `encrypted-only=1`,
 `verified-only=0` (a fallback takes the newest encrypted snapshot), `remove-vanished=0`, the old job's
@@ -223,7 +223,7 @@ def _ensure(route_id: int, now: datetime, *, taking: bool = False) -> bool:
 
 def remove(route_id: int) -> bool:
     """Delete the route's emergency sync job (the hand-back): only a job with its remembered id AND MARK; the
-    row is closed. Never raises; True = nothing of Sentinel's is left."""
+    row is closed. Never raises; True = nothing of Backup Sentinel's is left."""
     now = datetime.now(UTC)
     done = True
     for row in db.list_route_jobs(route_id, kind=KIND):

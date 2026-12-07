@@ -1,15 +1,15 @@
-"""Sentinel's emergency prune jobs: a dead-man's switch on every datastore it conducts (`active`).
+"""Backup Sentinel's emergency prune jobs: a dead-man's switch on every datastore it conducts (`active`).
 
-For each namespace of such a datastore Sentinel creates and owns ONE PBS prune job (`job_id(store, ns)`,
+For each namespace of such a datastore Backup Sentinel creates and owns ONE PBS prune job (`job_id(store, ns)`,
 comment `COMMENT`, `max-depth` 0: that namespace only, never a child). Its schedule is a calendar DATE,
-`YYYY-MM-DD 03:00`, the first 03:00 at least 7 days after Sentinel's last sign of life (`schedule`); while
-Sentinel is alive `push` moves it forward once a day, so it never fires. When Sentinel is gone, it fires
+`YYYY-MM-DD 03:00`, the first 03:00 at least 7 days after Backup Sentinel's last sign of life (`schedule`); while
+Backup Sentinel is alive `push` moves it forward once a day, so it never fires. When Backup Sentinel is gone, it fires
 after 7 days so the datastore does not fill up.
 
 Accepted limitations:
 - the job fires ONCE, 7 days after the last sign of life, not daily (A5: no single calendar expression
-  says "from a date, then daily", and a later push needs Sentinel);
-- a PBS calendar event carries no timezone: PBS reads it in its own zone. Sentinel asks the PBS for it once a
+  says "from a date, then daily", and a later push needs Backup Sentinel);
+- a PBS calendar event carries no timezone: PBS reads it in its own zone. Backup Sentinel asks the PBS for it once a
   day (`GET /nodes/localhost/time`) and computes date and 03:00 in that zone: then the job never fires earlier
   than 7 days after the last push. When the zone cannot be read the app's zone (`DEFAULT_TIMEZONE`) is used;
   the error is then at most the offset between the two zones.
@@ -19,7 +19,7 @@ inputs): every group listed in the namespace, every guest's group and offsite co
 groups that do not exist yet (the namespace's default). A guest that cannot be placed counts only in the
 namespaces its own cluster can write into (`observer._retention_guests`). If any of them gets NO retention for a lasting reason
 (do not prune, no retention row on an active datastore, a guest that cannot be placed, conflicting claims, an
-invalid retention) the namespace gets NO job - a namespace-wide job would prune exactly the groups Sentinel
+invalid retention) the namespace gets NO job - a namespace-wide job would prune exactly the groups Backup Sentinel
 deliberately never prunes - and an existing one is deleted. Otherwise keep = per option the maximum over those
 retentions (`keep_for`) - unless that maximum could delete more than some group's own retention (`mixed`: PBS's
 prune is not monotone), then the namespace gets no job either (reason "mixed_retention"). Only a passing read failure (the inputs unreadable this round: a cluster's guests,
@@ -29,7 +29,7 @@ namespaces without a job and why (readiness shows them).
 `push(now)` runs at the start of every conductor tick (`app.web.sync.conductor_tick`, before the engine, in
 its own try), under the engine's advisory lock. It decides from what is known without asking the PBS - the
 in-memory record of its own writes and the stored job configurations of the hourly sync (a stored row that
-changed since Sentinel's write is newer and wins) - and reads the PBS's prune jobs only for a datastore where
+changed since Backup Sentinel's write is newer and wins) - and reads the PBS's prune jobs only for a datastore where
 something is to be written. At most one schedule write per job per day; a keep change is written when it
 differs. Pushed are the active datastores and every datastore with OPEN emergency rows (a hand-back that did
 not complete, a failed removal, a takeover that stopped after creating jobs): there the existing jobs are kept
@@ -40,7 +40,7 @@ day (WARNING); a datastore whose PBS failed is retried after `RETRY_AFTER`; a re
 configuration digest changed is not retried in the same tick. A job whose last push lies more than 2 days back
 (`stale`) raises one notification per job and day and a ✗ row in readiness.
 
-A job is Sentinel's only when its id is one of `job_ids(store, ns)`, its comment starts with the mark AND its
+A job is Backup Sentinel's only when its id is one of `job_ids(store, ns)`, its comment starts with the mark AND its
 `store` and `ns` are the ones its id stands for; anything else is foreign (never written, never deleted;
 readiness lists it as a foreign duty) and a job with the next id of the namespace is created instead.
 
@@ -51,12 +51,12 @@ active and has no other takeover row open, but still emergency rows, gets its jo
 each tick until it works (per-datastore back-off, one WARNING a day). While that fails they are NOT pushed any
 more: each failed removal holds the datastore for `RETRY_AFTER`, and the push of a held datastore waits as well,
 so the jobs keep their last schedule and fire at most 7 days after their last successful push (deliberate: a
-datastore Sentinel no longer conducts falls back to the dead-man's switch rather than being pushed forever). A
-remembered job that is gone on the PBS where nothing may be created closes its row. Which jobs Sentinel created
+datastore Backup Sentinel no longer conducts falls back to the dead-man's switch rather than being pushed forever). A
+remembered job that is gone on the PBS where nothing may be created closes its row. Which jobs Backup Sentinel created
 is remembered in `conductor_takeover` (kind `emergency_prune`).
 
 Return from an emergency (`fired_since`, `notify_runs`): a prune JOB run on a pushed datastore whose enabled
-prune jobs are all Sentinel's emergency jobs - one notification per run. The writes are
+prune jobs are all Backup Sentinel's emergency jobs - one notification per run. The writes are
 `pbs_write.create_prune_job`, `set_job_schedule`, `set_own_prune_retention` and `delete_own_job`, nothing else.
 """
 
@@ -86,7 +86,7 @@ logger = logging.getLogger(__name__)
 
 JOB_PREFIX = "bs-emg-"
 COMMENT = f"{MARK} emergency prune — do not edit"
-KIND = "emergency_prune"  # conductor_takeover.kind of a job Sentinel created
+KIND = "emergency_prune"  # conductor_takeover.kind of a job Backup Sentinel created
 AFTER = timedelta(days=7)  # the job fires this long after the last sign of life
 FIRE_AT = time(3, 0)
 STALE_AFTER = timedelta(days=2)  # a job not pushed for this long is reported
@@ -174,7 +174,7 @@ def _frozen(keep: Mapping[str, int]) -> tuple[tuple[str, int], ...]:
 def fired_since(history: Iterable[Mapping[str, Any]], last_alive: datetime) -> list[dict[str, Any]]:
     """The finished prune JOB runs (kind prune, no group: a `prunejob` names the store only) that started at
     or after `last_alive`, oldest first: {host, store, started, ended, ok, upid}. The caller passes the rows of
-    datastores whose enabled prune jobs are all Sentinel's emergency jobs."""
+    datastores whose enabled prune jobs are all Backup Sentinel's emergency jobs."""
     runs = [
         {k: row.get(k) for k in ("host", "store", "started", "ended", "ok", "upid")}
         for row in history
@@ -192,7 +192,7 @@ def _ns_of(job: Mapping[str, Any]) -> str:
 
 
 def _consistent(jid: str, job: Mapping[str, Any], store: str) -> bool:
-    """Sentinel's own emergency job: the mark, and the store and namespace its id stands for."""
+    """Backup Sentinel's own emergency job: the mark, and the store and namespace its id stands for."""
     return (
         str(job.get("comment") or "").startswith(MARK)
         and str(job.get("store") or "") == store
@@ -201,7 +201,7 @@ def _consistent(jid: str, job: Mapping[str, Any], store: str) -> bool:
 
 
 def is_emergency_job(job: Mapping[str, Any]) -> bool:
-    """A prune job of Sentinel's emergency kind: its id starts with `bs-emg-` and its comment with the mark."""
+    """A prune job of Backup Sentinel's emergency kind: its id starts with `bs-emg-` and its comment with the mark."""
     job_name = str(job.get("id") or job.get("job_id") or "")
     return job_name.startswith(JOB_PREFIX) and str(job.get("comment") or "").startswith(MARK)
 
@@ -227,7 +227,7 @@ def _depth_of(job: Mapping[str, Any]) -> int | None:
 
 @dataclass(frozen=True)
 class _Job:
-    """What Sentinel knows of one of its emergency jobs on the PBS."""
+    """What Backup Sentinel knows of one of its emergency jobs on the PBS."""
 
     jid: str
     schedule: str
@@ -246,7 +246,7 @@ class _Job:
 def _match(
     place: Place, jobs: Mapping[str, Mapping[str, Any]]
 ) -> tuple[tuple[str, Mapping[str, Any]] | None, list[str], str | None]:
-    """(Sentinel's job of `place` as (id, config) or None, the foreign ids among its ids, the first free id)."""
+    """(Backup Sentinel's job of `place` as (id, config) or None, the foreign ids among its ids, the first free id)."""
     _host, store, ns = place
     mine, foreign, free = None, [], None
     for jid in job_ids(store, ns):
@@ -262,11 +262,11 @@ def _match(
 
 @dataclass
 class _Memo:
-    job: _Job | None  # what Sentinel wrote or read last (None: no job)
+    job: _Job | None  # what Backup Sentinel wrote or read last (None: no job)
     seen: _Job | None  # what the stored configuration said then
 
 
-# --- what Sentinel wants per namespace ----------------------------------------------------------
+# --- what Backup Sentinel wants per namespace ----------------------------------------------------------
 
 
 @dataclass
@@ -517,7 +517,7 @@ def _apply(
     host, store, ns = place
     mine, foreign, free = _match(place, live)
     for jid in foreign:
-        _warn(("foreign", host, store, jid), f"prune job {jid} on {host}/{store} is not Sentinel's emergency job "
+        _warn(("foreign", host, store, jid), f"prune job {jid} on {host}/{store} is not Backup Sentinel's emergency job "
               f"of namespace {ns or '/'} (edited or not marked); left alone", now)  # fmt: skip
     if want == {}:
         if mine is not None:
@@ -674,7 +674,7 @@ def push(now: datetime) -> None:
             for host, store, active, _since, duties in targets:
                 try:
                     # A removal left over from a hand-back is retried also under the stop (it only removes
-                    # what Sentinel made); only the PUSH is skipped then.
+                    # what Backup Sentinel made); only the PUSH is skipped then.
                     if not active and not duties and _retry_removal(host, store, now):
                         continue
                     if stop:
@@ -724,7 +724,7 @@ def _locked(what: str, pbs_host: str, store: str, work: Any) -> bool:
 
 
 def ensure(pbs_host: str, store: str, now: datetime) -> bool:
-    """Create Sentinel's emergency prune jobs of the datastore (the takeover, right after the switch to
+    """Create Backup Sentinel's emergency prune jobs of the datastore (the takeover, right after the switch to
     active). Waits at most `LOCK_WAIT`. Never raises; False = not done now, e.g. a wanted job could not be
     created (the next push tries again; readiness shows the namespace as missing its job)."""
 
@@ -740,10 +740,10 @@ def ensure(pbs_host: str, store: str, now: datetime) -> bool:
 
 
 def remove(pbs_host: str, store: str) -> bool:
-    """Delete Sentinel's emergency prune jobs of the datastore (the hand-back): every remembered job and every
-    job on the PBS that is Sentinel's by id, mark, store and namespace. Anything else is never deleted. Waits at
+    """Delete Backup Sentinel's emergency prune jobs of the datastore (the hand-back): every remembered job and every
+    job on the PBS that is Backup Sentinel's by id, mark, store and namespace. Anything else is never deleted. Waits at
     most `LOCK_WAIT` for the locks so a push cannot recreate a job just removed. Never raises; True = nothing
-    of Sentinel's is left. Otherwise the push tries again by itself."""
+    of Backup Sentinel's is left. Otherwise the push tries again by itself."""
     now = _now()
     try:
         return _locked("removing the emergency prune jobs", pbs_host, store, lambda: _remove(pbs_host, store, now))
@@ -775,7 +775,7 @@ def _remove(pbs_host: str, store: str, now: datetime) -> bool:
         job = live.get(jid)
         if job is None or not _consistent(jid, job, store):
             if job is not None:
-                _warn(("foreign", pbs_host, store, jid), f"prune job {jid} on {pbs_host}/{store} is not Sentinel's "
+                _warn(("foreign", pbs_host, store, jid), f"prune job {jid} on {pbs_host}/{store} is not Backup Sentinel's "
                       "emergency job (edited or not marked); left alone", now)  # fmt: skip
             _close_rows(pbs_host, store, [jid], now)
             continue
@@ -801,7 +801,7 @@ def inputs() -> _Inputs | None:
 
 def uncovered_rows(pbs_host: str, store: str, inp: _Inputs | None = _UNSET) -> list[tuple[str, str, dict[str, str]]]:
     """(ns, reason, reason parameters) of each namespace of the datastore WITHOUT an emergency job (REASONS):
-    if Sentinel dies, nothing prunes there. "unreadable": the inputs cannot be read this round (an existing job
+    if Backup Sentinel dies, nothing prunes there. "unreadable": the inputs cannot be read this round (an existing job
     stays, nothing is created). "unplaced" names the guest and its cluster. Fresh from the database (`inp`:
     inputs read already by `inputs()`)."""
     hosts = _hosts()
@@ -819,7 +819,7 @@ def uncovered_rows(pbs_host: str, store: str, inp: _Inputs | None = _UNSET) -> l
 
 def missing(pbs_host: str, store: str, inp: _Inputs | None = _UNSET) -> list[str]:
     """The namespaces of the datastore whose emergency job is WANTED (a retention is certain) but absent: not
-    in the stored job configurations of the hourly sync, nor in the memory of Sentinel's own last write (that
+    in the stored job configurations of the hourly sync, nor in the memory of Backup Sentinel's own last write (that
     wins until the stored row changes). Distinct from `uncovered` (no job wanted). No PBS call (`inp`: inputs
     read already by `inputs()`)."""
     hosts = _hosts()
@@ -889,7 +889,7 @@ def _notify_stale(targets: list[tuple[str, str]], now: datetime) -> None:
 
 def notify_runs(targets: list[tuple[str, str, bool, datetime | None]], hosts: Mapping[int, str], now: datetime) -> None:
     """One notification per prune-job run (`fired_since`) on a pushed datastore whose enabled prune jobs
-    (stored configuration) are all Sentinel's emergency jobs, looked for since the datastore became active (or
+    (stored configuration) are all Backup Sentinel's emergency jobs, looked for since the datastore became active (or
     its oldest open emergency row; at most `NOTIFY_DAYS` back; deduplicated per run in the database)."""
     enabled: dict[tuple[str, str], list[Mapping[str, Any]]] = {}
     for row in db.list_pbs_jobs("prune"):

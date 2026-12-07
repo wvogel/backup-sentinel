@@ -13,7 +13,7 @@ Run this script on a Proxmox VE node (as root).
 off PVE's own backup retention (the button "Switch off in PVE (In PVE abstellen)":
 prune-backups=keep-all=1 on a PBS
 storage or a backup job) and restore it. It adds exactly the privileges
-Datastore.Allocate and Sys.Modify to Sentinel's role BackupSentinelBackupList (on /,
+Datastore.Allocate and Sys.Modify to Backup Sentinel's role BackupSentinelBackupList (on /,
 so on every storage). Backup Sentinel sends nothing to PVE but that one property, and
 only when an admin clicks the button. Re-running the normal onboarding resets the
 role to its base privileges: run --conductor again afterwards.
@@ -70,14 +70,14 @@ fi
 
 ROLE="BackupSentinelBackupList"
 
-# ── Conductor mode: two more privileges in Sentinel's role, nothing else ─────
+# ── Conductor mode: two more privileges in Backup Sentinel's role, nothing else ─────
 if [[ "$CONDUCTOR" == 1 ]]; then
   CONDUCTOR_PRIVS=("Datastore.Allocate" "Sys.Modify")
   if ! ROLES_JSON="$(pveum role list --output-format json 2>/dev/null)"; then
     echo "Could not read the role list; nothing was changed." >&2
     exit 1
   fi
-  # One object per line (the document may be pretty-printed), then the line of Sentinel's role.
+  # One object per line (the document may be pretty-printed), then the line of Backup Sentinel's role.
   ROLE_LINE="$(printf '%s' "$ROLES_JSON" | tr -d ' \n\r\t' | sed 's/}/}\n/g' | grep -F -- "\"roleid\":\"${ROLE}\"" || true)"
   if [[ -z "$ROLE_LINE" ]]; then
     echo "Role ${ROLE} not found. Onboard the cluster with the normal command first." >&2
