@@ -61,7 +61,7 @@ def test_there_are_pages_to_check():
 
 def test_pages_have_no_inline_script():
     for page in PAGES:
-        for tag in re.findall(r"<script\b[^>]*>", page.read_text()):
+        for tag in re.findall(r"<script\b[^>]*>", page.read_text(), re.IGNORECASE):
             assert "src=" in tag or 'type="application/json"' in tag, f"{page.name}: {tag}"
 
 

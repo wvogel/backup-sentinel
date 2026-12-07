@@ -102,7 +102,7 @@ def sync_cluster(cluster_slug: str, next: str = Form(default="")) -> RedirectRes
     if cluster["id"] not in syncing_clusters:
         syncing_clusters.add(cluster["id"])
         sync_executor.submit(background_sync, cluster)
-    redirect_url = next if next in ("/settings",) else f"/clusters/{cluster_slug}"
+    redirect_url = next if next in ("/settings",) else f"/clusters/{cluster['slug']}"
     return RedirectResponse(url=redirect_url, status_code=status.HTTP_303_SEE_OTHER)
 
 
@@ -172,7 +172,7 @@ def get_sync_progress(cluster_slug: str) -> JSONResponse:
     try:
         changed = refresh_sync_job_states(cluster["id"])
     except Exception:
-        logger.exception("Sync job check failed for cluster %s", cluster_slug)
+        logger.exception("Sync job check failed for cluster %s", cluster["slug"])
         changed = False
     progress: dict = sync_progress.live_progress(cluster["id"])
     if changed:
@@ -205,7 +205,7 @@ def get_sync_status(cluster_slug: str, since: int = 0):
             # vmid -> the guest being synced offsite right now (marker, tooltip, volume states).
             extra = {"offsite_sync": offsite, "offsite_pending": offsite_pending, "offsite_watch": offsite_watch}
         except Exception:  # left out: the page keeps what it shows (and ages it out) instead of clearing it
-            logger.exception("Offsite sync progress of cluster %s not read", cluster_slug)
+            logger.exception("Offsite sync progress of cluster %s not read", cluster["slug"])
         cached = {
             "syncing": cid in syncing_clusters,
             **extra,
@@ -283,7 +283,7 @@ def vm_backup_settings(request: Request, cluster_slug: str, vm_id: int) -> HTMLR
     try:
         settings = conductor_page.guest_settings(cluster, vm, admin)
     except Exception:
-        logger.exception("Backup settings of VM %s in cluster %s could not be read", vm_id, cluster_slug)
+        logger.exception("Backup settings of VM %s in cluster %s could not be read", vm_id, cluster["slug"])
         settings = {"error": True} if admin else None
     context = {"cluster": cluster, "settings": settings}
     return templates.TemplateResponse(request, "_vm_backup_settings.html", common_context(request) | context)
@@ -382,7 +382,7 @@ def readiness_fragment(request: Request, cluster_slug: str, fresh: int = 0) -> H
     try:
         view = readiness.view(readiness.check_cluster(cluster["id"], fresh=bool(fresh)))
     except Exception:
-        logger.exception("The readiness of cluster %s could not be checked", cluster_slug)
+        logger.exception("The readiness of cluster %s could not be checked", cluster["slug"])
         return HTMLResponse("", status_code=503)
     return templates.TemplateResponse(
         request, "_conductor_readiness.html", common_context(request) | {"view": view, "cluster": cluster}
@@ -429,7 +429,7 @@ def cluster_detail(request: Request, cluster_slug: str) -> HTMLResponse:
     try:  # the stored job state (what the diagram shows): a sync of this cluster's stores runs
         offsite_watch = offsite_sync_service.watching(cluster["id"])
     except Exception:
-        logger.exception("Offsite sync state of cluster %s not read", cluster_slug)
+        logger.exception("Offsite sync state of cluster %s not read", cluster["slug"])
         offsite_watch = False
     progress_pending = progress_pending or offsite_sync is None or (offsite_watch and not offsite_sync)
     offsite_sync = offsite_sync or {}
@@ -453,24 +453,24 @@ def cluster_detail(request: Request, cluster_slug: str) -> HTMLResponse:
     try:
         conductor = conductor_page.build(cluster, vm_rows, topology, admin)
     except Exception:
-        logger.exception("Conductor settings of cluster %s could not be read", cluster_slug)
+        logger.exception("Conductor settings of cluster %s could not be read", cluster["slug"])
         conductor = None
     try:
         lights = conductor_page.lights(topology, proposal_store.pbs_hosts(db.list_pbs_connections()))
     except Exception:
-        logger.exception("Maintenance lights of cluster %s could not be built", cluster_slug)
+        logger.exception("Maintenance lights of cluster %s could not be built", cluster["slug"])
         lights = {}
     try:
         switch = switch_view.run_tab_line(cluster["id"], topology, db.list_pbs_connections(), datetime.now(UTC))
     except Exception:
-        logger.exception("The conductor's switches for cluster %s could not be read", cluster_slug)
+        logger.exception("The conductor's switches for cluster %s could not be read", cluster["slug"])
         switch = None
     try:  # stage 3: the box "Aktiver Betrieb" of the cluster (database only)
         from app.services.conductor import cluster_takeover
 
         cluster_active = cluster_takeover.page_view(cluster["id"], datetime.now(UTC))
     except Exception:
-        logger.exception("The active operation of cluster %s could not be read", cluster_slug)
+        logger.exception("The active operation of cluster %s could not be read", cluster["slug"])
         cluster_active = None
     try:  # the shield and the datastore symbol beside the sync button (for every role; database only)
         from app.web.routes_dashboard import _maintenance
@@ -478,12 +478,12 @@ def cluster_detail(request: Request, cluster_slug: str) -> HTMLResponse:
         conducted = db.get_conductor_cluster(cluster["id"])["mode"] == "active"
         maintenance = _maintenance(cluster["id"]) if conducted else None
     except Exception:
-        logger.exception("The conductor marks of cluster %s could not be read", cluster_slug)
+        logger.exception("The conductor marks of cluster %s could not be read", cluster["slug"])
         conducted, maintenance = False, None
     try:  # PVE prunes by itself (task 9c): from stored data; the box for admins and operators, a marker for all
         pve_box = pve_prune.box(cluster, admin=getattr(request.state, "role", "admin") == "admin")
     except Exception:
-        logger.exception("The PVE retention of cluster %s could not be read", cluster_slug)
+        logger.exception("The PVE retention of cluster %s could not be read", cluster["slug"])
         pve_box = None
     role = getattr(request.state, "role", "admin")
     try:  # the cluster's maintenance windows (database only): the tab "Wartung" (admins), the status line, the wrench
@@ -495,7 +495,7 @@ def cluster_detail(request: Request, cluster_slug: str) -> HTMLResponse:
         maint_box = maintenance_view.box(cluster["id"], now) if admin else None
         maint_windows = maintenance_view.wrenches(now, cluster["id"]).get(cluster["id"], [])
     except Exception:
-        logger.exception("The maintenance windows of cluster %s could not be read", cluster_slug)
+        logger.exception("The maintenance windows of cluster %s could not be read", cluster["slug"])
         maint_status, maint_box, maint_windows = None, None, []
     run_on = _dry_run_on(cluster, topology)
     gone_box: list[dict] = []
@@ -650,7 +650,7 @@ def update_restore_class(
     if restore_class not in RESTORE_CLASSES:
         raise HTTPException(status_code=400, detail="Unsupported restore class")
     db.update_vm_restore_class(vm_id, restore_class)
-    return RedirectResponse(url=f"/clusters/{cluster_slug}", status_code=status.HTTP_303_SEE_OTHER)
+    return RedirectResponse(url=f"/clusters/{cluster['slug']}", status_code=status.HTTP_303_SEE_OTHER)
 
 
 @router.post("/clusters/{cluster_slug}/pbs/{pbs_id}/settings")

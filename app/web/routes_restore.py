@@ -152,6 +152,14 @@ def test_restore_server(request: Request) -> RedirectResponse:
     return RedirectResponse("/settings#restore", status_code=status.HTTP_303_SEE_OTHER)
 
 
+def local_path(target: str, fallback: str) -> str:
+    """`target` if it is a path of this site, else `fallback`: a form field never sends the browser elsewhere.
+    (`//host` and `/\\host` are other sites to a browser; a control character has no place in a path.)"""
+    if not target.startswith("/") or target[1:2] in ("/", "\\") or any(ord(c) < 32 for c in target):
+        return fallback
+    return target
+
+
 @router.post("/settings/restore-server/target-storages")
 def save_target_storages(
     request: Request,
@@ -770,4 +778,4 @@ def update_vm_restore_policy(
         from starlette.responses import Response
 
         return Response(status_code=204)  # auto-save: no navigation
-    return RedirectResponse(redirect, status_code=status.HTTP_303_SEE_OTHER)
+    return RedirectResponse(local_path(redirect, "/restore"), status_code=status.HTTP_303_SEE_OTHER)

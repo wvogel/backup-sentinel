@@ -14,6 +14,8 @@ _current_lang: contextvars.ContextVar[str] = contextvars.ContextVar("current_lan
 
 
 def _load_lang(lang: str) -> dict[str, str]:
+    if lang not in SUPPORTED_LANGUAGES:  # the name becomes a file name: only the languages that exist
+        return {}
     if lang not in _translations:
         path = os.path.join(_i18n_dir, f"{lang}.json")
         if os.path.exists(path):

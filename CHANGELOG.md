@@ -5,6 +5,12 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.20.3] - 2026-12-07
+
+### Security
+- After saving a guest's restore-test settings the page went to whatever address the form field `redirect` named; it now only goes to a path of this site, else to `/restore`. (Found by CodeQL, which had not run on GitHub since July: its workflow was stuck and is running again.)
+- Hardening without a known way in: a language is only loaded if it is one of the supported ones (its name becomes a file name), and the cluster pages log and redirect with the stored slug instead of the one from the address.
+
 ## [v4.20.2] - 2026-12-07
 
 ### Fixed
