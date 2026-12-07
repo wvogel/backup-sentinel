@@ -332,6 +332,9 @@ def _pull_end(bar: dict[str, Any], key: GroupKey, state: State) -> datetime | No
     return estimates.end_in_spans(state.now, left, route.open_spans if route is not None else ())
 
 
+_guess_failed_logged = False
+
+
 def _guess_running(real: list[dict[str, Any]]) -> None:
     """Every running verify and pull gets its expected end as of now (`running_end`); where that is not
     known, the end its decision row gave it stays."""
@@ -350,10 +353,19 @@ def _guess_running(real: list[dict[str, Any]]) -> None:
                 bar["expected_end"] = None
             continue
         try:
-            if (end := running_end(bar, state)) is not None:
-                bar["expected_end"] = end
+            end = running_end(bar, state)
         except Exception:  # a guess never takes the timeline down, nor the other bars' guesses
-            logger.debug("A running task could not be guessed", exc_info=True)
+            end = None
+            global _guess_failed_logged
+            if not _guess_failed_logged:  # once per process, with the trace: it was invisible at debug level
+                _guess_failed_logged = True
+                logger.warning("A running %s could not be guessed (said once)", bar["kind"], exc_info=True)
+        if end is not None:
+            bar["expected_end"] = end
+        elif bar["kind"] == "sync":
+            # No end known for a pull: nothing is said. The guess stored at its start knows no windows - shown,
+            # it promised an end across the hours the route is closed (seen live 2026-12-07, jumping in and out).
+            bar["expected_end"] = None
 
 
 BACKUP_PACE_DAYS = 60  # the finished backups a guest's pace is learned from

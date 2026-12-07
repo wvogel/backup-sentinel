@@ -5,6 +5,11 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.20.15] - 2026-12-07
+
+### Fixed
+- Run tab: where a running pull's end cannot be worked out, no end is shown any more. Until now the guess stored at its start came back in those moments - a time that ignores the route's window - so the expected end still jumped after v4.20.14. A guess that fails is logged once with its reason (it was invisible at debug level).
+
 ## [v4.20.14] - 2026-12-07
 
 ### Fixed

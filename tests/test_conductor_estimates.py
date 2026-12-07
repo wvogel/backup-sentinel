@@ -277,6 +277,28 @@ def test_a_pull_the_state_has_no_estimate_for_counts_its_stored_guess_in_the_ope
     assert dryrun.running_end(bar | {"expected_end": None}, s) is None  # nothing stored either: nothing is said
 
 
+def test_a_pull_whose_end_cannot_be_guessed_says_nothing_instead_of_its_stored_guess(monkeypatch) -> None:
+    """The guess stored at a pull's start knows no windows: where no end can be worked out (or working it out
+    fails), no end is shown - a verify keeps its stored one."""
+    from app.services.conductor import engine
+
+    start = NOW - timedelta(hours=4)
+    s = state([], tasks=(Task("sync", DS_B, "", "vm/100", "", DS_A, start, True),))
+    engine.reset()
+    try:
+        engine._set_last((type("O", (), {"state": s})(), []))
+        pull = {"kind": "sync", "end": None, "group": "vm/100", "host": DS_B[0], "store": DS_B[1], "ns": "",
+                "start": start, "src_host": "", "expected_end": start + timedelta(hours=24)}  # fmt: skip
+        verify = pull | {"kind": "verify"}
+        broken = pull | {"src_host": DS_A[0]}
+        monkeypatch.setattr(dryrun, "_pull_end", lambda bar, key, state: 1 / 0 if bar["src_host"] else None)
+        dryrun._guess_running([pull, verify, broken])
+        assert pull["expected_end"] is None and broken["expected_end"] is None
+        assert verify["expected_end"] == start + timedelta(hours=24)
+    finally:
+        engine.reset()
+
+
 def test_a_resumed_pull_takes_its_pace_from_the_disks_it_really_fetched(monkeypatch) -> None:
     """Seen live: one disk through at a known rate, four more to go, and the bar still said "takes longer than
     estimated" against a flat hour. What is left: each open disk by its size at the measured pace, the one
