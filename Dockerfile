@@ -26,7 +26,11 @@ RUN groupadd --system --gid 1000 app \
 
 # WeasyPrint (NIS2 PDF report) renders with Pango/HarfBuzz; Inter is the
 # report font when no brand font (BSENTINEL_BRAND_FONT_URL) is configured.
+# `upgrade`: the base image is pinned by digest and is not rebuilt for every Debian security update (seen
+# 2026-12-07: OpenSSL 3.5.9 in the base, 3.5.10 in stable-security). The layer runs again whenever the digest
+# above changes (Dependabot, weekly) or this line does.
 RUN apt-get update \
+    && apt-get upgrade -y \
     && apt-get install -y --no-install-recommends libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0 fonts-inter fonts-dejavu-core \
     && rm -rf /var/lib/apt/lists/*
 

@@ -5,6 +5,11 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.20.5] - 2026-12-07
+
+### Security
+- The image takes Debian's pending security updates when it is built (`apt-get upgrade`): the base image is pinned by digest and is not rebuilt for each of them. Today that is OpenSSL 3.5.10 (was 3.5.9), libzstd and passwd.
+
 ## [v4.20.4] - 2026-12-07
 
 ### Fixed
