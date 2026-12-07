@@ -1,25 +1,29 @@
 # A release pushes its commit to main and its tag at once: the tag's pipeline tests that very commit (and
 # deploys), so main's pipeline of a release commit would only run the same tests a second time beside it.
 # Only main: a release commit on any other branch has no tag, so its branch pipeline is its only test.
+include:
+- project: it/ci-templates
+  file: /security.yml
 workflow:
   rules:
-    - if: '$CI_COMMIT_BRANCH == "main" && $CI_COMMIT_MESSAGE =~ /^release: v\d+\.\d+\.\d+/'
-      when: never
-    - when: always
+  - if: '$CI_COMMIT_BRANCH == "main" && $CI_COMMIT_MESSAGE =~ /^release: v\d+\.\d+\.\d+/'
+    when: never
+  - when: always
 
 stages:
-  - lint
-  - test
-  - deploy
+- lint
+- test
+- security
+- deploy
 
 lint:
   stage: lint
   image: python:3.15-slim
   before_script:
-    - pip install --quiet ruff==0.17.6
+  - pip install --quiet ruff==0.17.6
   script:
-    - ruff check app tests scripts
-    - ruff format --check app tests scripts
+  - ruff check app tests scripts
+  - ruff format --check app tests scripts
 
 test:
   stage: test
@@ -27,7 +31,7 @@ test:
   services:
     # reachable as "postgres": the runner names a service after its image (an explicit alias of the same
     # name only earns a warning)
-    - name: postgres:18
+  - name: postgres:18
   variables:
     # quiet installs: no debconf frontend probing, no pip hints about root or a newer pip
     DEBIAN_FRONTEND: noninteractive
@@ -42,11 +46,13 @@ test:
     BSENTINEL_DB_TESTS: "1"
   before_script:
     # WeasyPrint (NIS2 PDF report) needs Pango/HarfBuzz.
-    - apt-get update -qq && apt-get install -y -qq --no-install-recommends libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0 fonts-inter fonts-dejavu-core >/dev/null
-    - pip install --quiet -r requirements.txt pytest httpx
+  - apt-get update -qq && apt-get install -y -qq --no-install-recommends 
+    libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0 fonts-inter 
+    fonts-dejavu-core >/dev/null
+  - pip install --quiet -r requirements.txt pytest httpx
   script:
     # eight fixed shards, each with a database of its own (scripts/run_tests_parallel.py)
-    - python scripts/run_tests_parallel.py
+  - python scripts/run_tests_parallel.py
 
 # Known vulnerabilities in the pinned dependencies (PyPI advisory database).
 # Reported, not blocking: a new advisory must not stop an urgent fix from shipping.
@@ -55,9 +61,9 @@ audit:
   image: python:3.15-slim
   allow_failure: true
   before_script:
-    - pip install --quiet pip-audit
+  - pip install --quiet pip-audit
   script:
-    - pip-audit -r requirements.txt
+  - pip-audit -r requirements.txt
 
 # The SBOM of the Python side (CycloneDX): every package requirements.txt really installs, the indirect ones
 # included, in an environment of its own. GitLab shows it as the pipeline's dependency list; the SBOM of the
@@ -70,16 +76,18 @@ sbom:
     PIP_ROOT_USER_ACTION: ignore
     PIP_DISABLE_PIP_VERSION_CHECK: "1"
   before_script:
-    - pip install --quiet cyclonedx-bom==9.0.2
-    - python -m venv /tmp/app && /tmp/app/bin/pip install --quiet -r requirements.txt
+  - pip install --quiet cyclonedx-bom==9.0.2
+  - python -m venv /tmp/app && /tmp/app/bin/pip install --quiet -r 
+    requirements.txt
   script:
-    - cyclonedx-py environment --of JSON -o gl-sbom-pypi-pip.cdx.json /tmp/app/bin/python
+  - cyclonedx-py environment --of JSON -o gl-sbom-pypi-pip.cdx.json 
+    /tmp/app/bin/python
   artifacts:
     paths:
-      - gl-sbom-pypi-pip.cdx.json
+    - gl-sbom-pypi-pip.cdx.json
     reports:
       cyclonedx:
-        - gl-sbom-pypi-pip.cdx.json
+      - gl-sbom-pypi-pip.cdx.json
 
 # Only release tags are deployed (vX.Y.Z). DEPLOY_WEBHOOK is a protected variable
 # and v* are protected tags: only maintainers can create a tag that deploys.
@@ -87,20 +95,20 @@ deploy:
   stage: deploy
   image: alpine/curl
   rules:
-    - if: '$CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+$/'
+  - if: '$CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+$/'
   script:
-    - |
-      # Not `env | grep -q`: grep -q exits at the first match, env then dies of SIGPIPE on its next write and,
-      # with the runner's `pipefail`, the pipeline counts as failed although the variable is there (seen 2026-11-29:
-      # "No DEPLOY_WEBHOOK variable" on a protected tag with the variable set, depending on timing).
-      hooks="$(env | grep '^DEPLOY_WEBHOOK' || true)"
-      if [ -z "$hooks" ]; then
-        echo "No DEPLOY_WEBHOOK variable in this pipeline (is the tag protected?)" >&2
-        exit 1
-      fi
-    - |
-      env | grep '^DEPLOY_WEBHOOK' | while IFS='=' read -r name url; do
-        echo "Triggering ${name}..."
-        curl -f --show-error -X POST "$url"
-        echo " -> OK"
-      done
+  - |
+    # Not `env | grep -q`: grep -q exits at the first match, env then dies of SIGPIPE on its next write and,
+    # with the runner's `pipefail`, the pipeline counts as failed although the variable is there (seen 2026-11-29:
+    # "No DEPLOY_WEBHOOK variable" on a protected tag with the variable set, depending on timing).
+    hooks="$(env | grep '^DEPLOY_WEBHOOK' || true)"
+    if [ -z "$hooks" ]; then
+      echo "No DEPLOY_WEBHOOK variable in this pipeline (is the tag protected?)" >&2
+      exit 1
+    fi
+  - |
+    env | grep '^DEPLOY_WEBHOOK' | while IFS='=' read -r name url; do
+      echo "Triggering ${name}..."
+      curl -f --show-error -X POST "$url"
+      echo " -> OK"
+    done
