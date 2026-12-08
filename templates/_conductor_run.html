@@ -122,6 +122,7 @@
           {% if lane.slow %}<span class="rt-chip">{{ t('conductor.rt_slow') }}</span>{% endif %}
           {% if lane.ds_off %}<span class="rt-chip is-muted">{{ t('conductor.rt_ds_off') }}</span>{% endif %}
           {% if lane.ds_dry %}<span class="rt-chip is-muted">{{ t('conductor.rt_ds_dry') }}</span>{% endif %}
+          {% for chip in lane.health %}<span class="rt-chip {{ chip.cls }}" tabindex="0" data-tooltip="{{ chip.tip }}">{{ chip.text }}</span>{% endfor %}
         </div>
         {% for row in lane.rows %}
         <div class="rt-caption{% if loop.first %} is-first{% endif %}">{{ row.caption }}</div>

@@ -566,6 +566,29 @@ class TimelineTests(unittest.TestCase):
         self.assertEqual(node, {"vm/100": "pve1", "vm/999": ""})  # not this cluster's guest: no node
         self.assertEqual({r["node"] for r in data["real"] if r["kind"] == "gc"}, {""})
 
+    def test_a_datastores_health_is_that_of_the_clusters_places_in_the_last_ticks_state(self) -> None:
+        from conductor_factories import ds, snap, state
+
+        from app.services.conductor import engine
+
+        key = ("pbs-a.example.de", "store-a")
+        d = ds(key, last_gc_end=NOW - timedelta(days=30))
+        snaps = {
+            (*key, "", "vm/100"): (snap(NOW - timedelta(days=1), verified=NOW),),
+            (*key, "other", "vm/100"): (snap(NOW - timedelta(days=9)),),  # another cluster's namespace
+        }
+        tick = replace(state([], datastores=[d], snaps=snaps), now=NOW)
+        here = ({(*key, "")}, {(*key, "other")})
+        with mock.patch.object(dryrun, "guest_places", return_value=here), mock.patch.object(engine, "last_state", return_value=tick):  # fmt: skip
+            health = dryrun.timeline(self.cid, NOW - timedelta(hours=24), NOW + timedelta(hours=12), now=NOW)[
+                "ds_health"
+            ]
+        self.assertEqual((health[key]["verify"]["all"], health[key]["verify"]["pct"]), (1, 100))
+        self.assertEqual(health[key]["gc"]["level"], "critical")
+        with mock.patch.object(engine, "last_state", return_value=None):  # before the first tick: nothing is said
+            data = dryrun.timeline(self.cid, NOW - timedelta(hours=24), NOW + timedelta(hours=12), now=NOW)
+        self.assertEqual(data["ds_health"], {})
+
     def test_the_disks_a_pull_finds_at_its_target_come_from_the_targets_listing(self) -> None:
         # an unfinished snapshot at the target (no manifest: no size), as the listing parser hands it on
         from app.services.pbs import _guest_snapshots as parse_snapshots
@@ -596,6 +619,7 @@ class TimelineTests(unittest.TestCase):
                 "decisions",
                 "active_decisions",
                 "own_recent",
+                "ds_health",
                 "guest_name",
             },
         )

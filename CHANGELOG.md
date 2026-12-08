@@ -5,6 +5,12 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.21.0] - 2026-12-08
+
+### Added
+- Run tab: every datastore's lane shows its verify coverage - the share of the cluster's groups there that need no verify right now by the planner's own rule (whole percent, truncated). The chip is plain; it turns yellow when a group's verify is more than two days past its turn and red when a verification failed. Its tooltip names the groups that are open, with the guest's name and since when.
+- Run tab: a datastore whose last successful garbage collection is two intervals old gets a warning chip (red from three). Its tooltip gives the last successful run, a failed attempt's next try, and whether Backup Sentinel starts it or the PBS's own schedule is to be checked. A GC that failed once or was aborted is no warning: the planner starts it again by itself.
+
 ## [v4.20.18] - 2026-12-08
 
 ### Fixed

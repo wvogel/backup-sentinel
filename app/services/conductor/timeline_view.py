@@ -595,6 +595,57 @@ def _disk(archive: str) -> str:
     return name.removeprefix("drive-").removesuffix(".img") if name.startswith("drive-") else name
 
 
+HEALTH_LIST_MAX = 8  # groups named in the verify chip's text; the rest as a count
+
+
+def _health_chips(
+    health: Mapping[str, Any] | None, data: Mapping[str, Any], key: Any, mode: str, tz: tzinfo, now: datetime
+) -> list[dict[str, str]]:
+    """The chips behind a datastore's name (`ds_health`): its verify coverage in whole percent (plain; yellow
+    with a late group, red with a failed one) and, only when overdue, its garbage collection. Each explains
+    itself in its text: which groups are open and since when, when the last GC ended."""
+    if not health:
+        return []
+    chips = []
+    named = data.get("guest_name")
+    if (cover := health.get("verify")) is not None:
+        lines = [t("conductor.rt_verify_cover_tip", ok=cover["ok"], all=cover["all"])]
+        for row in cover["open"][:HEALTH_LIST_MAX]:
+            name = named((key[0], key[1], row["ns"]), row["group"]) if named else None
+            lines.append(
+                t(
+                    f"conductor.rt_verify_{row['status']}",
+                    guest=_guest(row["group"], name),
+                    since=_clock(row["since"], tz, True),
+                )
+            )
+        if (more := len(cover["open"]) - HEALTH_LIST_MAX) > 0:
+            lines.append(t("conductor.rt_verify_more", count=more))
+        chips.append(
+            {
+                "text": t("conductor.rt_verify_cover", pct=cover["pct"]),
+                "cls": {"critical": "is-critical", "warn": ""}.get(cover["level"], "is-muted"),
+                "tip": "\n".join(lines),
+            }
+        )
+    if (gc := health.get("gc")) is not None:
+        days = max(0, (now - gc["last"]).days)
+        lines = [
+            t("conductor.rt_gc_overdue_tip", last=_clock(gc["last"], tz, True), days=days, every=gc["interval_days"])
+        ]
+        if gc["retry"] is not None:
+            lines.append(t("conductor.rt_gc_retry", when=_clock(gc["retry"], tz, True)))
+        lines.append(t("conductor.rt_gc_planned" if mode == "active" else "conductor.rt_gc_not_ours"))
+        chips.append(
+            {
+                "text": t("conductor.rt_gc_overdue"),
+                "cls": "is-critical" if gc["level"] == "critical" else "",
+                "tip": "\n".join(lines),
+            }
+        )
+    return chips
+
+
 def pull_basis_lines(basis: Mapping[str, Any]) -> list[str]:
     """What a running pull's expected end is counted from, figure by figure: an end that moves between two
     looks shows here which figure moved (the line's share, the runs counted as done, the disks left)."""
@@ -1739,6 +1790,9 @@ def build(
                 "mode": mode,
                 "ds_off": lane["kind"] == "datastore" and mode not in ("dry_run", "active"),
                 "ds_dry": chip_dry and mode == "dry_run",
+                "health": _health_chips((data.get("ds_health") or {}).get(key), data, key, mode, tz, now)
+                if lane["kind"] == "datastore"
+                else [],
                 "rows": rows,
             }
         )

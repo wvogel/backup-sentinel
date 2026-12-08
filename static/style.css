@@ -5122,6 +5122,8 @@ button.topo-gear svg { width: 13px; height: 13px; }
   white-space: nowrap;
 }
 .rt-chip.is-muted { border-color: var(--line); color: var(--muted); font-weight: 500; }
+.rt-chip.is-critical { border-color: var(--critical); color: var(--critical); }
+.rt-chip[data-tooltip] { cursor: help; }
 .rt-part { display: block; }
 .rt-caption {
   left: var(--rt-name-w, 0);

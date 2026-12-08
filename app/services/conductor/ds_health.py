@@ -1,0 +1,99 @@
+"""How a datastore stands by the rules Backup Sentinel plans with, for the Run tab's lane of it. Pure.
+
+Verify coverage: of the groups with a finished snapshot (in the namespaces asked about), how many need no
+verify right now by the planner's own rule - no snapshot open (`planner._needs_verify`), or open ones whose
+turn by the datastore's cadence has not come (`planner._verify_turn`). A group with a failed verification is
+never covered. A group whose turn came more than LATE_DAYS ago is late: only that is a warning, since right
+after the night's backups an open group is the normal state.
+
+Garbage collection: the planner starts one when its interval has passed and the datastore is idle, so one
+that failed or was aborted comes again by itself. What it cannot heal is never finding a free moment: the
+last successful GC older than GC_WARN (GC_CRITICAL) intervals is said. A GC running now is no warning."""
+
+from __future__ import annotations
+
+from collections.abc import Collection
+from datetime import datetime, timedelta
+from typing import Any
+
+from app.services.conductor import planner
+from app.services.conductor.model import Datastore, Snap, State
+
+LATE_DAYS = 2  # a group's verify is late this long after its turn came
+GC_WARN = 2  # the last successful GC is older than this many intervals: a warning
+GC_CRITICAL = 3
+
+Place = tuple[str, str, str]  # pbs_host, store, namespace
+
+
+def _open_since(s: Snap, d: Datastore) -> datetime:
+    """Since when a snapshot is open: its end, or the day its verification grew too old."""
+    if s.verified is not None:
+        return s.verified + timedelta(days=d.verify_recheck_days + 1)
+    return s.ended or s.time
+
+
+def verify_cover(state: State, d: Datastore, places: Collection[Place] | None = None) -> dict[str, Any] | None:
+    """{"all", "ok", "pct" (whole, truncated), "open": [{"ns", "group", "since", "status"}], "level"} of the
+    datastore's groups in `places` (None: all of them); None when it has no group with a finished snapshot.
+    status: open | late | failed; level: "" | warn (a late group) | critical (a failed one)."""
+    now = state.now
+    count = ok = 0
+    rest: list[dict[str, Any]] = []
+    for key, all_snaps in state.snaps.items():
+        if (key[0], key[1]) != d.key or (places is not None and key[:3] not in places):
+            continue
+        snaps = planner.finished(all_snaps)
+        if not snaps:
+            continue
+        count += 1
+        failed = [s.verify_failed_at for s in snaps if s.verify_failed_at is not None]
+        pending = [s for s in snaps if planner._needs_verify(s, d, now)]
+        if failed:
+            rest.append({"ns": key[2], "group": key[3], "since": min(failed), "status": "failed"})
+        elif pending and planner._verify_turn(d, snaps, now):
+            since = min(_open_since(s, d) for s in pending)
+            last = max((s.verified for s in snaps if s.verified is not None), default=None)
+            if last is not None and d.verify_every_days:  # its turn came with the cadence, not with the snapshot
+                since = max(since, last + timedelta(days=d.verify_every_days))
+            late = now - since > timedelta(days=LATE_DAYS)
+            rest.append({"ns": key[2], "group": key[3], "since": since, "status": "late" if late else "open"})
+        else:
+            ok += 1
+    if not count:
+        return None
+    rest.sort(key=lambda r: (r["status"] != "failed", r["status"] != "late", r["since"], r["ns"], r["group"]))
+    statuses = {r["status"] for r in rest}
+    level = "critical" if "failed" in statuses else "warn" if "late" in statuses else ""
+    return {"all": count, "ok": ok, "pct": ok * 100 // count, "open": rest, "level": level}
+
+
+def gc_state(state: State, d: Datastore) -> dict[str, Any] | None:
+    """{"last", "intervals" (whole, how many intervals ago), "interval_days", "retry" (a failed GC waits until
+    then, or None), "level": warn | critical} when the datastore's last successful GC is overdue; else None
+    (also while one runs, and where no successful GC is known at all: nothing to measure from)."""
+    if d.last_gc_end is None or d.gc_interval_days <= 0:
+        return None
+    if any(t.kind == "gc" and t.ds == d.key for t in state.tasks):
+        return None
+    intervals = (state.now - d.last_gc_end) // timedelta(days=d.gc_interval_days)
+    if intervals < GC_WARN:
+        return None
+    retry = state.not_before.get(("gc", (*d.key, "", "")))
+    return {
+        "last": d.last_gc_end,
+        "intervals": int(intervals),
+        "interval_days": d.gc_interval_days,
+        "retry": retry if retry is not None and retry > state.now else None,
+        "level": "critical" if intervals >= GC_CRITICAL else "warn",
+    }
+
+
+def of_state(state: State, places: Collection[Place]) -> dict[tuple[str, str], dict[str, Any]]:
+    """(pbs_host, store) -> {"verify": `verify_cover` of the cluster's places there, "gc": `gc_state`}."""
+    stores = {p[:2] for p in places}
+    return {
+        d.key: {"verify": verify_cover(state, d, places), "gc": gc_state(state, d)}
+        for d in state.datastores
+        if d.key in stores and d.known
+    }

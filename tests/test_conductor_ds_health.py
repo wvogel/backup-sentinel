@@ -1,0 +1,105 @@
+"""A datastore's verify coverage and an overdue garbage collection (`ds_health`), and their chips in the Run
+tab. Pure."""
+
+from dataclasses import replace
+from datetime import timedelta
+
+from conductor_factories import DS_A, DS_B, NOW, ds, snap, state, task
+
+from app.services.conductor import ds_health
+from app.services.conductor import timeline_view as tv
+
+DAY = timedelta(days=1)
+
+
+def group(vmid, ns="", key=DS_A):
+    return (*key, ns, f"vm/{vmid}")
+
+
+def test_a_group_is_covered_when_the_planner_would_not_verify_it_now() -> None:
+    d = ds(verify_every_days=5)
+    snaps = {
+        # verified yesterday, a new snapshot since: its turn has not come - covered
+        group(1): (snap(NOW - 2 * DAY, verified=NOW - DAY), snap(NOW - timedelta(hours=3))),
+        # never verified, written three hours ago: open, not late
+        group(2): (snap(NOW - timedelta(hours=3)),),
+        # last verified 9 days ago, snapshots since: its turn came with the cadence 4 days ago - late
+        group(3): (snap(NOW - 10 * DAY, verified=NOW - 9 * DAY), snap(NOW - 8 * DAY), snap(NOW - DAY)),
+        # everything verified
+        group(4): (snap(NOW - DAY, verified=NOW - timedelta(hours=2)),),
+        # a snapshot still being written counts for nothing
+        group(5): (replace(snap(NOW), ended=None),),
+        # another datastore
+        group(6, key=DS_B): (snap(NOW - DAY),),
+    }
+    cover = ds_health.verify_cover(state([], datastores=[d], snaps=snaps), d)
+    assert (cover["all"], cover["ok"], cover["pct"], cover["level"]) == (4, 2, 50, "warn")
+    assert [(r["group"], r["status"]) for r in cover["open"]] == [("vm/3", "late"), ("vm/2", "open")]
+    assert cover["open"][0]["since"] == NOW - 4 * DAY  # when its turn came, not when the snapshot was written
+
+
+def test_a_failed_verification_is_never_covered_and_the_share_is_truncated() -> None:
+    d = ds()
+    failed = replace(snap(NOW - DAY), verify_failed_at=NOW - timedelta(hours=5))
+    snaps = {group(i): (snap(NOW - DAY, verified=NOW - timedelta(hours=1)),) for i in range(1, 7)}
+    snaps[group(7)] = (failed,)  # failed five hours ago: the planner waits a week, but it is not verified
+    cover = ds_health.verify_cover(state([], datastores=[d], snaps=snaps), d)
+    assert (cover["all"], cover["ok"], cover["pct"], cover["level"]) == (7, 6, 85, "critical")  # 85.7: not 86
+    assert cover["open"] == [{"ns": "", "group": "vm/7", "since": NOW - timedelta(hours=5), "status": "failed"}]
+
+
+def test_only_the_clusters_namespaces_count_on_a_shared_datastore() -> None:
+    d = ds()
+    snaps = {group(1, "ours"): (snap(NOW - DAY, verified=NOW),), group(1, "theirs"): (snap(NOW - 9 * DAY),)}
+    s = state([], datastores=[d], snaps=snaps)
+    assert ds_health.verify_cover(s, d, {(*DS_A, "ours")})["pct"] == 100
+    assert ds_health.verify_cover(s, d)["pct"] == 50
+    assert ds_health.verify_cover(s, d, {(*DS_A, "empty")}) is None  # no group: nothing to say
+
+
+def test_a_gc_is_said_only_when_its_last_success_is_two_intervals_old() -> None:
+    def gc(days, **kw):
+        d = ds(gc_interval_days=7, last_gc_end=NOW - timedelta(days=days))
+        return ds_health.gc_state(state([], datastores=[d], **kw), d)
+
+    assert gc(13) is None  # due since six days: the planner's business
+    assert (gc(14)["level"], gc(14)["intervals"]) == ("warn", 2)
+    assert gc(21)["level"] == "critical"
+    assert gc(30, tasks=(task("gc"),)) is None  # one runs now
+    never = ds(last_gc_end=None)
+    assert ds_health.gc_state(state([], datastores=[never]), never) is None  # nothing to measure from
+    held = gc(15, not_before={("gc", (*DS_A, "", "")): NOW + timedelta(hours=6)})
+    assert held["retry"] == NOW + timedelta(hours=6)
+    assert gc(15, not_before={("gc", (*DS_A, "", "")): NOW - timedelta(hours=6)})["retry"] is None
+
+
+def test_the_chips_name_the_share_the_open_groups_with_their_guests_and_the_overdue_gc() -> None:
+    from zoneinfo import ZoneInfo
+
+    from app.i18n import set_language
+
+    set_language("de")
+    d = ds(verify_every_days=5, gc_interval_days=7, last_gc_end=NOW - 22 * DAY)
+    snaps = {
+        group(1): (snap(NOW - DAY, verified=NOW - timedelta(hours=2)),),
+        group(3): (snap(NOW - 10 * DAY, verified=NOW - 9 * DAY), snap(NOW - 8 * DAY)),
+    }
+    health = ds_health.of_state(state([], datastores=[d], snaps=snaps), {(*DS_A, "")})[DS_A]
+    data = {"guest_name": lambda place, grp: {"vm/3": "app-server"}.get(grp)}
+    verify, gc = tv._health_chips(health, data, DS_A, "active", ZoneInfo("Europe/Berlin"), NOW)
+    assert (verify["text"], verify["cls"]) == ("Verify 50 %", "")  # yellow: a late group
+    assert verify["tip"].splitlines() == [
+        "Verify aktuell: 1 von 2 Gruppen",
+        "app-server vm/3 · überfällig seit 24.11. 21:00",
+    ]
+    assert (gc["text"], gc["cls"]) == ("⚠ GC", "is-critical")
+    assert gc["tip"].splitlines() == [
+        "Letzter erfolgreicher GC: 06.11. 21:00 (vor 22 Tagen, Intervall 7 Tage)",
+        "Backup Sentinel startet ihn, sobald der Datastore frei ist.",
+    ]
+    # all verified, GC in time: the share alone, plain
+    fine = replace(d, last_gc_end=NOW - DAY)
+    health = ds_health.of_state(state([], datastores=[fine], snaps={group(1): snaps[group(1)]}), {(*DS_A, "")})[DS_A]
+    (only,) = tv._health_chips(health, data, DS_A, "active", ZoneInfo("Europe/Berlin"), NOW)
+    assert (only["text"], only["cls"]) == ("Verify 100 %", "is-muted")
+    assert tv._health_chips(None, data, DS_A, "active", ZoneInfo("Europe/Berlin"), NOW) == []

@@ -385,6 +385,19 @@ def _pull_end(bar: dict[str, Any], key: GroupKey, state: State) -> datetime | No
     return end
 
 
+def _ds_health(places: set[tuple[str, str, str]]) -> dict[tuple[str, str], dict[str, Any]]:
+    """`ds_health.of_state` over the last tick's state for the cluster's places; {} before the first tick (or
+    when it cannot be worked out: the timeline is drawn without it)."""
+    try:
+        from app.services.conductor import ds_health, engine  # the engine imports this module
+
+        state = engine.last_state()
+        return ds_health.of_state(state, places) if state is not None else {}
+    except Exception:
+        logger.warning("Datastore health could not be worked out", exc_info=True)
+        return {}
+
+
 _guess_failed_logged = False
 
 
@@ -1000,6 +1013,8 @@ def timeline(
         "active_decisions": active_decisions,
         # Backup Sentinel started something on a datastore of the diagram in the last OWN_DAYS days
         "own_recent": own_recent,
+        # (pbs_host, store) -> its verify coverage and an overdue GC, by the last tick's state (`ds_health`)
+        "ds_health": _ds_health(places[0]),
         # (place, group) -> the guest's name where the place says whose it is (never by the bare vmid), else None
         "guest_name": guest_name_of,
     }
