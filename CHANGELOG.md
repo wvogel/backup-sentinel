@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Deploy: `docker compose down`/`up` run with `--remove-orphans`, so renamed or removed services no longer leave stale containers behind.
 - Removed the per-project SAST override; Semgrep and Bandit are mandatory in the shared `it/ci-templates` template now.
 
 ## [v4.21.1] - 2026-12-08

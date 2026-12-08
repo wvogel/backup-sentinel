@@ -495,7 +495,7 @@ docker compose up -d backup-sentinel
 Um mit einer frischen Datenbank zu beginnen, entfernen Sie das Volume und starten neu:
 
 ```bash
-docker compose down
+docker compose down --remove-orphans
 rm -rf ./postgres
 docker compose up -d
 ```

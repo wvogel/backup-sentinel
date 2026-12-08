@@ -495,7 +495,7 @@ docker compose up -d backup-sentinel
 To start with a fresh database, remove the volume and restart:
 
 ```bash
-docker compose down
+docker compose down --remove-orphans
 rm -rf ./postgres
 docker compose up -d
 ```
