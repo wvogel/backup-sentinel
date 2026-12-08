@@ -9,7 +9,7 @@
   <option value="{{ choice.stale }}" selected>{{ t('conductor.gone', name=choice.stale) }}</option>
   {%- endif %}
   {%- for storage in choice.options %}
-  <option value="{{ storage }}"{% if choice.value == storage %} selected{% endif %}>{{ storage }}</option>
+  <option value="{{ storage }}"{% if choice.value == storage %} selected{% endif %}>{{ (choice.labels or {}).get(storage, storage) }}</option>
   {%- endfor %}
 </select>
 {%- endmacro %}
@@ -82,12 +82,12 @@
 
 {#- Fleecing: for one guest the storages its node can use (server side); for the dialog the storages of
     the cluster, which static/js/conductor.js narrows to the nodes of the selected guests. -#}
-{% macro fleecing_field(view, guest, bulk_options) -%}
+{% macro fleecing_field(view, guest, bulk) -%}
 <label><span>{{ t('conductor.fleecing') }}</span>
   {%- if guest %}
   {{ fleecing_select('fleecing', guest.fleecing, [('default', t('conductor.default_is', name=guest.fleecing_default or t('conductor.fleecing_off'))), ('off', t('conductor.fleecing_off'))]) }}
   {%- else %}
-  {{ fleecing_select('fleecing', {'value': 'default', 'options': bulk_options, 'stale': none}, [('', t('conductor.unchanged')), ('default', t('conductor.default_is', name=view.default_labels.fleecing or t('conductor.fleecing_off'))), ('off', t('conductor.fleecing_off'))]) }}
+  {{ fleecing_select('fleecing', {'value': 'default', 'options': bulk.options, 'stale': none, 'labels': bulk.labels}, [('', t('conductor.unchanged')), ('default', t('conductor.default_is', name=view.default_labels.fleecing or t('conductor.fleecing_off'))), ('off', t('conductor.fleecing_off'))]) }}
   {%- endif %}
 </label>
 {%- endmacro %}

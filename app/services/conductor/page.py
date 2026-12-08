@@ -28,6 +28,7 @@ from app.services.conductor import settings as chain
 from app.services.conductor.prefill import KEEP_KEYS
 from app.services.conductor.settings import GuestPlan, resolve_guest
 from app.services.conductor.storages import fleecing_candidates
+from app.services.conductor.storages import labels as storage_labels
 from app.services.proxmox_progress import APP_TIMEZONE
 
 logger = logging.getLogger(__name__)
@@ -375,11 +376,12 @@ def _fleecing_word(value: str | None) -> str:
     return "default" if value is None else value or "off"
 
 
-def _fleecing_choice(value: str, options: list[str]) -> dict[str, Any]:
+def _fleecing_choice(value: str, options: list[str], labels: Mapping[str, str] | None = None) -> dict[str, Any]:
     """One fleecing select: the value shown and, when it is a storage the
-    cluster no longer offers, that value (it stays selectable, marked)."""
+    cluster no longer offers, that value (it stays selectable, marked). `labels`: what an option reads
+    where its id alone does not say it ("local-lvm | pve/data", storages.labels)."""
     stale = value if value not in ("default", "off", "") and value not in options else None
-    return {"value": value, "options": options, "stale": stale}
+    return {"value": value, "options": options, "stale": stale, "labels": dict(labels or {})}
 
 
 def _fleecing(
@@ -389,15 +391,16 @@ def _fleecing(
     shown_nodes: Mapping[str, str | None],
     guest_values: Iterable[str | None] = (),
 ) -> dict[str, Any]:
+    labels = storage_labels(pve_storages)
     nodes_view = [
         {
             "name": node,
-            **_fleecing_choice(_fleecing_word(shown_nodes.get(node)), fleecing_candidates(pve_storages, node)),
+            **_fleecing_choice(_fleecing_word(shown_nodes.get(node)), fleecing_candidates(pve_storages, node), labels),
         }
         for node in nodes
     ]
     return {
-        "default": _fleecing_choice(shown_default, fleecing_candidates(pve_storages)),
+        "default": _fleecing_choice(shown_default, fleecing_candidates(pve_storages), labels),
         "nodes": nodes_view,
         "nodes_open": any(n["value"] != "default" for n in nodes_view),
         # the fleecing storages in use that preallocate their images (a backup of a large disk aborts on them)
@@ -762,7 +765,7 @@ def _guest_form(
         if route_id and route_id not in route_ids
         else None,
         "fleecing_default": fleecing_default,
-        "fleecing": _fleecing_choice(values["fleecing"], options),
+        "fleecing": _fleecing_choice(values["fleecing"], options, storage_labels(pve_storages)),
         "node": node,
     }
 

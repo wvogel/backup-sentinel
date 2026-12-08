@@ -83,7 +83,11 @@ INSERT INTO pve_storages (cluster_id, storage_id, type, content, nodes, shared, 
  (1, 'nfs-fleece', 'nfs', '{images,iso}', '{pve02-frankfurt}', false, false),
  (1, 'local', 'dir', '{iso,backup,vztmpl}', '{}', false, false),
  (1, 'pbs-frankfurt.nas-x1-volume1', 'pbs', '{backup}', '{}', false, false),
+ (1, 'local-lvm', 'lvmthin', '{images,rootdir}', '{}', false, false),
  (1, 'pbs-frankfurt.nas-x1-volume2', 'pbs', '{backup}', '{}', false, false);
+-- the pool behind a storage id, as PVE's storage list names it (shown beside the id in the fleecing selects)
+UPDATE pve_storages SET backing = 'pve/data' WHERE cluster_id = 1 AND storage_id = 'local-lvm';
+UPDATE pve_storages SET backing = 'rpool/data' WHERE cluster_id = 1 AND storage_id = 'local-zfs';
 UPDATE backup_events SET storages = ARRAY['pbs-frankfurt.nas-x1-volume1'] WHERE started_at >= now() - interval '7 days';
 UPDATE backup_events SET storages = ARRAY['pbs-frankfurt.nas-x1-volume1', 'pbs-frankfurt.nas-x1-volume2']
 WHERE started_at >= now() - interval '7 days' AND vm_id = (SELECT id FROM vms WHERE vmid = 112);

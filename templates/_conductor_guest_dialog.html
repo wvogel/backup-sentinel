@@ -21,7 +21,7 @@
       </div>
       <div class="conductor-fields" data-section="cadence">{{ cadence_field(conductor, none) }}{{ hourly_fields(none) }}</div>
       <div class="conductor-fields conductor-more" data-section="more">
-        {{ fleecing_field(conductor, none, conductor.fleecing.default.options) }}
+        {{ fleecing_field(conductor, none, conductor.fleecing.default) }}
         <div class="conductor-retention">
           <label class="conductor-checkline"><input type="checkbox" name="retention_change" value="1"><span>{{ t('conductor.retention_change') }}</span></label>
           {{ retention_fields(conductor, none, none) }}

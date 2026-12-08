@@ -112,14 +112,15 @@
   let allFleecing = null;
   function setFleecing(nodes) {
     const select = field("fleecing");
-    allFleecing ??= [...select.options].filter((o) => !fixedFleecing.includes(o.value)).map((o) => o.value);
+    // [id, text]: the text may name the pool behind the id ("local-lvm | pve/data")
+    allFleecing ??= [...select.options].filter((o) => !fixedFleecing.includes(o.value)).map((o) => [o.value, o.text]);
     for (const option of [...select.options]) if (!fixedFleecing.includes(option.value)) option.remove();
     let names = allFleecing;
     for (const node of nodes) {
       const usable = data.fleecing_by_node[node] || [];
-      names = names.filter((name) => usable.includes(name));
+      names = names.filter(([name]) => usable.includes(name));
     }
-    for (const name of names) select.append(new Option(name, name));
+    for (const [name, text] of names) select.append(new Option(text, name));
   }
 
   function openBulk(section) {

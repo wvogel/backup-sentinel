@@ -1,7 +1,12 @@
 """The cluster's storages and which of them can hold a fleecing image (pure)."""
 
+from pathlib import Path
+
 from app.services import proxmox
+from app.services.conductor import storages
 from app.services.conductor.storages import fleecing_candidates, usable_on
+
+ROOT = Path(__file__).resolve().parents[1]
 
 CONFIG = [
     {"storage": "local-zfs", "type": "zfspool", "content": "images,rootdir"},
@@ -24,7 +29,7 @@ def test_pve_storages_keeps_every_storage_with_its_facts():
     assert set(by_id) == {"local-zfs", "ceph-vm", "nfs-fleece", "local", "pbs-a", "pbs-images", "old-nfs"}
     assert by_id["local-zfs"] == {
         "storage_id": "local-zfs", "type": "zfspool", "content": ["images", "rootdir"], "nodes": [],
-        "shared": False, "disabled": False, "prune_backups": "", "preallocation": "",
+        "shared": False, "disabled": False, "prune_backups": "", "preallocation": "", "backing": "",
     }  # fmt: skip
     assert by_id["ceph-vm"]["shared"] is True
     assert by_id["nfs-fleece"]["nodes"] == ["pve1", "pve2"]
@@ -43,6 +48,7 @@ def test_pve_storages_survives_odd_values():
             "disabled": False,
             "prune_backups": "",
             "preallocation": "",
+            "backing": "",
         }
     ]
 
@@ -61,3 +67,43 @@ def test_usable_on_means_no_restriction_or_the_node_is_listed():
     assert usable_on({"nodes": ["pve1"]}, "pve1")
     assert not usable_on({"nodes": ["pve1"]}, "pve2")
     assert usable_on({"nodes": ["pve1"]}, None)
+
+
+def test_the_pool_behind_a_storage_id():
+    """PVE's disk views name the thin pool ("data"), the selects the storage id ("local-lvm"): both are shown."""
+    config = [
+        {"storage": "local-lvm", "type": "lvmthin", "thinpool": "data", "vgname": "pve", "content": "images,rootdir"},
+        {"storage": "vg-fast", "type": "lvm", "vgname": "fast", "content": "images"},
+        {"storage": "local-zfs", "type": "zfspool", "pool": "rpool/data", "content": "images"},
+        {"storage": "tank", "type": "zfspool", "pool": "tank", "content": "images"},
+        {"storage": "ceph-vm", "type": "rbd", "pool": "vm", "content": "images"},
+        {"storage": "nas", "type": "nfs", "export": "/volume1/x", "path": "/mnt/pve/nas", "content": "images"},
+    ]
+    stored = proxmox.pve_storages(config)
+    assert {s["storage_id"]: s["backing"] for s in stored} == {
+        "local-lvm": "pve/data", "vg-fast": "fast", "local-zfs": "rpool/data", "tank": "tank", "ceph-vm": "vm", "nas": "",
+    }  # fmt: skip
+    # a pool of the storage's own name and a storage without one keep the bare id
+    assert storages.labels(stored) == {
+        "local-lvm": "local-lvm | pve/data",
+        "vg-fast": "vg-fast | fast",
+        "local-zfs": "local-zfs | rpool/data",
+        "ceph-vm": "ceph-vm | vm",
+    }
+    assert storages.labels([{"storage_id": "old"}]) == {}  # a row from before the column
+
+
+def test_fleecing_selects_name_the_pool():
+    from app.services.conductor import page
+
+    stored = proxmox.pve_storages(
+        [{"storage": "local-lvm", "type": "lvmthin", "thinpool": "data", "vgname": "pve", "content": "images"}]
+    )
+    view = page._fleecing(stored, ["pve1"], "local-lvm", {})
+    assert view["default"]["labels"] == {"local-lvm": "local-lvm | pve/data"}
+    assert view["nodes"][0]["labels"] == {"local-lvm": "local-lvm | pve/data"}
+    macros = (ROOT / "templates" / "_conductor_macros.html").read_text()
+    assert "(choice.labels or {}).get(storage, storage)" in macros
+    # the selection dialog rebuilds its options per node: it keeps each option's text, not only its id
+    script = (ROOT / "static" / "js" / "conductor.js").read_text()
+    assert "select.append(new Option(text, name))" in script

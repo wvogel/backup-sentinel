@@ -366,6 +366,21 @@ def storage_retention(config: dict[str, Any]) -> str:
     return f"maxfiles={files}" if files and files != "0" else ""
 
 
+def storage_backing(storage: Mapping[str, Any]) -> str:
+    """What a storage's id stands for on the node, where PVE's other views name that instead of the id:
+    the thin pool of an LVM-thin storage ("pve/data" behind `local-lvm`), the volume group of an LVM one,
+    the pool of a ZFS or Ceph one. '' for every other type (a path or an export is no second name)."""
+    kind = str(storage.get("type") or "")
+    vg, thin, pool = (str(storage.get(k) or "") for k in ("vgname", "thinpool", "pool"))
+    if kind == "lvmthin":
+        return f"{vg}/{thin}" if vg and thin else thin or vg
+    if kind == "lvm":
+        return vg
+    if kind in ("zfspool", "rbd", "cephfs"):
+        return pool
+    return ""
+
+
 def pve_storages(storage_config: list[dict[str, Any]], retention: dict[str, str] | None = None) -> list[dict[str, Any]]:
     """Every storage of the config: {"storage_id", "type", "content" (list),
     "nodes" (list, empty = all nodes), "shared", "disabled", "prune_backups"} - the last is the storage's own
@@ -385,6 +400,7 @@ def pve_storages(storage_config: list[dict[str, Any]], retention: dict[str, str]
             "prune_backups": retention.get(str(s["storage"])) or storage_retention(s),
             # how new images are preallocated ('' = not set: PVE's default, metadata)
             "preallocation": str(s.get("preallocation") or ""),
+            "backing": storage_backing(s),
         }
         for s in storage_config
         if isinstance(s, dict) and s.get("storage")

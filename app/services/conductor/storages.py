@@ -13,6 +13,16 @@ def usable_on(storage: Mapping[str, Any], node: str | None) -> bool:
     return not nodes or node is None or node in nodes
 
 
+def labels(storages: Iterable[Mapping[str, Any]]) -> dict[str, str]:
+    """{storage id: "id | pool"} for the storages whose id stands for a pool of another name
+    (`backing`, app.services.proxmox.storage_backing); the others are shown by their id alone."""
+    return {
+        s["storage_id"]: f"{s['storage_id']} | {s['backing']}"
+        for s in storages
+        if s.get("backing") and s["backing"] != s["storage_id"]
+    }
+
+
 def fleecing_candidates(storages: Iterable[Mapping[str, Any]], node: str | None = None) -> list[str]:
     """Names of the enabled non-PBS storages that hold guest images, sorted;
     with `node`, only those usable on that node."""

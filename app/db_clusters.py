@@ -705,8 +705,8 @@ def replace_pve_storages(cluster_id: int, storages: list[dict[str, Any]]) -> Non
         cur.executemany(
             """
             INSERT INTO pve_storages
-                (cluster_id, storage_id, type, content, nodes, shared, disabled, prune_backups, preallocation)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING
+                (cluster_id, storage_id, type, content, nodes, shared, disabled, prune_backups, preallocation, backing)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING
             """,
             [
                 (
@@ -719,6 +719,7 @@ def replace_pve_storages(cluster_id: int, storages: list[dict[str, Any]]) -> Non
                     bool(s["disabled"]),
                     str(s.get("prune_backups") or ""),
                     str(s["preallocation"]) if s.get("preallocation") is not None else "?",
+                    str(s.get("backing") or ""),
                 )
                 for s in storages
             ],
@@ -729,7 +730,8 @@ def replace_pve_storages(cluster_id: int, storages: list[dict[str, Any]]) -> Non
 def list_pve_storages(cluster_id: int) -> list[dict[str, Any]]:
     with connect() as conn, conn.cursor() as cur:
         cur.execute(
-            "SELECT storage_id, type, content, nodes, shared, disabled, prune_backups, preallocation FROM pve_storages"
+            "SELECT storage_id, type, content, nodes, shared, disabled, prune_backups, preallocation, backing"
+            " FROM pve_storages"
             " WHERE cluster_id = %s ORDER BY storage_id",
             (cluster_id,),
         )

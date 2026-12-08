@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.22.0] - 2026-12-08
+
+### Added
+- Fleecing selects (cluster default, per node, per guest, the selection dialog) name the pool behind a storage id: `local-lvm | pve/data` for an LVM-thin storage, likewise the volume group of an LVM storage and the pool of a ZFS or Ceph one. PVE's disk views show the pool's name, the selects showed only the id, so the storage looked as if it were not offered. The pool is read with the storage list at the next sync; until then the id stands alone.
+
 ## [v4.21.2] - 2026-12-08
 
 ### Fixed

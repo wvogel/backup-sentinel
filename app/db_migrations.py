@@ -659,6 +659,14 @@ MIGRATIONS: list[tuple[int, str, list[str]]] = [
         # preallocation on a NAS outlasts PVE's storage lock and the backup aborts. Additive.
         ["ALTER TABLE pve_storages ADD COLUMN IF NOT EXISTS preallocation TEXT NOT NULL DEFAULT '?'"],
     ),
+    (
+        50,
+        "PVE storages: what the id stands for on the node",
+        # The thin pool / volume group / ZFS or Ceph pool behind a storage id ("pve/data" behind local-lvm), as
+        # the storage list gives it ('' = none, or not read since this column exists). Shown beside the id in
+        # the fleecing selects: PVE's disk views name the pool, not the id. Additive.
+        ["ALTER TABLE pve_storages ADD COLUMN IF NOT EXISTS backing TEXT NOT NULL DEFAULT ''"],
+    ),
 ]
 
 
