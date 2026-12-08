@@ -1208,6 +1208,7 @@
   "conductor.rt_basis_guessed": "geschätzt",
   "conductor.rt_basis_left_both": "Rest nach Zeit ≈ {by_time}, nach Volumes ≈ {by_disks}",
   "conductor.rt_basis_left_time": "Rest nach Zeit ≈ {by_time} (kein Log gelesen)",
+  "conductor.rt_basis_shared": "Leitung geteilt (weitere Pulls: {n}): + {more}",
   "conductor.rt_basis_no_room": "Rest passt nicht in die bekannten Fenster",
   "conductor.rt_guess_late": "dauert länger als geschätzt (≈ {end})",
   "conductor.rt_legend_guess": "Schätzung: läuft voraussichtlich noch so lange",

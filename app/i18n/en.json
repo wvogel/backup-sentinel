@@ -1208,6 +1208,7 @@
   "conductor.rt_basis_guessed": "estimated",
   "conductor.rt_basis_left_both": "Left by time ≈ {by_time}, by volumes ≈ {by_disks}",
   "conductor.rt_basis_left_time": "Left by time ≈ {by_time} (no log read)",
+  "conductor.rt_basis_shared": "Line shared (more pulls: {n}): + {more}",
   "conductor.rt_basis_no_room": "The rest does not fit the known windows",
   "conductor.rt_guess_late": "takes longer than estimated (≈ {end})",
   "conductor.rt_legend_guess": "Estimate: will probably run this long",

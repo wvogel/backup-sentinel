@@ -634,6 +634,8 @@ def pull_basis_lines(basis: Mapping[str, Any]) -> list[str]:
         )
     else:
         lines.append(t("conductor.rt_basis_left_time", by_time=dur(basis["left_time"])))
+    if basis.get("beside"):
+        lines.append(t("conductor.rt_basis_shared", n=basis["beside"], more=dur(basis["shared"])))
     if basis.get("left", 0) > 0 and basis.get("fits") is False:
         lines.append(t("conductor.rt_basis_no_room"))
     return lines

@@ -147,8 +147,9 @@ def test_every_running_verify_and_first_pull_is_guessed_again_by_size(monkeypatc
     real = [verify, pull_, again, unknown, done]
     dryrun._guess_running(real)
     assert verify["expected_end"] == start + timedelta(seconds=7200)
-    # two pulls share 600 Mbit/s (itself among them): 90 GB at 300 Mbit/s, half of that by experience
-    assert pull_["expected_end"] == start + timedelta(seconds=int(90 * GB * 8 / 300_000_000 * 0.5))
+    # 90 GB at the line's 600 Mbit/s, half of that by experience (over that already: the pull beside it adds
+    # nothing to a rest of none)
+    assert pull_["expected_end"] == start + timedelta(seconds=int(90 * GB * 8 / 600_000_000 * 0.5))
     assert [b["expected_end"] for b in (again, unknown, done)] == [start + timedelta(hours=1)] * 3
 
 
@@ -253,6 +254,33 @@ def test_a_resumed_pull_does_not_count_the_disks_that_are_at_the_target_already(
     # the target lists scsi3 and scsi2: the disk pulled now (longer on it than its share) and one more are left
     there = {"drive-scsi3.img.fidx", "drive-scsi2.img.fidx"}
     assert dryrun.running_end(bar | {"archives_there": there}, s) == NOW + timedelta(seconds=total_s / 4)
+
+
+def test_a_short_pull_beside_a_long_one_delays_it_by_its_own_rest_only(monkeypatch) -> None:
+    """Seen live 2026-12-07: for the four minutes a small pull of another cluster ran at the same PBS, the long
+    pull's whole rest was counted at half the line - its end jumped by three days, and back when the small one
+    was through."""
+    from app.services import pbs_activity
+    from app.services.conductor import timeline_view as tv
+
+    monkeypatch.setattr(pbs_activity, "pull", lambda upid: None)
+    start = NOW - timedelta(hours=1)
+    total_s = int(400 * GB * 8 / 600_000_000)
+    long_ = Task("sync", DS_B, "", "vm/100", "", DS_A, start, True)
+    bar = {"kind": "sync", "end": None, "group": "vm/100", "host": DS_B[0], "store": DS_B[1], "ns": "",
+           "start": start, "src_host": DS_A[0], "upid": "UPID:pull"}  # fmt: skip
+    alone = state([], tasks=(long_,), line_mbit={"pbs-a": 600, "pbs-b": 600},
+                  sync_est_basis={GROUP_B: (400 * GB, 1)})  # fmt: skip
+    assert dryrun.running_end(dict(bar), alone) == start + timedelta(seconds=total_s)
+    # another pull FROM this pull's target (the PBS is its source), ten minutes long, two of them over
+    small = Task("sync", ("pbs-c", "off"), "", "vm/7", "", DS_B, NOW - timedelta(minutes=2), True)
+    beside = replace(alone, tasks=(long_, small), sync_est_s={("pbs-c", "off", "", "vm/7"): 600})
+    assert dryrun.running_end(bar, beside) == start + timedelta(seconds=total_s + 240)  # half of its 8 minutes
+    assert (bar["guess_basis"]["beside"], bar["guess_basis"]["shared"]) == (1, 240)
+    assert any("4 min" in line for line in tv.pull_basis_lines(bar["guess_basis"]))
+    # one nothing is known of: an hour of it, but never more than this pull's own rest (here: less than that)
+    unknown = replace(alone, tasks=(long_, replace(small, group="", ours=False)))
+    assert dryrun.running_end(dict(bar), unknown) == start + timedelta(seconds=total_s + (total_s - 3600) / 2)
 
 
 def test_a_running_pull_says_what_its_end_is_counted_from(monkeypatch) -> None:

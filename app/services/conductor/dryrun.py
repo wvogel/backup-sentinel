@@ -302,6 +302,30 @@ def _left_by_disks(
     return left, measured
 
 
+BESIDE_MIN_S = 300  # a pull beside this one that is over its own estimate (or has none) still takes this long
+
+
+def _shared_line_s(bar: Mapping[str, Any], key: GroupKey, state: State, left: float) -> tuple[float, int]:
+    """(seconds a running pull loses to the pulls beside it, how many those are): every other pull at one of
+    its two PBS shares the line with it - but only for what is left of that pull (its estimate less its time
+    so far and its aborted runs; `BESIDE_MIN_S` at least, one without an estimate an hour), never longer than
+    this pull's own rest. With n beside it the pull gets 1/(n+1) of the line while they run."""
+    hosts = {key[0], bar["src_host"]}
+    rest = []
+    for t in state.tasks:
+        if t.kind != "sync" or not hosts & {t.ds[0], t.src[0] if t.src else None}:
+            continue
+        other = (*t.ds, t.ns, t.group)
+        if other == key or (t.upid and t.upid == bar.get("upid")):
+            continue
+        whole = state.sync_est_s.get(other) if t.group else None
+        ran = (state.now - t.started).total_seconds() + state.pull_run_s.get(other, 0)
+        rest.append(min(left, max(BESIDE_MIN_S, (whole or UNKNOWN_S) - ran)))
+    if not rest:
+        return 0.0, 0
+    return sum(rest) / (len(rest) + 1), len(rest)
+
+
 def _pull_end(bar: dict[str, Any], key: GroupKey, state: State) -> datetime | None:
     """A running pull's end, and in `bar["guess_basis"]` what it was counted from (shown in the bar's text: an
     end that moves must say which of its figures moved)."""
@@ -310,9 +334,11 @@ def _pull_end(bar: dict[str, Any], key: GroupKey, state: State) -> datetime | No
     basis: dict[str, Any] = {}
     if key in state.sync_est_basis:  # a first pull: by size, the line shared as it is now
         size = state.sync_est_basis[key][0]
-        # the pull is among the running tasks itself: the line is shared by those, not by one more
-        own = {h: -1 for h in (key[0], bar["src_host"])}
-        bps = estimates.line_share(state.tasks, state.line_mbit, key[0], bar["src_host"], LINE_MBIT, own)
+        # The line as this pull has it alone. A pull beside it takes its share only while it runs
+        # (`_shared_line_s`): its share of the line right now, laid over the whole rest, doubled the time left
+        # for the minutes a small pull of another cluster ran at the same PBS (seen live 2026-12-07: the end
+        # jumped by three days and back).
+        bps = estimates.line_share((), state.line_mbit, key[0], bar["src_host"], LINE_MBIT)
         factor = state.pull_factor.get(key[:2])
         seconds = estimates.pull_seconds(size, bps, factor)
         basis |= {"source": "size", "size": size, "bps": bps, "factor": factor}
@@ -340,6 +366,10 @@ def _pull_end(bar: dict[str, Any], key: GroupKey, state: State) -> datetime | No
         left = min(left, by_disks[0])
     if by_disks is not None:
         basis |= {"left_disks": by_disks[0], "measured": by_disks[1]}
+    if basis["source"] == "size" and not bar.get("by_log") and left > 0:  # a measured pace has its neighbours in it
+        shared, beside = _shared_line_s(bar, key, state, left)
+        left += shared
+        basis |= {"shared": shared, "beside": beside}
     basis["left"] = left
     bar["guess_basis"] = basis
     if left <= 0:  # over its estimate: said as such

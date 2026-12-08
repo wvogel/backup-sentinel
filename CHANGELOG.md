@@ -5,6 +5,11 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.20.17] - 2026-12-08
+
+### Fixed
+- Run tab: the expected end of a running first pull no longer jumps by days while another pull runs at one of its two PBS. The line's share of that moment was laid over the pull's whole rest, so a neighbour of a few minutes doubled the time left, and the end fell back when it was through. A pull beside it now counts only for what is left of that pull (its tooltip says how many run beside it and what they add).
+
 ## [v4.20.16] - 2026-12-08
 
 ### Added
