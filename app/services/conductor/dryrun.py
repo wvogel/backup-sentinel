@@ -260,13 +260,15 @@ PACE_MIN_S = 300  # the disks a pull is through with took at least this long: it
 MOVED_SHARE = 0.5  # of a disk's size fetched: the disk was really transferred, not found there already
 
 
-def _left_by_disks(bar: Mapping[str, Any], seconds: float, resumed: bool, now: datetime) -> tuple[float, bool] | None:
+def _left_by_disks(
+    bar: Mapping[str, Any], seconds: float, resumed: bool, now: datetime, basis: dict[str, Any] | None = None
+) -> tuple[float, bool] | None:
     """(seconds left, measured?) of a running pull by the disks its log says it is through with (the last look
     of an open page, `pbs_activity.pull`; nothing is asked of a PBS): each disk not through yet by its size at
     the pull's own pace - the time its finished disks took (what they fetched over their rate) per byte of
     their size; in a resumed pull only the disks really fetched count, the others pass in no time because
     their chunks are there. Before such a disk is through: at the estimate's pace. The disk pulled now counts
-    less the time spent on it."""
+    less the time spent on it. `basis` takes the disks counted: how many of how many, and their bytes."""
     sizes = bar.get("archive_sizes") or {}
     total = sum(sizes.values())
     live = pbs_activity.pull(bar["upid"]) if bar.get("upid") else None
@@ -285,43 +287,61 @@ def _left_by_disks(bar: Mapping[str, Any], seconds: float, resumed: bool, now: d
     # disks the pull passes without a word: an earlier, aborted run copied them (the target lists their index)
     there = set(bar.get("archives_there") or ()) - {live.get("archive")}
     left = 0.0
+    open_n = open_bytes = 0
     for name, nominal in sizes.items():
         if name in done or name in there:
             continue
+        open_n, open_bytes = open_n + 1, open_bytes + nominal
         need = nominal * pace
         if name == live.get("archive") and since is not None:
             need = max(0.0, need - (now - since).total_seconds())
         left += need
+    if basis is not None:
+        basis |= {"disks": len(sizes), "disks_open": open_n, "bytes_open": open_bytes, "bytes": total,
+                  "disks_there": len(there & set(sizes))}  # fmt: skip
     return left, measured
 
 
 def _pull_end(bar: dict[str, Any], key: GroupKey, state: State) -> datetime | None:
+    """A running pull's end, and in `bar["guess_basis"]` what it was counted from (shown in the bar's text: an
+    end that moves must say which of its figures moved)."""
     if not bar.get("src_host"):
         return None
+    basis: dict[str, Any] = {}
     if key in state.sync_est_basis:  # a first pull: by size, the line shared as it is now
         size = state.sync_est_basis[key][0]
         # the pull is among the running tasks itself: the line is shared by those, not by one more
         own = {h: -1 for h in (key[0], bar["src_host"])}
         bps = estimates.line_share(state.tasks, state.line_mbit, key[0], bar["src_host"], LINE_MBIT, own)
-        seconds = estimates.pull_seconds(size, bps, state.pull_factor.get(key[:2]))
+        factor = state.pull_factor.get(key[:2])
+        seconds = estimates.pull_seconds(size, bps, factor)
+        basis |= {"source": "size", "size": size, "bps": bps, "factor": factor}
     else:  # pulled before: its last pull's time
         seconds = state.sync_est_s.get(key)
+        basis["source"] = "last"
     if not seconds and bar.get("expected_end") is not None:
         # Nothing to estimate from in this tick's state: the time guessed when the pull started - but counted
         # like every other (less the aborted runs, only while the route's window is open). Shown as it was
         # stored, it ran straight across the closed hours (seen live 2026-12-07: "≈ 19:10" the next evening for
         # 20 hours of work in a window of 12.5).
         seconds = (bar["expected_end"] - bar["start"]).total_seconds()
+        basis = {"source": "stored"}
     if not seconds:
         return None
     before = state.pull_run_s.get(key, 0)  # every run aborted at a window end since the last completed pull
-    left = seconds - (state.now - bar["start"]).total_seconds() - before
-    by_disks = _left_by_disks(bar, seconds, before > 0, state.now)
+    elapsed = (state.now - bar["start"]).total_seconds()
+    left = seconds - elapsed - before
+    basis |= {"seconds": seconds, "before": before, "elapsed": elapsed, "left_time": left}
+    by_disks = _left_by_disks(bar, seconds, before > 0, state.now, basis)
     if by_disks is not None and by_disks[1]:  # the pull's own pace
         left = by_disks[0]
         bar["by_log"] = True
     elif by_disks is not None:
         left = min(left, by_disks[0])
+    if by_disks is not None:
+        basis |= {"left_disks": by_disks[0], "measured": by_disks[1]}
+    basis["left"] = left
+    bar["guess_basis"] = basis
     if left <= 0:  # over its estimate: said as such
         bar.pop("by_log", None)
         return bar["start"] + timedelta(seconds=max(1, seconds - before))
@@ -329,7 +349,10 @@ def _pull_end(bar: dict[str, Any], key: GroupKey, state: State) -> datetime | No
     if route is not None:
         # The pull only runs while the route's window is open: the timeline draws its rest in those stretches.
         bar["open_spans"] = route.open_spans
-    return estimates.end_in_spans(state.now, left, route.open_spans if route is not None else ())
+    end = estimates.end_in_spans(state.now, left, route.open_spans if route is not None else ())
+    basis["windowed"] = bool(route is not None and route.open_spans)
+    basis["fits"] = end is not None
+    return end
 
 
 _guess_failed_logged = False

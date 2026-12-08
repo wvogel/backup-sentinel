@@ -255,6 +255,45 @@ def test_a_resumed_pull_does_not_count_the_disks_that_are_at_the_target_already(
     assert dryrun.running_end(bar | {"archives_there": there}, s) == NOW + timedelta(seconds=total_s / 4)
 
 
+def test_a_running_pull_says_what_its_end_is_counted_from(monkeypatch) -> None:
+    """Seen live 2026-12-07: one pull's end moved by days between two looks and nothing on the page said which
+    figure had moved. The bar carries them, and its text names each."""
+    from app.i18n import set_language
+    from app.services import pbs_activity
+    from app.services.conductor import timeline_view as tv
+
+    start = NOW - timedelta(hours=1)
+    disks = {f"drive-scsi{i}.img.fidx": 100 * GB for i in range(4)}
+    total_s = int(400 * GB * 8 / 600_000_000)
+    s = state([], tasks=(Task("sync", DS_B, "", "vm/100", "", DS_A, start, True),),
+              line_mbit={"pbs-a": 600, "pbs-b": 600}, sync_est_basis={GROUP_B: (400 * GB, 1)},
+              pull_run_s={GROUP_B: 1800})  # fmt: skip
+    bar = {"kind": "sync", "end": None, "group": "vm/100", "host": DS_B[0], "store": DS_B[1], "ns": "",
+           "start": start, "src_host": DS_A[0], "upid": "UPID:pull", "archive_sizes": disks,
+           "archives_there": {"drive-scsi3.img.fidx", "drive-scsi2.img.fidx"}}  # fmt: skip
+    live = {"archive": "drive-scsi1.img.fidx", "since": start, "done": []}
+    monkeypatch.setattr(pbs_activity, "pull", lambda upid: live)
+    dryrun.running_end(bar, s)
+    basis = bar["guess_basis"]
+    assert (basis["source"], basis["size"], basis["bps"]) == ("size", 400 * GB, 600_000_000)
+    assert (basis["seconds"], basis["before"], basis["elapsed"]) == (total_s, 1800, 3600)
+    assert basis["left_time"] == total_s - 3600 - 1800
+    assert (basis["disks"], basis["disks_open"], basis["disks_there"]) == (4, 2, 2)
+    assert basis["bytes_open"] == 200 * GB and basis["measured"] is False
+    assert basis["left"] == min(basis["left_time"], basis["left_disks"])
+    set_language("de")
+    text = tv.pull_basis_lines(basis)
+    assert text[0].startswith("Gesamt ≈ ") and "600 Mb/s" in text[0]
+    assert "in abgebrochenen Läufen" in text[1]
+    assert text[2].startswith("Volumes offen: 2/4") and "schon am Ziel: 2" in text[2] and "geschätzt" in text[2]
+    assert text[3].startswith("Rest nach Zeit ≈ ") and "nach Volumes ≈ " in text[3]
+    # no look at the log: by time alone, and said so
+    monkeypatch.setattr(pbs_activity, "pull", lambda upid: None)
+    dryrun.running_end(bar, s)
+    assert "left_disks" not in bar["guess_basis"]
+    assert "kein Log gelesen" in tv.pull_basis_lines(bar["guess_basis"])[-1]
+
+
 def test_a_pull_the_state_has_no_estimate_for_counts_its_stored_guess_in_the_open_windows(monkeypatch) -> None:
     """Seen live 2026-12-07: in the ticks whose state had nothing to estimate the pull from, the guess stored at
     its start was shown as it was - 24 h 40 min after the start, straight across the closed day."""

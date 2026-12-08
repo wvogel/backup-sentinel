@@ -5,6 +5,11 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.20.16] - 2026-12-08
+
+### Added
+- Run tab: the tooltip of a running pull names what its expected end is counted from - the total time and its source (size at the line's share, the last pull, or the guess from the start), the time run already (with the runs aborted at a window's end), the volumes still open and those at the target already, and the rest by time and by volumes. An end that moves between two looks now shows which figure moved.
+
 ## [v4.20.15] - 2026-12-07
 
 ### Fixed

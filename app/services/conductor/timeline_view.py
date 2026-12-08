@@ -531,6 +531,8 @@ def _real_tip(
                 lines.append(t("activity.eta", when=_clock(guess, tz, True)))
             else:
                 lines.append(t("conductor.rt_guess_late" if late else "conductor.rt_guess", end=_clock(guess, tz, True)))  # fmt: skip
+        if kind == "sync" and bar.get("guess_basis"):
+            lines += pull_basis_lines(bar["guess_basis"])
     elif bar.get("end_unknown"):  # over, its duration not read yet (the log of the whole PVE task)
         lines.append(t("conductor.rt_range_over", start=_clock(start, tz, True)))
     else:
@@ -591,6 +593,50 @@ def _disk(archive: str) -> str:
     """ "drive-scsi0.img.fidx" as "scsi0"; any other archive under its own name without the index suffix."""
     name = archive.removesuffix(".fidx").removesuffix(".didx").removesuffix(".blob")
     return name.removeprefix("drive-").removesuffix(".img") if name.startswith("drive-") else name
+
+
+def pull_basis_lines(basis: Mapping[str, Any]) -> list[str]:
+    """What a running pull's expected end is counted from, figure by figure: an end that moves between two
+    looks shows here which figure moved (the line's share, the runs counted as done, the disks left)."""
+
+    def dur(seconds: float) -> str:
+        return format_duration(max(0, int(seconds)))
+
+    source = basis.get("source")
+    if source == "size":
+        factor = basis.get("factor")
+        how = t(
+            "conductor.rt_basis_size",
+            size=format_size(basis["size"]),
+            rate=format_bitrate(basis["bps"] / 8),
+            factor=f"{factor:.2f}" if factor is not None else "1",
+        )
+    else:
+        how = t("conductor.rt_basis_stored" if source == "stored" else "conductor.rt_basis_last")
+    lines = [t("conductor.rt_basis_total", total=dur(basis["seconds"]), how=how)]
+    ran = t("conductor.rt_basis_ran", elapsed=dur(basis["elapsed"]))
+    if basis.get("before"):
+        ran += t("conductor.rt_basis_before", before=dur(basis["before"]))
+    lines.append(ran)
+    if "left_disks" in basis:
+        lines.append(
+            t(
+                "conductor.rt_basis_disks",
+                open=basis["disks_open"],
+                all=basis["disks"],
+                size=format_size(basis["bytes_open"]),
+                there=basis["disks_there"],
+                pace=t("conductor.rt_basis_measured" if basis.get("measured") else "conductor.rt_basis_guessed"),
+            )
+        )
+        lines.append(
+            t("conductor.rt_basis_left_both", by_time=dur(basis["left_time"]), by_disks=dur(basis["left_disks"]))
+        )
+    else:
+        lines.append(t("conductor.rt_basis_left_time", by_time=dur(basis["left_time"])))
+    if basis.get("left", 0) > 0 and basis.get("fits") is False:
+        lines.append(t("conductor.rt_basis_no_room"))
+    return lines
 
 
 def pull_live_lines(state: Mapping[str, Any], tz: tzinfo, now: datetime | None = None) -> list[str]:
