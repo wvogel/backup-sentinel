@@ -306,14 +306,14 @@ BESIDE_MIN_S = 300  # a pull beside this one that is over its own estimate (or h
 
 
 def _shared_line_s(bar: Mapping[str, Any], key: GroupKey, state: State, left: float) -> tuple[float, int]:
-    """(seconds a running pull loses to the pulls beside it, how many those are): every other pull at one of
-    its two PBS shares the line with it - but only for what is left of that pull (its estimate less its time
-    so far and its aborted runs; `BESIDE_MIN_S` at least, one without an estimate an hour), never longer than
-    this pull's own rest. With n beside it the pull gets 1/(n+1) of the line while they run."""
-    hosts = {key[0], bar["src_host"]}
+    """(seconds a running pull loses to the pulls beside it, how many those are): every other pull INTO its
+    target or OUT OF its source shares the line with it (a line is symmetric: one the other way takes nothing,
+    `estimates.line_share`) - but only for what is left of that pull (its estimate less its time so far and
+    its aborted runs; `BESIDE_MIN_S` at least, one without an estimate an hour), never longer than this pull's
+    own rest. With n beside it the pull gets 1/(n+1) of the line while they run."""
     rest = []
     for t in state.tasks:
-        if t.kind != "sync" or not hosts & {t.ds[0], t.src[0] if t.src else None}:
+        if t.kind != "sync" or not (t.ds[0] == key[0] or (t.src and t.src[0] == bar["src_host"])):
             continue
         other = (*t.ds, t.ns, t.group)
         if other == key or (t.upid and t.upid == bar.get("upid")):
@@ -337,7 +337,7 @@ def _pull_end(bar: dict[str, Any], key: GroupKey, state: State) -> datetime | No
         # The line as this pull has it alone. A pull beside it takes its share only while it runs
         # (`_shared_line_s`): its share of the line right now, laid over the whole rest, doubled the time left
         # for the minutes a small pull of another cluster ran at the same PBS (seen live 2026-12-07: the end
-        # jumped by three days and back).
+        # jumped by three days and back - and that one ran the other way, which costs nothing at all).
         bps = estimates.line_share((), state.line_mbit, key[0], bar["src_host"], LINE_MBIT)
         factor = state.pull_factor.get(key[:2])
         seconds = estimates.pull_seconds(size, bps, factor)

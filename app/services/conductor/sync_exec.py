@@ -509,8 +509,9 @@ def _estimated(run: Any, action: Action, tick: Any) -> tuple[int, tuple[int, int
         return seconds, None
     size, bps = basis
     dst, src = action.ds[0], action.src[0]
-    extra = {h: tick.started_into.get(h, 0) + tick.started_out_of.get(h, 0) - 1 for h in {dst, src}}
-    now_bps = estimates.line_share(state.tasks, state.line_mbit, dst, src, LINE_MBIT, extra)
+    # the pulls started beside it in its own direction (itself is among both counts)
+    into, out_of = tick.started_into.get(dst, 0) - 1, tick.started_out_of.get(src, 0) - 1
+    now_bps = estimates.line_share(state.tasks, state.line_mbit, dst, src, LINE_MBIT, max(0, into), max(0, out_of))
     return max(1, int(seconds * bps / max(1, now_bps))), (size, now_bps)
 
 

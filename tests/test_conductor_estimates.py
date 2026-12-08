@@ -79,8 +79,23 @@ def test_the_pulls_at_a_pbs_share_its_line_and_the_smaller_end_counts() -> None:
     lines = {"pbs-a": 600, "pbs-b": 600}
     assert estimates.line_share([], lines, "pbs-b", "pbs-a", 600) == 600_000_000
     assert estimates.line_share(running, lines, "pbs-b", "pbs-a", 600) == 200_000_000  # third pull into pbs-b
+    # pbs-a's upload carries one pull already: half of its 100 is less than a third of pbs-b's 600
     assert estimates.line_share(running, lines | {"pbs-a": 100}, "pbs-b", "pbs-a", 600) == 50_000_000
-    assert estimates.line_share([], {}, "pbs-b", "pbs-a", 600, {"pbs-b": 1}) == 300_000_000  # one started beside it
+    assert estimates.line_share([], {}, "pbs-b", "pbs-a", 600, into=1) == 300_000_000  # one started beside it
+    assert estimates.line_share([], {}, "pbs-b", "pbs-a", 600, out_of=2) == 200_000_000
+
+
+def test_a_pull_the_other_way_takes_nothing_from_the_line() -> None:
+    """Operator 2026-12-08: the line is symmetric. Pulls into a PBS share its download, pulls out of it its
+    upload; a pull out of the target (or into the source) is the other direction."""
+    lines = {"pbs-a": 600, "pbs-b": 600}
+    out_of_target = Task("sync", ("pbs-c", "s"), "", "vm/1", "", DS_B, NOW, True)
+    into_source = Task("sync", DS_A, "", "vm/2", "", ("pbs-c", "s"), NOW, True)
+    assert estimates.line_share([out_of_target, into_source], lines, "pbs-b", "pbs-a", 600) == 600_000_000
+    into_target = Task("sync", DS_B, "", "vm/3", "", ("pbs-c", "s"), NOW, True)
+    out_of_source = Task("sync", ("pbs-c", "s"), "", "vm/4", "", DS_A, NOW, True)
+    assert estimates.line_share([into_target], lines, "pbs-b", "pbs-a", 600) == 300_000_000
+    assert estimates.line_share([out_of_source], lines, "pbs-b", "pbs-a", 600) == 300_000_000
 
 
 def test_a_first_pull_is_the_newest_snapshot_over_its_share_of_the_line() -> None:
@@ -259,7 +274,7 @@ def test_a_resumed_pull_does_not_count_the_disks_that_are_at_the_target_already(
 def test_a_short_pull_beside_a_long_one_delays_it_by_its_own_rest_only(monkeypatch) -> None:
     """Seen live 2026-12-07: for the four minutes a small pull of another cluster ran at the same PBS, the long
     pull's whole rest was counted at half the line - its end jumped by three days, and back when the small one
-    was through."""
+    was through. (That one pulled OUT OF the long pull's target: the other direction, which costs nothing.)"""
     from app.services import pbs_activity
     from app.services.conductor import timeline_view as tv
 
@@ -272,9 +287,13 @@ def test_a_short_pull_beside_a_long_one_delays_it_by_its_own_rest_only(monkeypat
     alone = state([], tasks=(long_,), line_mbit={"pbs-a": 600, "pbs-b": 600},
                   sync_est_basis={GROUP_B: (400 * GB, 1)})  # fmt: skip
     assert dryrun.running_end(dict(bar), alone) == start + timedelta(seconds=total_s)
-    # another pull FROM this pull's target (the PBS is its source), ten minutes long, two of them over
-    small = Task("sync", ("pbs-c", "off"), "", "vm/7", "", DS_B, NOW - timedelta(minutes=2), True)
-    beside = replace(alone, tasks=(long_, small), sync_est_s={("pbs-c", "off", "", "vm/7"): 600})
+    # a pull OUT OF this pull's target is the other direction: nothing (the case seen live)
+    other_way = Task("sync", ("pbs-c", "off"), "", "vm/7", "", DS_B, NOW - timedelta(minutes=2), True)
+    away = replace(alone, tasks=(long_, other_way), sync_est_s={("pbs-c", "off", "", "vm/7"): 600})
+    assert dryrun.running_end(dict(bar), away) == start + timedelta(seconds=total_s)
+    # another pull INTO this pull's target, ten minutes long, two of them over
+    small = Task("sync", (DS_B[0], "other"), "", "vm/7", "", ("pbs-c", "off"), NOW - timedelta(minutes=2), True)
+    beside = replace(alone, tasks=(long_, small), sync_est_s={(DS_B[0], "other", "", "vm/7"): 600})
     assert dryrun.running_end(bar, beside) == start + timedelta(seconds=total_s + 240)  # half of its 8 minutes
     assert (bar["guess_basis"]["beside"], bar["guess_basis"]["shared"]) == (1, 240)
     assert any("4 min" in line for line in tv.pull_basis_lines(bar["guess_basis"]))

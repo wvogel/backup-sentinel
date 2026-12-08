@@ -5,6 +5,11 @@ All notable changes to Backup Sentinel are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.20.18] - 2026-12-08
+
+### Fixed
+- A pull's share of the line counts each direction on its own: the pulls into a PBS share its download, the pulls out of it its upload. Until now every pull at a PBS counted, so a pull out of a pull's target halved its line in the estimate although it runs the other way and costs it nothing. This also reaches the plan: a first pull's estimate (which decides whether it still fits its window) no longer doubles for a pull in the opposite direction. The limits on how many pulls run per PBS were per direction already.
+
 ## [v4.20.17] - 2026-12-08
 
 ### Fixed

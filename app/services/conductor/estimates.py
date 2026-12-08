@@ -5,8 +5,8 @@ Backup Sentinel's own finished verifies there (`verify_rates`: seconds per byte,
 datastore without one of its own borrows the median of the others.
 
 A first pull of a group: the newest source snapshot's size (a pull copies with `transfer-last=1`) over the
-pull's share of the line (`line_share`: each PBS has one line, up and down alike, and the pulls running at a
-PBS share it evenly), times what earlier first pulls into the datastore really needed of that
+pull's share of the line (`line_share`: each PBS has one symmetric line; the pulls into a PBS share its
+download, the pulls out of it its upload), times what earlier first pulls into the datastore really needed of that
 (`pull_factors`: zeros, compression and chunks already there make a pull move less than the snapshot's size).
 A group pulled before keeps the duration of its last pull (`offsite_observe`).
 
@@ -103,18 +103,23 @@ def line_share(
     dst: str,
     src: str,
     default: int,
-    extra: Mapping[str, int] | None = None,
+    into: int = 0,
+    out_of: int = 0,
 ) -> int:
-    """The bit/s a NEW pull from `src` into `dst` gets: each PBS's line split evenly over the pulls that run
-    at it (as target or source) and this one; the smaller of both ends. `extra`: pbs_host -> pulls started
-    beside it that `tasks` does not show yet (-1: the pull asked about is itself among `tasks`)."""
-    tasks = list(tasks)
-
-    def share(host: str) -> float:
-        running = sum(1 for t in tasks if t.kind == "sync" and host in (t.ds[0], t.src[0] if t.src else None))
-        return int(lines.get(host) or default) * 1_000_000 / max(1, running + (extra or {}).get(host, 0) + 1)
-
-    return int(min(share(dst), share(src)))
+    """The bit/s a NEW pull from `src` into `dst` gets. A line is symmetric, so each direction is shared on
+    its own: `dst`'s download by the pulls INTO it, `src`'s upload by the pulls OUT OF it, and this one; the
+    smaller of both. A pull the other way (out of `dst`, into `src`) takes nothing from it (operator
+    2026-12-08: a pull out of the target moved the pull into it by less than 1 %). `into` / `out_of`: pulls
+    started beside it in that direction that `tasks` does not show yet."""
+    tasks = [t for t in tasks if t.kind == "sync"]
+    down = sum(1 for t in tasks if t.ds[0] == dst) + into
+    up = sum(1 for t in tasks if t.src and t.src[0] == src) + out_of
+    return int(
+        min(
+            int(lines.get(dst) or default) * 1_000_000 / max(1, down + 1),
+            int(lines.get(src) or default) * 1_000_000 / max(1, up + 1),
+        )
+    )
 
 
 def pull_seconds(size: int | None, bps: int, factor: float | None) -> int | None:
