@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.22.2] - 2026-12-08
+
+### Fixed
+- Tests: the restore queue's wait reasons and the banner's error states live in memory and are forgotten after every test. Run one after the other on one database (GitHub's CI), a reason left by an earlier test showed under a later test's run of the same id. No change in the application's behaviour.
+
 ## [v4.22.1] - 2026-12-08
 
 ### Added

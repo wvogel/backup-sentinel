@@ -519,6 +519,12 @@ _waits: dict[int, tuple[str, str]] = {}
 _DISABLED = re.compile(r"storage '([^']+)' is disabled")
 
 
+def reset_waits() -> None:
+    """Forget every reason (tests)."""
+    with _wait_lock:
+        _waits.clear()
+
+
 def queue_wait(run_id: int) -> tuple[str, str] | None:
     with _wait_lock:
         return _waits.get(run_id)
