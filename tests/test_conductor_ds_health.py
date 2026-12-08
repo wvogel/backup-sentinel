@@ -35,7 +35,12 @@ def test_a_group_is_covered_when_the_planner_would_not_verify_it_now() -> None:
     cover = ds_health.verify_cover(state([], datastores=[d], snaps=snaps), d)
     assert (cover["all"], cover["ok"], cover["pct"], cover["level"]) == (4, 2, 50, "warn")
     assert [(r["group"], r["status"]) for r in cover["open"]] == [("vm/3", "late"), ("vm/2", "open")]
-    assert cover["open"][0]["since"] == NOW - 4 * DAY  # when its turn came, not when the snapshot was written
+    # when its turn came (half a day before the full five days, as the planner counts), not when the snapshot
+    # was written - and never a time still ahead
+    assert cover["open"][0]["since"] == NOW - 4 * DAY - timedelta(hours=12)
+    just = {group(8): (snap(NOW - 6 * DAY, verified=NOW - 5 * DAY + timedelta(hours=6)), snap(NOW - DAY))}
+    (row,) = ds_health.verify_cover(state([], datastores=[d], snaps=just), d)["open"]
+    assert (row["status"], row["since"]) == ("open", NOW - timedelta(hours=6))
 
 
 def test_a_failed_verification_is_never_covered_and_the_share_is_truncated() -> None:
@@ -90,7 +95,7 @@ def test_the_chips_name_the_share_the_open_groups_with_their_guests_and_the_over
     assert (verify["text"], verify["cls"]) == ("Verify 50 %", "")  # yellow: a late group
     assert verify["tip"].splitlines() == [
         "Verify aktuell: 1 von 2 Gruppen",
-        "app-server vm/3 · überfällig seit 24.11. 21:00",
+        "app-server vm/3 · überfällig seit 24.11. 09:00",
     ]
     assert (gc["text"], gc["cls"]) == ("⚠ GC", "is-critical")
     assert gc["tip"].splitlines() == [

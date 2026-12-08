@@ -55,7 +55,10 @@ def verify_cover(state: State, d: Datastore, places: Collection[Place] | None = 
             since = min(_open_since(s, d) for s in pending)
             last = max((s.verified for s in snaps if s.verified is not None), default=None)
             if last is not None and d.verify_every_days:  # its turn came with the cadence, not with the snapshot
-                since = max(since, last + timedelta(days=d.verify_every_days))
+                # the planner's turn comes VERIFY_EVERY_SLACK before the full days (seen live: "open since" a
+                # time twelve hours ahead)
+                since = max(since, last + timedelta(days=d.verify_every_days) - planner.VERIFY_EVERY_SLACK)
+            since = min(since, now)
             late = now - since > timedelta(days=LATE_DAYS)
             rest.append({"ns": key[2], "group": key[3], "since": since, "status": "late" if late else "open"})
         else:
