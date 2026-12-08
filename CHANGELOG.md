@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.24.0] - 2026-12-08
+
+### Fixed
+- A pull that was begun is finished with the same snapshot. Between two nights of a large pull aborted at its window's end, Backup Sentinel's own verify at the source marked a newer snapshot; with `transfer-last=1` and `verified-only` PBS then began that one from its first volume, and a guest larger than a few windows never got through. While the unfinished snapshot of a pull lies at the target, the group is no longer verified at the source (as long as that snapshot is the newest verified one there), and it is pruned neither at the source nor at the target, whatever its retention says - for at most 14 days from the snapshot's time, on a route that is active or in dry run. The Run tab names the waiting verifies.
+- The tooltip of a running pull no longer says that volumes an earlier pull fetched of an older snapshot are *not current* and only *matched* (v4.23.0). That was wrong: PBS skips only the complete volumes of the very snapshot it pulls and fetches every volume of another snapshot whole. The pace of a resumed pull still comes from the volumes the earlier runs fetched whole.
+
 ## [v4.23.0] - 2026-12-08
 
 ### Added

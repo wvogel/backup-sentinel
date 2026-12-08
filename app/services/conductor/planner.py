@@ -90,6 +90,15 @@ takes the whole window (no fit check); while one into a datastore is still due, 
 slow destination no verify starts that would still run when the pull's next window opens (an unknown estimate:
 none), within the same days. A running verify is never aborted for it. `pull_waits` names these holds.
 
+A pull that was begun is finished with THE SAME snapshot (`pinned`): PBS's sync job cannot be told which snapshot to
+copy - with `transfer-last=1` and `verified-only` it takes the newest verified one, and a snapshot it has not copied
+before it fetches whole (it skips only the volumes of the very snapshot that are complete at the target). So while
+the unfinished snapshot of a pull lies at the target and its source snapshot is the newest verified one there, the
+SOURCE group is not verified (a verify would mark a newer snapshot, the next pull would begin that one from its
+first volume: seen live 2026-12-08, a 10 TiB guest began anew after two nights) and neither the source group nor
+the target group is pruned, whatever their retention says (the snapshot and what was fetched of it must stay) -
+for at most PIN_DAYS from the snapshot's time, on a route that pulls.
+
 Verify cadence: a group is verified every `Datastore.verify_every_days` days (one task for the snapshots written
 since), planned anew every cycle - the longest group first after the night's backups, then only what is expected
 to end before the next backup day starts (`_verify_order`).
@@ -587,6 +596,47 @@ def _nothing_new(ctx: _Ctx, g: Guest) -> bool:
 # --- end stage 4 ---
 
 
+PIN_DAYS = 14  # a begun pull holds its source snapshot this long (from the snapshot's time)
+
+
+def _pinned_at(ctx: _Ctx, g: Guest) -> datetime | None:
+    """The time of the snapshot the guest's pull was begun with and has not finished (module docstring): the
+    newest unfinished snapshot at its offsite group, newer than every finished copy there, that the source still
+    has finished and encrypted - on a route that pulls, not older than PIN_DAYS. None: nothing begun."""
+    if g.offsite is None or g.target is None or g.route_id is None:
+        return None
+    r = next((r for r in ctx.state.routes if r.id == g.route_id), None)
+    if r is None or r.mode not in _ACTIVE_MODES:
+        return None
+    there = ctx.state.snaps.get(g.offsite) or ()
+    copied = max((s.time for s in there if s.ended is not None), default=None)
+    begun = max((s.time for s in there if s.ended is None and (copied is None or s.time > copied)), default=None)
+    if begun is None or ctx.state.now - begun >= timedelta(days=PIN_DAYS):
+        return None
+    if not any(s.time == begun and s.encrypted for s in finished(ctx.state.snaps.get(g.target))):
+        return None
+    return begun
+
+
+def pinned(ctx: _Ctx, key: GroupKey) -> datetime | None:
+    """`_pinned_at` for a group that is the source or the target of a begun pull (the latest, if several)."""
+    found = [at for g in ctx.writers().get(key, ()) if (at := _pinned_at(ctx, g)) is not None]
+    return max(found, default=None)
+
+
+def _pin_holds_verify(ctx: _Ctx, key: GroupKey) -> bool:
+    """The SOURCE group of a begun pull is not verified while the pinned snapshot is its newest verified one: a
+    verify would mark a newer snapshot and PBS would begin that one. Where a newer one is verified already (or
+    the pinned one is not), holding the verify keeps nothing."""
+    for g in ctx.writers().get(key, ()):
+        if g.target != key or (at := _pinned_at(ctx, g)) is None:
+            continue
+        newest = _newest_pullable(ctx.state.snaps.get(key))
+        if newest is not None and newest.time == at:
+            return True
+    return False
+
+
 def _sync_candidates(ctx: _Ctx) -> list[tuple[Guest, Route]]:
     routes = {r.id: r for r in ctx.state.routes}
     out = []
@@ -775,6 +825,7 @@ VERIFY_WAIT_LEAD_MAX = timedelta(hours=8)  # a verify never waits longer than th
 VERIFY_WAIT_MAX = timedelta(hours=12)  # nor for a pending write: from the backup day's start / the snapshot's end
 WAIT_BACKUP = "backup"
 WAIT_PULL = "pull"
+WAIT_PINNED = "pinned"  # the group is the source of a begun pull: no verify until its snapshot is copied
 
 
 def _next_backup(ctx: _Ctx, g: Guest) -> datetime | None:
@@ -834,8 +885,11 @@ def _next_pull(ctx: _Ctx, g: Guest) -> datetime | None:
 
 
 def verify_wait(ctx: _Ctx, key: GroupKey) -> str:
-    """Why a verify of the group waits now (WAIT_BACKUP / WAIT_PULL), "" when it does not: a write of the
-    group is pending or would start before the verify ended (see the module docstring)."""
+    """Why a verify of the group waits now (WAIT_PINNED / WAIT_BACKUP / WAIT_PULL), "" when it does not: the
+    group is the source of a begun pull (`_pin_holds_verify`), or a write of the group is pending or would
+    start before the verify ended (see the module docstring)."""
+    if _pin_holds_verify(ctx, key):
+        return WAIT_PINNED
     est = ctx.state.verify_est_s.get(key) or VERIFY_DEFAULT_S
     horizon = ctx.state.now + min(timedelta(seconds=est) + VERIFY_WAIT_MARGIN, VERIFY_WAIT_LEAD_MAX)
     for g in ctx.writers().get(key, ()):
@@ -1168,6 +1222,7 @@ def _plan_prunes(ctx: _Ctx) -> None:
             and _prune_due(ctx, k)
             and not _group_busy(ctx, k)
             and not _held_back(ctx, "prune", k)
+            and pinned(ctx, k) is None  # source or target of a begun pull: not pruned, whatever the retention
             and ctx.state.retention.get(k)  # no resolved retention: not pruned
         ]
         for key in sorted(due, key=lambda k: _prune_order(ctx, k))[:MAX_PRUNES_PER_DATASTORE]:

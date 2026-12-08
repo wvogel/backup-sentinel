@@ -549,7 +549,9 @@ def test_what_earlier_pulls_left_at_the_target_is_told_apart() -> None:
     assert set(dryrun.earlier_fetched(rows, _OLD)) == {"drive-scsi1.img.fidx"}
 
 
-def test_a_resumed_pull_of_a_newer_snapshot_counts_and_names_the_volumes_by_what_is_there(monkeypatch) -> None:
+def test_a_resumed_pull_takes_its_pace_from_the_volumes_the_runs_before_fetched_whole(monkeypatch) -> None:
+    """Seen live 2026-12-08: the resumed pull was of a newer snapshot and fetched every volume again, at the
+    pace the runs before had (the line's guess said otherwise). Nothing says "only what changed" any more."""
     from app.i18n import set_language
     from app.services import pbs, pbs_activity
     from app.services.conductor import timeline_view as tv
@@ -568,26 +570,10 @@ def test_a_resumed_pull_of_a_newer_snapshot_counts_and_names_the_volumes_by_what
     monkeypatch.setattr(pbs_activity, "pull", lambda upid: live)
     dryrun.running_end(bar, s)
     basis = bar["guess_basis"]
-    assert basis["stale"] == ["drive-scsi3.img.fidx", "drive-scsi2.img.fidx"]
-    assert basis["partial"] == ["drive-scsi1.img.fidx"] and basis["absent"] == ["drive-scsi0.img.fidx"]
-    assert basis["stale_at"] == _OLD and basis["changed"] is None
-    # the pace is the one the runs before fetched whole volumes at (60 MiB/s), not the line's guess
-    assert basis["measured"] is True
+    assert basis["measured"] is True and basis["disks_open"] == 4
     per_disk = 100 * gib * ((90 + 95) * gib / (60 * 1024**2)) / (200 * gib)
     # the volume it is on has taken longer than a whole fetch already: nothing counted for it any more
     assert basis["left_disks"] == pytest.approx(3 * per_disk)
     set_language("de")
-    text = tv.pull_basis_lines(basis, UTC)
-    assert "nicht aktuell: scsi3 scsi2 · 200 GiB · Stand 02.12. · Änderung noch nicht gemessen" in text
-    assert "teilweise vorhanden: scsi1 · 100 GiB" in text and "nicht vorhanden: scsi0 · 100 GiB" in text
-    stale = {n for n, e in bar["archives_earlier"].items() if e["done"]}
-    assert tv.pull_live_lines(live, UTC, NOW, stale)[0].startswith("gleicht ab scsi3 · seit ")
-    assert tv.pull_live_lines(live | {"archive": "drive-scsi0.img.fidx"}, UTC, NOW, stale)[0].startswith("zieht scsi0")
-    # the first such volume is through with 5 GiB of 100: the other one of that kind counts with that share
-    live |= {"archive": "drive-scsi2.img.fidx", "since": NOW,
-             "done": [{"archive": "drive-scsi3.img.fidx", "bytes": 5 * gib, "rate": 60 * 1024**2}]}  # fmt: skip
-    dryrun.running_end(bar, s)
-    basis = bar["guess_basis"]
-    assert basis["stale"] == ["drive-scsi2.img.fidx"] and basis["changed"] == pytest.approx(0.05)
-    assert basis["left_disks"] == pytest.approx(per_disk * (0.05 + 2))
-    assert any("≈ 5 % geändert" in line for line in tv.pull_basis_lines(basis, UTC))
+    text = "\n".join(tv.pull_basis_lines(basis) + tv.pull_live_lines(live, UTC, NOW))
+    assert "zieht scsi3 · seit " in text and "gleicht ab" not in text and "nicht aktuell" not in text

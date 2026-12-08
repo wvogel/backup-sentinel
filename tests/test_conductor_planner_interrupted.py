@@ -213,3 +213,75 @@ def test_the_run_tab_names_a_gc_and_a_verify_held_for_an_interrupted_pull() -> N
         "GC waits: the interrupted sync of vm/100 into pbs-b | store-b is resumed first (at most until 10.12. 21:00).",
         "Verify on pbs-b | store-b waits: the interrupted sync of vm/100 goes first (sync window from 29.11. 01:00).",
     ]
+
+
+# --- rule 4: a begun pull is finished with THE SAME snapshot: its source is not verified, neither end pruned ---
+
+SRC = (*DS_A, "", "vm/100")
+BEGUN = DONE - timedelta(days=2)  # the snapshot the pull was begun with (verified, the newest verified one)
+
+
+def pin_state(*, begun=True, source=None, there=None, routes=(CLOSED,)):
+    from app.services.conductor.model import Snap
+
+    g = sguest(100)
+    src = source or (vsnap(BEGUN - timedelta(days=5)), vsnap(BEGUN), vsnap(DONE, verified=None))
+    off = there if there is not None else ((Snap(BEGUN, None, None, True),) if begun else ())
+    return state(
+        [g],
+        datastores=[ds(DS_A, last_gc_end=NOW - timedelta(days=1)), ds(DS_B, last_gc_end=NOW - timedelta(days=1))],
+        snaps={SRC: src, MINE: off},
+        routes=routes,
+    )
+
+
+def prunes(actions):
+    return [(a.ds, a.group) for a in kinds(actions, "prune")]
+
+
+def test_the_source_of_a_begun_pull_is_not_verified_and_says_so() -> None:
+    """Seen live 2026-12-08: between two nights of a 10 TiB pull the source's verify marked a newer snapshot;
+    with transfer-last=1 and verified-only the third night began that one from its first volume."""
+    from app.services.conductor.planner import verify_waits
+
+    s = pin_state()
+    assert (DS_A, "vm/100") not in verifies(plan(s)) and verify_waits(s)[SRC] == "pinned"
+    # nothing begun at the target: the newer snapshot is verified as ever
+    free = pin_state(begun=False)
+    assert (DS_A, "vm/100") in verifies(plan(free)) and SRC not in verify_waits(free)
+
+
+def pin(s, key):
+    from app.services.conductor import planner
+
+    return planner.pinned(planner._Ctx.build(s), key)
+
+
+def test_neither_end_of_a_begun_pull_is_pruned_whatever_the_retention() -> None:
+    s = pin_state()
+    assert prunes(plan(s)) == [] and pin(s, SRC) == BEGUN and pin(s, MINE) == BEGUN
+    # without the pin the destination's group would be pruned (a finished copy newer than its last prune)
+    done = pin_state(there=(vsnap(BEGUN),))
+    assert (DS_B, "vm/100") in prunes(plan(done)) and pin(done, SRC) is None and pin(done, MINE) is None
+
+
+def test_the_pin_ends_with_a_lost_snapshot_holds_no_verify_beside_a_newer_verified_one_and_ends_after_its_days() -> (
+    None
+):
+    from app.services.conductor.model import Snap
+    from app.services.conductor.planner import PIN_DAYS, verify_waits
+
+    # an unfinished snapshot OLDER than a finished copy is no begun pull (PBS will not resume it)
+    old = pin_state(there=(Snap(BEGUN - timedelta(days=5), None, None, True), vsnap(BEGUN)))
+    assert pin(old, SRC) is None
+    # the source no longer has the snapshot: nothing to finish
+    gone = pin_state(source=(vsnap(BEGUN - timedelta(days=5)), vsnap(DONE, verified=None)))
+    assert pin(gone, SRC) is None
+    # a newer snapshot is verified already (someone else's verify): holding the verify keeps nothing - the
+    # ends stay unpruned all the same
+    moved = pin_state(source=(vsnap(BEGUN), vsnap(DONE - timedelta(days=1)), vsnap(DONE, verified=None)))
+    assert verify_waits(moved).get(SRC) != "pinned" and pin(moved, SRC) == BEGUN and prunes(plan(moved)) == []
+    # a route that is off pulls nothing: no pin; nor after PIN_DAYS
+    assert pin(pin_state(routes=(replace(CLOSED, mode="off"),)), SRC) is None
+    late = replace(pin_state(), now=BEGUN + timedelta(days=PIN_DAYS, minutes=1))
+    assert pin(late, SRC) is None and verify_waits(late).get(SRC) != "pinned"
