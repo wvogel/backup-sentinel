@@ -667,6 +667,15 @@ MIGRATIONS: list[tuple[int, str, list[str]]] = [
         # the fleecing selects: PVE's disk views name the pool, not the id. Additive.
         ["ALTER TABLE pve_storages ADD COLUMN IF NOT EXISTS backing TEXT NOT NULL DEFAULT ''"],
     ),
+    (
+        51,
+        "Conductor: what an ended pull fetched, volume by volume",
+        # [{snapshot, archive, bytes, rate, done}] from the ended pull's log (NULL: not read yet). PBS keeps the
+        # chunks of a pull aborted at its window's end; the next run - often of a newer snapshot - only fetches
+        # what changed. Its display tells a volume the target has an older state of from one it has nothing of.
+        # Additive.
+        ["ALTER TABLE conductor_tasks ADD COLUMN IF NOT EXISTS pull_fetched JSONB"],
+    ),
 ]
 
 

@@ -524,7 +524,8 @@ def _real_tip(
         if bar.get("live"):
             lines.append(bar["live"])
         if kind == "sync" and bar.get("upid") and (state := pbs_activity.pull(bar["upid"])) is not None:
-            lines += pull_live_lines(state, tz, now)
+            stale = {name for name, e in (bar.get("archives_earlier") or {}).items() if e["done"]}
+            lines += pull_live_lines(state, tz, now, stale)
         if (guess := bar.get("expected_end")) is not None:  # an estimate, drawn dotted after the bar
             late = now is not None and guess <= now
             if bar.get("by_log"):  # the pace of the task's own log, not earlier runs
@@ -532,7 +533,7 @@ def _real_tip(
             else:
                 lines.append(t("conductor.rt_guess_late" if late else "conductor.rt_guess", end=_clock(guess, tz, True)))  # fmt: skip
         if kind == "sync" and bar.get("guess_basis"):
-            lines += pull_basis_lines(bar["guess_basis"])
+            lines += pull_basis_lines(bar["guess_basis"], tz)
     elif bar.get("end_unknown"):  # over, its duration not read yet (the log of the whole PVE task)
         lines.append(t("conductor.rt_range_over", start=_clock(start, tz, True)))
     else:
@@ -646,9 +647,20 @@ def _health_chips(
     return chips
 
 
-def pull_basis_lines(basis: Mapping[str, Any]) -> list[str]:
+def _changed(share: float | None) -> str:
+    """The share of a volume's size a pull fetched where the target had an older state of it: whole percent,
+    cut off; not measured before one such volume is through."""
+    if share is None:
+        return t("conductor.rt_basis_changed_unknown")
+    percent = int(share * 100)
+    return t("conductor.rt_basis_changed", percent=percent) if percent else t("conductor.rt_basis_changed_small")
+
+
+def pull_basis_lines(basis: Mapping[str, Any], tz: tzinfo = UTC) -> list[str]:
     """What a running pull's expected end is counted from, figure by figure: an end that moves between two
-    looks shows here which figure moved (the line's share, the runs counted as done, the disks left)."""
+    looks shows here which figure moved (the line's share, the runs counted as done, the disks left). Where
+    earlier pulls left something at the target, the open volumes by what is there: an older state (only what
+    changed is fetched), a part (aborted in it), nothing."""
 
     def dur(seconds: float) -> str:
         return format_duration(max(0, int(seconds)))
@@ -680,6 +692,27 @@ def pull_basis_lines(basis: Mapping[str, Any]) -> list[str]:
                 pace=t("conductor.rt_basis_measured" if basis.get("measured") else "conductor.rt_basis_guessed"),
             )
         )
+        if basis.get("stale"):
+            at = basis.get("stale_at")
+            when = datetime.fromtimestamp(at, tz).strftime("%d.%m.") if at is not None else "?"
+            lines.append(
+                t(
+                    "conductor.rt_basis_stale",
+                    disks=" ".join(_disk(n) for n in basis["stale"]),
+                    size=format_size(basis["stale_bytes"]),
+                    when=when,
+                    changed=_changed(basis.get("changed")),
+                )
+            )
+        for kind in ("partial", "absent"):
+            if basis.get(kind) and (basis.get("stale") or basis.get("partial")):
+                lines.append(
+                    t(
+                        f"conductor.rt_basis_{kind}",
+                        disks=" ".join(_disk(n) for n in basis[kind]),
+                        size=format_size(basis[f"{kind}_bytes"]),
+                    )
+                )
         lines.append(
             t("conductor.rt_basis_left_both", by_time=dur(basis["left_time"]), by_disks=dur(basis["left_disks"]))
         )
@@ -692,16 +725,23 @@ def pull_basis_lines(basis: Mapping[str, Any]) -> list[str]:
     return lines
 
 
-def pull_live_lines(state: Mapping[str, Any], tz: tzinfo, now: datetime | None = None) -> list[str]:
+def pull_live_lines(
+    state: Mapping[str, Any], tz: tzinfo, now: datetime | None = None, stale: Collection[str] = ()
+) -> list[str]:
     """A running pull as its log tells it: the disk being pulled and since when (PBS logs nothing while it
-    pulls one), then each disk that is through with its size and rate."""
+    pulls one), then each disk that is through with its size and rate. A disk in `stale` (the target has an
+    older state of it, from an earlier pull) is matched, not pulled: only what changed is fetched."""
     lines = []
     if state.get("archive") and not str(state["archive"]).endswith(".blob"):
         since = state.get("since")
         # the time alone only where it is today's
         dated = since is not None and (now is None or since.astimezone(tz).date() != now.astimezone(tz).date())
         lines.append(
-            t("activity.pull_archive", disk=_disk(state["archive"]), when=_clock(since, tz, dated))
+            t(
+                "activity.pull_matching" if state["archive"] in stale else "activity.pull_archive",
+                disk=_disk(state["archive"]),
+                when=_clock(since, tz, dated),
+            )
             if since is not None
             else _disk(state["archive"])
         )

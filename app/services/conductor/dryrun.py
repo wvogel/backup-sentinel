@@ -256,6 +256,38 @@ def _pulled_there(own: Mapping[str, Any], host_of: Mapping[int, str]) -> set[str
         return set()
 
 
+PULL_EARLIER_DAYS = 14  # as long as the destination's GC waits for an interrupted pull (planner)
+
+
+def earlier_fetched(rows: Iterable[Mapping[str, Any]], snapshot: int | None) -> dict[str, dict[str, Any]]:
+    """Volume -> {"snapshot", "bytes", "rate", "done"}: what the own pulls before a running one left at its
+    target, from their logs (`pbs.pull_fetched`, oldest first). A volume fetched whole counts with the newest
+    snapshot it was fetched of; one a pull was aborted in only where nothing whole is known of it. Volumes
+    fetched whole of the very snapshot pulled now are left out: their index is at the target
+    (`_pulled_there`)."""
+    out: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        for entry in row.get("pull_fetched") or ():
+            known = out.get(entry["archive"])
+            if entry["done"] or known is None or not known["done"]:
+                out[entry["archive"]] = dict(entry)
+    return {
+        name: e for name, e in out.items() if not (e["done"] and snapshot is not None and e["snapshot"] == snapshot)
+    }
+
+
+def _pulled_earlier(own: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    """`earlier_fetched` for a running own pull ({}: nothing known)."""
+    at = own.get("snapshot_time")
+    try:
+        rows = db.pulls_fetched_before(own["pbs_host"], own["store"], own["ns"] or "", own["grp"],
+                                       own["started_at"] - timedelta(days=PULL_EARLIER_DAYS), own["id"])  # fmt: skip
+        return earlier_fetched(rows, int(at.timestamp()) if at is not None else None)
+    except Exception:
+        logger.debug("Earlier pulls of a running pull unreadable", exc_info=True)
+        return {}
+
+
 PACE_MIN_S = 300  # the disks a pull is through with took at least this long: its own pace says something
 MOVED_SHARE = 0.5  # of a disk's size fetched: the disk was really transferred, not found there already
 
@@ -275,30 +307,58 @@ def _left_by_disks(
     if not live or total <= 0:
         return None
     done = {d["archive"]: d for d in live.get("done") or ()}
+    earlier = bar.get("archives_earlier") or {}
+    stale = {name for name, e in earlier.items() if e["done"] and name in sizes}  # an older state is there
+    partial = {name for name, e in earlier.items() if not e["done"] and name in sizes}  # aborted in it
     took = size = 0.0
     for name, d in done.items():
         if not sizes.get(name) or d["rate"] <= 0 or (resumed and d["bytes"] < MOVED_SHARE * sizes[name]):
             continue
         took += d["bytes"] / d["rate"]
         size += sizes[name]
+    if resumed and took < PACE_MIN_S:  # no volume fetched whole in this run yet: the pace of the runs before
+        for name in stale:
+            e = earlier[name]
+            if e["rate"] > 0 and e["bytes"] >= MOVED_SHARE * sizes[name]:
+                took += e["bytes"] / e["rate"]
+                size += sizes[name]
     measured = took >= PACE_MIN_S
     pace = took / size if measured else seconds / total
+    # Of a volume the target has an older state of, the pull only fetches what changed: the share this run's
+    # volumes of that kind fetched (None before one is through: counted whole, said as not measured).
+    matched = [name for name in done if name in stale and sizes.get(name)]
+    changed = min(1.0, sum(done[n]["bytes"] for n in matched) / sum(sizes[n] for n in matched)) if matched else None
     since = live.get("since")
     # disks the pull passes without a word: an earlier, aborted run copied them (the target lists their index)
     there = set(bar.get("archives_there") or ()) - {live.get("archive")}
     left = 0.0
     open_n = open_bytes = 0
+    kinds: dict[str, list[str]] = {"stale": [], "partial": [], "absent": []}
     for name, nominal in sizes.items():
         if name in done or name in there:
             continue
         open_n, open_bytes = open_n + 1, open_bytes + nominal
+        kinds["stale" if name in stale else "partial" if name in partial else "absent"].append(name)
         need = nominal * pace
+        if resumed and name in stale and changed is not None:
+            need *= changed
         if name == live.get("archive") and since is not None:
             need = max(0.0, need - (now - since).total_seconds())
         left += need
     if basis is not None:
         basis |= {"disks": len(sizes), "disks_open": open_n, "bytes_open": open_bytes, "bytes": total,
                   "disks_there": len(there & set(sizes))}  # fmt: skip
+        if earlier:
+            basis |= {
+                "stale": kinds["stale"],
+                "stale_bytes": sum(sizes[n] for n in kinds["stale"]),
+                "stale_at": min((earlier[n]["snapshot"] for n in kinds["stale"]), default=None),
+                "partial": kinds["partial"],
+                "partial_bytes": sum(sizes[n] for n in kinds["partial"]),
+                "absent": kinds["absent"],
+                "absent_bytes": sum(sizes[n] for n in kinds["absent"]),
+                "changed": changed,
+            }
     return left, measured
 
 
@@ -879,6 +939,7 @@ def timeline(
                 "route_id": own.get("route_id"),
                 "archive_sizes": _pulled_disks(own, host_of) if ended is None and own["kind"] == "sync" else None,
                 "archives_there": _pulled_there(own, host_of) if ended is None and own["kind"] == "sync" else None,
+                "archives_earlier": _pulled_earlier(own) if ended is None and own["kind"] == "sync" else None,
             }
         )
     _guess_running(real)

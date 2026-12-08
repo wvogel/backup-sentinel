@@ -2,8 +2,9 @@
 snapshot's size and its share of the line. Pure."""
 
 from dataclasses import replace
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
+import pytest
 from conductor_factories import DS_A, DS_B, NOW, guest, snap, state
 
 from app.services.conductor import dryrun, estimates, offsite_observe
@@ -498,3 +499,95 @@ def test_before_its_log_gives_a_pace_a_running_backup_is_guessed_from_what_is_to
     assert bars[1]["expected_end"] == start + timedelta(minutes=30)  # no run of its own: the cluster's median
     assert bars[2]["expected_end"] == start + timedelta(minutes=43)  # no size in the log yet: what it has
     assert asked == [7]  # read once
+
+
+# The logs of two pulls of one guest aborted at their window's end (line shapes as the PBS API hands them out).
+_RUN_1 = (
+    "2026-12-06T06:37:02+01:00: re-sync snapshot vm/100/2026-12-02T18:43:01Z",
+    "2026-12-06T06:37:02+01:00: [vm/100]: 2026-12-02T18:43:01Z/qemu-server.conf.blob: sync archive",
+    "2026-12-06T06:37:02+01:00: [vm/100]: 2026-12-02T18:43:01Z/drive-scsi3.img.fidx: sync archive",
+    "2026-12-06T11:30:00+01:00: [vm/100]: 2026-12-02T18:43:01Z/drive-scsi3.img.fidx: downloaded 90 GiB (60 MiB/s)",
+    "2026-12-06T11:30:00+01:00: [vm/100]: 2026-12-02T18:43:01Z/drive-scsi2.img.fidx: sync archive",
+    "2026-12-07T07:00:00+01:00: TASK ERROR: sync aborted",
+)
+_RUN_2 = (
+    "2026-12-07T18:31:00+01:00: re-sync snapshot vm/100/2026-12-02T18:43:01Z",
+    "2026-12-07T18:31:00+01:00: [vm/100]: 2026-12-02T18:43:01Z/drive-scsi2.img.fidx: sync archive",
+    "2026-12-08T02:00:00+01:00: [vm/100]: 2026-12-02T18:43:01Z/drive-scsi2.img.fidx: downloaded 95 GiB (60 MiB/s)",
+    "2026-12-08T02:00:00+01:00: [vm/100]: 2026-12-02T18:43:01Z/drive-scsi1.img.fidx: sync archive",
+    "2026-12-08T07:00:00+01:00: TASK ERROR: sync aborted",
+)
+_OLD = int(datetime(2026, 12, 2, 18, 43, 1, tzinfo=UTC).timestamp())
+_NEW = int(datetime(2026, 12, 6, 18, 35, 42, tzinfo=UTC).timestamp())
+
+
+def test_an_ended_pulls_log_names_what_it_fetched_volume_by_volume() -> None:
+    from app.services import pbs
+
+    first = pbs.pull_fetched(_RUN_1)
+    assert first == [
+        {"snapshot": _OLD, "archive": "drive-scsi3.img.fidx", "bytes": 90 * 1024**3, "rate": 60 * 1024**2,
+         "done": True},
+        {"snapshot": _OLD, "archive": "drive-scsi2.img.fidx", "bytes": 0, "rate": 0, "done": False},
+    ]  # fmt: skip
+    assert pbs.pull_fetched([]) == []
+
+
+def test_what_earlier_pulls_left_at_the_target_is_told_apart() -> None:
+    """Seen live 2026-12-08: two runs aborted at the window's end had fetched four of six volumes of one
+    snapshot; the third run pulled a NEWER snapshot, and the page said all six were open, none at the target."""
+    from app.services import pbs
+
+    rows = [{"pull_fetched": pbs.pull_fetched(_RUN_1)}, {"pull_fetched": pbs.pull_fetched(_RUN_2)}]
+    earlier = dryrun.earlier_fetched(rows, _NEW)
+    assert {n: (e["snapshot"], e["done"]) for n, e in earlier.items()} == {
+        "drive-scsi3.img.fidx": (_OLD, True),
+        "drive-scsi2.img.fidx": (_OLD, True),  # aborted in it in the first run, through in the second
+        "drive-scsi1.img.fidx": (_OLD, False),
+    }
+    # the same snapshot pulled again: what is whole there is at the target (its index), not "an older state"
+    assert set(dryrun.earlier_fetched(rows, _OLD)) == {"drive-scsi1.img.fidx"}
+
+
+def test_a_resumed_pull_of_a_newer_snapshot_counts_and_names_the_volumes_by_what_is_there(monkeypatch) -> None:
+    from app.i18n import set_language
+    from app.services import pbs, pbs_activity
+    from app.services.conductor import timeline_view as tv
+
+    start = NOW - timedelta(hours=1)
+    gib = 1024**3
+    disks = {f"drive-scsi{i}.img.fidx": 100 * gib for i in (3, 2, 1, 0)}
+    s = state([], tasks=(Task("sync", DS_B, "", "vm/100", "", DS_A, start, True),),
+              line_mbit={"pbs-a": 600, "pbs-b": 600}, sync_est_basis={GROUP_B: (400 * gib, 1)},
+              pull_run_s={GROUP_B: 1800})  # fmt: skip
+    rows = [{"pull_fetched": pbs.pull_fetched(_RUN_1)}, {"pull_fetched": pbs.pull_fetched(_RUN_2)}]
+    bar = {"kind": "sync", "end": None, "group": "vm/100", "host": DS_B[0], "store": DS_B[1], "ns": "",
+           "start": start, "src_host": DS_A[0], "upid": "UPID:pull", "archive_sizes": disks,
+           "archives_there": set(), "archives_earlier": dryrun.earlier_fetched(rows, _NEW)}  # fmt: skip
+    live = {"archive": "drive-scsi3.img.fidx", "since": start, "done": []}
+    monkeypatch.setattr(pbs_activity, "pull", lambda upid: live)
+    dryrun.running_end(bar, s)
+    basis = bar["guess_basis"]
+    assert basis["stale"] == ["drive-scsi3.img.fidx", "drive-scsi2.img.fidx"]
+    assert basis["partial"] == ["drive-scsi1.img.fidx"] and basis["absent"] == ["drive-scsi0.img.fidx"]
+    assert basis["stale_at"] == _OLD and basis["changed"] is None
+    # the pace is the one the runs before fetched whole volumes at (60 MiB/s), not the line's guess
+    assert basis["measured"] is True
+    per_disk = 100 * gib * ((90 + 95) * gib / (60 * 1024**2)) / (200 * gib)
+    # the volume it is on has taken longer than a whole fetch already: nothing counted for it any more
+    assert basis["left_disks"] == pytest.approx(3 * per_disk)
+    set_language("de")
+    text = tv.pull_basis_lines(basis, UTC)
+    assert "nicht aktuell: scsi3 scsi2 · 200 GiB · Stand 02.12. · Änderung noch nicht gemessen" in text
+    assert "teilweise vorhanden: scsi1 · 100 GiB" in text and "nicht vorhanden: scsi0 · 100 GiB" in text
+    stale = {n for n, e in bar["archives_earlier"].items() if e["done"]}
+    assert tv.pull_live_lines(live, UTC, NOW, stale)[0].startswith("gleicht ab scsi3 · seit ")
+    assert tv.pull_live_lines(live | {"archive": "drive-scsi0.img.fidx"}, UTC, NOW, stale)[0].startswith("zieht scsi0")
+    # the first such volume is through with 5 GiB of 100: the other one of that kind counts with that share
+    live |= {"archive": "drive-scsi2.img.fidx", "since": NOW,
+             "done": [{"archive": "drive-scsi3.img.fidx", "bytes": 5 * gib, "rate": 60 * 1024**2}]}  # fmt: skip
+    dryrun.running_end(bar, s)
+    basis = bar["guess_basis"]
+    assert basis["stale"] == ["drive-scsi2.img.fidx"] and basis["changed"] == pytest.approx(0.05)
+    assert basis["left_disks"] == pytest.approx(per_disk * (0.05 + 2))
+    assert any("≈ 5 % geändert" in line for line in tv.pull_basis_lines(basis, UTC))

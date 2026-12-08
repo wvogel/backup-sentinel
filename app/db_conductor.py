@@ -735,6 +735,41 @@ def note_own_task_log(task_id: int, excerpt: str | None, group_snapshots: list[i
         conn.commit()
 
 
+def note_pull_fetched(task_id: int, fetched: list[dict[str, Any]]) -> None:
+    """What an ended own pull fetched, volume by volume (`pbs.pull_fetched`; [] = its log names none)."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute("UPDATE conductor_tasks SET pull_fetched = %s WHERE id = %s", (Jsonb(list(fetched)), task_id))
+        conn.commit()
+
+
+def pulls_without_fetched(since: datetime, limit: int) -> list[dict[str, Any]]:
+    """Ended own pulls of one group started at or after `since` whose log was not read for what they fetched:
+    the newest first."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT id, upid, pbs_host, pbs_connection_id FROM conductor_tasks WHERE kind = 'sync' AND grp <> ''"
+            " AND upid IS NOT NULL AND upid <> '' AND ended_at IS NOT NULL AND pull_fetched IS NULL"
+            " AND started_at >= %s ORDER BY id DESC LIMIT %s",
+            (since, limit),
+        )
+        return [dict(row) for row in cur.fetchall()]
+
+
+def pulls_fetched_before(
+    pbs_host: str, store: str, ns: str, group: str, since: datetime, before_id: int
+) -> list[dict[str, Any]]:
+    """{"started_at", "pull_fetched"} of the ended own pulls into this group before task `before_id`, started at
+    or after `since`, oldest first: what a running pull finds at its target."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT started_at, pull_fetched FROM conductor_tasks WHERE kind = 'sync' AND pbs_host = %s"
+            " AND store = %s AND COALESCE(ns, '') = %s AND grp = %s AND id < %s AND ended_at IS NOT NULL"
+            " AND pull_fetched IS NOT NULL AND started_at >= %s ORDER BY id",
+            (pbs_host, store, ns or "", group, before_id, since),
+        )
+        return [dict(row) for row in cur.fetchall()]
+
+
 def get_own_task(task_id: int) -> dict[str, Any] | None:
     with connect() as conn, conn.cursor() as cur:
         cur.execute("SELECT * FROM conductor_tasks WHERE id = %s", (task_id,))

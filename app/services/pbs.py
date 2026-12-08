@@ -494,6 +494,52 @@ def pull_state(conn: dict[str, Any], upid: str) -> dict[str, Any]:
     return state
 
 
+_PULL_LINE_RE = re.compile(r"\]: (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)/(\S+\.[fd]idx): (sync archive\s*$|downloaded )")
+PULL_FETCHED_LINES = 2000  # a pull of one group logs two lines per volume and snapshot
+
+
+def pull_fetched(texts: Iterable[str]) -> list[dict[str, Any]]:
+    """What a pull fetched, volume by volume, from its whole log: [{"snapshot" (backup time, epoch), "archive",
+    "bytes", "rate", "done"}] in the log's order. "done" False: the volume the pull was at when it ended (an
+    abort at the window's end) - PBS keeps the chunks fetched of it, how many is not logged. Volumes a resumed
+    pull passes without a line (their index is at the target) are not in it: the run before names them."""
+    out: list[dict[str, Any]] = []
+    open_at: dict[tuple[int, str], int] = {}
+    for text in texts:
+        line = _PULL_LINE_RE.search(text)
+        if not line:
+            continue
+        try:
+            snapshot = int(datetime.fromisoformat(line.group(1).replace("Z", "+00:00")).timestamp())
+        except ValueError:
+            continue
+        key = (snapshot, line.group(2))
+        if line.group(3).startswith("sync archive"):
+            if key not in open_at:
+                open_at[key] = len(out)
+                out.append({"snapshot": snapshot, "archive": key[1], "bytes": 0, "rate": 0, "done": False})
+        elif done := _PULL_DONE_RE.search(text):
+            entry = {
+                "snapshot": snapshot,
+                "archive": key[1],
+                "bytes": int(float(done.group(2)) * _BINARY[done.group(3)]),
+                "rate": int(float(done.group(4)) * _BINARY[done.group(5)]),
+                "done": True,
+            }
+            if key in open_at:
+                out[open_at[key]] = entry
+            else:
+                open_at[key] = len(out)
+                out.append(entry)
+    return out
+
+
+def fetch_pull_fetched(conn: dict[str, Any], upid: str, timeout: float = 8.0) -> list[dict[str, Any]]:
+    """`pull_fetched` of an ended pull's log (its last PULL_FETCHED_LINES lines). Read-only GETs, no retries."""
+    texts, _first, _finished = task_log_window(conn, upid, before=None, lines=PULL_FETCHED_LINES, timeout=timeout)
+    return pull_fetched(texts)
+
+
 # Garbage collection and verification, as PBS names the tasks.
 MAINTENANCE_TYPES = {
     "garbage_collection": "gc",

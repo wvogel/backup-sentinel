@@ -88,6 +88,7 @@ from app.services.conductor.planner import (
 )
 from app.services.pbs import (
     fetch_group_snapshots,
+    fetch_pull_fetched,
     fetch_running_tasks,
     fetch_snapshot_notes,
     fetch_snapshot_protected,
@@ -187,6 +188,7 @@ def reset() -> None:
     _live_held.clear()
     _note_tried.clear()
     _note_held.clear()
+    _fetched_unreadable.clear()
 
 
 def _forget_held(now: datetime) -> None:
@@ -287,6 +289,39 @@ def settle(obs: Observation, now: datetime, conns: list[Mapping[str, Any]] | Non
     for memo in (_unreadable_since, _unknown_ticks):
         for task_id in [i for i in memo if i not in open_ids]:
             del memo[task_id]
+    try:
+        keep_pull_fetched(by_id, now)
+    except Exception:
+        logger.exception("Conductor: reading what ended pulls fetched failed")
+
+
+PULL_FETCHED_DAYS = 14  # as long as the destination's GC waits for an interrupted pull (planner)
+PULL_FETCHED_PER_TICK = 3
+_fetched_unreadable: set[int] = set()  # ended pulls whose log could not be read in this process: not asked again
+
+
+def keep_pull_fetched(by_id: Mapping[int, Mapping[str, Any]], now: datetime) -> None:
+    """Keep what the ended own pulls fetched, volume by volume, from their logs (`pbs.pull_fetched`): a few per
+    tick, the newest first - the one that just ended, and once those of the days before. A resumed pull's
+    display tells from it which volumes the target has an older state of. Read-only; a log that cannot be
+    read is left out for this process."""
+    rows = db.pulls_without_fetched(
+        now - timedelta(days=PULL_FETCHED_DAYS), PULL_FETCHED_PER_TICK + len(_fetched_unreadable)
+    )
+    for row in [r for r in rows if r["id"] not in _fetched_unreadable][:PULL_FETCHED_PER_TICK]:
+        conn = by_id.get(row["pbs_connection_id"])
+        if conn is None:
+            _fetched_unreadable.add(row["id"])
+            continue
+        try:
+            fetched = fetch_pull_fetched(dict(conn), row["upid"], timeout=task_log.SHORT_TIMEOUT)
+        except Exception as exc:
+            _fetched_unreadable.add(row["id"])
+            logger.info(
+                "Conductor: log of the ended pull %s unreadable (%s); its volumes stay unknown", row["upid"], exc
+            )
+            continue
+        db.note_pull_fetched(row["id"], fetched)
 
 
 def _auth_id(upid: str) -> str | None:

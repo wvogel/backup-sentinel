@@ -634,6 +634,33 @@ class SettleTests(ExecutorTestCase):
         self.act([])
         self.assertEqual(self.own()[-1]["ok"], True)
 
+    def test_what_an_ended_pull_fetched_is_kept_from_its_log_once(self) -> None:
+        # A pull that ran before this was kept (or whose log was unreadable then) is read at a later tick; the
+        # running one finds it with what it left at the target.
+        self.snapshot()
+        self.act_gc_and_verify()
+        upid = next(t["upid"] for t in self.fake.tasks if t["worker_type"] == "verify_group")
+        self.fake.finish(upid, ok=False, status="sync aborted", log=[
+            "2026-11-29T12:00:01+01:00: [vm/100]: 2026-11-28T18:00:00Z/drive-scsi1.img.fidx: sync archive",
+            "2026-11-29T12:10:01+01:00: [vm/100]: 2026-11-28T18:00:00Z/drive-scsi1.img.fidx: downloaded 2 GiB (4 MiB/s)",
+            "2026-11-29T12:10:01+01:00: [vm/100]: 2026-11-28T18:00:00Z/drive-scsi0.img.fidx: sync archive",
+        ])  # fmt: skip
+        pull = db.record_own_task(pbs_host=HOST, store=STORE, grp="vm/100", kind="sync", upid=upid + "x",
+                                  started_at=NOW - timedelta(hours=1), ended_at=NOW, ok=None,
+                                  pbs_connection_id=self.conn_id)  # fmt: skip
+        with db.connect() as conn, conn.cursor() as cur:  # the pull's log is the finished fake task's
+            cur.execute("DELETE FROM conductor_tasks WHERE upid = %s", (upid,))
+            cur.execute("UPDATE conductor_tasks SET upid = %s WHERE id = %s", (upid, pull))
+            conn.commit()
+        self.act([])
+        rows = db.pulls_fetched_before(HOST, STORE, "", "vm/100", NOW - timedelta(days=1), pull + 1)
+        self.assertEqual(
+            [(e["archive"], e["bytes"], e["done"]) for e in rows[0]["pull_fetched"]],
+            [("drive-scsi1.img.fidx", 2 * 1024**3, True), ("drive-scsi0.img.fidx", 0, False)],
+        )
+        self.assertEqual(db.pulls_without_fetched(NOW - timedelta(days=1), 5), [])
+        self.assertEqual(db.pulls_fetched_before(HOST, STORE, "", "vm/100", NOW - timedelta(days=1), pull), [])
+
     def test_warnings_are_ok_and_an_unknown_end_has_no_result(self) -> None:
         self.snapshot()
         self.act_gc_and_verify()

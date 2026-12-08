@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.23.0] - 2026-12-08
+
+### Added
+- A running pull says what earlier pulls left at its target, volume by volume. When a pull aborted at its window's end is resumed and PBS by then pulls a newer snapshot, the volumes transferred before are not lost (their chunks are at the target), but the tooltip counted all of them as open and none as at the target. It now tells the open volumes apart: *not current* (the target has an older snapshot's state, with its date; only what changed is fetched), *partly there* (the earlier run was aborted in it) and *not there*. A volume with an older state at the target is *matched* (*matching scsi5 · since …*), not pulled.
+- What an ended own pull fetched is read from its log once and kept with the task (volume, snapshot, bytes, rate); the pulls of the last 14 days are read at the next ticks.
+
+### Changed
+- The estimate of a resumed pull: its pace comes from the volumes the earlier runs transferred whole (as long as this run has not fetched one whole itself), and once the first *not current* volume is through, the others of that kind count with the share of their size that one fetched.
+
 ## [v4.22.2] - 2026-12-08
 
 ### Fixed
