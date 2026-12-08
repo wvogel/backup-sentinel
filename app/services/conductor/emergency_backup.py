@@ -60,7 +60,7 @@ from zoneinfo import ZoneInfo
 
 from app import db
 from app.config import DEFAULT_TIMEZONE
-from app.services import pve_tasks
+from app.services import error_state, pve_tasks
 from app.services.api_client import APIError
 from app.services.conductor import app_defaults, job_options, observer, page, pve_write
 from app.services.conductor import settings as chain
@@ -602,6 +602,21 @@ def _sync(c: _Cluster, now: datetime, *, create: bool) -> EnsureResult:
             _warn(("job", c.id, w.job_id), f"emergency backup job {w.job_id} of cluster {c.id}: {exc}", now)
     if result.not_moved:
         _alarm_not_moved(c, result.not_moved, now)
+        # ... and on every page until the schedules can be written again
+        fires = [
+            min((f for f in occurrences(text, c.tz) if f > now), default=None) for _j, text, _w in result.not_moved
+        ]
+        error_state.report(
+            ("emergency_backup_not_moved", c.id),
+            "emergency_backup_not_moved",
+            f"/clusters/{c.row['slug']}" if c.row.get("slug") else "/",
+            cluster=str(c.row.get("name") or c.id),
+            jobs=", ".join(sorted(j for j, _t, _w in result.not_moved)),
+            when=min((f for f in fires if f is not None), default=None),
+            why=error_state.short(result.not_moved[0][2]),
+        )
+    else:
+        error_state.resolve(("emergency_backup_not_moved", c.id))
     wanted = {w.job_id for w in c.wanted}
     for jid in sorted(set(live) - wanted):
         try:

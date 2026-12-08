@@ -13,6 +13,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from starlette import status
 
 from app import db, db_restore
+from app.i18n import t
 from app.services import restore_config, restore_orchestrator
 from app.services.conductor import restore_gate, restore_timeline
 from app.web.common import common_context, templates
@@ -421,6 +422,10 @@ def restore_runs(request: Request) -> HTMLResponse:
         for r in runs
         if r["status"] == "queued" and (text := restore_timeline.queue_text(restore_gate.queue_note(r["id"])))
     }
+    # ... and why the queue itself did not start one on its last pass (its source unreadable, no room)
+    for r in runs:
+        if r["status"] == "queued" and (wait := restore_orchestrator.queue_wait(r["id"])):
+            queue_notes[r["id"]] = t(f"restore.wait.{wait[0]}", value=wait[1])
     context = {
         "runs": runs,
         "queue_notes": queue_notes,

@@ -345,7 +345,7 @@ aside {
 .header-nav-area.conductor-stopped::after { background: #ff5148; border-radius: 1px; }
 .header-nav-link.queue-running .queue-icon,
 .header-nav-area.queue-running .queue-icon {
-  transform-origin: 50% 55%;
+  transform-origin: 50% 54.1667%; /* the arc's centre (12, 13 of 24): anything else wobbles */
   animation: queue-spin 1.6s linear infinite;
 }
 
@@ -4506,9 +4506,10 @@ fieldset.rhost-graph { height: 58px; width: 100%; }
 .rss-queue .queue-glyph svg { width: 36px; height: 36px; display: block; }
 .queue-glyph.queue-idle { color: var(--ok); }
 .queue-glyph.queue-paused { color: var(--warn); }
-.queue-glyph.queue-running { color: var(--running); }
+.queue-glyph.queue-running,
+.queue-glyph.queue-waiting { color: var(--running); }
 .queue-glyph.queue-running .queue-icon {
-  transform-origin: 50% 55%;
+  transform-origin: 50% 54.1667%; /* the arc's centre (12, 13 of 24): anything else wobbles */
   animation: queue-spin 1.6s linear infinite;
 }
 @media (max-width: 760px) {
@@ -5758,3 +5759,26 @@ a.maint-wrench:hover, .maint-wrench[data-href]:hover, .maint-wrench:focus-visibl
   93% { transform: rotate(6deg); }
 }
 @media (prefers-reduced-motion: reduce) { .maint-wrench.is-active { animation: none; } }
+
+/* What is going wrong right now (app/services/error_state.py): on every page under the top bar, one line per
+   state, the whole line a link to where it can be looked at. Not dismissable. */
+.error-banner {
+  display: grid;
+  gap: 4px;
+  margin: 0 0 var(--gap);
+  padding: 8px 12px;
+  border: 1px solid var(--critical);
+  border-radius: var(--radius-box);
+  background: var(--critical-soft);
+}
+.error-banner-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  color: var(--ink);
+  font-size: 0.88rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.error-banner-line:hover { color: var(--critical); }
+.error-banner-icon { flex: 0 0 auto; width: 16px; height: 16px; margin-top: 2px; color: var(--critical); }

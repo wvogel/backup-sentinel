@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.22.1] - 2026-12-08
+
+### Added
+- An error banner on every page, for every role, for as long as something in Backup Sentinel's own work is going wrong; it cannot be dismissed, and each line leads to where the state can be looked at. Shown there: restore tests that wait because their source cannot be read on the restore host (a disabled storage, a PBS that does not answer), a restore queue whose whole pass fails, emergency backup jobs that could not be moved (with the jobs and when they will start), and the emergency backup jobs, the emergency prune jobs or the run itself failing on every tick. Until now these stood in the log and, some of them, in one notification.
+
+### Fixed
+- Header and dashboard: restore tests that only wait in the queue no longer show the turning "restore running" symbol; waiting is a clock that stands still (tooltip *restore tests waiting*). The turning symbol of a running restore turns around the centre of its circle now; it wobbled.
+- Restore queue: a test whose source cannot be read on the restore host (its PBS storage is disabled there, the PBS does not answer) no longer stops the whole queue. The error ended every pass, every 45 seconds, so the tests behind it never started either, and only the log said why. That test now waits and is asked again on each pass; the others run.
+- Restore page: a queued test that did not start says why under its name - the storage disabled on the restore host, the source not readable, no free management IP, no room on the target storage, too little free RAM, or a performance test on its storage. Until now only the conductor's reasons were shown.
+
 ## [v4.22.0] - 2026-12-08
 
 ### Added

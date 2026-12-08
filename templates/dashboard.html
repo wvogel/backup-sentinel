@@ -66,9 +66,13 @@
     </div>
   </div>
   {% elif rp %}
-  {%- set qcls = 'paused' if rp.paused else ('running' if rp.state in ['running', 'queued'] else 'idle') %}
+  {%- set qcls = 'paused' if rp.paused else ('running' if rp.state == 'running' else ('waiting' if rp.state == 'queued' else 'idle')) %}
   <div class="rss-queue store-ring-card">
-    <span class="queue-glyph queue-{{ qcls }}" aria-hidden="true"><svg class="queue-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 2v6h6"/><path d="M3 13a9 9 0 103-7.7L3 8"/></svg></span>
+    <span class="queue-glyph queue-{{ qcls }}" aria-hidden="true">
+      {%- if qcls == 'waiting' %}{#- queued, nothing running: a clock that stands still -#}
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7.5V12l3 2"/></svg>
+      {%- else %}<svg class="queue-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 2v6h6"/><path d="M3 13a9 9 0 103-7.7L3 8"/></svg>
+      {%- endif %}</span>
     <div class="store-ring-label">
       {% if rp.paused %}{{ t('restore.queue_paused') }}
       {% elif rp.queued %}{{ t('restore.queued_waiting', n=rp.queued) }}

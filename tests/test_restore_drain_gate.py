@@ -150,3 +150,49 @@ class DrainGateTest(unittest.TestCase):
             with mock.patch.object(restore_gate, "check", side_effect=AssertionError("paused")):
                 self.drain(server)
         self.assertEqual(self.ran, [])
+
+
+class _DisabledStoreServer(_TwoStoreServer):
+    """The restore host's storage for pbs-a is disabled: PVE refuses to list it (HTTP 500)."""
+
+    def list_snapshots(self, storage, vmid):
+        if storage == "local-pbs":
+            raise RuntimeError(
+                "PVE-Restore API returned HTTP 500 for /nodes/r/storage/local-pbs/content: "
+                '{"message":"storage \'local-pbs\' is disabled\n","data":null}'
+            )
+        return super().list_snapshots(storage, vmid)
+
+
+class DrainUnreadableSourceTest(DrainGateTest):
+    """A run whose source cannot be read waits with its reason; the runs behind it start (v4.22.1: the
+    error ended the whole pass, every 45 s, and the page said nothing)."""
+
+    def test_disabled_storage_holds_only_its_own_run_and_names_the_reason(self):
+        blocked = db_restore.create_run(self.ids[100])
+        other = db_restore.create_run(self.ids[101])
+        self.drain(_DisabledStoreServer(10**12, {100: 10, 101: 10}))
+        self.assertEqual(self.ran, [other])
+        self.assertEqual(db_restore.get_run(blocked)["status"], "queued")
+        self.assertEqual(orch.queue_wait(blocked), ("storage_disabled", "local-pbs"))
+        self.assertIsNone(orch.queue_wait(other))
+        # the storage is enabled again: the next pass starts it and forgets the reason
+        self.drain(_TwoStoreServer(10**12, {100: 10, 101: 10}))
+        self.assertEqual(self.ran, [other, blocked])
+        self.assertIsNone(orch.queue_wait(blocked))
+
+    def test_any_other_read_error_waits_too_with_the_error_shortened(self):
+        self.assertEqual(
+            orch._source_wait(RuntimeError("timed out\n  after 30 s")), ("source_error", "timed out after 30 s")
+        )
+        self.assertEqual(len(orch._source_wait(RuntimeError("x" * 900))[1]), 200)
+
+    def test_every_wait_reason_has_its_words_in_both_languages(self):
+        import json
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parents[1]
+        for lang in ("de", "en"):
+            words = json.loads((root / "app" / "i18n" / f"{lang}.json").read_text())
+            for reason in ("storage_disabled", "source_error", "no_mgmt_ip", "disk", "ram", "perf_test"):
+                self.assertIn(f"restore.wait.{reason}", words)

@@ -19,7 +19,7 @@ from app.config import (
     SYNC_INTERVAL_MINUTES,
 )
 from app.i18n import ts
-from app.services import conductor_report, email_assets, pbs_space, topology_store, weekly_report
+from app.services import conductor_report, email_assets, error_state, pbs_space, topology_store, weekly_report
 from app.services.backup_location import CachedLookups, assign_pbs_servers, match_pbs_connection
 from app.services.backup_status import assess_slow_backup
 from app.services.conductor import (
@@ -910,8 +910,10 @@ def conductor_tick() -> None:
         if failure != _emergency_failure:
             logger.exception("Conductor: pushing the emergency prune jobs failed")
         _emergency_failure = failure
+        error_state.report(("emergency_prune",), "emergency_prune_failed", "/", why=error_state.short(failure))
     else:
         _emergency_failure = None
+        error_state.resolve(("emergency_prune",))
     # --- stage 3: Backup Sentinel's emergency backup jobs on PVE (a try of its own) ---
     try:
         emergency_backup.push(now)
@@ -920,8 +922,10 @@ def conductor_tick() -> None:
         if failure != _emergency_backup_failure:
             logger.exception("Conductor: pushing the emergency backup jobs failed")
         _emergency_backup_failure = failure
+        error_state.report(("emergency_backup",), "emergency_backup_failed", "/", why=error_state.short(failure))
     else:
         _emergency_backup_failure = None
+        error_state.resolve(("emergency_backup",))
     # --- end stage 3 ---
     # --- stage 4: offsite --- the routes' emergency sync jobs (a try of its own; push never raises for a PBS)
     try:
@@ -936,7 +940,9 @@ def conductor_tick() -> None:
         if failure != _conductor_failure:
             logger.exception("Conductor tick failed")
         _conductor_failure = failure
+        error_state.report(("conductor_tick",), "conductor_tick_failed", "/", why=error_state.short(failure))
         return
+    error_state.resolve(("conductor_tick",))
     if _conductor_failure is not None:
         logger.info("Conductor tick works again")
         _conductor_failure = None

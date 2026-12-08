@@ -9,11 +9,14 @@ defensive so a restore problem never breaks monitoring.
 from __future__ import annotations
 
 import logging
+import re
+import threading
 from typing import Any
 
 from app import db, db_restore
 from app.db_core import connect
 from app.services import (
+    error_state,
     restore_alloc,
     restore_config,
     restore_ip_collect,
@@ -507,7 +510,62 @@ def _fits_ram(server: RestoreServer, plan: RunPlan) -> bool:
     return restore_worker.fits_ram(res.get("ram_free"), res.get("ram_total"), plan.needed_ram)
 
 
+# Why a queued run did not start on the last pass ({run id: (reason, value)}; in memory, for the restore
+# page). The reasons: "storage_disabled" (value: the storage on the restore host), "source_error" (value: the
+# error, shortened), "no_mgmt_ip", "disk", "ram", "perf_test" (value: the storage). The conductor's own
+# word on a run is restore_gate's.
+_wait_lock = threading.Lock()
+_waits: dict[int, tuple[str, str]] = {}
+_DISABLED = re.compile(r"storage '([^']+)' is disabled")
+
+
+def queue_wait(run_id: int) -> tuple[str, str] | None:
+    with _wait_lock:
+        return _waits.get(run_id)
+
+
+def _set_wait(run_id: int, reason: str, value: str = "") -> None:
+    with _wait_lock:
+        _waits[run_id] = (reason, value)
+
+
+def _clear_wait(run_id: int) -> None:
+    with _wait_lock:
+        _waits.pop(run_id, None)
+
+
+def _source_wait(exc: Exception) -> tuple[str, str]:
+    """A run's source could not be read on the restore host: the reason shown while it waits."""
+    text = str(exc)
+    disabled = _DISABLED.search(text)
+    if disabled:
+        return "storage_disabled", disabled.group(1)
+    return "source_error", " ".join(text.split())[:200]
+
+
+def _publish_waits() -> None:
+    """The banner's lines for runs whose source cannot be read (one per storage / error, with how many wait)."""
+    with _wait_lock:
+        waits = list(_waits.values())
+    states: dict[tuple, tuple[str, str, dict[str, Any]]] = {}
+    for reason, value in waits:
+        if reason not in ("storage_disabled", "source_error"):
+            continue  # no room, no address, a performance test: the queue's normal waiting
+        key = ("restore_source", reason, value)
+        n = states[key][2]["n"] + 1 if key in states else 1
+        states[key] = (f"restore_{reason}", "/restore", {"value": value, "n": n})
+    error_state.replace(("restore_source",), states)
+
+
 def drain(config: dict[str, Any], server: RestoreServer) -> None:
+    """Drain the queue (`_drain`), then tell the banner which queued runs cannot be read."""
+    try:
+        _drain(config, server)
+    finally:
+        _publish_waits()
+
+
+def _drain(config: dict[str, Any], server: RestoreServer) -> None:
     """Drain the queue, one active run at a time, until nothing runnable is left.
     A run too big for the target storage *right now* is skipped so smaller due
     runs proceed (it stays queued and is retried later); management-IP
@@ -522,6 +580,9 @@ def drain(config: dict[str, Any], server: RestoreServer) -> None:
         if db_restore.has_active_run():
             return
         queued = db_restore.list_queued_runs()
+        with _wait_lock:  # reasons of runs that left the queue
+            for gone in set(_waits) - {r["id"] for r in queued}:
+                del _waits[gone]
         if not queued:
             return
         executed = False
@@ -538,20 +599,32 @@ def drain(config: dict[str, Any], server: RestoreServer) -> None:
                     run["id"], run["vm_id"], "error", duration_seconds=0, checks={"error": str(exc)}, status="error"
                 )
                 continue  # dequeued, try the next
+            except Exception as exc:
+                # Its source cannot be read right now (the PBS storage is disabled on the restore host, the
+                # PBS does not answer): THIS run waits, with its reason on the page, and is asked again on a
+                # later pass. The runs behind it read other storages and must not wait for it.
+                reason = _source_wait(exc)
+                if queue_wait(run["id"]) != reason:
+                    logger.warning("restore run %s waits: its source cannot be read: %s", run["id"], exc)
+                _set_wait(run["id"], *reason)
+                continue
             if plan is None:
                 # No free management IP: nothing can start — wait (spec §15).
                 logger.info("restore run %s waiting for a free management IP", run["id"])
+                _set_wait(run["id"], "no_mgmt_ip")
                 return
             if not _fits_disk(server, plan):
                 # Too big for the target storage right now: skip, leave queued,
                 # try the next (smaller) due run. Retried on a later pass.
                 logger.info("restore run %s skipped: does not fit target storage yet", run["id"])
+                _set_wait(run["id"], "disk")
                 continue
             if not _fits_ram(server, plan):
                 # Guest RAM would eat into the host's reserve: skip, try the next
                 # (smaller) run. Left queued; retried on a later pass (no spin —
                 # the pass returns below once nothing executes).
                 logger.info("restore run %s skipped: does not fit free RAM yet", run["id"])
+                _set_wait(run["id"], "ram")
                 continue
             busy = restore_perf.running_storage()
             plan_storages = set(plan.disk_targets.values()) if plan.disk_targets else {plan.target_storage}
@@ -562,7 +635,9 @@ def drain(config: dict[str, Any], server: RestoreServer) -> None:
                 # retried on a later pass. This is the mirror of start()'s refusal to
                 # benchmark a storage that a running restore already uses.
                 logger.info("restore run %s waiting: performance test running on %s", run["id"], busy)
+                _set_wait(run["id"], "perf_test", busy)
                 continue
+            _clear_wait(run["id"])
             if restore_gate.check(run, plan).hold:
                 continue  # the conductor holds it (source datastore active and busy); asked again next pass
             result = restore_worker.execute(run["id"], plan, server, production_hosts=prod)
@@ -999,3 +1074,7 @@ def run_restore_queue() -> None:
         drain(config, server)
     except Exception as exc:
         logger.error("restore queue processing failed: %s", exc)
+        # the whole pass failed (the restore host does not answer, ...): nothing of the queue starts
+        error_state.report(("restore_queue",), "restore_queue_failed", "/restore", why=error_state.short(exc))
+    else:
+        error_state.resolve(("restore_queue",))

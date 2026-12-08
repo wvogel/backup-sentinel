@@ -366,7 +366,8 @@ def _restore_queue_state() -> dict | None:
                 pass
         if restore_config.queue_paused():
             return {"cls": "paused"}
-        return {"cls": "running" if queue_state() in ("running", "queued") else "idle"}
+        # "waiting" (queued, nothing running) is not "running": nothing spins while nothing happens
+        return {"cls": {"running": "running", "queued": "waiting"}.get(queue_state(), "idle")}
     except Exception:
         return None
 
@@ -396,9 +397,27 @@ def _conductor_state() -> str:
         return ""
 
 
+def _error_states() -> list[dict]:
+    """The banner's lines (app.services.error_state): [{"text", "href"}], never raising into a page."""
+    try:
+        from app.services import error_state
+
+        lines = []
+        for state in error_state.active():
+            params = dict(state["params"])
+            if "when" in params:
+                params["when"] = datetime_local(params["when"]) if params["when"] else "?"
+            lines.append({"text": t(f"error_state.{state['kind']}", **params), "href": state["href"]})
+        return lines
+    except Exception:
+        logger.exception("error banner failed")
+        return []
+
+
 def common_context(request: Request) -> dict:
     return {
         "request": request,
+        "error_states": _error_states(),
         "restore_queue": _restore_queue_state(),
         "conductor_state": _conductor_state(),
         "logout_url": LOGOUT_URL,
