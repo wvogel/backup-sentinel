@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.21.2] - 2026-12-08
+
+### Fixed
+- Guest table: the opened details of a guest no longer grow wider than the table. The column auto-sizer set the details' cell to a single line like a column; with a long hint in it (the hourly cadence in the backup settings) the form fields and the whole table became as wide as that text, and the table dropped columns to make room. The details always wrap now.
+
 ### Changed
 
 - Deploy: `docker compose down`/`up` run with `--remove-orphans`, so renamed or removed services no longer leave stale containers behind.

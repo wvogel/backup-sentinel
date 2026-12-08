@@ -194,6 +194,12 @@ for (const tileGroup of document.querySelectorAll(".js-stat-filter-tiles")) {
 // `data-wrappable` priority first — so rows stay one line as long as possible.
 function setColumnWrap(table, shouldWrap) {
   for (const row of table.rows) {
+    // An expanded row is one cell over all columns, not a column: its content (forms, hints) always
+    // wraps. "nowrap" there would make a long hint as wide as its text and the table with it.
+    if (row.classList.contains("vm-detail-row")) {
+      for (const cell of row.cells) cell.style.whiteSpace = "";
+      continue;
+    }
     const cells = row.cells;
     for (let i = 0; i < cells.length; i++) {
       cells[i].style.whiteSpace = shouldWrap(i) ? "" : "nowrap";

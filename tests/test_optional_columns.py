@@ -55,6 +55,15 @@ class OptionalColumns(unittest.TestCase):
         self.assertIn('const OPTIONAL_COMPACT = "optional-compact";', script)
         self.assertIn('const OPTIONAL_HIDDEN = "optional-hidden";', script)
 
+    def test_expanded_row_is_never_set_to_nowrap(self):
+        # The opened details of a guest are one cell over all columns: "nowrap" there made a long hint
+        # (the hourly cadence) as wide as its text, and the whole table with it.
+        script = (ROOT / "static" / "js" / "tables.js").read_text()
+        body = script[script.index("function setColumnWrap") : script.index("const SPARK_STEP")]
+        skip = body.index('row.classList.contains("vm-detail-row")')
+        self.assertLess(skip, body.index('? "" : "nowrap"'))
+        self.assertIn('for (const cell of row.cells) cell.style.whiteSpace = "";\n      continue;', body)
+
     def test_dense_and_stacked_styles_apply_above_the_phone_layout_only(self):
         css = (ROOT / "static" / "style.css").read_text()
         dense = css[css.index("@media (min-width: 641px) {\n  #vm-table.is-dense .sparkline") :]
