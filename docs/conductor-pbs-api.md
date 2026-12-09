@@ -155,7 +155,9 @@ snapshots `Datastore.Audit`. Backup Sentinel's token is not the owner of the gro
 needs `Datastore.Modify` and `Datastore.Verify` on `/datastore/{store}` (with
 propagate). Which built-in role bundles these is not read from the schema.
 Delete of a prune job asks `Datastore.Verify` in the schema (probably a doc
-slip); Backup Sentinel never deletes a job.
+slip). Since v4.25.0 Backup Sentinel deletes a foreign prune, verify or pull sync job that PBS never runs by itself
+(no schedule, a prune job also: disabled) on a datastore it conducts, and creates a remembered one again at a
+hand-back (`pbs_write.delete_off_job`, `recreate_job`); a job that is switched on is never deleted.
 
 **(f) A finished task's exit status:** `GET /nodes/localhost/tasks/{upid}/status`
 → `status: "stopped"` and `exitstatus: "OK"` or `"Error: <msg>"`; while

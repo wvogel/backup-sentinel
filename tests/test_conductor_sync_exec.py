@@ -246,6 +246,21 @@ def test_idle_slot_jobs_of_a_route_no_longer_active_are_deleted(w) -> None:
     assert len(w.runs()) == 1
 
 
+def test_an_idle_slot_job_of_an_active_route_goes_after_the_grace_and_the_next_pull_makes_it_again(w) -> None:
+    w.tick(NOW)
+    (own,) = syncs(w)
+    w.dst.finish(own["upid"])
+    w.window_open = False  # nothing new starts: the slot stays idle
+    w.tick(NOW + timedelta(minutes=1))
+    w.tick(NOW + timedelta(minutes=2))  # the first tick that sees it idle starts the grace
+    assert own["job_id"] in w.dst.jobs["sync"]
+    w.tick(NOW + timedelta(minutes=2) + sync_exec.SLOT_IDLE_GRACE)
+    assert own["job_id"] not in w.dst.jobs["sync"] and db.list_pull_slots() == []
+    w.window_open = True
+    w.tick(NOW + timedelta(hours=1))  # the next pull creates its slot job again and runs
+    assert own["job_id"] in w.dst.jobs["sync"] and len(w.runs()) == 2
+
+
 def test_a_foreign_job_under_a_slot_id_is_never_touched(w) -> None:
     from app.services.conductor import offsite_ids
 

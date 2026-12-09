@@ -189,6 +189,10 @@ def reset() -> None:
     _note_tried.clear()
     _note_held.clear()
     _fetched_unreadable.clear()
+    from app.services.conductor import job_tidy, sync_exec  # both import this module
+
+    sync_exec.reset_idle()
+    job_tidy.reset()
 
 
 def _forget_held(now: datetime) -> None:

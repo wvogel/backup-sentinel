@@ -74,13 +74,15 @@ def _topology_pbs_ids(cluster_id: int) -> set[int]:
 
 def list_scheduled_jobs(cluster_id: int) -> list[dict[str, Any]]:
     """The cluster's PVE backup jobs and the jobs of every PBS in its
-    topology (not only the ones registered for this cluster)."""
+    topology (not only the ones registered for this cluster). Backup Sentinel's own note verify job
+    (`job_tidy.note_id`: no schedule, never runs) is no job to show or plan around and is left out."""
     pbs_ids = sorted(_topology_pbs_ids(cluster_id))
     with connect() as conn, conn.cursor() as cur:
         cur.execute(
             """
             SELECT * FROM scheduled_jobs
-            WHERE (owner_kind = 'cluster' AND owner_id = %s) OR (owner_kind = 'pbs' AND owner_id = ANY(%s))
+            WHERE ((owner_kind = 'cluster' AND owner_id = %s) OR (owner_kind = 'pbs' AND owner_id = ANY(%s)))
+              AND NOT (owner_kind = 'pbs' AND kind = 'verify' AND job_id LIKE 'bs-vfy-%%')
             ORDER BY owner_kind, owner_id, kind, job_id
             """,
             (cluster_id, pbs_ids),

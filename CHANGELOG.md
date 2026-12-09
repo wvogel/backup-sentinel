@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.25.0] - 2026-12-09
+
+### Changed
+- No dead jobs on a PBS Backup Sentinel conducts. A job PBS never starts by itself any more kept showing its last run there, old or failed. On an active datastore every foreign prune job that is disabled or has no schedule and every foreign verify job without a schedule is now deleted - right after the takeover, and for datastores that are active already at the next tick; where an active route pulls into the datastore, also every foreign pull sync job without a schedule. A job the takeover remembered stays remembered and *Hand back …* creates it again exactly as it was; a job that was off before is not created again (its configuration is in the audit log, `conductor.jobs_tidied`). A job with a schedule that is switched on is never deleted.
+- One verify job of Backup Sentinel's own without a schedule stays per active datastore (`bs-vfy-…`): it never runs, its comment says that Backup Sentinel runs the verifies there. *Hand back …* removes it.
+- Backup Sentinel's own pull slot jobs are deleted once they have been idle for 30 minutes; the next pull creates its slot job again.
+
 ## [v4.24.0] - 2026-12-08
 
 ### Fixed

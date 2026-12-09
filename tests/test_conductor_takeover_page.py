@@ -62,7 +62,7 @@ class TakeoverDialog(ClusterPageCase):
         self.assertIn("Hand back …", part)
         self.assertNotIn("Switch to active …", part)
         self.assertNotIn('<select name="mode">', part)  # active is left only by the hand-back
-        for text in ("Switch prune job daily-prune (schedule 0:30) on again", "Verify job v-1: set schedule sat 1:00 again",
+        for text in ("Restore prune job daily-prune (schedule 0:30)", "Restore verify job v-1 (schedule sat 1:00)",
                      "Set GC schedule daily again", 'action="/conductor/datastore/hand-back"'):  # fmt: skip
             self.assertIn(text, part)
 

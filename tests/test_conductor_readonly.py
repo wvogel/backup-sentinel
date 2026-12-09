@@ -346,6 +346,7 @@ PBS_WRITE_USERS = {
     PACKAGE / "executor.py",  # stage 2, task 8: starts, prunes, aborts own verifies
     PACKAGE / "takeover.py",  # stage 2, task 9: disables and restores the jobs it takes over
     PACKAGE / "emergency.py",  # stage 2, task 10: creates, pushes and deletes its own emergency prune jobs
+    PACKAGE / "job_tidy.py",  # deletes jobs that are off on a conducted datastore; its own note verify job
     # --- stage 4: offsite ---
     PACKAGE / "sync_exec.py",  # prepares, runs and aborts Backup Sentinel's own pulls; deletes idle own slot jobs
     PACKAGE / "emergency_sync.py",  # creates, pushes and deletes a route's emergency sync job
@@ -541,7 +542,8 @@ class BothStagesWriters(unittest.TestCase):
 
     def test_the_allow_lists_are_exactly_both_stages_writers(self):
         self.assertEqual(
-            {p.name for p in PBS_WRITE_USERS}, {"executor.py", "takeover.py", "emergency.py", *self.STAGE4}
+            {p.name for p in PBS_WRITE_USERS},
+            {"executor.py", "takeover.py", "emergency.py", "job_tidy.py", *self.STAGE4},
         )
         self.assertEqual({p.name for p in PVE_WRITE_USERS}, {"pve_retention.py", "fleecing_storage.py", *self.STAGE3})
         self.assertFalse({p.name for p in PBS_WRITE_USERS} & self.STAGE3)

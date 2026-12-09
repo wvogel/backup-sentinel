@@ -29,6 +29,7 @@ from app.services.conductor import (
     emergency_sync,
     engine,
     executor,
+    job_tidy,
     proposal_store,
 )
 from app.services.conductor.settings import HISTORY_DAYS
@@ -927,6 +928,10 @@ def conductor_tick() -> None:
         _emergency_backup_failure = None
         error_state.resolve(("emergency_backup",))
     # --- end stage 3 ---
+    try:
+        job_tidy.sweep(now)  # dead foreign prune/verify jobs of active datastores go, the note verify job stays
+    except Exception:
+        logger.exception("Conductor: tidying the PBS jobs failed")
     # --- stage 4: offsite --- the routes' emergency sync jobs (a try of its own; push never raises for a PBS)
     try:
         emergency_sync.push(now)

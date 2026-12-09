@@ -14,7 +14,7 @@ if os.environ.get("BSENTINEL_DB_TESTS") != "1":
 from fake_pbs import FakePbs, _error
 
 from app import db
-from app.services.conductor import emergency, executor, pbs_write, readiness, takeover
+from app.services.conductor import emergency, executor, job_tidy, pbs_write, readiness, takeover
 
 HOST = "pbs-frankfurt.example.com"
 STORE = "nas-a"
@@ -94,8 +94,101 @@ class TakeoverTestCase(unittest.TestCase):
         self.fake.add_job("prune", "daily-prune", store=STORE, schedule="0:30", **{"keep-daily": 14, "keep-monthly": 3})
         self.fake.add_job("verify", "v-1234abcd-0001", store=STORE, schedule="sat 1:00", **{"outdated-after": 30})
 
-    def take(self, **kw) -> takeover.TakeResult:
-        return takeover.take(HOST, STORE, BY, NOW, **kw)
+    def take(self, *, tidy: bool = False, **kw) -> takeover.TakeResult:
+        """A takeover. `tidy=False`: the state right after the jobs were switched off, before `job_tidy` deleted
+        them (also what a PBS that refused the deletes is left in) - what the older tests here look at."""
+        if tidy:
+            return takeover.take(HOST, STORE, BY, NOW, **kw)
+        with mock.patch.object(job_tidy, "tidy", return_value=job_tidy.Tidied()):
+            return takeover.take(HOST, STORE, BY, NOW, **kw)
+
+    # --- no dead jobs: what is off is deleted, a note verify job stays ---
+
+    def test_a_takeover_deletes_what_is_off_and_leaves_one_note_verify_job(self) -> None:
+        self.jobs()
+        self.fake.add_job("prune", "old-prune", store=STORE, schedule="sun 0:15", disable=True, **{"keep-last": 1})
+        self.fake.add_job("verify", "v-noschedule-0001", store=STORE)
+        self.fake.add_job("verify", "other-store", store="nas-b")
+        self.fake.add_datastore("nas-b")
+        self.assertTrue(self.take(tidy=True).ok)
+        emergency_ids = {i for i in self.fake.jobs["prune"] if i.startswith("bs-emg-")}
+        self.assertEqual(set(self.fake.jobs["prune"]) - emergency_ids, set())
+        note = job_tidy.note_id(STORE)
+        self.assertEqual(set(self.fake.jobs["verify"]), {note, "other-store"})  # another datastore's: untouched
+        self.assertNotIn("schedule", self.fake.jobs["verify"][note])
+        self.assertTrue(self.fake.jobs["verify"][note]["comment"].startswith("backup-sentinel"))
+        # The remembered jobs stay remembered (marked deleted); the ones that were off before are not remembered.
+        rows = {r["job_id"]: r for r in db.list_takeover(HOST, STORE) if r["kind"] in ("prune_job", "verify_job")}
+        self.assertEqual(set(rows), {"daily-prune", "v-1234abcd-0001"})
+        self.assertTrue(all(r["original"][job_tidy.DELETED] for r in rows.values()))
+        self.assertEqual(rows["daily-prune"]["original"]["schedule"], "0:30")
+        (audit,) = self.audits("conductor.jobs_tidied")
+        for text in ("prune job daily-prune (remembered)", "prune job old-prune (was off before)", '"keep-last": 1',
+                     "verify job v-noschedule-0001 (was off before)", f"note verify job {note} created"):  # fmt: skip
+            self.assertIn(text, audit["new_value"])
+
+    def test_a_hand_back_creates_the_deleted_jobs_again_and_removes_the_note_job(self) -> None:
+        self.jobs()
+        before = {k: {i: dict(j) for i, j in v.items()} for k, v in self.fake.jobs.items()}
+        self.assertTrue(self.take(tidy=True).ok)
+        back = takeover.hand_back(HOST, STORE, BY, NOW)
+        self.assertTrue(back.ok, back)
+        self.assertEqual({(i.kind, i.job_id) for i in back.restored},
+                         {("prune_job", "daily-prune"), ("verify_job", "v-1234abcd-0001"), ("gc_schedule", "")})  # fmt: skip
+        self.assertEqual(self.fake.jobs, before)  # exactly as they were; no note job, no emergency job
+        self.assertEqual(db.list_takeover(HOST, STORE), [])
+
+    def test_a_job_someone_made_again_meanwhile_is_left_alone_by_the_hand_back(self) -> None:
+        self.jobs()
+        self.assertTrue(self.take(tidy=True).ok)
+        self.fake.add_job("verify", "v-1234abcd-0001", store=STORE, schedule="daily", **{"outdated-after": 30})
+        back = takeover.hand_back(HOST, STORE, BY, NOW)
+        self.assertEqual([(i.job_id, why) for i, why in back.skipped], [("v-1234abcd-0001", "changed")])
+        self.assertEqual(self.fake.jobs["verify"]["v-1234abcd-0001"]["schedule"], "daily")
+
+    def test_a_refused_delete_leaves_the_job_off_and_remembered_as_before(self) -> None:
+        self.jobs()
+        refuse = mock.patch.object(pbs_write, "delete_off_job", side_effect=_error(403, "DELETE", "/config/x", "no"))
+        with refuse:
+            self.assertTrue(self.take(tidy=True).ok)  # the takeover itself stands
+        self.assertIs(self.fake.jobs["prune"]["daily-prune"]["disable"], True)
+        rows = [r for r in db.list_takeover(HOST, STORE) if r["kind"] in ("prune_job", "verify_job")]
+        self.assertFalse(any(job_tidy.DELETED in r["original"] for r in rows))
+        self.assertIn("NOT done", self.audits("conductor.jobs_tidied")[0]["new_value"])
+        self.assertTrue(takeover.hand_back(HOST, STORE, BY, NOW).ok)
+        self.assertNotIn("disable", self.fake.jobs["prune"]["daily-prune"])
+
+    def test_the_sweep_catches_up_on_a_datastore_that_is_active_already(self) -> None:
+        self.jobs()
+        self.assertTrue(self.take().ok)  # as before this release: switched off, still on the PBS
+        self.store_jobs()
+        with mock.patch.object(job_tidy.observer, "_switches", return_value=(None, True, {})):
+            job_tidy.sweep(NOW)  # the global stop: nothing is written
+        self.assertIn("daily-prune", self.fake.jobs["prune"])
+        job_tidy.sweep(NOW)
+        self.assertNotIn("daily-prune", self.fake.jobs["prune"])
+        self.assertEqual(set(self.fake.jobs["verify"]), {job_tidy.note_id(STORE)})
+        # The stored configurations are an hour old at most: the PBS is not asked again before that.
+        self.fake.calls.clear()
+        job_tidy.sweep(NOW + timedelta(minutes=30))
+        self.assertEqual(self.fake.calls, [])
+        self.store_jobs()
+        self.fake.calls.clear()
+        job_tidy.sweep(NOW + timedelta(hours=2))  # nothing left to do: no PBS call at all
+        self.assertEqual(self.fake.calls, [])
+
+    def test_the_sweep_leaves_a_datastore_that_is_not_active_alone(self) -> None:
+        self.fake.add_job("verify", "v-noschedule-0001", store=STORE)
+        self.store_jobs()
+        job_tidy.sweep(NOW)
+        self.assertEqual(self.writes(), [])
+
+    def store_jobs(self) -> None:
+        """The hourly job-config sync: what is on the fake PBS now becomes the stored configurations."""
+        from app.services import pbs
+
+        conn = dict(self.conn)
+        db.replace_scheduled_jobs(("pbs", conn["id"]), pbs.fetch_pbs_job_configs(conn))
 
     # --- refusals ---
 

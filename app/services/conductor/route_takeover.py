@@ -29,6 +29,7 @@ from app.services.api_client import APIError
 from app.services.conductor import (
     emergency_sync,
     executor,
+    job_tidy,
     offsite_ids,
     pbs_write,
     readiness,
@@ -229,6 +230,17 @@ def _restore_all(route: dict[str, Any], result: RouteHandBackResult, now: dateti
             job_id, original = row["job_id"], dict(row.get("original") or {})
             job = jobs.get(job_id)
             remembered = str(original.get("schedule") or "").strip()
+            if job is None and original.get(job_tidy.DELETED):
+                # Backup Sentinel deleted it itself (`job_tidy`): created again exactly as remembered.
+                try:
+                    config = {k: v for k, v in original.items() if k != job_tidy.DELETED}
+                    pbs_write.recreate_job(conn, "sync", config)
+                except (APIError, ValueError) as exc:
+                    result.failed.append(f"{job_id}: {executor.short(exc)}")
+                    continue  # the row stays open: the next hand-back tries again
+                result.restored.append(job_id)
+                db.mark_route_job_restored(row["id"], now)
+                continue
             if job is None or str(job.get("schedule") or "").strip():
                 # gone, or switched on again by a human: nothing is left without a schedule
                 why = "gone" if job is None else "scheduled again"

@@ -7,13 +7,15 @@ Nothing in stage 2 calls these functions yet; the executor will.
 What the calls do and why the parameters are what they are is in
 docs/conductor-pbs-api.md. The rules this module enforces by construction:
 
-- No call deletes a job, a group or a snapshot of someone else. A prune removes
+- No call deletes a group or a snapshot of someone else, and a job of someone else only when PBS never runs
+  it by itself (`delete_off_job`: no schedule or disabled, on a datastore Backup Sentinel conducts; `recreate_job`
+  brings it back at a hand-back). A prune removes
   snapshots only by a retention of valid `keep-*` options (each a whole number
   >= 1, at least one), never without one.
 - A garbage collection is never aborted (`abort_task` refuses it).
-- A job Backup Sentinel did not create is only disabled and restored (`set_job_disabled`)
-  and nothing else of it is touched; a job is changed or deleted only when its
-  comment carries `settings.MARK`.
+- A job Backup Sentinel did not create is only disabled and restored (`set_job_disabled`), deleted once it is off
+  and created again as remembered; nothing else of it is touched. A job is changed only when its comment
+  carries `settings.MARK`.
 - A refusal of the module itself is a `ValueError` and nothing is sent; PBS's
   refusal is an `APIError` with `.status`. An `APIError` WITHOUT `.status` (timeout, connection lost)
   means "unknown: the PBS may have done it" - observe, do not repeat. One try, no retry: a write is
@@ -502,6 +504,69 @@ def delete_own_job(conn: Mapping[str, Any], kind: Literal["prune", "verify", "sy
     path = _job_path(kind, job_id)
     _, digest = _own_job(conn, kind, job_id)
     _send(conn, "DELETE", f"{path}?{parse.urlencode({'digest': digest})}", f"delete own {kind} job", job_id)
+
+
+def _off(kind: str, job: Mapping[str, Any]) -> bool:
+    """A job PBS never runs by itself: no schedule, or (a prune job) disabled."""
+    if not str(job.get("schedule") or "").strip():
+        return True
+    return kind == "prune" and job.get("disable") not in (None, False, 0, "0", "", "false")
+
+
+def delete_off_job(
+    conn: Mapping[str, Any], kind: Literal["prune", "verify", "sync"], job_id: str, *, store: str
+) -> None:
+    """Delete a FOREIGN prune, verify or (pull) sync job of `store` that PBS never runs by itself (`_off`) - the
+    one case a job of someone else is deleted: on a datastore Backup Sentinel conducts, such a job only shows an old
+    last run. Refused (ValueError, nothing sent) for a job with a schedule that is switched on, for a job of
+    another datastore, for a push sync job and for one of Backup Sentinel's own (`delete_own_job`). The digest of the
+    read goes with the DELETE, so a job someone switched on in between is not deleted."""
+    path = _job_path(kind, job_id)
+    job, digest = _read_config(conn, path)
+    if str(job.get("store") or "") != _name("datastore", store):
+        raise ValueError(f"{kind} job {job_id} is not a job of datastore {store}")
+    if kind == "sync" and str(job.get("sync-direction") or "pull") != "pull":
+        raise ValueError(f"sync job {job_id} is a push job: not deleted")
+    if job_id.startswith(OWN_JOB_PREFIX) and str(job.get("comment") or "").startswith(MARK):
+        raise ValueError(f"{kind} job {job_id} is Backup Sentinel's own")
+    if not _off(kind, job):
+        raise ValueError(f"{kind} job {job_id} is switched on: not deleted")
+    _send(conn, "DELETE", f"{path}?{parse.urlencode({'digest': digest})}", f"delete off {kind} job", job_id)
+
+
+def create_verify_note_job(conn: Mapping[str, Any], job_id: str, store: str, comment: str) -> None:
+    """Create a verify job of Backup Sentinel's own WITHOUT a schedule: PBS never runs it, its comment tells whoever
+    looks at the PBS that Backup Sentinel conducts the datastore's verifies."""
+    _name("job id", job_id)
+    if not job_id.startswith(OWN_JOB_PREFIX):
+        raise ValueError(f"the id of a job of Backup Sentinel's own starts with {OWN_JOB_PREFIX!r}: {job_id!r}")
+    data = {"id": job_id, "store": _name("datastore", store), "comment": _comment(comment)}
+    _send(conn, "POST", "/config/verify", "create verify note job", f"{store}/{job_id}", data)
+
+
+_JOB_META = ("digest",)
+
+
+def recreate_job(
+    conn: Mapping[str, Any], kind: Literal["prune", "verify", "sync"], original: Mapping[str, Any]
+) -> None:
+    """Create a prune, verify or sync job again exactly as it was remembered before `delete_off_job` removed it
+    (a hand-back): every property of the remembered configuration, nothing added (a list, a sync job's
+    `group-filter`, as one repeated key per value). Refused when the remembered configuration has no valid id
+    or datastore."""
+    job_id = _name("job id", str(original.get("id") or ""))
+    store = _name("datastore", str(original.get("store") or ""))
+
+    def text(value: object) -> str:
+        return ("1" if value else "0") if isinstance(value, bool) else str(value)
+
+    data: list[tuple[str, str]] = []
+    for key, value in original.items():
+        if key in _JOB_META or value is None or not re.fullmatch(r"[a-z][a-z0-9\-]*", str(key)):
+            continue
+        values = value if isinstance(value, (list, tuple)) else [value]
+        data.extend((str(key), text(v)) for v in values)
+    _send(conn, "POST", f"/config/{_kind(kind)}", f"create {kind} job again", f"{store}/{job_id}", data)
 
 
 # ----- sync (stage 4) -------------------------------------------------------------------

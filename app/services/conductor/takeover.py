@@ -33,7 +33,12 @@ on), calls `emergency.remove` only when everything was restored (else the emerge
 the datastore's only pruning) and audits `conductor.hand_back`. A restore that fails stays open (the
 hand-back can be repeated). One take or hand-back per datastore at a time (`switching`).
 
-The only writes are `pbs_write.set_job_disabled`, `pbs_write.set_gc_schedule` and `pbs_write.abort_task`.
+After a takeover `job_tidy.tidy` deletes the jobs that are off now (the remembered ones stay remembered, marked
+`deleted`) and leaves one note verify job of Backup Sentinel's own; a hand-back creates a deleted job again exactly
+as remembered (`pbs_write.recreate_job`) and removes the note job.
+
+The only writes are `pbs_write.set_job_disabled`, `pbs_write.set_gc_schedule`, `pbs_write.abort_task`,
+`pbs_write.recreate_job` and those of `job_tidy`.
 """
 
 from __future__ import annotations
@@ -49,7 +54,7 @@ from urllib import parse
 
 from app import db
 from app.services.api_client import APIError
-from app.services.conductor import emergency, executor, pbs_write, readiness
+from app.services.conductor import emergency, executor, job_tidy, pbs_write, readiness
 from app.services.conductor.engine import CONDUCTOR_LOCK_ID
 from app.services.conductor.readiness import Check, Inspection
 from app.services.pbs import _pbs_get_payload
@@ -288,6 +293,11 @@ def _take(pbs_host: str, store: str, by: str, now: datetime, confirmed: Collecti
     db.set_conductor_datastore(pbs_host, store, mode="active", active_since=now)
     result.emergency_pending = emergency.ensure(pbs_host, store, now) is False
     result.ok = True
+    # What was switched off (and what was off before) is deleted now, the note verify job created: a failure
+    # here does not undo the takeover, the tick's sweep tries again (`job_tidy`, its own audit entry).
+    tidied = job_tidy.tidy(pbs_host, store, conn, now, by)
+    if tidied.failed:
+        logger.warning("Conductor takeover of %s/%s: jobs not tidied: %s", pbs_host, store, "; ".join(tidied.failed))
     details = f"mode {old} -> active; disabled: {_items(result.disabled)}"
     if result.emergency_pending:
         details += "; emergency prune jobs left to the next push"
@@ -315,7 +325,8 @@ def _item(row: Mapping[str, Any]) -> Item:
 
 def _same(a: Mapping[str, Any], b: Mapping[str, Any], ignore: set[str]) -> bool:
     def norm(d: Mapping[str, Any]) -> dict[str, str]:
-        return {k: str(v) for k, v in d.items() if k not in ignore and k not in ("digest", SKIPPED, SEEN)}
+        meta = ("digest", SKIPPED, SEEN, job_tidy.DELETED)
+        return {k: str(v) for k, v in d.items() if k not in ignore and k not in meta}
 
     return norm(a) == norm(b)
 
@@ -349,7 +360,12 @@ def _restore(conn: Mapping[str, Any], store: str, row: Mapping[str, Any]) -> str
     for attempt in (1, 2):
         current = _jobs(conn, job_kind, store).get(job_id)
         if current is None:
-            return "gone"
+            if not original.get(job_tidy.DELETED):
+                return "gone"
+            # Backup Sentinel deleted it itself (`job_tidy`): created again exactly as remembered.
+            config = {k: v for k, v in original.items() if k not in (SKIPPED, SEEN, job_tidy.DELETED)}
+            pbs_write.recreate_job(conn, job_kind, config)
+            return "restored"
         if job_kind == "prune":
             if not readiness._disabled(current) and _same(current, original, {"disable"}):
                 return "restored"
@@ -445,6 +461,8 @@ def _hand_back(pbs_host: str, store: str, by: str, now: datetime) -> HandBackRes
         else:
             result.skipped.append((item, outcome))
     result.ok = not result.failed
+    if conn is not None and result.new_mode != "active":
+        job_tidy.remove_note(conn, store)
     # The emergency prune job goes only when nothing is left open: otherwise it is the datastore's only pruning.
     result.emergency_left = _release_emergency(pbs_host, store)
     details = f"mode {result.old_mode} -> {result.new_mode}; restored: {_items(result.restored)}"

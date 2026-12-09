@@ -30,7 +30,9 @@ A start, in this order - any "no" leaves one decision row with its reason and no
 An abort (the planner's, at window end) only of an own open pull the observation shows running, once,
 through the connection that started it; the writer refuses a run of another auth-id (it then runs to its
 end; logged once). `on_tick`: a global stop or a cluster's stop (both read fresh) aborts own pulls (once
-each); overdue groups are announced; idle slot jobs of routes no longer `active` are deleted.
+each); overdue groups are announced; idle slot jobs are deleted - of a route no longer `active` at once, of an
+active route once the slot has been idle for `SLOT_IDLE_GRACE` (so the PBS lists no pull job that only shows
+an old run; the next pull creates its slot job again, step 6).
 """
 
 from __future__ import annotations
@@ -625,6 +627,14 @@ def _abort_on_stop(run: Any, pulls: list[Mapping[str, Any]]) -> None:
         _abort_all(run, mine, CLUSTER_STOP_DETAIL, CLUSTER_STOP)
 
 
+SLOT_IDLE_GRACE = timedelta(minutes=30)
+_idle_since: dict[str, datetime] = {}  # slot job id of an active route -> the first tick that saw it idle
+
+
+def reset_idle() -> None:
+    _idle_since.clear()
+
+
 def _delete_idle_slots(run: Any) -> None:
     try:
         slots = db.list_pull_slots()
@@ -636,8 +646,15 @@ def _delete_idle_slots(run: Any) -> None:
         logger.exception("Conductor: pull slots unreadable")
         return
     running_jobs = {t.job_id for t in run.obs.state.tasks if t.job_id}
+    used = _tick(run).used_slots
+    for job_id in set(_idle_since) - {s["job_id"] for s in slots}:
+        del _idle_since[job_id]
     for slot in slots:
-        if modes.get(slot["route_id"]) == "active" or slot["job_id"] in open_jobs | running_jobs:
+        active = modes.get(slot["route_id"]) == "active"
+        if slot["job_id"] in open_jobs | running_jobs | used:
+            _idle_since.pop(slot["job_id"], None)
+            continue
+        if active and run.now - _idle_since.setdefault(slot["job_id"], run.now) < SLOT_IDLE_GRACE:
             continue
         conn = run.by_host.get(slot["pbs_host"])
         if conn is None:
@@ -650,10 +667,12 @@ def _delete_idle_slots(run: Any) -> None:
             if fresh is None or any(t.get("job_id") == slot["job_id"] for t in fresh):
                 continue
             route = db.get_conductor_route(slot["route_id"])  # read again right before the delete
-            if route is not None and route.get("mode") == "active":
+            if (route is not None and route.get("mode") == "active") != active:
                 continue
             if slot["job_id"] in jobs:
                 pbs_write.delete_own_job(conn, "sync", slot["job_id"])
+                jobs.pop(slot["job_id"], None)  # this tick's list: a start after this creates the job again
             db.delete_pull_slot(slot["job_id"])
+            _idle_since.pop(slot["job_id"], None)
         except (APIError, ValueError) as exc:
             logger.warning("Conductor: idle pull slot %s not deleted: %s", slot["job_id"], executor.short(exc))

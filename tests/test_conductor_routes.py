@@ -1288,7 +1288,7 @@ class TakeoverRoutesTestCase(unittest.TestCase):
         self.assertEqual((location.path, location.fragment), ("/clusters/a", "overview"))
         self.assertEqual(parse_qs(location.query)["takeover"], ["ok"])
         self.assertEqual(db.get_conductor_datastore(self.HOST, self.STORE)["mode"], "active")
-        self.assertIs(self.fake.jobs["prune"]["daily-prune"]["disable"], True)
+        self.assertNotIn("daily-prune", self.fake.jobs["prune"])  # remembered, then deleted (v4.25.0)
         (audit,) = self.audit_rows("conductor.activate")
         self.assertEqual(audit["actor"], "alice@example.com")
         self.assertIn("dry_run -> active", audit["new_value"])
@@ -1315,14 +1315,18 @@ class TakeoverRoutesTestCase(unittest.TestCase):
         self.assertEqual(db.get_conductor_datastore(self.HOST, self.STORE)["mode"], "dry_run")
 
     def test_a_hand_back_that_left_a_changed_job_off_says_so(self) -> None:
+        before = dict(self.fake.jobs["prune"]["daily-prune"])
         self.post("/conductor/datastore/activate", self.form())
-        self.fake.jobs["prune"]["daily-prune"]["keep-daily"] = 99
+        # The takeover deleted the job (v4.25.0); someone made it again, off and with another retention.
+        self.fake.jobs["prune"]["daily-prune"] = {**before, "disable": True, "keep-daily": 99}
         response = self.post("/conductor/datastore/hand-back", self.form())
         self.assertEqual(parse_qs(urlsplit(response.headers["location"]).query)["takeover"], ["handed_back_skipped"])
 
     def test_an_item_left_off_is_dismissed_by_an_admin(self) -> None:
+        before = dict(self.fake.jobs["prune"]["daily-prune"])
         self.post("/conductor/datastore/activate", self.form())
-        self.fake.jobs["prune"]["daily-prune"]["keep-daily"] = 99
+        # The takeover deleted the job (v4.25.0); someone made it again, off and with another retention.
+        self.fake.jobs["prune"]["daily-prune"] = {**before, "disable": True, "keep-daily": 99}
         self.post("/conductor/datastore/hand-back", self.form())
         (row,) = db.list_takeover(self.HOST, self.STORE)
         data = self.form(takeover_id=str(row["id"]))

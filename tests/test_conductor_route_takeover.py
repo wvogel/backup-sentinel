@@ -323,3 +323,40 @@ def test_an_active_route_still_moves_the_emergency_job_ahead(w) -> None:
     assert route_takeover.take(w.route_id, "admin", NOW, confirmed=True).ok
     emergency_sync.push(datetime(2026, 12, 11, 18, 30, tzinfo=UTC))
     assert w.dst.jobs["sync"][esync(w)]["schedule"] == "2026-12-18 20:00"
+
+
+# --- no dead jobs: the taken-over sync job is deleted and comes back with the hand-back ---
+
+
+def test_the_taken_over_sync_job_is_deleted_and_the_hand_back_creates_it_again(w) -> None:
+    from offsite_world import DST
+
+    from app.services.conductor import executor, job_tidy
+
+    before = dict(w.dst.jobs["sync"][OLD_JOB])
+    w.dst.add_job("sync", "s-manual-other", store="nas-other", remote="berlin", **{"remote-store": "nas-a"})
+    assert route_takeover.take(w.route_id, "admin", NOW, confirmed=False).ok
+    w.dst.add_job("sync", "s-manual-off", store="nas-off", remote="berlin", **{"remote-store": "nas-z"})
+    db.set_conductor_datastore(DST, "nas-off", mode="active")
+    result = job_tidy.tidy(DST, "nas-off", executor.connection_for(DST), NOW)
+    assert ("sync", OLD_JOB) in result.deleted and ("sync", "s-manual-off") in result.deleted, result
+    left = set(w.dst.jobs["sync"])
+    assert OLD_JOB not in left and "s-manual-off" not in left
+    assert "s-manual-other" in left and esync(w) in left  # another datastore's job and Backup Sentinel's own stay
+    (row,) = db.list_route_jobs(w.route_id, kind="sync_job")
+    assert row["original"][job_tidy.DELETED] and row["original"]["schedule"] == "sat 18:15"
+    back = route_takeover.hand_back(w.route_id, "admin", NOW)
+    assert back.ok and back.restored == [OLD_JOB], back
+    assert w.dst.jobs["sync"][OLD_JOB] == before
+    assert db.list_route_jobs(w.route_id, kind="sync_job") == []
+
+
+def test_a_sync_job_is_not_tidied_where_no_active_route_pulls(w) -> None:
+    from offsite_world import DST
+
+    from app.services.conductor import executor, job_tidy
+
+    w.dst.add_job("sync", "s-manual-off", store="nas-off", remote="berlin", **{"remote-store": "nas-z"})
+    db.set_conductor_datastore(DST, "nas-off", mode="active")  # the route is still in dry run
+    result = job_tidy.tidy(DST, "nas-off", executor.connection_for(DST), NOW)
+    assert not [d for d in result.deleted if d[0] == "sync"] and "s-manual-off" in w.dst.jobs["sync"]

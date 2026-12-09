@@ -81,6 +81,11 @@ class RouteLines(unittest.TestCase):
                         pulls={1: {"last_ok": NOW}})  # fmt: skip
         self.assertEqual((line["job_id"], line["last_run_state"]), (PULL, "OK"))
 
+    def test_a_route_whose_other_jobs_were_deleted_keeps_its_line_through_the_emergency_job(self):
+        # v4.25.0: the taken-over job is deleted, the slot job goes while idle - the emergency job is all that is left.
+        (line,) = lines([job(ESYNC, own=True, last=None, schedule="mon")], pulls={1: {"last_ok": NOW}})
+        self.assertEqual((line["job_id"], line["last_run_state"], line.get("sentinel")), (ESYNC, "OK", True))
+
     def test_an_id_alone_never_makes_a_job_sentinels(self):
         foreign = job(PULL, own=False)  # bs-pull-… without the mark and without Backup Sentinel's record of it
         self.assertEqual([j["job_id"] for j in lines([job("s-1"), foreign])], [PULL, "s-1"])

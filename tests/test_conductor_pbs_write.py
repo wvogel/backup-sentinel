@@ -782,3 +782,47 @@ def test_set_own_prune_retention_refuses_a_foreign_job_and_an_empty_retention(fa
     with pytest.raises(ValueError):
         pbs_write.set_own_prune_retention(CONN, "bs-emg-1", {}, max_depth=0)
     assert writes(fake) == []
+
+
+# ----- a job that is off is deleted, created again as remembered; the note verify job -----
+
+
+def test_only_a_foreign_job_that_is_off_is_deleted(fake: FakePbs) -> None:
+    fake.add_job("verify", "v-on", store="nas-a", schedule="daily")
+    fake.add_job("prune", "p-on", store="nas-a", schedule="daily", **{"keep-last": 1})
+    fake.add_job("verify", "bs-vfy-1", store="nas-a", comment=f"{MARK} note")
+    fake.add_job("verify", "v-other", store="nas-b")
+    for kind, job_id, why in (("verify", "v-on", "switched on"), ("prune", "p-on", "switched on"),
+                              ("verify", "bs-vfy-1", "Backup Sentinel's own"), ("verify", "v-other", "not a job of")):  # fmt: skip
+        with pytest.raises(ValueError, match=why):
+            pbs_write.delete_off_job(CONN, kind, job_id, store="nas-a")
+    assert writes(fake) == []
+    fake.add_job("verify", "v-off", store="nas-a")
+    fake.add_job("prune", "p-off", store="nas-a", schedule="daily", disable=True, **{"keep-last": 1})
+    digest = fake.digest("verify")
+    pbs_write.delete_off_job(CONN, "verify", "v-off", store="nas-a")
+    assert fake.calls[-1][2] == {"digest": digest}
+    pbs_write.delete_off_job(CONN, "prune", "p-off", store="nas-a")
+    assert writes(fake) == [("DELETE", "/config/verify/v-off", {}), ("DELETE", "/config/prune/p-off", {})]
+
+
+def test_a_push_sync_job_is_never_deleted_as_off(fake: FakePbs) -> None:
+    fake.add_job("sync", "s-push", store="nas-a", remote="r", **{"remote-store": "x", "sync-direction": "push"})
+    with pytest.raises(ValueError, match="push job"):
+        pbs_write.delete_off_job(CONN, "sync", "s-push", store="nas-a")
+    assert writes(fake) == []
+
+
+def test_a_deleted_job_is_created_again_exactly_as_remembered(fake: FakePbs) -> None:
+    original = {"id": "v-1", "store": "nas-a", "schedule": "sat 1:00", "outdated-after": 30, "ignore-verified": True,
+                "digest": "0" * 64}  # fmt: skip
+    pbs_write.recreate_job(CONN, "verify", original)
+    assert fake.jobs["verify"]["v-1"] == {k: v for k, v in original.items() if k != "digest"}
+
+
+def test_the_note_verify_job_has_no_schedule_and_carries_the_mark(fake: FakePbs) -> None:
+    pbs_write.create_verify_note_job(CONN, "bs-vfy-0001", "nas-a", f"{MARK}: verify is run by Backup Sentinel")
+    assert writes(fake) == [("POST", "/config/verify", {"id": "bs-vfy-0001", "store": "nas-a",
+                                                        "comment": f"{MARK}: verify is run by Backup Sentinel"})]  # fmt: skip
+    with pytest.raises(ValueError):
+        pbs_write.create_verify_note_job(CONN, "note-1", "nas-a", "x")
