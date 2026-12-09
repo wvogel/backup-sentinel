@@ -1,0 +1,5 @@
+# Confirmed false positives of the gitleaks baseline of 2026-12-09.
+# Test and development key BSENTINEL_SECRET_KEY (CI, docker-compose.dev.yml, GitHub workflow); not used in production.
+b1b90463e1bd9392a36c08e73c38801e5d912936:docker-compose.dev.yml:generic-api-key:13
+677a39529736b89ef27823c77898aa058a5d052f:.github/workflows/ci.yml:generic-api-key:50
+12c98e05b46f9378f9e8e584257c158398f21504:.gitlab-ci.yml:generic-api-key:26
