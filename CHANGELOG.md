@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Every release tag also becomes a GitLab release. Once its deploy went through, a job of its own (`release`) creates it, with the tag's section of this changelog as its notes - the same section the GitHub release takes.
+
 ## [v4.25.0] - 2026-12-09
 
 ### Changed
