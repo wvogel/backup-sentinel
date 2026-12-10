@@ -7,8 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.25.1] - 2026-12-10
+
 ### Added
 - Every release tag also becomes a GitLab release. Once its deploy went through, a job of its own (`release`) creates it, with the tag's section of this changelog as its notes - the same section the GitHub release takes.
+
+### Changed
+- The row heads of the Run tab's chart are laid out the same in every row: the place on its own line, its chips (*slow*, the verify share, the datastore's mode) always on the line below in one order, and the row's caption on the line of the name and the first bar. Before, a chip stood behind the name or below it depending on the name's length, and the caption was centred in a tall row. The name column is wider, so a long place no longer wraps.
 
 ## [v4.25.0] - 2026-12-09
 
