@@ -25,7 +25,9 @@ WEEKLY_COPY_WINDOW_DAYS = 9
 
 def copy_windows() -> dict[str, int]:
     """Copy window in days per server ("pbs:<name>" as in backup locations)
-    that pull sync jobs write to: longer where they run only weekly."""
+    that pull sync jobs write to: longer where they run only weekly, and following the cycle where an active
+    route of Backup Sentinel pulls (`conductor.copy_window`: a copy waiting for its turn in the cycle that just
+    began is not stale)."""
     from app.services.proxmox import classify_schedule
 
     with connect() as conn, conn.cursor() as cur:
@@ -41,7 +43,12 @@ def copy_windows() -> dict[str, int]:
             days = WEEKLY_COPY_WINDOW_DAYS if classify_schedule(row["schedule"] or "") == "weekly" else COPY_WINDOW_DAYS
             key = f"pbs:{row['server']}"
             windows[key] = max(windows.get(key, COPY_WINDOW_DAYS), days)
-        return windows
+    # Where a route of Backup Sentinel pulls: the route's cycle decides (its foreign jobs are gone, v4.25.0).
+    from app.services.conductor import copy_window
+
+    for key, days in copy_window.route_windows().items():
+        windows[key] = max(windows.get(key, COPY_WINDOW_DAYS), int(days))
+    return windows
 
 
 def vm_governance_rows(cluster_id: int | None = None) -> list[dict[str, Any]]:

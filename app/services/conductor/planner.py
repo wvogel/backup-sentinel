@@ -114,7 +114,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from app.services.conductor import maintenance
@@ -666,11 +666,19 @@ def _sync_estimate(ctx: _Ctx, g: Guest) -> int | None:
     return estimate if estimate and estimate > 0 else None
 
 
+def _copy_day(ctx: _Ctx, g: Guest) -> date:
+    """The day of the guest's newest finished offsite copy (in UTC); none yet counts as the oldest."""
+    newest = max((s.time for s in finished(ctx.state.snaps.get(g.offsite))), default=None)
+    return date.min if newest is None else newest.astimezone(UTC).date()
+
+
 def _sync_sort_key(ctx: _Ctx, g: Guest) -> tuple:
-    """Interrupted pulls first (the one waiting longest first), then the shortest estimate first, unknown last."""
+    """Interrupted pulls first (the one waiting longest first), then the oldest offsite copy first (by day; no
+    copy yet before all) - a window too short for every pull must not leave the same guests behind each time -,
+    among those of one day the shortest estimate first, unknown last."""
     first_abort = ctx.state.interrupted_pulls.get(g.offsite)
     estimate = _sync_estimate(ctx, g)
-    return (first_abort is None, first_abort or _NEVER, estimate is None, estimate or 0, g.offsite)
+    return (first_abort is None, first_abort or _NEVER, _copy_day(ctx, g), estimate is None, estimate or 0, g.offsite)
 
 
 # --- interrupted pulls: resumed first; the destination's GC and a long verify on a slow one wait for them ---

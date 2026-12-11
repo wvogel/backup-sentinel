@@ -176,7 +176,7 @@ The main table lists every VM in the cluster with sortable columns:
 | VMID           | Proxmox VM ID                                             |
 | Last Backup    | Timestamp of the most recent backup; running backups show their progress in the row |
 | 30 Days        | One bar per day (green = OK, orange = since deleted, red = failed, grey = no backup). In a narrow window the chart shows fewer days instead of thinner bars; the header then states how many |
-| Protection     | Source (PBS/local), number of servers holding a backup (**×2**; current = 7 days, 9 with a weekly sync job) and verify state (**✓**/**?**/**✗**). Outlined only when all is well; coloured on warning/error |
+| Protection     | Source (PBS/local), number of servers holding a backup (**×2**; current = 7 days, 9 with a weekly sync job; where an active route of Backup Sentinel pulls, back to the start of the previous weekly cycle and two days before it - a copy whose turn has not come yet in the cycle that just began is not stale) and verify state (**✓**/**?**/**✗**). Outlined only when all is well; coloured on warning/error |
 | Restore Test   | "due in N d", **open** (never tested), "N d overdue" or "–" (no test required). The tooltip shows the last test |
 
 Rows are striped. **Clicking a row** (marked by the ▶ before the VM name) opens its details below: the VM's settings, the history of the last 30 days with one bar per day (size, duration, throughput, reused data) and its latest 10 restore tests — automated runs with every outcome (also cancelled or error) with trigger, duration (phases in the tooltip), checks and log, plus manually documented tests. Close them with **Collapse**, a click on free space in the details, or another click on the row.

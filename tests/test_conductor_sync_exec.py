@@ -74,15 +74,14 @@ def test_the_pull_runs_as_the_groups_owner_and_a_new_group_gets_the_route_owner(
     db.remember_route_job(route_id=w.route_id, pbs_host=DST, kind="sync_job", job_id=OLD_JOB,
                           original={"owner": "backup@pbs", "schedule": "sat 18:15"}, at=NOW)  # fmt: skip
     w.tick(NOW)
-    (own,) = syncs(w)
-    assert w.dst.jobs["sync"][own["job_id"]]["owner"] == "root@pam"  # exactly the group's owner
-    w.dst.finish(own["upid"])
-    assert next(t for t in w.dst.tasks if t["upid"] == own["upid"])["status"] == "OK"
-    w.tick(NOW + timedelta(minutes=1))
-    second = syncs(w)[1]
-    assert second["grp"] == "vm/101" and w.dst.jobs["sync"][second["job_id"]]["owner"] == "backup@pbs"
-    w.dst.finish(second["upid"])
+    (new,) = syncs(w)  # the group without a copy goes first
+    assert new["grp"] == "vm/101" and w.dst.jobs["sync"][new["job_id"]]["owner"] == "backup@pbs"
+    w.dst.finish(new["upid"])
+    assert next(t for t in w.dst.tasks if t["upid"] == new["upid"])["status"] == "OK"
     assert w.dst.datastores["nas-off"]["groups"][("", "vm", "101")]["owner"] == "backup@pbs"
+    w.tick(NOW + timedelta(minutes=1))
+    own = syncs(w)[1]
+    assert own["grp"] == "vm/100" and w.dst.jobs["sync"][own["job_id"]]["owner"] == "root@pam"  # the group's owner
 
 
 def test_crash_between_run_and_record_starts_no_second_pull_and_does_not_abort(w) -> None:

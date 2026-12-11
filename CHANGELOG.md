@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.26.0] - 2026-12-11
+
+### Changed
+- Pulls of a route start with the oldest offsite copy (by day; a guest without a copy before all) instead of the shortest pull; among copies of one day the shortest goes first, and interrupted pulls still come before everything. A window too short for every pull no longer leaves the same guests behind each time.
+
+### Fixed
+- An offsite copy on a PBS an active route pulls into was marked stale after 7 days, although a route copies every guest once per weekly cycle: when a cycle began, every guest whose turn had not come yet was shown as stale. (Until v4.25.0 the foreign weekly sync jobs on that PBS gave it 9 days; they are deleted since.) The window now follows the cycle: a copy is current while its snapshot is not older than the start of the previous cycle minus two days, so a guest is stale only when the previous cycle did not copy it.
+
 ## [v4.25.2] - 2026-12-11
 
 ### Fixed

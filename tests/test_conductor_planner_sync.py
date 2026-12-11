@@ -149,6 +149,21 @@ def test_shortest_first():
     assert syncs(plan(tie)) == ["vm/100"]  # ties by offsite group key
 
 
+def test_oldest_offsite_copy_first_before_the_shortest():
+    a = sguest(100, "pve-node-1")
+    b = sguest(101, "pve-node-2")
+    c = sguest(102, "pve-node-3")
+    snaps = {k: v for g in (a, b, c) for k, v in pullable(g).items()}
+    snaps[a.offsite] = (vsnap(NOW - timedelta(days=8)),)  # the oldest copy, the longest pull
+    snaps[b.offsite] = (vsnap(NOW - timedelta(days=2)),)
+    est = {a.offsite: 7200, b.offsite: 600, c.offsite: 3600}
+    assert syncs(plan(sstate([a, b, c], snaps=snaps, sync_est_s=est))) == ["vm/102"]  # no copy yet: before all
+    assert syncs(plan(sstate([a, b], snaps=snaps, sync_est_s=est))) == ["vm/100"]
+    # copies of one day: the shortest first
+    snaps[b.offsite] = (vsnap(NOW - timedelta(days=8, minutes=5)),)
+    assert syncs(plan(sstate([a, b], snaps=snaps, sync_est_s=est))) == ["vm/101"]
+
+
 def test_does_not_start_what_cannot_fit():
     g = sguest(100)
     left = 10 * 3600  # route() window ends in 10 h
