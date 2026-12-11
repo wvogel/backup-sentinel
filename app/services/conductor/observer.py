@@ -304,14 +304,16 @@ _CHANGE_SLACK = timedelta(minutes=1)
 
 def _group_changed(row: Mapping[str, Any], snaps: Iterable[Snap]) -> bool:
     """Whether a group changed since a failed own verify (`row`, with the group's backup times as PBS listed them
-    right after it, `group_snapshots`): a finished snapshot made after the verify started that was not listed
-    then (new), a snapshot older than the verify's start listed then and gone now (removed), or a verification
+    right after it, `group_snapshots`): a finished snapshot made after the verify started (new: the verify took
+    the group's snapshots when it started, so it has not read this one - also when PBS listed it right after the
+    verify, e.g. as a backup still running then), a snapshot older than the verify's start listed then and gone
+    now (removed), or a verification
     of a snapshot - ok or failed - after the verify ended (someone verified it, or PBS's state changed)."""
     before = {int(t) for t in row["group_snapshots"]}
     start, end = row["started_at"], row["ended_at"]
     done = [s for s in snaps if s.ended is not None]
     listed = {int(s.time.timestamp()) for s in done}
-    if any(int(s.time.timestamp()) not in before and s.time >= start for s in done):
+    if any(s.time >= start for s in done):
         return True
     if any(t not in listed for t in before if t < start.timestamp()):
         return True

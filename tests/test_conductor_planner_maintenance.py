@@ -893,6 +893,12 @@ def test_failed_verify_unchanged_until_a_snapshot_comes_or_goes_or_is_verified_a
     )
     # a snapshot listed then is gone
     assert failed_verify_unchanged([row], {key(100): (unverified(old),)}) == set()
+    # a backup that ran while the verify ended was listed right after it; finished, it is a new snapshot
+    running = NOW - timedelta(hours=2, minutes=30)
+    during = _failed_verify(start, end, [older, old, running])
+    in_progress = replace(unverified(running), ended=None)
+    assert failed_verify_unchanged([during], {key(100): (*listed[key(100)], in_progress)}) == {key(100)}
+    assert failed_verify_unchanged([during], {key(100): (*listed[key(100)], unverified(running))}) == set()
     # someone verified one after it ended (ok or failed)
     assert (
         failed_verify_unchanged([row], {key(100): (vsnap(older, verified=end + timedelta(hours=1)), unverified(old))})

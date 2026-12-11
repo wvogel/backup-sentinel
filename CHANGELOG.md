@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.25.2] - 2026-12-11
+
+### Fixed
+- A group whose verify failed was not verified again although a new backup of it had finished. A backup that was still running when the failed verify ended stood in the list PBS gave right after it, so its snapshot never counted as new and the group stayed at "nothing changed since". Now every finished snapshot made after the verify started counts as new - the verify took the group's snapshots when it started and has not read that one.
+
 ## [v4.25.1] - 2026-12-10
 
 ### Added
