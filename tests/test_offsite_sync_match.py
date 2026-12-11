@@ -118,7 +118,7 @@ class Volumes(unittest.TestCase):
         rows = volume_rows("qemu", DISKS, n)
         self.assertEqual(
             states(rows),
-            [("scsi0", "pending"), ("scsi3", "running"), ("scsi4", "done"), ("efidisk0", "done")],
+            [("scsi4", "done"), ("scsi3", "running"), ("scsi0", "pending"), ("efidisk0", "done")],
         )
         done = next(r for r in rows if r["key"] == "scsi4")
         self.assertEqual((done["size"], done["rate"]), ("22.703 GiB", "50 MiB/s"))
@@ -130,9 +130,16 @@ class Volumes(unittest.TestCase):
         there = ["drive-scsi4.img.fidx", "drive-scsi3.img.fidx", "qemu-server.conf.blob"]
         rows = volume_rows("qemu", DISKS, n, there=there)
         self.assertEqual(
-            states(rows), [("scsi0", "pending"), ("scsi3", "running"), ("scsi4", "done"), ("efidisk0", "pending")]
+            states(rows), [("scsi4", "done"), ("scsi3", "running"), ("scsi0", "pending"), ("efidisk0", "pending")]
         )
         self.assertTrue(next(r for r in rows if r["key"] == "scsi4")["there"])
+
+    def test_the_disks_stand_in_the_order_pbs_pulls_them(self):
+        disks = [
+            {"dev": d, "storage": "s", "size_bytes": 1} for d in ("efidisk0", "scsi0", "scsi1", "scsi3", "tpmstate0")
+        ]
+        keys = [r["key"] for r in volume_rows("qemu", disks, now())]
+        self.assertEqual(keys, ["tpmstate0", "scsi3", "scsi1", "scsi0", "efidisk0"])
 
     def test_a_disk_left_out_of_backups_is_not_pending(self):
         self.assertNotIn("scsi9", [r["key"] for r in volume_rows("qemu", DISKS, now())])
@@ -176,7 +183,7 @@ class Volumes(unittest.TestCase):
     def test_an_ambiguous_guest_gets_only_what_the_log_says(self):
         n = now(archives_done={"drive-scsi4.img.fidx": ("1 GiB", "5 MiB/s")}, archive_running="drive-scsi3.img.fidx")
         self.assertEqual(
-            states(volume_rows("qemu", DISKS, n, claim_pending=False)), [("scsi3", "running"), ("scsi4", "done")]
+            states(volume_rows("qemu", DISKS, n, claim_pending=False)), [("scsi4", "done"), ("scsi3", "running")]
         )
 
 

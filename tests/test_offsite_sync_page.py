@@ -105,13 +105,13 @@ class OffsiteSyncPage(ClusterPageCase):
         self.assertIn("job 25 %", info["tip"])
         self.assertIn("pbs-c | store-c", info["since"])
         states = [(v["key"], v["state"], v["text"]) for v in info["volumes"]]
-        self.assertEqual(states, [("scsi0", "done", "offsite ✓"), ("scsi1", "running", "offsite running")])
-        self.assertEqual(info["volumes"][0]["tip"], "Copied offsite: 22.703 GiB · 50.481 MiB/s")
+        self.assertEqual(states, [("scsi1", "running", "offsite running"), ("scsi0", "done", "offsite ✓")])
+        self.assertEqual(info["volumes"][-1]["tip"], "Copied offsite: 22.703 GiB · 50.481 MiB/s")
 
     def test_a_pending_volume_is_listed_and_a_disk_left_out_of_backups_is_not(self):
         self.log[:] = [line for line in LOG if "scsi1" not in line]
         states = [(v["key"], v["state"]) for v in self.status()["offsite_sync"]["100"]["volumes"]]
-        self.assertEqual(states, [("scsi0", "done"), ("scsi1", "pending")])
+        self.assertEqual(states, [("scsi1", "pending"), ("scsi0", "done")])
 
     def test_other_guests_are_not_in_the_payload(self):
         self.assertEqual(list(self.status()["offsite_sync"]), ["100"])
@@ -151,7 +151,7 @@ class OffsiteSyncPage(ClusterPageCase):
             info = self.status()["offsite_sync"]["100"]
         windows = [r for r in self.reads if r[1] != 40]
         self.assertEqual(windows, [("UPID:pbs-c:1", None), ("UPID:pbs-c:1", len(LOG) - 5)])
-        self.assertEqual(info["volumes"][0]["state"], "done")
+        self.assertEqual(info["volumes"][-1]["state"], "done")
 
     def test_a_poll_never_waits_for_a_pbs_and_asks_none_in_the_request(self):
         import threading
@@ -303,7 +303,7 @@ class OffsiteSyncPage(ClusterPageCase):
         first = data["100"]["volumes"]
         self.assertEqual(
             [(v["key"], v["state"]) for v in first if v["key"] in ("scsi0", "scsi1")],
-            [("scsi0", "done"), ("scsi1", "running")],
+            [("scsi1", "running"), ("scsi0", "done")],
         )
 
     def test_the_stored_job_state_makes_the_page_poll_at_the_running_pace(self):
@@ -432,7 +432,7 @@ class OffsiteSyncPage(ClusterPageCase):
         info = self.status()["offsite_sync"]["100"]
         self.assertTrue(info["note"])
         # Only what the log says: the volume still to come is not claimed.
-        self.assertEqual([(v["key"], v["state"]) for v in info["volumes"]], [("scsi0", "done"), ("scsi1", "running")])
+        self.assertEqual([(v["key"], v["state"]) for v in info["volumes"]], [("scsi1", "running"), ("scsi0", "done")])
         self.assertNotIn("volume 2 of", info["tip"])
 
     # --- the rendered row ----------------------------------------------------------------
@@ -495,7 +495,7 @@ class OffsiteSyncPage(ClusterPageCase):
         set_language("de")
         info = self.status()["offsite_sync"]["100"]
         self.assertEqual(info["label"], "Offsite-Sync läuft")
-        self.assertEqual([v["text"] for v in info["volumes"]], ["offsite ✓", "offsite läuft"])
+        self.assertEqual([v["text"] for v in info["volumes"]], ["offsite läuft", "offsite ✓"])
         self.assertIn("Volume 2 von 2", info["tip"])
 
     # --- the poll and the expanded row (static checks of the scripts) -----------------

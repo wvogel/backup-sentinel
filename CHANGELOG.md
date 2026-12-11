@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.26.2] - 2026-12-11
+
+### Changed
+- The disks of a running offsite pull stand in the order PBS pulls them (by the archive's file name, descending: tpmstate0, scsi3 … scsi0, efidisk0), so the row fills from left to right instead of in the guest's disk order.
+
 ## [v4.26.1] - 2026-12-11
 
 ### Fixed

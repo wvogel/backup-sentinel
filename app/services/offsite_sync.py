@@ -197,7 +197,9 @@ def volume_rows(
         # that snapshot. Seen live 2026-12-07: three of six disks were copied, all but the running one "pending".
         there = {dev_of(name) for name in there if dev_of(name)} - set(by_dev)
         there.discard(dev_of(running) if running else None)
-        for disk in disks:
+        # In the order PBS pulls them: by the archive's file name, descending (tpmstate0, scsi3 ... scsi0,
+        # efidisk0 - read from pull logs, 2026-12-11), so the row fills from left to right.
+        for disk in sorted(disks, key=lambda d: f"drive-{d['dev']}.img.fidx", reverse=True):
             if disk.get("in_backup") is False:
                 continue
             dev = disk["dev"]
