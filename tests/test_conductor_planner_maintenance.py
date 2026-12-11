@@ -806,6 +806,17 @@ def test_a_group_is_verified_every_n_days_not_after_every_backup():
     assert cadence_verifies({key(100): (unverified(DONE_TODAY),)}) == ["vm/100"]  # never verified here: at once
 
 
+def test_a_failed_group_with_a_newer_unverified_backup_does_not_wait_for_its_turn():
+    # The failed verify itself verified older snapshots OK a day ago: by the cadence the turn is days away.
+    ok_old = vsnap(NOW - timedelta(days=4), verified=NOW - timedelta(days=1))
+    bad = replace(unverified(NOW - timedelta(days=2)), verify_failed_at=NOW - timedelta(days=1))
+    assert cadence_verifies({key(100): (ok_old, bad)}) == []  # nothing newer: a verify would fail again
+    assert cadence_verifies({key(100): (ok_old, bad, unverified(DONE_TODAY))}) == ["vm/100"]
+    # a newer one verified already: the failure is cured, the cadence applies
+    cured = vsnap(DONE_TODAY - timedelta(days=1), verified=NOW - timedelta(hours=20))
+    assert cadence_verifies({key(100): (ok_old, bad, cured, unverified(DONE_TODAY))}) == []
+
+
 def test_the_days_first_verify_is_the_longest_then_only_what_fits_before_the_next_night():
     guests = [guest(100)]
     done = snap(DONE_TODAY)  # tonight's backup of the guest is through

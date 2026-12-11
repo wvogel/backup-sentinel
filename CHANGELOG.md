@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.26.1] - 2026-12-11
+
+### Fixed
+- After a failed verify the group's next verify waited for the datastore's cadence (*verify every N days*), although a newer backup had come: the failed task itself had verified older snapshots OK, so the group counted as verified just now, and the guest stayed at "verify failed" for days. A group whose newest verification result is a failure and that has a newer unverified backup now has its turn at once.
+
 ## [v4.26.0] - 2026-12-11
 
 ### Changed

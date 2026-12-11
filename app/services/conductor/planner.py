@@ -1014,12 +1014,25 @@ def _verify_held_for_pull(ctx: _Ctx, d: Datastore) -> set[GroupKey]:
 VERIFY_EVERY_SLACK = timedelta(hours=12)  # "every N days" counts from the last verification, less this slack
 
 
+def _failure_open(snaps: Iterable[Snap]) -> bool:
+    """The group's newest snapshot with a verification result FAILED, and a newer finished one is not verified
+    yet: only verifying that one cures the failure, so it does not wait for the cadence. (The failed task
+    itself verified older snapshots OK - by the cadence the group would have been "verified just now".)"""
+    judged = [s for s in snaps if s.verified is not None or s.verify_failed_at is not None]
+    if not judged:
+        return False
+    newest = max(judged, key=lambda s: s.time)
+    return newest.verify_failed_at is not None and any(
+        s.time > newest.time and s.verified is None and s.verify_failed_at is None for s in snaps
+    )
+
+
 def _verify_turn(d: Datastore, snaps: Iterable[Snap], now: datetime) -> bool:
     """Whether the group's turn has come by the datastore's cadence (`verify_every_days`): never verified here,
-    a failed snapshot due again, or its latest verification here at least that many days ago (less
-    VERIFY_EVERY_SLACK, so the turn does not drift later every round). One task then takes every snapshot
-    written since: PBS reads a chunk once per task. 0: no cadence."""
-    if not d.verify_every_days or any(_retry_due(s, now) for s in snaps):
+    a failed snapshot due again, a failure a newer backup can cure (`_failure_open`), or its latest verification
+    here at least that many days ago (less VERIFY_EVERY_SLACK, so the turn does not drift later every round).
+    One task then takes every snapshot written since: PBS reads a chunk once per task. 0: no cadence."""
+    if not d.verify_every_days or any(_retry_due(s, now) for s in snaps) or _failure_open(snaps):
         return True
     last = max((s.verified for s in snaps if s.verified is not None), default=None)
     return last is None or now - last >= timedelta(days=d.verify_every_days) - VERIFY_EVERY_SLACK
