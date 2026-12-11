@@ -835,6 +835,10 @@ def test_the_days_first_verify_is_the_longest_then_only_what_fits_before_the_nex
     assert cadence_verifies(snaps, guests=guests, verify_est_s=est, last_verify_start=started_today) == ["vm/300"]
     too_long = {key(200): left_s + 7200, key(300): left_s + 60, key(100): left_s + 3600}
     assert cadence_verifies(snaps, guests=guests, verify_est_s=too_long, last_verify_start=started_today) == []
+    # a group with an open failure does not wait a day for the "longest first" place
+    bad = replace(unverified(old), verify_failed_at=NOW - timedelta(days=2))
+    failed = {**snaps, key(200): (bad, unverified(NOW - timedelta(days=1)))}
+    assert cadence_verifies(failed, guests=guests, verify_est_s=too_long, last_verify_start=started_today) == ["vm/200"]
 
 
 def test_a_gone_guest_does_not_hold_the_slow_store_verifies():

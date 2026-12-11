@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.26.3] - 2026-12-11
+
+### Fixed
+- A group with a failed verify and a newer unverified backup no longer waits for the next backup day when its verify does not fit before the night and a shorter verify already took the day's "longest first" place: its verify starts as soon as the datastore is free.
+
 ## [v4.26.2] - 2026-12-11
 
 ### Changed
