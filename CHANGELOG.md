@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.26.4] - 2026-12-11
+
+### Fixed
+- A verify that takes longer than a whole backup day started only as the first verify of a day; when a shorter one was due earlier that day, it waited for the next. It now starts whenever its turn has come, whatever its last result, and runs beside the backups if need be.
+
 ## [v4.26.3] - 2026-12-11
 
 ### Fixed

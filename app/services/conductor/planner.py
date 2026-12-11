@@ -1059,7 +1059,7 @@ def _verify_order(ctx: _Ctx, d: Datastore, pull_hold: bool = True) -> list[Group
     Planned anew every cycle, to keep the next night's backups free: the first verify of a backup day (none
     started on `d` since the day began, `State.last_verify_start`) is the longest one, whether it fits or not;
     after it only groups expected to end before the next backup day starts - or with an open failure
-    (`_failure_open`), which do not wait a day for that place. A verify that runs longer than
+    (`_failure_open`), or longer than a whole backup day, which do not wait a day for that place. A verify that runs longer than
     expected is not aborted - it ends beside the backups. On a slow datastore an interrupted pull into it holds
     back what would still run when its window opens (`_verify_blocks_pull`; `pull_hold` False: not, for
     `pull_waits`)."""
@@ -1084,10 +1084,15 @@ def _verify_order(ctx: _Ctx, d: Datastore, pull_hold: bool = True) -> list[Group
     start, next_start = day
     # A group with an open failure (`_failure_open`) is not held by the fit: its guest has no verified backup
     # since the failure, and the day's "longest first" place may be gone to a short verify that was due earlier.
+    # nor is one that fits no day at all (longer than a backup day): it must run regularly all the same, beside
+    # the backups if need be, and would otherwise depend on being due at the very moment the day's first starts.
+    day_s = (next_start - start).total_seconds()
     fitting = [
         key
         for est, _at, key in found
-        if now + timedelta(seconds=-est) <= next_start or _failure_open(finished(ctx.state.snaps.get(key)))
+        if now + timedelta(seconds=-est) <= next_start
+        or -est >= day_s
+        or _failure_open(finished(ctx.state.snaps.get(key)))
     ]
     if ctx.state.last_verify_start.get(d.key, _NEVER) < start and found[0][2] not in fitting:
         return [found[0][2], *fitting]  # the day's first verify: the longest, although it will not fit
