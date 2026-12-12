@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.26.6] - 2026-12-12
+
+### Fixed
+- The expanded row of a guest gone from the cluster had no volumes with their sizes; since v4.26.5 a running offsite sync opened the section there with the sync states alone. The volume bar now stands there as for every other guest (no restore settings: a deleted guest is not tested).
+
 ## [v4.26.5] - 2026-12-12
 
 ### Fixed

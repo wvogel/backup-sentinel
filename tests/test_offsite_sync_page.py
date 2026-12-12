@@ -137,6 +137,22 @@ class OffsiteSyncPage(ClusterPageCase):
         self.assertTrue(rows[100]["vm_gone"])  # still listed: its backups are there
         self.assertEqual(list(self.status()["offsite_sync"]), ["100"])
 
+    def test_the_expanded_row_of_a_gone_guest_keeps_its_volumes_with_sizes_but_no_restore_settings(self):
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute("UPDATE vms SET missing_since = now() WHERE id = %s", (self.ids[100],))
+            cur.execute(
+                "INSERT INTO backup_events"
+                " (vm_id, started_at, finished_at, size_bytes, status, source, storages, locations)"
+                " VALUES (%s, now() - interval '1 day', now() - interval '23 hours', 5368709120, 'ok', 'pbs', %s, %s)",
+                (self.ids[100], ["pbs-a"], ["pbs:pbs-a/store-a"]),
+            )
+            conn.commit()
+        row = self.row(self.page(ADMIN), 100)
+        self.assertIn("vm-gone-row", row)
+        self.assertIn('<div class="vm-disks">', row)
+        self.assertIn("scsi0", row.split('<div class="vm-disks">')[1])
+        self.assertNotIn("vm-restore-settings", row)
+
     def test_a_group_of_another_datastore_is_not_matched(self):
         db.replace_pbs_sync_jobs(self.puller, [{**self.job, "remote_store": "store-x"}])
         self.assertEqual(self.status()["offsite_sync"], {})

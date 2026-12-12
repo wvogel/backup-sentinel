@@ -344,14 +344,16 @@
               {%- else %}<span class="timeout-ind" aria-hidden="true"></span>{% endif %}
             </span>
             {%- endif %}
-            {%- if not row.vm_gone %}
+            {#- A guest gone from the cluster keeps its volumes (their sizes belong to the backups still there); no restore settings. #}
+            {%- if not row.vm_gone or row.disks %}
             <template class="vm-settings-template">
               {# Section 1b (placed under the "Volumes" heading): per-disk sizes. #}
               {% if row.disks %}<div class="vm-disks">{{ vol.detail(row.disks, row.disk_bytes) }}</div>{% endif %}
               {# Section 2 (placed under the "Automated Restore Settings" heading).
                  Omitted when the VM has no backup; when the restore server has no
                  matching backup for it, a note explains why Auto isn't offered. #}
-              {% if row.last_backup_at and row.restore_matchable is false %}
+              {% if row.vm_gone %}
+              {% elif row.last_backup_at and row.restore_matchable is false %}
               <div class="vm-restore-settings"><p class="muted restore-no-match-note">{{ t('restore.vm_no_match') }}</p></div>
               {% elif row.last_backup_at %}
               <div class="vm-restore-settings">
