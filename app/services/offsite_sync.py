@@ -543,9 +543,7 @@ def _match(
     names = pbs_topology.display_names(conns)
     pairs = [(run, now) for run in runs for now in run.groups]
     matched: list[tuple[Running, SyncNow, dict[str, Any]]] = []
-    for row in rows:
-        if row.get("vm_gone") or row.get("missing_since"):
-            continue
+    for row in rows:  # a guest gone from the cluster too: its last backup is still pulled (one row per vmid)
         planned = plan_storage.get(row["vmid"])
         storages = [planned] if planned else ([] if planned == "" else job_storages.get(row["vmid"], []))
         places = guest_places(storages, targets, hosts)

@@ -123,6 +123,20 @@ class OffsiteSyncPage(ClusterPageCase):
         offsite_sync.clear()
         self.assertEqual(self.status()["offsite_sync"], {})
 
+    def test_a_guest_gone_from_the_cluster_is_marked_while_its_last_backup_is_pulled(self):
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute("UPDATE vms SET missing_since = now() WHERE id = %s", (self.ids[100],))
+            cur.execute(
+                "INSERT INTO backup_events"
+                " (vm_id, started_at, finished_at, size_bytes, status, source, storages, locations)"
+                " VALUES (%s, now() - interval '1 day', now() - interval '23 hours', 5368709120, 'ok', 'pbs', %s, %s)",
+                (self.ids[100], ["pbs-a"], ["pbs:pbs-a/store-a"]),
+            )
+            conn.commit()
+        rows = {r["vmid"]: r for r in db.vm_governance_rows(self.cid)}
+        self.assertTrue(rows[100]["vm_gone"])  # still listed: its backups are there
+        self.assertEqual(list(self.status()["offsite_sync"]), ["100"])
+
     def test_a_group_of_another_datastore_is_not_matched(self):
         db.replace_pbs_sync_jobs(self.puller, [{**self.job, "remote_store": "store-x"}])
         self.assertEqual(self.status()["offsite_sync"], {})

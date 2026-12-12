@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.26.5] - 2026-12-12
+
+### Fixed
+- The guest list did not mark a running offsite sync at a guest that is gone from the cluster, although its last backup is still pulled: the run and the diagram showed two pulls, the list one. The deleted guest's row now carries the mark and its volumes too.
+
 ## [v4.26.4] - 2026-12-11
 
 ### Fixed
