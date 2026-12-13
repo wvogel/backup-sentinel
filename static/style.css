@@ -5093,7 +5093,6 @@ button.topo-gear svg { width: 13px; height: 13px; }
   background: none; color: var(--ink); font: inherit; text-align: left; white-space: nowrap; cursor: pointer;
 }
 .rt-cf-item:hover { background: var(--chip); transform: none; }
-.rt-cf-item[aria-pressed="true"] { color: var(--running); font-weight: 600; background: var(--chip); }
 .rt-cf-item input { width: auto; margin: 0; flex: none; }
 .rt-cf-item span { overflow: hidden; text-overflow: ellipsis; }
 .rt-filter-none { margin: 8px 0 0; }

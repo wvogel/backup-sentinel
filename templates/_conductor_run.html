@@ -202,7 +202,7 @@
   {%- set per = run.rows_per_page %}{% set pages = ((run.rows|length - 1) // per) + 1 %}
   {#- Narrow the table from its column heads (run-box.js, in the browser over all rows, kept in localStorage):
       a head with a choice is a button that opens a list (a popover: the top layer, so the table's sideways
-      scrolling cannot cut it off) - actions with symbol and text, places with a checkbox; a funnel marks
+      scrolling cannot cut it off) - actions with checkbox, symbol and text, places with a checkbox; a funnel marks
       a head with a choice made. -#}
   {%- set rf = run.row_filter %}
   {%- set FUNNEL = '<svg class="rt-cf-on" viewBox="0 0 24 24" width="11" height="11" fill="currentColor" aria-hidden="true"><path d="M3 5h18l-7 8v5l-4 2v-7z"/></svg>' %}
@@ -213,7 +213,7 @@
           {%- if rf.kinds|length > 1 -%}
           <button type="button" class="rt-cf" data-rt-cf="kinds" popovertarget="rt-cf-kinds">{{ t('conductor.rt_th_what') }}{{ FUNNEL|safe }}</button><div class="col-filter-menu rt-cf-menu" id="rt-cf-kinds" popover role="group" aria-label="{{ t('conductor.rt_th_what') }}">
             {%- for k in rf.kinds %}
-            <button type="button" class="rt-cf-item" data-rt-kind="{{ k.kind }}" aria-pressed="false"><span class="rt-kind is-{{ k.kind }}"><svg class="rt-ico" aria-hidden="true"><use href="#rt-k-{{ k.kind if k.kind in KIND_ICONS else 'other' }}"/></svg></span><span>{{ k.label }}</span></button>
+            <label class="rt-cf-item"><input type="checkbox" data-rt-kind="{{ k.kind }}"><span class="rt-kind is-{{ k.kind }}"><svg class="rt-ico" aria-hidden="true"><use href="#rt-k-{{ k.kind if k.kind in KIND_ICONS else 'other' }}"/></svg></span><span>{{ k.label }}</span></label>
             {%- endfor %}
           </div>
           {%- else %}{{ t('conductor.rt_th_what') }}{% endif -%}

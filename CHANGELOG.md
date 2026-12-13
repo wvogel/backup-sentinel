@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.28.2] - 2026-12-13
+
+### Changed
+- Run tab: the actions in the *Action* head's filter list carry a checkbox in front of the symbol, like the places.
+
 ## [v4.28.1] - 2026-12-13
 
 ### Changed

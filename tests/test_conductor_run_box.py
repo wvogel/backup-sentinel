@@ -209,7 +209,11 @@ class RunBoxTest(ClusterPageCase):
             r'<button type="button" class="rt-cf" data-rt-cf="places" popovertarget="rt-cf-places">Place<svg class="rt-cf-on"',
         )
         self.assertEqual(len(re.findall(r'<div class="col-filter-menu rt-cf-menu" id="rt-cf-\w+" popover ', head)), 2)
-        kinds = re.findall(r'data-rt-kind="(\w+)" aria-pressed="false">.*?<span>([^<]+)</span></button>', head, re.S)
+        kinds = re.findall(
+            r'<label class="rt-cf-item"><input type="checkbox" data-rt-kind="(\w+)"><span class="rt-kind.*?<span>([^<]+)</span></label>',
+            head,
+            re.S,
+        )
         self.assertEqual(sorted(kinds), [("backup", "Backup"), ("verify", "Verify")])  # symbol and text, each once
         places = re.findall(r'<input type="checkbox" data-rt-place value="([^"]+)"><span>([^<]+)</span>', head)
         self.assertTrue(all(value == text for value, text in places))

@@ -207,7 +207,9 @@
     const boxes = [...host.querySelectorAll("[data-rt-place]")];
     const kinds = new Set(buttons.map((b) => b.dataset.rtKind).filter((k) => filter.kinds.has(k)));
     const places = new Set(boxes.map((b) => b.value).filter((p) => filter.places.has(p)));
-    buttons.forEach((b) => b.setAttribute("aria-pressed", kinds.has(b.dataset.rtKind) ? "true" : "false"));
+    buttons.forEach((b) => {
+      b.checked = kinds.has(b.dataset.rtKind);
+    });
     boxes.forEach((b) => {
       b.checked = places.has(b.value);
     });
@@ -314,17 +316,6 @@
       loadLog(logButton);
       return;
     }
-    const kindButton = event.target.closest && event.target.closest("[data-rt-kind]");
-    if (kindButton && host.contains(kindButton)) {
-      const kind = kindButton.dataset.rtKind;
-      if (kindButton.getAttribute("aria-pressed") === "true") filter.kinds.delete(kind);
-      else filter.kinds.add(kind);
-      page = 1;
-      rememberFilter();
-      showPage();
-      openMenus().forEach(placeMenu); // the table got shorter or longer under the open list
-      return;
-    }
     const turn = event.target.closest && event.target.closest("[data-rt-page]");
     if (turn && host.contains(turn)) {
       page += turn.dataset.rtPage === "next" ? 1 : -1;
@@ -350,10 +341,12 @@
   });
 
   host.addEventListener("change", (event) => {
-    const box = event.target.closest && event.target.closest("[data-rt-place]");
+    const box = event.target.closest && event.target.closest("[data-rt-place], [data-rt-kind]");
     if (!box || !host.contains(box)) return;
-    if (box.checked) filter.places.add(box.value);
-    else filter.places.delete(box.value);
+    const chosen = box.dataset.rtKind ? filter.kinds : filter.places;
+    const value = box.dataset.rtKind || box.value;
+    if (box.checked) chosen.add(value);
+    else chosen.delete(value);
     page = 1;
     rememberFilter();
     showPage();
