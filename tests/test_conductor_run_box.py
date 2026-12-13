@@ -192,6 +192,42 @@ class RunBoxTest(ClusterPageCase):
         self.assertEqual(len(re.findall(r'<tr data-decision="[^>]*hidden>', run)), 80)  # 20 on a page, the pager turns
         self.assertIn('data-rt-pages="5"', run)
 
+    def test_the_table_offers_a_filter_for_actions_and_places_from_its_own_rows(self) -> None:
+        self.decide(
+            decision(self.cid, "start_backup", self.now - timedelta(hours=3), self.now - timedelta(hours=2)),
+            decision(self.cid, "start_verify", self.now - timedelta(hours=2), self.now - timedelta(hours=1)),
+        )
+        run = self.box()
+        bar = run[run.index('class="rt-toolbar rt-filter"') : run.index('<table class="rt-table rt-rows"')]
+        kinds = re.findall(r'data-rt-kind="(\w+)" aria-pressed="false" aria-label="([^"]+)"', bar)
+        self.assertEqual(sorted(kinds), [("backup", "Backup"), ("verify", "Verify")])  # each action once
+        places = re.findall(r'<option value="([^"]+)">', bar)
+        self.assertEqual(places, sorted(places, key=str.casefold))
+        self.assertIn('<option value="">all</option>', bar)
+        rows = re.findall(
+            r'<tr data-decision="\d+"[^>]*data-kind="(\w+)".*?<td class="rt-where">([^<]*)</td>', run, re.S
+        )
+        self.assertEqual(sorted(k for k, _p in rows), ["backup", "verify"])
+        named = {p.strip() for _k, cell in rows for p in cell.split(" → ")}
+        self.assertEqual(named, set(places))  # exactly the places the rows name
+        self.assertIn('data-rt-per="20"', run)
+        self.assertIn('class="muted rt-filter-none" hidden', run)
+        script = (ROOT / "static/js/run-box.js").read_text()
+        for needle in (
+            'const filter = { kinds: new Set(), place: "" };',  # kept in the script across the refresh
+            "if (!filter.kinds.delete(kind)) filter.kinds.add(kind);",  # several actions
+            "placesOf(row).includes(filter.place)",  # one place: either end of a sync
+            "Math.ceil(shown.length / per)",  # the pages are counted over what is left
+            "offered.has(k) || filter.kinds.delete(k)",  # a kind the new table no longer has is dropped
+        ):
+            self.assertIn(needle, script)
+
+    def test_a_table_with_one_action_and_one_place_has_no_filter(self) -> None:
+        self.decide(decision(self.cid, "start_gc", self.now - timedelta(hours=3), self.now - timedelta(hours=2)))
+        run = self.box()
+        self.assertIn('<table class="rt-table rt-rows"', run)
+        self.assertNotIn('rt-filter"', run)
+
     def test_names_are_escaped_in_tooltips_labels_and_the_table(self) -> None:
         with db.connect() as conn, conn.cursor() as cur:
             cur.execute("UPDATE vms SET name = %s WHERE vmid = 100", ('x"><script>alert(1)</script>',))

@@ -2398,6 +2398,9 @@
   "maintenance.wd_6": "So",
   "nis2.conductor_word_weekly_6": "wöchentlich So",
   "conductor.rt_th_note": "Hinweis",
+  "conductor.rt_filter": "Tabelle filtern",
+  "conductor.rt_filter_all": "alle",
+  "conductor.rt_filter_none": "Nichts für diesen Filter.",
   "conductor.rt_pager": "Seiten der Tabelle",
   "conductor.rt_log_summary": "Log"
 }

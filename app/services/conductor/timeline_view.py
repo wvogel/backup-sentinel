@@ -1219,6 +1219,20 @@ def _abort_tip(detail: str) -> str:
     )
 
 
+def _row_filter(rows: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
+    """What the table can be narrowed to, from its own rows: each kind of action once (with its label, in the
+    order of their first row) and every place a row names, sorted (both ends of a sync are places)."""
+    kinds: dict[str, str] = {}
+    places: set[str] = set()
+    for row in rows:
+        kinds.setdefault(row["kind"], row["what"])
+        places.update(p for p in row["where"] if p)
+    return {
+        "kinds": [{"kind": kind, "label": label} for kind, label in kinds.items()],
+        "places": sorted(places, key=str.casefold),
+    }
+
+
 def _rows(
     decisions: Iterable[Mapping[str, Any]], jobs: Iterable[Mapping[str, Any]], cut: int = 0
 ) -> tuple[list[dict[str, Any]], int]:
@@ -1866,6 +1880,7 @@ def build(
         "jobs": jobs,
         "jobs_more": t("conductor.rt_more_not_shown", count=jobs_more) if jobs_more else "",
         "rows": rows,
+        "row_filter": _row_filter(rows),
         "rows_per_page": ROWS_PER_PAGE,
         "rows_more": t("conductor.rt_more_not_shown", count=rows_more) if rows_more else "",
         "span": t(

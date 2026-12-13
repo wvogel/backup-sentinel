@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.28.0] - 2026-12-13
+
+### Added
+- Run tab: a filter above the table of decisions and tasks. One symbol per action (several can be pressed at once) and one place out of those the table names; for a sync both ends count. It covers all pages, the pages are counted over what is left, and it stays through the refresh every minute.
+
 ## [v4.27.0] - 2026-12-13
 
 ### Added

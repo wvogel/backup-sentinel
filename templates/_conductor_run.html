@@ -200,18 +200,43 @@
   {% if run.day %}<p class="rt-night">{{ run.day }}</p>{% endif %}
   {% if run.rows %}
   {%- set per = run.rows_per_page %}{% set pages = ((run.rows|length - 1) // per) + 1 %}
-  <div class="table-scroll">
+  {#- Narrow the table: actions (several) and one place. Done in the browser over all rows (run-box.js),
+      kept across the refresh; shown only where there is a choice. -#}
+  {%- set rf = run.row_filter %}
+  {% if rf.kinds|length > 1 or rf.places|length > 1 %}
+  <div class="rt-toolbar rt-filter" role="group" aria-label="{{ t('conductor.rt_filter') }}">
+    {% if rf.kinds|length > 1 %}
+    <span class="rt-toolbar-label" aria-hidden="true">{{ t('conductor.rt_th_what') }}</span>
+    <span class="rt-toolbar-group">
+      {%- for k in rf.kinds %}
+      <button type="button" class="button-secondary rt-zoom-button rt-filter-kind" data-rt-kind="{{ k.kind }}" aria-pressed="false" aria-label="{{ k.label }}" data-tooltip="{{ k.label }}"><span class="rt-kind is-{{ k.kind }}"><svg class="rt-ico" aria-hidden="true"><use href="#rt-k-{{ k.kind if k.kind in KIND_ICONS else 'other' }}"/></svg></span></button>
+      {%- endfor %}
+    </span>
+    {% endif %}
+    {% if rf.places|length > 1 %}
+    <label class="rt-filter-place"><span class="rt-toolbar-label">{{ t('conductor.rt_th_where') }}</span>
+      <select data-rt-place aria-label="{{ t('conductor.rt_th_where') }}">
+        <option value="">{{ t('conductor.rt_filter_all') }}</option>
+        {%- for place in rf.places %}
+        <option value="{{ place }}">{{ place }}</option>
+        {%- endfor %}
+      </select>
+    </label>
+    {% endif %}
+  </div>
+  {% endif %}
+  <div class="table-scroll" data-rt-per="{{ per }}">
     <table class="rt-table rt-rows">
       <thead><tr>
         <th class="rt-c-state"><span class="sr-only">{{ t('conductor.rt_th_state') }}</span></th><th>{{ t('conductor.rt_th_time') }}</th><th>{{ t('conductor.rt_th_what') }}</th><th>{{ t('conductor.rt_th_where') }}</th><th><span class="sr-only">{{ t('conductor.rt_th_note') }}</span></th>
       </tr></thead>
       <tbody>
         {% for row in run.rows %}
-        <tr{% if row.id != '' %} data-decision="{{ row.id }}"{% endif %} data-mode="{{ row.mode }}" data-page="{{ loop.index0 // per + 1 }}"{% if loop.index0 >= per %} hidden{% endif %}>
+        <tr{% if row.id != '' %} data-decision="{{ row.id }}"{% endif %} data-mode="{{ row.mode }}" data-kind="{{ row.kind }}" data-page="{{ loop.index0 // per + 1 }}"{% if loop.index0 >= per %} hidden{% endif %}>
           <td class="rt-state is-{{ row.key }}">{{ state_icon(row.key, row.tip, row.tip) }}<span class="sr-only">{{ row.label }}</span></td>
           <td class="rt-when">{{ row.when }}</td>
           <td>{{ kind_icon(row.kind, row.what) }}{% if row.foreign %} <span class="rt-foreign" aria-hidden="true">{{ t('conductor.rt_foreign_mark') }}</span><span class="sr-only">{{ t('conductor.rt_foreign_tip') }}</span>{% endif %}{% if row.guest %} {{ row.guest }}{% endif %}{% if row.group %} <span class="muted">{{ row.group }}</span>{% endif %}</td>
-          <td>{{ row.where | join(' → ') }}</td>
+          <td class="rt-where">{{ row.where | join(' → ') }}</td>
           <td class="rt-says is-{{ row.key }}">
             {%- if row.log %}{{ log_details(row.log, row.text or t('conductor.rt_log_summary'), 'rt-log-' ~ row.uid) }}
             {%- elif row.text %}<span class="rt-txt" data-tooltip="{{ row.text }}">{{ row.text }}</span>
@@ -222,10 +247,11 @@
       </tbody>
     </table>
   </div>
+  <p class="muted rt-filter-none" hidden>{{ t('conductor.rt_filter_none') }}</p>
   {% if pages > 1 %}
   <nav class="pagination rt-pager" aria-label="{{ t('conductor.rt_pager') }}" data-rt-pages="{{ pages }}">
     <button type="button" class="pagination-link" data-rt-page="prev" disabled>{{ t('notifications.page_prev') }}</button>
-    <span class="pagination-info"><span data-rt-page-now>1</span> / {{ pages }}</span>
+    <span class="pagination-info"><span data-rt-page-now>1</span> / <span data-rt-page-total>{{ pages }}</span></span>
     <button type="button" class="pagination-link" data-rt-page="next">{{ t('notifications.page_next') }}</button>
   </nav>
   {% endif %}

@@ -5072,6 +5072,13 @@ button.topo-gear svg { width: 13px; height: 13px; }
 .rt-zoom-button:hover { transform: none; }
 .rt-zoom-button[aria-pressed="true"] { color: var(--accent-ink); background: var(--accent-fill); border-color: var(--accent-fill); }
 .rt-toolbar-hint { font-size: 0.7rem; }
+/* The table's filter: one symbol per kind of action (several may be pressed), one place. */
+.rt-filter { margin: 10px 0 0; }
+.rt-filter-kind { display: inline-flex; align-items: center; justify-content: center; }
+.rt-filter-kind[aria-pressed="true"] .rt-kind { color: inherit; }
+.rt-filter-place { display: inline-flex; align-items: center; gap: 6px; margin-left: 8px; }
+.rt-filter .rt-filter-place select { max-width: 22rem; height: 22px; padding: 0 6px; font-size: 0.74rem; }
+.rt-filter-none { margin: 8px 0 0; }
 /* No scrollbar under the timeline: it is moved by dragging, the wheel and the range buttons. */
 .rt-scroll { overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; }
 .rt-scroll::-webkit-scrollbar { display: none; }

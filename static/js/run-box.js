@@ -175,17 +175,51 @@
     if (msg) msg.textContent = entry.note;
   }
   // — the table's pages: turned here, the page kept across the refresh —
+  // The filter narrows the rows (actions: several, place: one); the pages are counted over what is left.
+  // Both are kept here across the refresh; a kind or place the new table no longer has is dropped.
   let page = 1;
+  const filter = { kinds: new Set(), place: "" };
+  // A row's places are its "Ort" cell: the ends of a sync stand there joined by an arrow.
+  function placesOf(row) {
+    const cell = row.querySelector(".rt-where");
+    return cell ? cell.textContent.split(" → ").map((p) => p.trim()) : [];
+  }
   function showPage() {
+    const table = host.querySelector(".rt-rows");
+    if (!table) return;
+    const buttons = [...host.querySelectorAll("[data-rt-kind]")];
+    const select = host.querySelector("[data-rt-place]");
+    const offered = new Set(buttons.map((b) => b.dataset.rtKind));
+    [...filter.kinds].forEach((k) => offered.has(k) || filter.kinds.delete(k));
+    if (filter.place && !(select && [...select.options].some((o) => o.value === filter.place))) filter.place = "";
+    buttons.forEach((b) => b.setAttribute("aria-pressed", filter.kinds.has(b.dataset.rtKind) ? "true" : "false"));
+    if (select) select.value = filter.place;
+
+    const per = Number((table.closest("[data-rt-per]") || table).dataset.rtPer) || 20;
+    const rows = [...table.querySelectorAll("tr[data-page]")];
+    const shown = rows.filter(
+      (row) =>
+        (!filter.kinds.size || filter.kinds.has(row.dataset.kind)) &&
+        (!filter.place || placesOf(row).includes(filter.place))
+    );
+    const pages = Math.max(1, Math.ceil(shown.length / per));
+    page = Math.min(Math.max(1, page), pages);
+    rows.forEach((row) => {
+      row.hidden = true;
+    });
+    shown.slice((page - 1) * per, page * per).forEach((row) => {
+      row.hidden = false;
+    });
+    const none = host.querySelector(".rt-filter-none");
+    if (none) none.hidden = shown.length > 0;
     const pager = host.querySelector("[data-rt-pages]");
     if (!pager) return;
-    page = Math.min(Math.max(1, page), Number(pager.dataset.rtPages) || 1);
-    host.querySelectorAll(".rt-rows tr[data-page]").forEach((row) => {
-      row.hidden = Number(row.dataset.page) !== page;
-    });
+    pager.hidden = pages <= 1;
     pager.querySelector("[data-rt-page-now]").textContent = String(page);
+    const total = pager.querySelector("[data-rt-page-total]");
+    if (total) total.textContent = String(pages);
     pager.querySelector('[data-rt-page="prev"]').disabled = page <= 1;
-    pager.querySelector('[data-rt-page="next"]').disabled = page >= Number(pager.dataset.rtPages);
+    pager.querySelector('[data-rt-page="next"]').disabled = page >= pages;
   }
   function reopen(keys) {
     host.querySelectorAll("details[data-keep-open]").forEach((d) => {
@@ -226,6 +260,14 @@
       loadLog(logButton);
       return;
     }
+    const kindButton = event.target.closest && event.target.closest("[data-rt-kind]");
+    if (kindButton && host.contains(kindButton)) {
+      const kind = kindButton.dataset.rtKind;
+      if (!filter.kinds.delete(kind)) filter.kinds.add(kind);
+      page = 1;
+      showPage();
+      return;
+    }
     const turn = event.target.closest && event.target.closest("[data-rt-page]");
     if (turn && host.contains(turn)) {
       page += turn.dataset.rtPage === "next" ? 1 : -1;
@@ -248,6 +290,14 @@
     if (zoom <= 1.001) view.span = "all";
     zoomTo(zoom <= 1.001 ? 1 : zoom, undefined, first && zoom > 1.001 && !view.centred);
     if (first) view.centred = true;
+  });
+
+  host.addEventListener("change", (event) => {
+    const select = event.target.closest && event.target.closest("[data-rt-place]");
+    if (!select || !host.contains(select)) return;
+    filter.place = select.value;
+    page = 1;
+    showPage();
   });
 
   // Ctrl/⌘ + wheel zooms around the pointer; a plain wheel is left to the page.
