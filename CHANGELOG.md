@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.28.5] - 2026-12-13
+
+### Fixed
+- A PBS's maintenance status named a running task in a namespace by its group alone (`vm/100`); the guest's name stands in front again.
+
 ## [v4.28.4] - 2026-12-13
 
 ### Changed

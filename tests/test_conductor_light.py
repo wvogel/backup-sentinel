@@ -131,3 +131,11 @@ def test_a_namespace_is_written_as_its_name_and_places_with_bars() -> None:
     assert light._ns("ns/a/ns/b") == "a/b"  # nested, as a task's worker id spells it
     assert light._ns("a") == "a" and light._ns("") == ""
     assert light._where(("pbs-a", "store-a"), "ns/a", "vm/100") == "store-a | a | vm/100"
+
+
+def test_a_running_tasks_key_carries_the_namespace_as_its_name() -> None:
+    from app.services.conductor import light
+
+    _color, line = light._running_line(task("verify", ns="ns/a", group="vm/100"), DS[0])
+    assert line.what == f"{DS[1]} | a | vm/100"
+    assert line.key == (*DS, "a", "vm/100")  # the page finds the guest's name by it

@@ -83,7 +83,8 @@ def _running_line(task: Task, host: str) -> tuple[str, LightLine] | None:
     what = _where(task.ds, task.ns, task.group)
     if task.kind == "sync" and task.src is not None:
         what = f"{task.ds[1]} ← {task.src[0]}{PATH}{task.src[1]}"
-    key = (*task.ds, task.ns or "", task.group) if task.group and what.endswith(task.group) else None
+    # the namespace as its name: that is how the guests' names are looked up
+    key = (*task.ds, _ns(task.ns or ""), task.group) if task.group and what.endswith(task.group) else None
     return color, LightLine(task.kind, what, task.started, cost, key)
 
 
