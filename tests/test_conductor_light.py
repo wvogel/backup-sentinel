@@ -106,7 +106,7 @@ class LightTests(unittest.TestCase):
         light = pbs_light(state(), [], HOST, NOW, restore=[v])
         self.assertEqual(light.color, "yellow")
         self.assertEqual(
-            [(ln.kind, ln.what, ln.cost_key) for ln in light.lines], [("due_restore", "store-a/vm/100", "due")]
+            [(ln.kind, ln.what, ln.cost_key) for ln in light.lines], [("due_restore", "store-a | vm/100", "due")]
         )
         off = RestoreVerdict(2, (*DS, "", "vm/101"), True, "restore_not_conducted", "off", False)
         self.assertEqual(pbs_light(state(), [], HOST, NOW, restore=[off]).color, "green")  # not conducted: not shown
@@ -122,3 +122,12 @@ class LightTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_a_namespace_is_written_as_its_name_and_places_with_bars() -> None:
+    from app.services.conductor import light
+
+    assert light._ns("ns/a") == "a"
+    assert light._ns("ns/a/ns/b") == "a/b"  # nested, as a task's worker id spells it
+    assert light._ns("a") == "a" and light._ns("") == ""
+    assert light._where(("pbs-a", "store-a"), "ns/a", "vm/100") == "store-a | a | vm/100"

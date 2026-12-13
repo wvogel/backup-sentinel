@@ -174,7 +174,7 @@ class RunBoxTest(ClusterPageCase):
         self.assertEqual(re.findall(r'<tr data-decision="(\d+)"', run), ["2", "3", "1"])  # 2 h, 4 h, 6 h ago
         self.assertIn("The daily backup is due.", run)
 
-    def test_the_table_holds_at_most_100(self) -> None:
+    def test_the_table_holds_every_row_of_the_window(self) -> None:
         self.decide(
             *[
                 decision(
@@ -187,10 +187,10 @@ class RunBoxTest(ClusterPageCase):
             ]
         )
         run = self.box()
-        self.assertEqual(len(re.findall(r'<tr data-decision="', run)), 100)
-        self.assertIn("Older entries not shown (5 more).", run)
-        self.assertEqual(len(re.findall(r'<tr data-decision="[^>]*hidden>', run)), 80)  # 20 on a page, the pager turns
-        self.assertIn('data-rt-pages="5"', run)
+        self.assertEqual(len(re.findall(r'<tr data-decision="', run)), 105)  # the filter covers every row
+        self.assertNotIn("Older entries not shown", run)
+        self.assertEqual(len(re.findall(r'<tr data-decision="[^>]*hidden>', run)), 85)  # 20 on a page, the pager turns
+        self.assertIn('data-rt-pages="6"', run)
 
     def test_the_table_offers_a_filter_for_actions_and_places_from_its_own_rows(self) -> None:
         self.decide(

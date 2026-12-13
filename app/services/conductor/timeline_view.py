@@ -45,9 +45,9 @@ KINDS = ("backup", "sync", "verify", "gc", "prune")
 KNOWN = (*KINDS, "restore", "protect", "unprotect")
 INSTANT = dryrun.INSTANT  # no duration: drawn as a tick at their moment
 MAX_BARS = 150  # per row of a lane; beyond that the ones nearest to "now" stay
-MAX_JOBS = 100  # real tasks read for the table
+MAX_JOBS = 1000  # real tasks read for the table: all of the window (the filter covers every row); a bound, not a view
 ROWS_PER_PAGE = 20  # lines of the one table on a page (the pager turns them in the browser)
-MAX_ROWS = 100  # lines of the one table (decisions and real tasks); what needs a look is never cut
+MAX_ROWS = 1000  # lines of the one table (decisions and real tasks): all of the window, paged in the browser
 # What a bar needs of its row: its height, the pitch of stacked bars, the room above and below.
 BAR_H = 10
 PITCH = 14

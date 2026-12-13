@@ -212,11 +212,11 @@ class RestoreLaneTests(Texts):
         from app.services.conductor import page
         from app.services.conductor.light import LightLine
 
-        line = page._light_line(LightLine("wait_restore", "store-a/vm/100", NOW, "restore_wait_gc"), NOW, pbs="pbs-a")
+        line = page._light_line(LightLine("wait_restore", "store-a | vm/100", NOW, "restore_wait_gc"), NOW, pbs="pbs-a")
         # never a datastore without its PBS
-        self.assertEqual(line["text"], "Restore-Test pbs-a | store-a/vm/100 wartet: GC läuft auf pbs-a | store-a")
-        due = page._light_line(LightLine("due_restore", "store-a/vm/100", NOW, "due"), NOW)
-        self.assertEqual(due["text"], "Restore-Test store-a/vm/100")
+        self.assertEqual(line["text"], "Restore-Test pbs-a | store-a | vm/100 wartet: GC läuft auf pbs-a | store-a")
+        due = page._light_line(LightLine("due_restore", "store-a | vm/100", NOW, "due"), NOW)
+        self.assertEqual(due["text"], "Restore-Test store-a | vm/100")
 
     def test_queue_text(self):
         note = {"reason": "restore_wait_gc", "mode": "active", "store": "store-a", "pbs": HOST}

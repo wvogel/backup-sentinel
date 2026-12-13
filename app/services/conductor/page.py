@@ -920,7 +920,7 @@ def _light_line(line: light.LightLine, now: datetime, label: Any = None, pbs: st
     if pbs:  # a datastore is never named without its PBS
         what = f"{pbs}{restore_timeline.PATH}{what}"
     if kind.startswith("wait_"):  # stage 5: a queued restore test that waits (cost_key: the reason)
-        store = line.what.split("/", 1)[0]
+        store = line.what.split(light.PATH, 1)[0]
         reason = restore_timeline.reason_words(line.cost_key, store, pbs)
         return {"text": t("conductor.restore_gate.light_wait", what=what, reason=reason), "since": "", "cost": ""}
     text = t(f"light.line_{kind}", what=what)

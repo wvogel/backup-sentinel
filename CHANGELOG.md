@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.28.4] - 2026-12-13
+
+### Changed
+- Run tab: the table lists every row of the period shown instead of the newest 100, so a filter finds the older ones too ("Older entries not shown" is gone; the pages are turned in the browser as before).
+- Places are written with bars throughout: the lines of a PBS's maintenance status read `PBS | datastore | namespace | guest` (a namespace as its name, not `ns/…`), and the source of a sync in the diagram always names its PBS (`← PBS | datastore | namespace`), also within one PBS.
+
 ## [v4.28.3] - 2026-12-13
 
 ### Changed

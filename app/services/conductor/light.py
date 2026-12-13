@@ -43,7 +43,7 @@ _ORDER = {"red": 0, "yellow": 1, "green": 2}
 @dataclass(frozen=True, slots=True)
 class LightLine:
     kind: str  # a task kind (running) or "due_<kind>"
-    what: str  # "store" / "store/ns/vm/100" / "store ← host/store"
+    what: str  # "store" / "store | ns | vm/100" / "store ← host | store"
     since: datetime | None  # when it started (running) or is due (due)
     cost_key: str  # what an interruption costs (i18n suffix)
     key: GroupKey | None = None  # the group `what` ends with (the page puts the guest's name before it)
@@ -56,8 +56,19 @@ class Light:
     free_from: datetime | None  # best effort, only when every running task has an estimate
 
 
+PATH = " | "  # datastore | namespace | group; the page puts the PBS in front (timeline_view.PATH)
+
+
+def _ns(ns: str) -> str:
+    """A namespace as its name: a task's worker id spells it "ns/a/ns/b"."""
+    parts = (ns or "").split("/")
+    if len(parts) % 2 == 0 and all(p == "ns" for p in parts[::2]):
+        return "/".join(parts[1::2])
+    return ns or ""
+
+
 def _where(ds: DsKey, ns: str = "", group: str = "") -> str:
-    return "/".join(p for p in (ds[1], ns, group) if p)
+    return PATH.join(p for p in (ds[1], _ns(ns), group) if p)
 
 
 def _running_line(task: Task, host: str) -> tuple[str, LightLine] | None:
@@ -68,10 +79,10 @@ def _running_line(task: Task, host: str) -> tuple[str, LightLine] | None:
     color, cost = color_cost
     if task.kind == "sync" and task.ds[0] != host:  # another PBS pulls from this one
         src = task.src[1] if task.src else "?"
-        return "red", LightLine("sync", f"{src} → {task.ds[0]}/{task.ds[1]}", task.started, "pulled")
+        return "red", LightLine("sync", f"{src} → {task.ds[0]}{PATH}{task.ds[1]}", task.started, "pulled")
     what = _where(task.ds, task.ns, task.group)
     if task.kind == "sync" and task.src is not None:
-        what = f"{task.ds[1]} ← {task.src[0]}/{task.src[1]}"
+        what = f"{task.ds[1]} ← {task.src[0]}{PATH}{task.src[1]}"
     key = (*task.ds, task.ns or "", task.group) if task.group and what.endswith(task.group) else None
     return color, LightLine(task.kind, what, task.started, cost, key)
 

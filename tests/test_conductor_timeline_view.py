@@ -482,7 +482,9 @@ class LargeClusterTests(ViewTestCase):
 
     GUESTS = 300
     # The rendered fragment of this fixture, measured, with room for small markup changes.
-    MAX_FRAGMENT_BYTES = 300_000  # measured: about 259 kB
+    # measured: about 650 kB - the table lists every row of the window (300 of them here), so its filter
+    # covers them all
+    MAX_FRAGMENT_BYTES = 720_000
 
     def fixture(self) -> dict:
         nodes = [{"id": f"node:pve{i}", "kind": "node", "label": f"pve{i}"} for i in range(10)]
@@ -544,12 +546,11 @@ class LargeClusterTests(ViewTestCase):
         self.assertEqual(len(view["decisions"]), tv.LATEST_DECISIONS)  # the tables keep their own caps
         self.assertRegex(view["decisions_more"], r"^Older entries not shown \(\d+ more\)\.$")  # said under it
 
-    def test_the_real_jobs_are_capped_at_100_with_a_note_and_listed_once(self) -> None:
+    def test_the_real_jobs_of_the_window_are_all_listed_once(self) -> None:
         view = build(self.fixture())
-        self.assertEqual(len(view["jobs"]), tv.MAX_JOBS)
-        self.assertEqual(
-            view["jobs_more"], f"Older entries not shown ({self.GUESTS - tv.MAX_JOBS} more)."
-        )  # node duplicates folded
+        self.assertEqual(len(view["jobs"]), self.GUESTS)  # node duplicates folded; nothing cut: the filter sees all
+        self.assertEqual(view["jobs_more"], "")
+        self.assertEqual(view["rows_more"], "")
 
     def test_a_task_in_another_clusters_namespace_is_not_a_row_of_this_clusters_table(self) -> None:
         mine = real("prune", NOW - timedelta(hours=2), NOW - timedelta(hours=1), group="vm/100")
