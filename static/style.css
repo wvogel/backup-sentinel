@@ -5072,12 +5072,30 @@ button.topo-gear svg { width: 13px; height: 13px; }
 .rt-zoom-button:hover { transform: none; }
 .rt-zoom-button[aria-pressed="true"] { color: var(--accent-ink); background: var(--accent-fill); border-color: var(--accent-fill); }
 .rt-toolbar-hint { font-size: 0.7rem; }
-/* The table's filter: one symbol per kind of action (several may be pressed), one place. */
-.rt-filter { margin: 10px 0 0; }
-.rt-filter-kind { display: inline-flex; align-items: center; justify-content: center; }
-.rt-filter-kind[aria-pressed="true"] .rt-kind { color: inherit; }
-.rt-filter-place { display: inline-flex; align-items: center; gap: 6px; margin-left: 8px; }
-.rt-filter .rt-filter-place select { max-width: 22rem; height: 22px; padding: 0 6px; font-size: 0.74rem; }
+/* The table's filter lives in its column heads: the head is the button, a funnel marks a choice made, the
+   list (fixed to the window, placed by run-box.js) holds the actions with symbol and text and the places
+   with a checkbox. */
+.rt-cf {
+  display: inline-flex; align-items: center; gap: 4px; padding: 0; border: 0; background: none; color: inherit;
+  font: inherit; letter-spacing: inherit; text-transform: inherit; cursor: pointer;
+}
+.rt-cf:hover { color: var(--accent); transform: none; }
+.rt-cf.active { color: var(--running); }
+.rt-cf:not(.active) .rt-cf-on { display: none; }
+.rt-cf-menu {
+  position: fixed; inset: auto; margin: 0; max-width: min(28rem, 90vw); font-size: 0.8rem; color: var(--ink);
+  text-transform: none; letter-spacing: 0;
+}
+.rt-cf-menu:not(:popover-open) { display: none; }
+.rt-cf-item {
+  display: flex; align-items: center; justify-content: flex-start; gap: 8px; width: 100%; padding: 5px 10px; border: 0;
+  border-radius: 6px; font-weight: 400;
+  background: none; color: var(--ink); font: inherit; text-align: left; white-space: nowrap; cursor: pointer;
+}
+.rt-cf-item:hover { background: var(--chip); transform: none; }
+.rt-cf-item[aria-pressed="true"] { color: var(--running); font-weight: 600; background: var(--chip); }
+.rt-cf-item input { width: auto; margin: 0; flex: none; }
+.rt-cf-item span { overflow: hidden; text-overflow: ellipsis; }
 .rt-filter-none { margin: 8px 0 0; }
 /* No scrollbar under the timeline: it is moved by dragging, the wheel and the range buttons. */
 .rt-scroll { overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; }
@@ -5360,6 +5378,7 @@ button.topo-gear svg { width: 13px; height: 13px; }
 .rt-rows .rt-log { white-space: normal; }
 .rt-says.is-failed { color: var(--critical); }
 .rt-pager { padding: 10px 0 0; }
+.rt-pager[hidden] { display: none; }  /* one page left under a filter */
 .rt-pager button { cursor: pointer; font-family: inherit; }
 .rt-pager button:disabled { opacity: 0.4; cursor: default; }
 .rt-rows td:last-child { min-width: 110px; }

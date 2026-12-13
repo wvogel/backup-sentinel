@@ -2398,8 +2398,6 @@
   "maintenance.wd_6": "Sun",
   "nis2.conductor_word_weekly_6": "weekly Sun",
   "conductor.rt_th_note": "Note",
-  "conductor.rt_filter": "Filter the table",
-  "conductor.rt_filter_all": "all",
   "conductor.rt_filter_none": "Nothing for this filter.",
   "conductor.rt_pager": "Pages of the table",
   "conductor.rt_log_summary": "Log"

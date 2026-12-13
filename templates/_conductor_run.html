@@ -200,35 +200,32 @@
   {% if run.day %}<p class="rt-night">{{ run.day }}</p>{% endif %}
   {% if run.rows %}
   {%- set per = run.rows_per_page %}{% set pages = ((run.rows|length - 1) // per) + 1 %}
-  {#- Narrow the table: actions (several) and one place. Done in the browser over all rows (run-box.js),
-      kept across the refresh; shown only where there is a choice. -#}
+  {#- Narrow the table from its column heads (run-box.js, in the browser over all rows, kept in localStorage):
+      a head with a choice is a button that opens a list (a popover: the top layer, so the table's sideways
+      scrolling cannot cut it off) - actions with symbol and text, places with a checkbox; a funnel marks
+      a head with a choice made. -#}
   {%- set rf = run.row_filter %}
-  {% if rf.kinds|length > 1 or rf.places|length > 1 %}
-  <div class="rt-toolbar rt-filter" role="group" aria-label="{{ t('conductor.rt_filter') }}">
-    {% if rf.kinds|length > 1 %}
-    <span class="rt-toolbar-label" aria-hidden="true">{{ t('conductor.rt_th_what') }}</span>
-    <span class="rt-toolbar-group">
-      {%- for k in rf.kinds %}
-      <button type="button" class="button-secondary rt-zoom-button rt-filter-kind" data-rt-kind="{{ k.kind }}" aria-pressed="false" aria-label="{{ k.label }}" data-tooltip="{{ k.label }}"><span class="rt-kind is-{{ k.kind }}"><svg class="rt-ico" aria-hidden="true"><use href="#rt-k-{{ k.kind if k.kind in KIND_ICONS else 'other' }}"/></svg></span></button>
-      {%- endfor %}
-    </span>
-    {% endif %}
-    {% if rf.places|length > 1 %}
-    <label class="rt-filter-place"><span class="rt-toolbar-label">{{ t('conductor.rt_th_where') }}</span>
-      <select data-rt-place aria-label="{{ t('conductor.rt_th_where') }}">
-        <option value="">{{ t('conductor.rt_filter_all') }}</option>
-        {%- for place in rf.places %}
-        <option value="{{ place }}">{{ place }}</option>
-        {%- endfor %}
-      </select>
-    </label>
-    {% endif %}
-  </div>
-  {% endif %}
+  {%- set FUNNEL = '<svg class="rt-cf-on" viewBox="0 0 24 24" width="11" height="11" fill="currentColor" aria-hidden="true"><path d="M3 5h18l-7 8v5l-4 2v-7z"/></svg>' %}
   <div class="table-scroll" data-rt-per="{{ per }}">
     <table class="rt-table rt-rows">
       <thead><tr>
-        <th class="rt-c-state"><span class="sr-only">{{ t('conductor.rt_th_state') }}</span></th><th>{{ t('conductor.rt_th_time') }}</th><th>{{ t('conductor.rt_th_what') }}</th><th>{{ t('conductor.rt_th_where') }}</th><th><span class="sr-only">{{ t('conductor.rt_th_note') }}</span></th>
+        <th class="rt-c-state"><span class="sr-only">{{ t('conductor.rt_th_state') }}</span></th><th>{{ t('conductor.rt_th_time') }}</th><th>
+          {%- if rf.kinds|length > 1 -%}
+          <button type="button" class="rt-cf" data-rt-cf="kinds" popovertarget="rt-cf-kinds">{{ t('conductor.rt_th_what') }}{{ FUNNEL|safe }}</button><div class="col-filter-menu rt-cf-menu" id="rt-cf-kinds" popover role="group" aria-label="{{ t('conductor.rt_th_what') }}">
+            {%- for k in rf.kinds %}
+            <button type="button" class="rt-cf-item" data-rt-kind="{{ k.kind }}" aria-pressed="false"><span class="rt-kind is-{{ k.kind }}"><svg class="rt-ico" aria-hidden="true"><use href="#rt-k-{{ k.kind if k.kind in KIND_ICONS else 'other' }}"/></svg></span><span>{{ k.label }}</span></button>
+            {%- endfor %}
+          </div>
+          {%- else %}{{ t('conductor.rt_th_what') }}{% endif -%}
+        </th><th>
+          {%- if rf.places|length > 1 -%}
+          <button type="button" class="rt-cf" data-rt-cf="places" popovertarget="rt-cf-places">{{ t('conductor.rt_th_where') }}{{ FUNNEL|safe }}</button><div class="col-filter-menu rt-cf-menu" id="rt-cf-places" popover role="group" aria-label="{{ t('conductor.rt_th_where') }}">
+            {%- for place in rf.places %}
+            <label class="rt-cf-item"><input type="checkbox" data-rt-place value="{{ place }}"><span>{{ place }}</span></label>
+            {%- endfor %}
+          </div>
+          {%- else %}{{ t('conductor.rt_th_where') }}{% endif -%}
+        </th><th><span class="sr-only">{{ t('conductor.rt_th_note') }}</span></th>
       </tr></thead>
       <tbody>
         {% for row in run.rows %}

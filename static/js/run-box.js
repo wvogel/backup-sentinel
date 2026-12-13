@@ -175,10 +175,26 @@
     if (msg) msg.textContent = entry.note;
   }
   // — the table's pages: turned here, the page kept across the refresh —
-  // The filter narrows the rows (actions: several, place: one); the pages are counted over what is left.
-  // Both are kept here across the refresh; a kind or place the new table no longer has is dropped.
+  // The filter narrows the rows from the column heads (actions and places, several each); the pages are
+  // counted over what is left. Kept in localStorage per cluster, so it survives the refresh and a reload.
+  // A choice the table does not offer right now is not applied, but stays chosen until the user changes it.
   let page = 1;
-  const filter = { kinds: new Set(), place: "" };
+  const FILTER_KEY = "bsentinel.rt-filter:" + (host.dataset.runFragment || "");
+  const filter = { kinds: new Set(), places: new Set() };
+  try {
+    const stored = JSON.parse(localStorage.getItem(FILTER_KEY) || "{}");
+    (stored.kinds || []).forEach((k) => filter.kinds.add(String(k)));
+    (stored.places || []).forEach((p) => filter.places.add(String(p)));
+  } catch (_e) {
+    /* no storage or not ours: no filter */
+  }
+  function rememberFilter() {
+    try {
+      localStorage.setItem(FILTER_KEY, JSON.stringify({ kinds: [...filter.kinds], places: [...filter.places] }));
+    } catch (_e) {
+      /* no storage: kept in this page only */
+    }
+  }
   // A row's places are its "Ort" cell: the ends of a sync stand there joined by an arrow.
   function placesOf(row) {
     const cell = row.querySelector(".rt-where");
@@ -188,19 +204,22 @@
     const table = host.querySelector(".rt-rows");
     if (!table) return;
     const buttons = [...host.querySelectorAll("[data-rt-kind]")];
-    const select = host.querySelector("[data-rt-place]");
-    const offered = new Set(buttons.map((b) => b.dataset.rtKind));
-    [...filter.kinds].forEach((k) => offered.has(k) || filter.kinds.delete(k));
-    if (filter.place && !(select && [...select.options].some((o) => o.value === filter.place))) filter.place = "";
-    buttons.forEach((b) => b.setAttribute("aria-pressed", filter.kinds.has(b.dataset.rtKind) ? "true" : "false"));
-    if (select) select.value = filter.place;
+    const boxes = [...host.querySelectorAll("[data-rt-place]")];
+    const kinds = new Set(buttons.map((b) => b.dataset.rtKind).filter((k) => filter.kinds.has(k)));
+    const places = new Set(boxes.map((b) => b.value).filter((p) => filter.places.has(p)));
+    buttons.forEach((b) => b.setAttribute("aria-pressed", kinds.has(b.dataset.rtKind) ? "true" : "false"));
+    boxes.forEach((b) => {
+      b.checked = places.has(b.value);
+    });
+    host.querySelectorAll("[data-rt-cf]").forEach((head) => {
+      head.classList.toggle("active", (head.dataset.rtCf === "kinds" ? kinds : places).size > 0);
+    });
 
     const per = Number((table.closest("[data-rt-per]") || table).dataset.rtPer) || 20;
     const rows = [...table.querySelectorAll("tr[data-page]")];
     const shown = rows.filter(
       (row) =>
-        (!filter.kinds.size || filter.kinds.has(row.dataset.kind)) &&
-        (!filter.place || placesOf(row).includes(filter.place))
+        (!kinds.size || kinds.has(row.dataset.kind)) && (!places.size || placesOf(row).some((p) => places.has(p)))
     );
     const pages = Math.max(1, Math.ceil(shown.length / per));
     page = Math.min(Math.max(1, page), pages);
@@ -221,6 +240,41 @@
     pager.querySelector('[data-rt-page="prev"]').disabled = page <= 1;
     pager.querySelector('[data-rt-page="next"]').disabled = page >= pages;
   }
+  // A head's list is a popover (top layer; a click outside and Escape close it): placed under its head
+  // when it opens and kept there while the page moves (a choice shortens the table, which scrolls the
+  // page); closed once its head has left the window.
+  function openMenus() {
+    return [...host.querySelectorAll(".rt-cf-menu")].filter((m) => m.matches(":popover-open"));
+  }
+  function placeMenu(menu) {
+    const head = host.querySelector(`[popovertarget="${menu.id}"]`);
+    const at = head && head.getBoundingClientRect();
+    if (!at || at.bottom < 0 || at.top > window.innerHeight) {
+      if (menu.matches(":popover-open")) menu.hidePopover();
+      return;
+    }
+    menu.style.left = Math.max(4, Math.min(at.left, window.innerWidth - menu.offsetWidth - 4)) + "px";
+    menu.style.top = at.bottom + 4 + "px";
+    menu.style.maxHeight = Math.max(120, window.innerHeight - at.bottom - 12) + "px"; // long lists scroll
+  }
+  host.addEventListener(
+    "toggle",
+    (event) => {
+      const menu = event.target;
+      if (menu.matches && menu.matches(".rt-cf-menu") && event.newState === "open") placeMenu(menu);
+    },
+    true
+  );
+  window.addEventListener(
+    "scroll",
+    (event) => {
+      const t = event.target;
+      if (t && t.closest && t.closest(".rt-cf-menu")) return; // the list's own scrolling
+      openMenus().forEach(placeMenu);
+    },
+    { passive: true, capture: true }
+  );
+  window.addEventListener("resize", () => openMenus().forEach(placeMenu));
   function reopen(keys) {
     host.querySelectorAll("details[data-keep-open]").forEach((d) => {
       if (keys.includes(d.dataset.keepOpen)) d.open = true;
@@ -263,9 +317,12 @@
     const kindButton = event.target.closest && event.target.closest("[data-rt-kind]");
     if (kindButton && host.contains(kindButton)) {
       const kind = kindButton.dataset.rtKind;
-      if (!filter.kinds.delete(kind)) filter.kinds.add(kind);
+      if (kindButton.getAttribute("aria-pressed") === "true") filter.kinds.delete(kind);
+      else filter.kinds.add(kind);
       page = 1;
+      rememberFilter();
       showPage();
+      openMenus().forEach(placeMenu); // the table got shorter or longer under the open list
       return;
     }
     const turn = event.target.closest && event.target.closest("[data-rt-page]");
@@ -293,11 +350,14 @@
   });
 
   host.addEventListener("change", (event) => {
-    const select = event.target.closest && event.target.closest("[data-rt-place]");
-    if (!select || !host.contains(select)) return;
-    filter.place = select.value;
+    const box = event.target.closest && event.target.closest("[data-rt-place]");
+    if (!box || !host.contains(box)) return;
+    if (box.checked) filter.places.add(box.value);
+    else filter.places.delete(box.value);
     page = 1;
+    rememberFilter();
     showPage();
+    openMenus().forEach(placeMenu);
   });
 
   // Ctrl/⌘ + wheel zooms around the pointer; a plain wheel is left to the page.

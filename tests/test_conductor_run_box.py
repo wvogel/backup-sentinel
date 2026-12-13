@@ -198,12 +198,23 @@ class RunBoxTest(ClusterPageCase):
             decision(self.cid, "start_verify", self.now - timedelta(hours=2), self.now - timedelta(hours=1)),
         )
         run = self.box()
-        bar = run[run.index('class="rt-toolbar rt-filter"') : run.index('<table class="rt-table rt-rows"')]
-        kinds = re.findall(r'data-rt-kind="(\w+)" aria-pressed="false" aria-label="([^"]+)"', bar)
-        self.assertEqual(sorted(kinds), [("backup", "Backup"), ("verify", "Verify")])  # each action once
-        places = re.findall(r'<option value="([^"]+)">', bar)
+        head = re.search(r'<table class="rt-table rt-rows">\s*<thead>.*?</thead>', run, re.S).group(0)
+        # The heads are the buttons; the funnel shows only once something is chosen.
+        self.assertRegex(
+            head,
+            r'<button type="button" class="rt-cf" data-rt-cf="kinds" popovertarget="rt-cf-kinds">Action<svg class="rt-cf-on"',
+        )
+        self.assertRegex(
+            head,
+            r'<button type="button" class="rt-cf" data-rt-cf="places" popovertarget="rt-cf-places">Place<svg class="rt-cf-on"',
+        )
+        self.assertEqual(len(re.findall(r'<div class="col-filter-menu rt-cf-menu" id="rt-cf-\w+" popover ', head)), 2)
+        kinds = re.findall(r'data-rt-kind="(\w+)" aria-pressed="false">.*?<span>([^<]+)</span></button>', head, re.S)
+        self.assertEqual(sorted(kinds), [("backup", "Backup"), ("verify", "Verify")])  # symbol and text, each once
+        places = re.findall(r'<input type="checkbox" data-rt-place value="([^"]+)"><span>([^<]+)</span>', head)
+        self.assertTrue(all(value == text for value, text in places))
+        places = [value for value, _text in places]
         self.assertEqual(places, sorted(places, key=str.casefold))
-        self.assertIn('<option value="">all</option>', bar)
         rows = re.findall(
             r'<tr data-decision="\d+"[^>]*data-kind="(\w+)".*?<td class="rt-where">([^<]*)</td>', run, re.S
         )
@@ -214,11 +225,12 @@ class RunBoxTest(ClusterPageCase):
         self.assertIn('class="muted rt-filter-none" hidden', run)
         script = (ROOT / "static/js/run-box.js").read_text()
         for needle in (
-            'const filter = { kinds: new Set(), place: "" };',  # kept in the script across the refresh
-            "if (!filter.kinds.delete(kind)) filter.kinds.add(kind);",  # several actions
-            "placesOf(row).includes(filter.place)",  # one place: either end of a sync
+            '"bsentinel.rt-filter:" + (host.dataset.runFragment || "")',  # kept per cluster: survives a reload
+            "localStorage.setItem(FILTER_KEY",
+            "placesOf(row).some((p) => places.has(p))",  # several places: either end of a sync
             "Math.ceil(shown.length / per)",  # the pages are counted over what is left
-            "offered.has(k) || filter.kinds.delete(k)",  # a kind the new table no longer has is dropped
+            "filter((k) => filter.kinds.has(k))",  # only what the table offers now is applied
+            'head.classList.toggle("active"',  # the funnel at the head
         ):
             self.assertIn(needle, script)
 
@@ -597,7 +609,8 @@ class RunBoxTest(ClusterPageCase):
             "reveal(",
         ):
             self.assertIn(needle, script)
-        self.assertEqual((script.count("localStorage.getItem"), script.count("localStorage.setItem")), (1, 1))
+        # Two things are kept in the browser: the zoom and the table's filter.
+        self.assertEqual((script.count("localStorage.getItem"), script.count("localStorage.setItem")), (2, 2))
         self.assertEqual(script.count("try {"), script.count("} catch"))
         from app.i18n import set_language
 

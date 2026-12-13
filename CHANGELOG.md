@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.28.1] - 2026-12-13
+
+### Changed
+- Run tab: the table's filter moved into the column heads. *Action* and *Place* open a list on a click (actions with symbol and text, places with a checkbox, several of each); a funnel marks a head with a choice made. The bar above the table is gone.
+- The filter is kept in the browser per cluster and survives a reload of the page.
+
+### Fixed
+- With a single page left under a filter the pager stayed visible.
+
 ## [v4.28.0] - 2026-12-13
 
 ### Added
