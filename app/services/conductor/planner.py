@@ -1188,7 +1188,7 @@ def _verify_action(ctx: _Ctx, d: Datastore, key: GroupKey) -> Action:
     would skip. On a namespace a sync writes into the filter cannot be trusted
     at all. With the filter off exactly one open snapshot is named, two or more
     make one group task that re-verifies the group (never one task per snapshot)."""
-    read_threads = 1 if d.slow else None
+    read_threads = (d.verify_read_threads or (1 if d.slow else None)) if d.read_threads_known else None
     now = ctx.state.now
     open_snaps = [s for s in finished(ctx.state.snaps.get(key)) if _needs_verify(s, d, now)]
     if key[2] not in d.pull_namespaces and not any(_retry_due(s, now) for s in open_snaps):

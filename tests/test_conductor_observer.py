@@ -9,7 +9,7 @@ from unittest import mock
 from zoneinfo import ZoneInfo
 
 from app.i18n import t
-from app.services.conductor import observer
+from app.services.conductor import observer, pbs_release
 from app.services.conductor import settings as chain
 from app.services.conductor.planner import plan
 
@@ -398,6 +398,16 @@ class ObserverTestCase(unittest.TestCase):
         return next(g for g in state.guests if g.vmid == vmid)
 
     # --- tasks ---
+
+    def test_a_datastore_carries_its_read_threads_and_whether_its_pbs_takes_them(self) -> None:
+        key = ("pbs-a.example.de", "store-a")
+        db.set_conductor_datastore(*key, mode="dry_run", verify_read_threads=6)
+        d = next(d for d in observer.observe(NOW).datastores if d.key == key)
+        self.assertEqual((d.verify_read_threads, d.read_threads_known), (6, True))
+        pbs_release.clear()
+        with mock.patch.object(pbs_release, "_get", return_value={"version": "4.0.18"}):
+            d = next(d for d in observer.observe(NOW).datastores if d.key == key)
+        self.assertEqual((d.verify_read_threads, d.read_threads_known), (6, False))
 
     def test_two_registrations_one_physical_pbs(self) -> None:
         db.set_conductor_datastore("pbs-a.example.de", "store-a", mode="dry_run")

@@ -652,6 +652,28 @@ def test_verify_on_a_slow_datastore_reads_with_one_thread():
     assert (action.read_threads, action.ignore_verified) == (1, False)
 
 
+def test_the_datastores_read_threads_go_into_the_verify_and_beat_the_slow_default():
+    snaps = {key(100): (unverified(NOW - timedelta(days=2)),)}
+    for kw, want in (
+        ({"verify_read_threads": 4}, 4),
+        ({"verify_read_threads": 4, "slow": True}, 4),  # the setting wins over "slow reads with one"
+        ({"verify_read_threads": 1}, 1),
+    ):
+        dss = [ds(last_gc_end=RECENT_GC, **kw)]
+        (action,) = verifies(plan(maint(snaps, datastores=dss, last_prune=pruned_now(snaps))))
+        assert action.read_threads == want, kw
+
+
+def test_a_pbs_that_does_not_take_read_threads_is_never_sent_any():
+    # PBS older than 4.1 (or its version unread): the parameter would be refused, so none goes out,
+    # neither the setting nor the slow datastore's one thread.
+    snaps = {key(100): (unverified(NOW - timedelta(days=2)),)}
+    for kw in ({"verify_read_threads": 4}, {"slow": True}, {"verify_read_threads": 8, "slow": True}):
+        dss = [ds(last_gc_end=RECENT_GC, read_threads_known=False, **kw)]
+        (action,) = verifies(plan(maint(snaps, datastores=dss, last_prune=pruned_now(snaps))))
+        assert action.read_threads is None, kw
+
+
 def test_prune_carries_the_groups_retention():
     snaps = {key(100): (vsnap(NOW - timedelta(hours=1)),), key(101): (vsnap(NOW - timedelta(hours=1)),)}
     retention = {key(100): {"keep-daily": 30, "keep-monthly": 6}, key(101): {"keep-last": 4}}

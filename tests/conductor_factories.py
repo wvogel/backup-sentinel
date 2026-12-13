@@ -66,9 +66,13 @@ def ds(
     last_gc_end=None,
     pull_namespaces=(),
     verify_every_days=0,
+    verify_read_threads=None,
+    read_threads_known=True,
 ):
     return Datastore(
         verify_every_days=verify_every_days,
+        verify_read_threads=verify_read_threads,
+        read_threads_known=read_threads_known,
         key=key,
         mode=mode,
         slow=slow,

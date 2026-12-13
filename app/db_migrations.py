@@ -676,6 +676,12 @@ MIGRATIONS: list[tuple[int, str, list[str]]] = [
         # Additive.
         ["ALTER TABLE conductor_tasks ADD COLUMN IF NOT EXISTS pull_fetched JSONB"],
     ),
+    (
+        52,
+        "Conductor: read threads of a verify, per datastore",
+        # NULL = one on a slow datastore, else the PBS's own setting. Sent only to a PBS from 4.1 on. Additive.
+        ["ALTER TABLE conductor_datastore ADD COLUMN IF NOT EXISTS verify_read_threads INTEGER"],
+    ),
 ]
 
 

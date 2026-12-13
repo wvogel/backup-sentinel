@@ -11,3 +11,17 @@ def _forget_in_memory_states():
 
     restore_orchestrator.reset_waits()
     error_state.reset()
+
+
+@pytest.fixture(autouse=True)
+def _pbs_release_without_network():
+    """No test asks a PBS for its version: every PBS is a current one (takes `read-threads`) unless a test
+    replaces the read itself."""
+    from unittest import mock
+
+    from app.services.conductor import pbs_release
+
+    pbs_release.clear()
+    with mock.patch.object(pbs_release, "_get", return_value={"version": "4.2.0"}):
+        yield
+    pbs_release.clear()

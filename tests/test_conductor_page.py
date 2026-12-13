@@ -142,6 +142,32 @@ class ConductorPageTestCase(unittest.TestCase):
         self.assertIn('aria-label="Run – pbs-a | store-a"', dialog)
         self.assertRegex(dialog, r'<h3 id="conductor-ds-title-[^"]*">Run – pbs-a | store-a</h3>')
 
+    def test_the_read_threads_field_is_open_on_a_current_pbs_and_locked_on_an_old_one(self) -> None:
+        from app.services.conductor import pbs_release
+
+        def field() -> str:
+            dialogs = self.page(ADMIN).split('<dialog class="log-dialog conductor-dialog conductor-ds-dialog"')[1:]
+            dialog = next(d for d in dialogs if 'name="store" value="store-a"' in d)
+            return re.search(
+                r"<label><span>Verify: read threads <span class=\"help-dot\"[^>]*>\?</span></span>(<input[^>]*>)",
+                dialog,
+            ).group(1)
+
+        db.set_conductor_datastore("pbs-a.example.de", "store-a", verify_read_threads=4)
+        tag = field()  # the release not read yet: open (the planner sends nothing until it is known)
+        self.assertIn('name="verify_read_threads"', tag)
+        self.assertIn('value="4"', tag)
+        self.assertIn('placeholder="PBS"', tag)
+        self.assertNotIn("disabled", tag)
+        self.assertIn("HDD RAID of 6 disks or more, also as a NAS over 10 GbE: 2–4", self.page(ADMIN))
+        with mock.patch.object(pbs_release, "peek", return_value=(4, 0)):
+            tag = field()
+        self.assertIn("disabled", tag)
+        self.assertNotIn("name=", tag)  # not posted: the stored value stays
+        self.assertIn('title="From PBS 4.1 on (this PBS: 4.0)"', tag)
+        db.set_conductor_datastore("pbs-a.example.de", "store-a", verify_read_threads=None, slow=True)
+        self.assertIn('placeholder="1"', field())
+
     def test_the_header_and_row_cells_line_up(self) -> None:
         for headers, extra in ((ADMIN, 1), (VIEWER, 0)):
             html = self.page(headers)

@@ -253,13 +253,22 @@ _GUEST_FIELDS = {
     "c_hourly_nightly",
 }
 _GUEST_JSON = {"c_retention"}
-_DATASTORE_FIELDS = {"mode", "slow", "gc_interval_days", "verify_recheck_days", "verify_every_days", "active_since"}
+_DATASTORE_FIELDS = {
+    "mode",
+    "slow",
+    "gc_interval_days",
+    "verify_recheck_days",
+    "verify_every_days",
+    "verify_read_threads",
+    "active_since",
+}
 _DATASTORE_DEFAULTS: dict[str, Any] = {
     "mode": "off",
     "slow": False,
     "gc_interval_days": None,
     "verify_recheck_days": None,
     "verify_every_days": None,
+    "verify_read_threads": None,
 }
 _ROUTE_KEYS = ("src_host", "src_store", "src_ns", "dst_host", "dst_store", "dst_ns")
 _ROUTE_FIELDS = {*_ROUTE_KEYS, "remote_name", "windows", "cycle_start", "rate_in"}

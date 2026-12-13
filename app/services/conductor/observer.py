@@ -40,6 +40,7 @@ from app.services.conductor import (
     offsite_ids,
     offsite_observe,
     page,
+    pbs_release,
     planner,
     proposal_store,
     restore_gate,
@@ -2356,6 +2357,9 @@ def _observe(now: datetime) -> Observation:
                 gc_interval_days=int(chain.resolve_gc_interval(row, pbs_rows.get(key[0]), app).value),
                 verify_recheck_days=int(chain.resolve_verify_recheck(row, pbs_rows.get(key[0]), app).value),
                 verify_every_days=int(chain.resolve_verify_every(row, pbs_rows.get(key[0]), app).value),
+                verify_read_threads=row.get("verify_read_threads"),
+                # Asked only of a PBS that answered this tick (kept an hour): an older one refuses the parameter.
+                read_threads_known=known and pbs_release.takes_read_threads(key[0], by_host.get(key[0], [])),
                 last_gc_end=last_gc_end,
                 known=known,
                 pull_namespaces=frozenset(p[2] for p in pulled if p[:2] == key),

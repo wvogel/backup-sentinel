@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.27.0] - 2026-12-13
+
+### Added
+- *Verify: read threads* per datastore (the datastore's window, 1 to 32): how many chunks a verify reads at once. Empty keeps what applied so far: one on a slow datastore, else the PBS's own setting. The value goes before the slow datastore's one thread. A rule of thumb stands behind the *?*. It applies from the next verify on; a running verify is left alone.
+
+### Fixed
+- `read-threads` goes only to a PBS from 4.1 on (its version is read and kept for an hour). So far a verify on a slow datastore always carried it; an older PBS refuses the parameter, and the verify would not have started.
+
 ## [v4.26.6] - 2026-12-12
 
 ### Fixed

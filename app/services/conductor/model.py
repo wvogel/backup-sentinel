@@ -126,6 +126,11 @@ class Datastore:
     # takes every snapshot written since: PBS reads a chunk once per task). 0: no cadence, every open
     # snapshot at once.
     verify_every_days: int = 0
+    # Read threads of a verify here (PBS `read-threads`, 1-32). None: one on a slow datastore, else whatever
+    # the PBS is set to.
+    verify_read_threads: int | None = None
+    # Whether the PBS takes `read-threads` at all (4.1 on, `pbs_release`); an older one refuses the parameter.
+    read_threads_known: bool = True
 
 
 @dataclass(frozen=True, slots=True)

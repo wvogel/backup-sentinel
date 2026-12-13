@@ -865,6 +865,19 @@ class ConductorRoutesTestCase(unittest.TestCase):
         self.post("/conductor/datastore", self.datastore(slow_field="1"))
         self.assertFalse(db.get_conductor_datastore("pbs-a.example.de", "store-a")["slow"])
 
+    def test_the_read_threads_of_a_verify_are_saved_emptied_and_checked(self) -> None:
+        key = ("pbs-a.example.de", "store-a")
+        self.assertEqual(self.post("/conductor/datastore", self.datastore(verify_read_threads="4")).status_code, 303)
+        self.assertEqual(db.get_conductor_datastore(*key)["verify_read_threads"], 4)
+        self.post("/conductor/datastore", self.datastore())  # the field not posted (locked on an old PBS): kept
+        self.assertEqual(db.get_conductor_datastore(*key)["verify_read_threads"], 4)
+        self.post("/conductor/datastore", self.datastore(verify_read_threads=""))  # empty: the default again
+        self.assertIsNone(db.get_conductor_datastore(*key)["verify_read_threads"])
+        for bad in ("0", "33", "x"):
+            self.assertEqual(
+                self.post("/conductor/datastore", self.datastore(verify_read_threads=bad)).status_code, 400, bad
+            )
+
     def test_datastore_rejects_bad_values(self) -> None:
         for data, expected in (
             (self.datastore(mode="active"), 400),

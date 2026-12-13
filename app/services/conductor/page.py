@@ -19,6 +19,7 @@ from app.services.conductor import (
     fleecing_storage,
     guest_names,
     light,
+    pbs_release,
     planner,
     proposal_store,
     restore_timeline,
@@ -64,6 +65,18 @@ def _inherited(inh: Inherit, field: str, host: str, ds_row: Mapping[str, Any] | 
     """What a datastore's empty GC interval / verify re-check age shows: its value and where it comes from."""
     resolved = chain.resolve_value(field, [(chain.NAMESPACE, ds_row), (chain.PBS, inh.pbs.get(host))], inh.app)
     return {"value": resolved.value, "title": inh.label(resolved.source, host)}
+
+
+def _read_threads(host: str) -> dict[str, Any]:
+    """Whether the datastore's PBS takes a verify's `read-threads` (4.1 on): the field is locked only when
+    the kept release says it is older (an unread one leaves it open; the planner then sends nothing)."""
+    release = pbs_release.peek(host)
+    need = pbs_release.READ_THREADS_FROM
+    return {
+        "locked": release is not None and release < need,
+        "have": f"{release[0]}.{release[1]}" if release else "",
+        "need": f"{need[0]}.{need[1]}",
+    }
 
 
 def retention_grid(inh: Inherit, host: str, store: str, ns: str, *, pull: bool) -> dict[str, Any]:
@@ -278,6 +291,7 @@ def _datastores(
                     "gc": _inherited(inh, "gc_interval_days", host),
                     "verify": _inherited(inh, "verify_recheck_days", host),
                     "verify_every": _inherited(inh, "verify_every_days", host),
+                    "read_threads": _read_threads(host),
                     "namespaces": namespaces,
                     "routes": mine,
                     "takeover": takeover_view.dialog_state(
