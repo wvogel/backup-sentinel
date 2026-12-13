@@ -51,17 +51,18 @@ def _groups(
     for pbs_id in sorted({j["owner_id"] for j in jobs if j["owner_kind"] == "pbs"}):
         by_host.setdefault(hosts.get(pbs_id, pbs_id), []).append(pbs_id)
     for ids in by_host.values():
+        title = pbs_names.get(ids[0]) or f"PBS {ids[0]}"
         rows, seen = [], set()
         for j in ordered:
             if j["owner_kind"] != "pbs" or j["owner_id"] not in ids:
                 continue
             row = _job_row(j)
+            if row["place"][0]:  # never a datastore without its PBS
+                row["target"] = f"{title} | {row['target']}"
             if (same := (row["kind"], row["target"], row["schedule"])) not in seen:
                 seen.add(same)
                 rows.append(row)
-        groups.append(
-            {"title": pbs_names.get(ids[0]) or f"PBS {ids[0]}", "jobs": rows, "host": hosts.get(ids[0], ids[0])}
-        )
+        groups.append({"title": title, "jobs": rows, "host": hosts.get(ids[0], ids[0])})
     return groups
 
 
@@ -98,7 +99,8 @@ def build_view(
     rows = [
         {
             "kind": c.kind,
-            "store": c.store,
+            # never a datastore without its PBS
+            "store": " | ".join(p for p in (pbs_names.get(c.pbs_id) if c.pbs_id is not None else "", c.store) if p),
             "node": c.node,
             "start": c.start,
             "end": c.end,

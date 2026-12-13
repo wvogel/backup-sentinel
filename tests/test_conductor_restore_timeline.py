@@ -111,11 +111,11 @@ class RestoreLaneTests(Texts):
 
     def test_decision_row_says_why_it_waits(self):
         (row,) = shape([gate_row(1, NOW - timedelta(hours=1), "restore_wait_gc")], [run()])["rows"]
-        self.assertEqual(row["reason"], "Restore-Test wartet: GC läuft auf store-a")
+        self.assertEqual(row["reason"], "Restore-Test wartet: GC läuft auf pbs-a | store-a")
         self.assertEqual(
             (row["state"], row["outcome"], row["mode"], row["kind"]), ("Zurückgehalten", "held", "active", "restore")
         )
-        self.assertEqual(row["where"], ["pbs-a/store-a"])
+        self.assertEqual(row["where"], ["pbs-a | store-a"])
         self.assertEqual((row["guest"], row["group"]), ("web", "vm/100"))
 
     def test_a_release_is_ok_and_says_so(self):
@@ -142,7 +142,7 @@ class RestoreLaneTests(Texts):
         (row,) = shape([gate_row(1, NOW - timedelta(hours=1), "restore_wait_gc", kind="restore_test_manual")], [run()])[
             "rows"
         ]
-        self.assertEqual(row["state"], "Manuell gestartet trotz: GC läuft auf store-a")
+        self.assertEqual(row["state"], "Manuell gestartet trotz: GC läuft auf pbs-a | store-a")
         self.assertEqual(row["outcome"], "")  # never held
         (bar,) = shape([gate_row(1, NOW - timedelta(hours=1), "restore_wait_gc", kind="restore_test_manual")], [run()])[
             "planned"
@@ -212,15 +212,18 @@ class RestoreLaneTests(Texts):
         from app.services.conductor import page
         from app.services.conductor.light import LightLine
 
-        line = page._light_line(LightLine("wait_restore", "store-a/vm/100", NOW, "restore_wait_gc"), NOW)
-        self.assertEqual(line["text"], "Restore-Test store-a/vm/100 wartet: GC läuft auf store-a")
+        line = page._light_line(LightLine("wait_restore", "store-a/vm/100", NOW, "restore_wait_gc"), NOW, pbs="pbs-a")
+        # never a datastore without its PBS
+        self.assertEqual(line["text"], "Restore-Test pbs-a | store-a/vm/100 wartet: GC läuft auf pbs-a | store-a")
         due = page._light_line(LightLine("due_restore", "store-a/vm/100", NOW, "due"), NOW)
         self.assertEqual(due["text"], "Restore-Test store-a/vm/100")
 
     def test_queue_text(self):
         note = {"reason": "restore_wait_gc", "mode": "active", "store": "store-a", "pbs": HOST}
-        self.assertEqual(rt.queue_text(note), "Wartet auf den Ablauf: GC läuft auf store-a")
-        self.assertEqual(rt.queue_text({**note, "mode": "dry_run"}), "Dry-Run: würde warten – GC läuft auf store-a")
+        self.assertEqual(rt.queue_text(note), f"Wartet auf den Ablauf: GC läuft auf {HOST} | store-a")
+        self.assertEqual(
+            rt.queue_text({**note, "mode": "dry_run"}), f"Dry-Run: würde warten – GC läuft auf {HOST} | store-a"
+        )
         self.assertEqual(rt.queue_text(None), "")
 
 

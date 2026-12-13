@@ -237,7 +237,7 @@ def _notify_held(run_id: int, group: GroupKey, reason: str) -> None:
         from app.services.conductor import restore_timeline
 
         subject = "/".join(p for p in group if p)
-        words = restore_timeline.reason_words(reason, group[1], group[0], tr=ts)
+        words = restore_timeline.reason_words(reason, group[1], restore_timeline.pbs_name(group[0]), tr=ts)
         from app.services.conductor import guest_names
 
         notifications.notify_conductor("restore_held", subject, str(run_id), reason=words,

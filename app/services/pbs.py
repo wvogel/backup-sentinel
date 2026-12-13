@@ -333,6 +333,7 @@ def fetch_all_pbs_backups(
     all_events: list[dict[str, Any]] = []
 
     for ds in datastores:
+        place = " | ".join(p for p in (conn.get("name"), ds) if p)  # never a datastore without its PBS
         try:
             events = fetch_pbs_backups(
                 conn,
@@ -343,10 +344,10 @@ def fetch_all_pbs_backups(
                 listing=listing,
             )
             all_events.extend(events)
-            log_lines.append(ts("synclog.pbs_datastore_done", ds=ds, count=len(events)))
+            log_lines.append(ts("synclog.pbs_datastore_done", ds=place, count=len(events)))
         except PBSSyncError as exc:
             complete = False
-            log_lines.append(ts("synclog.pbs_datastore_failed", ds=ds, error=exc))
+            log_lines.append(ts("synclog.pbs_datastore_failed", ds=place, error=exc))
             logger.error("PBS datastore %s/%s failed: %s", conn["api_url"], ds, exc)
 
     pbs_vmids = {e["vmid"] for e in all_events}

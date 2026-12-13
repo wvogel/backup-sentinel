@@ -82,7 +82,7 @@ def test_groups_pve_first_then_pbs():
     assert [g["title"] for g in view["groups"]] == ["pve-a", "pbs-a"]
     assert [j["kind"] for j in view["groups"][1]["jobs"]] == ["prune", "gc"]
     assert view["groups"][0]["jobs"][0]["guests"] == 2
-    assert view["groups"][1]["jobs"][0]["target"] == "store-a | ns1"  # places are written with a bar
+    assert view["groups"][1]["jobs"][0]["target"] == "pbs-a | store-a | ns1"  # places are written with a bar
 
 
 def test_box_lists_jobs_with_marker_and_collision():
@@ -91,7 +91,7 @@ def test_box_lists_jobs_with_marker_and_collision():
         assert text in html
     assert html.count(">disabled<") == 1
     assert "Enabled" not in html
-    assert "GC and verify ran at the same time on store-a" in html
+    assert "GC and verify ran at the same time on pbs-a | store-a" in html
     assert "20.11. 10:00–11:00" in html  # local time (Europe/Berlin = UTC+1)
 
 
@@ -113,9 +113,9 @@ def test_german_sentences_for_every_kind():
     ]
     html = _render(_view(cols), "de")
     assert "Geplante Jobs" in html and "Kollisionen der letzten 7 Tage" in html
-    assert "GC und Verify liefen gleichzeitig auf store-a" in html
-    assert "Prune startete während eines laufenden GC auf store-a" in html
-    assert "3 Nodes schrieben gleichzeitig auf store-a (Grenze 2)" in html
+    assert "GC und Verify liefen gleichzeitig auf pbs-a | store-a" in html
+    assert "Prune startete während eines laufenden GC auf pbs-a | store-a" in html
+    assert "3 Nodes schrieben gleichzeitig auf pbs-a | store-a (Grenze 2)" in html
     assert "Node n1 lief in zwei Durchgängen auf verschiedene Ziele (s1, s2)" in html
 
 
@@ -275,10 +275,14 @@ def test_sentinels_own_backup_and_sync_jobs_come_from_its_records(monkeypatch):
         ("pbs", 7, "sync", "bs-esync-abc"),
     ]
     view = job_view.build_view(_jobs(), [], "pve-a", {7: "pbs-a"}, own=own)
-    assert [j["target"] for g in view["groups"] for j in g["jobs"]] == ["pbs-a", "store-a | ns1", "store-a"]
+    assert [j["target"] for g in view["groups"] for j in g["jobs"]] == [
+        "pbs-a",
+        "pbs-a | store-a | ns1",
+        "pbs-a | store-a",
+    ]
     assert [(g["title"], [(j["kind"], j["target"], j["schedule"]) for j in g["jobs"]]) for g in view["emergency"]] == [
         ("pve-a", [("backup", "pbs-b", "2026-11-20..30 20:30")]),
-        ("pbs-a", [("sync", "store-off | a", "2026-11-27 01:00")]),
+        ("pbs-a", [("sync", "pbs-a | store-off | a", "2026-11-27 01:00")]),
     ]
     assert view["emergency"][0]["jobs"][0]["guests"] is None  # the job selects its guests itself: no count
 
@@ -327,9 +331,13 @@ def test_the_emergency_view_lists_prune_jobs_of_the_clusters_own_namespaces_only
     backup = dict(_jobs()[0], job_id="bs-emg-d-0123456789")
     args = ([*_jobs(), mine, other, backup], [], "pve-a", {7: "pbs-a"}, {7: "pbs-a.example"})
     targets = lambda view: [j["target"] for g in view["emergency"] for j in g["jobs"]]  # noqa: E731
-    assert targets(job_view.build_view(*args)) == ["pbs-a", "store-a | ns1", "store-a | other"]  # no filter
+    assert targets(job_view.build_view(*args)) == [
+        "pbs-a",
+        "pbs-a | store-a | ns1",
+        "pbs-a | store-a | other",
+    ]  # no filter
     places = {("pbs-a.example", "store-a", "ns1")}
-    assert targets(job_view.build_view(*args, places=places)) == ["pbs-a", "store-a | ns1"]
+    assert targets(job_view.build_view(*args, places=places)) == ["pbs-a", "pbs-a | store-a | ns1"]
     assert targets(job_view.build_view(*args, places={("pbs-b.example", "store-a", "ns1")})) == ["pbs-a"]
 
 

@@ -73,7 +73,7 @@ class RestorePageGate(unittest.TestCase):
         with restore_gate._lock:
             restore_gate._answers[run_id] = answer
         after = self.row(run_id)
-        self.assertIn("Wartet auf den Ablauf: GC läuft auf store-a", after)
+        self.assertIn("Wartet auf den Ablauf: GC läuft auf pbs-a.example.com | store-a", after)
         self.assertIn('class="muted run-queue-note"', after)
         # no new form or button in the row: only the existing delete form of a queued run
         self.assertEqual(after.count("<form"), before.count("<form"))

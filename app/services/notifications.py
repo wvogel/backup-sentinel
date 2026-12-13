@@ -425,14 +425,15 @@ def notify_datastore_full(
     key = f"datastore-full:{pbs_name}:{store}"
     if not _should_send(key):
         return
-    lines = [f"PBS: {pbs_name}", ts("notify.datastore_used", store=store, pct=used_pct)]
+    place = " | ".join(p for p in (pbs_name, store) if p)  # never a datastore without its PBS
+    lines = [ts("notify.datastore_used", store=place, pct=used_pct)]
     if estimated_full_at:
         local = estimated_full_at.astimezone(ZoneInfo(DEFAULT_TIMEZONE))
         lines.append(
             ts("notify.datastore_full_at", date=local.strftime("%Y-%m-%d" if REPORT_LANGUAGE == "en" else "%d.%m.%Y"))
         )
     send_gotify(
-        title=ts("notify.datastore_full_title", store=store),
+        title=ts("notify.datastore_full_title", store=place),
         message="\n".join(lines),
         priority=8,
         notification_type="datastore_full",

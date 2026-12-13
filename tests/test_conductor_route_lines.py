@@ -148,7 +148,7 @@ class RouteLinePage(unittest.TestCase):
         self.assertEqual(sync_lines, ["ok"], sync_lines)
         # Backup Sentinel pulling is the norm: the line's tooltip names the route only
         (tip,) = re.findall(r'<div class="topo-sync [^>]*data-tooltip="([^"]*)"', page)
-        self.assertTrue(tip.startswith("Route pbs-a/store-a → store-c"), tip)
+        self.assertTrue(tip.startswith("Route pbs-a | store-a → pbs-c | store-c"), tip)
         self.assertNotIn("Backup Sentinel", tip)
         self.assertNotIn(pull, page)
         self.assertNotIn(esync, page)

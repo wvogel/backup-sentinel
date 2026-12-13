@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.28.3] - 2026-12-13
+
+### Changed
+- A datastore is no longer named without its PBS (the same datastore name can exist on several): written as `PBS | datastore` in the reason a restore test waits or starts (restore page, Run tab, notification), the place of a restore test in the Run tab's table, the lines of a PBS's maintenance status, the targets and collisions in the Jobs tab, the tooltips of datastores and sync lines in the diagram, the running replication on the overview, the sync log and the "datastore almost full" notification.
+
 ## [v4.28.2] - 2026-12-13
 
 ### Changed

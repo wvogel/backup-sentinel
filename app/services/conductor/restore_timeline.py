@@ -38,8 +38,29 @@ def is_wait(reason: str) -> bool:
     return bool(reason) and reason not in STARTS
 
 
+PATH = " | "  # PBS | datastore | namespace (timeline_view.PATH)
+
+
+def place(pbs: str, store: str, ns: str = "") -> str:
+    """A datastore is never named without its PBS: "pbs-a | store-a" (a store's name alone can be any PBS's)."""
+    return PATH.join(p for p in (pbs, store, ns) if p)
+
+
+def pbs_name(host: str) -> str:
+    """The PBS's name as the diagram shows it, for a caller that only has the host; the host if unknown."""
+    try:
+        from app import db
+        from app.services import pbs_topology
+
+        names = pbs_topology.display_names(db.list_pbs_connections())
+        return names.get(host) or names.get(host.lower()) or host
+    except Exception:
+        return host
+
+
 def reason_words(reason: str, store: str, pbs: str, tr: Callable[..., str] = t) -> str:
-    """What holds a restore test, as words ("GC läuft auf store-a"); `tr` = i18n.ts for server texts."""
+    """What holds a restore test, as words ("GC läuft auf pbs-a | store-a"); `tr` = i18n.ts for server texts."""
+    store = place(pbs, store)
     if not is_wait(reason):
         return tr("conductor.restore_gate.free", store=store)
     return tr(f"conductor.restore_gate.wait.{reason.removeprefix('restore_wait_')}", store=store, pbs=pbs)
@@ -48,7 +69,7 @@ def reason_words(reason: str, store: str, pbs: str, tr: Callable[..., str] = t) 
 def decision_reason(reason: str, store: str, pbs: str) -> str:
     if is_wait(reason):
         return t("conductor.restore_gate.waits", reason=reason_words(reason, store, pbs))
-    return t("conductor.restore_gate.starts", store=store)
+    return t("conductor.restore_gate.starts", store=place(pbs, store))
 
 
 def state_text(row: Mapping[str, Any], words: str) -> str:
@@ -106,7 +127,7 @@ def shape(
                         stops.append(moment)
                 end = min(stops) if stops else max(now, start)
             guest, group = _guest_label(run, row["grp"])
-            where = "/".join([pbs, store + (f"/{row['ns']}" if row["ns"] else "")])
+            where = place(pbs, store, row["ns"] or "")
             what = t("conductor.restore_gate.what")
             state = state_text(row, words)
             reason = decision_reason(row["reason"], store, pbs)
@@ -218,7 +239,7 @@ def queue_text(note: Mapping[str, Any] | None) -> str:
     """The restore page's muted line under a queued run that the gate holds (or would hold, dry run)."""
     if not note:
         return ""
-    words = reason_words(note["reason"], note["store"], note.get("pbs_name") or note.get("pbs") or "")
+    words = reason_words(note["reason"], note["store"], note.get("pbs_name") or pbs_name(note.get("pbs") or ""))
     key = (
         "conductor.restore_gate.queue_note_held"
         if note["mode"] == "active"

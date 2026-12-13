@@ -465,7 +465,9 @@ def record_datastore_usage(cluster: dict, conn: dict, pbs_log: list[str]) -> Non
     for row in usage:
         status = assess_datastore_usage(row["used_bytes"], row["total_bytes"], row["estimated_full_at"])
         pct = round(row["used_bytes"] / row["total_bytes"] * 100) if row["total_bytes"] else 0
-        pbs_log.append(ts("synclog.datastore_usage", store=row["store"], pct=pct))
+        pbs_log.append(
+            ts("synclog.datastore_usage", store=" | ".join(p for p in (conn.get("name"), row["store"]) if p), pct=pct)
+        )
         if status == "critical":
             notify_datastore_full(cluster["name"], conn.get("name", ""), row["store"], pct, row["estimated_full_at"])
 

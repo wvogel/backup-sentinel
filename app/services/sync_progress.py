@@ -85,12 +85,24 @@ def live_progress(cluster_id: int) -> dict[str, dict[str, Any]]:
 
 
 def running_syncs(cluster_id: int) -> list[str]:
-    """ "pbs-kiel/nas-pbs-kiel → nas-offsite-hamburg" for each running sync
+    """ "pbs-a | store-a → pbs-b | store-b" for each running sync
     job; ones a live look has already seen finish are left out."""
     topology = topology_store.load(cluster_id)
-    stores = {s["id"]: s["store"] for column in topology["columns"] for g in column for s in g["stores"]}
+    # never a datastore without its PBS: "pbs-a | store-a → pbs-b | store-b"
+    stores = {
+        s["id"]: " | ".join(p for p in (g.get("server"), s["store"]) if p)
+        for column in topology["columns"]
+        for g in column
+        for s in g["stores"]
+    }
+
+    def source(edge: dict) -> str:
+        if edge.get("source_server") and edge.get("source_store"):
+            return f"{edge['source_server']} | {edge['source_store']}"
+        return str(edge.get("source_label") or "")
+
     return [
-        f"{edge['source_label']} → {stores.get(edge['to'], '')}"
+        f"{source(edge)} → {stores.get(edge['to'], '')}"
         for edge in topology["edges"]
         if edge.get("kind") == "sync" and edge.get("state") == "running" and not finished(edge.get("running_upid"))
     ]

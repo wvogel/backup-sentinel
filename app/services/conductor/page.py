@@ -910,16 +910,18 @@ def _clock(value: datetime) -> str:
     return value.astimezone(APP_TIMEZONE).strftime("%H:%M")
 
 
-def _light_line(line: light.LightLine, now: datetime, label: Any = None) -> dict[str, str]:
+def _light_line(line: light.LightLine, now: datetime, label: Any = None, pbs: str = "") -> dict[str, str]:
     """`label`: (pbs_host, store, ns, group) -> "NAME vm/100" (`guest_names.labeller`); a line's group is never
     shown without its guest's name where it is known."""
     kind = line.kind
     what = line.what
     if line.key is not None and label is not None and what.endswith(line.key[3]):
         what = what[: -len(line.key[3])] + label(line.key)
+    if pbs:  # a datastore is never named without its PBS
+        what = f"{pbs}{restore_timeline.PATH}{what}"
     if kind.startswith("wait_"):  # stage 5: a queued restore test that waits (cost_key: the reason)
         store = line.what.split("/", 1)[0]
-        reason = restore_timeline.reason_words(line.cost_key, store, "")
+        reason = restore_timeline.reason_words(line.cost_key, store, pbs)
         return {"text": t("conductor.restore_gate.light_wait", what=what, reason=reason), "since": "", "cost": ""}
     text = t(f"light.line_{kind}", what=what)
     if kind.startswith("due_"):
@@ -1000,11 +1002,13 @@ def lights(
             if unread and color == "green":
                 color = "unknown"
             waiting = ("due_", "wait_")
-            running = [_light_line(li, state.now, label) for li in found.lines if not li.kind.startswith(waiting)]
-            due = [_light_line(li, state.now, label) for li in found.lines if li.kind.startswith(waiting)]
+            running = [_light_line(li, state.now, label, name) for li in found.lines if not li.kind.startswith(waiting)]
+            due = [_light_line(li, state.now, label, name) for li in found.lines if li.kind.startswith(waiting)]
             notes = []
             if unread:
-                notes.append(t("light.unread", stores=", ".join(sorted(unread))))
+                notes.append(
+                    t("light.unread", stores=", ".join(f"{name}{restore_timeline.PATH}{s}" for s in sorted(unread)))
+                )
             if color == "green":
                 notes.append(t("light.free"))
             maint = switch_view.maintenance(switches, host, now)

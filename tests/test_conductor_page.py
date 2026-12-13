@@ -912,7 +912,7 @@ class LightPageTests(unittest.TestCase):
             0
         )
         self.assertIn("<legend>Running now</legend>", dialog)
-        self.assertIn("Garbage collection on store-a", dialog)
+        self.assertIn("Garbage collection on pbs-a | store-a", dialog)  # never a datastore without its PBS
         self.assertRegex(dialog, r"since \d\d:\d\d \(25 min\)")
         self.assertIn("An abort loses everything", dialog)
         self.assertNotIn("<form", dialog)

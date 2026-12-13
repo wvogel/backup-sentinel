@@ -824,7 +824,7 @@ class ClusterPageTests(DbTestCase):
         with mock.patch("app.web.routes_dashboard.cached_running_backups", return_value={}):
             html = TestClient(app).get("/").text
         self.assertIn("Replikation läuft", html)
-        self.assertIn("pbs-hamburg/nas → copy", html)
+        self.assertIn("pbs-hamburg | nas → pbs-hamburg | copy", html)  # never a datastore without its PBS
 
     def test_qdevice_in_the_nodes_tile(self) -> None:
         from fastapi import FastAPI
