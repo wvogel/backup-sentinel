@@ -78,6 +78,25 @@ def test_a_gc_is_said_only_when_its_last_success_is_two_intervals_old() -> None:
     assert gc(15, not_before={("gc", (*DS_A, "", "")): NOW - timedelta(hours=6)})["retry"] is None
 
 
+def test_the_gc_times_say_the_last_end_and_the_earliest_next_start() -> None:
+    def times(days, mode="active", **kw):
+        d = ds(gc_interval_days=7, last_gc_end=NOW - timedelta(days=days), mode=mode)
+        return ds_health.gc_times(state([], datastores=[d], **kw), d)
+
+    soon = times(5)
+    assert soon["last"] == NOW - timedelta(days=5)
+    assert (soon["next"], soon["due"]) == (NOW + timedelta(days=2), False)
+    assert (times(8)["next"], times(8)["due"], times(8)["hold"]) == (None, True, None)  # waits for an idle moment
+    back_off = times(8, not_before={("gc", (*DS_A, "", "")): NOW + timedelta(hours=6)})
+    assert (back_off["next"], back_off["due"]) == (NOW + timedelta(hours=6), False)  # a failed one comes later
+    running = times(8, tasks=(task("gc"),))
+    assert (running["running"], running["next"], running["due"]) == (True, None, False)
+    foreign = times(8, mode="dry_run")  # the PBS's own schedule starts it: only the last end is said
+    assert (foreign["last"], foreign["next"], foreign["due"]) == (NOW - timedelta(days=8), None, False)
+    never = ds(last_gc_end=None, mode="active")
+    assert ds_health.gc_times(state([], datastores=[never]), never)["due"] is True
+
+
 def test_the_chips_name_the_share_the_open_groups_with_their_guests_and_the_overdue_gc() -> None:
     from zoneinfo import ZoneInfo
 

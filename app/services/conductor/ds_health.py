@@ -92,6 +92,32 @@ def gc_state(state: State, d: Datastore) -> dict[str, Any] | None:
     }
 
 
+def gc_times(state: State, d: Datastore) -> dict[str, Any]:
+    """When the datastore's garbage collection last ended and when the next one may start, for the diagram:
+    {"last" (None: no successful one known), "running", "next", "due", "hold"}. `next` is the earliest start by
+    the planner's rule (the interval after the last success, or the back-off after a failed one), only where
+    Backup Sentinel starts the GC itself (mode active) and none runs; `due` says that moment has come (it starts
+    once the datastore is idle); `hold` the end of the wait for an interrupted pull (`planner.pull_waits`)."""
+    out: dict[str, Any] = {"last": d.last_gc_end, "running": False, "next": None, "due": False, "hold": None}
+    if any(t.kind == "gc" and t.ds == d.key for t in state.tasks):
+        out["running"] = True
+        return out
+    if d.mode != "active" or d.gc_interval_days <= 0:
+        return out
+    at = d.last_gc_end + timedelta(days=d.gc_interval_days) if d.last_gc_end is not None else state.now
+    retry = state.not_before.get(("gc", (*d.key, "", "")))
+    if retry is not None and retry > state.now:
+        at = max(at, retry)
+    if at > state.now:
+        out["next"] = at
+        return out
+    out["due"] = True
+    for wait in planner.pull_waits(state):
+        if wait["reason"] == planner.GC_WAITS_FOR_PULL and wait["ds"] == d.key:
+            out["hold"] = wait["until"]
+    return out
+
+
 def of_state(state: State, places: Collection[Place]) -> dict[tuple[str, str], dict[str, Any]]:
     """(pbs_host, store) -> {"verify": `verify_cover` of the cluster's places there, "gc": `gc_state`}."""
     stores = {p[:2] for p in places}

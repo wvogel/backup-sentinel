@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.29.0] - 2026-12-13
+
+### Added
+
+- The tooltip of a datastore in the diagram says when its garbage collection last ended and when the next one
+  starts at the earliest (the interval after the last successful run, the back-off after a failed one), that it
+  is due and waits for an idle datastore, that it waits for an interrupted pull, or that one is running. Until
+  now neither date was shown anywhere, so a GC that had not run yet could not be told from one that was held.
+  The next GC is named only where Backup Sentinel starts it itself.
+
 ## [v4.28.5] - 2026-12-13
 
 ### Fixed

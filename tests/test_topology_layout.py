@@ -34,6 +34,47 @@ class TopologyBoxes(unittest.TestCase):
         self.assertTrue(header.rstrip().endswith("</div>"))
         self.assertTrue(header.rstrip()[:-6].rstrip().endswith("{% endif %}"))  # the badge is the last element
 
+    def test_the_tooltip_of_a_datastore_says_its_last_and_next_gc(self):
+        import html
+        import re
+        from datetime import UTC, datetime
+
+        from app.i18n import set_language
+        from app.web.common import templates
+
+        set_language("de")
+        last = datetime(2026, 12, 6, 12, 0, tzinfo=UTC)
+        later = datetime(2026, 12, 13, 12, 0, tzinfo=UTC)
+        cases = [
+            {"last": last, "running": False, "next": later, "due": False, "hold": None},
+            {"last": last, "running": False, "next": None, "due": True, "hold": None},
+            {"last": last, "running": False, "next": None, "due": True, "hold": later},  # held: not "once idle"
+            {"last": last, "running": True, "next": None, "due": False, "hold": None},
+            {"last": None, "running": False, "next": None, "due": False, "hold": None},
+            None,  # before the first tick: nothing about the GC
+        ]
+        stores = [
+            {"id": f"s{i}", "store": f"store-{i}", "pct": 40, "used_bytes": 4 * 2**40, "total_bytes": 10 * 2**40}
+            for i in range(len(cases))
+        ]
+        out = templates.env.get_template("_topology.html").render(
+            topology={"columns": [[{"server": "pbs-a", "conn_id": None, "stores": stores}]], "edges": [], "lines": []},
+            cluster={"id": 1, "slug": "c", "name": "c"},
+            conductor={
+                "datastores": {f"s{i}": {"gc_times": c, "row": {"mode": "active"}} for i, c in enumerate(cases)}
+            },
+            pbs_activity=lambda *a, **k: {},
+            storages_by_vmid={},
+        )
+        tips = [html.unescape(m).split("\n")[1:] for m in re.findall(r'data-tooltip-base="([^"]*)"', out)]
+        self.assertEqual([len(tip) for tip in tips], [2, 2, 2, 1, 1, 0])
+        self.assertTrue(tips[0][0].startswith("Letzter GC: 06.12.2026"))
+        self.assertTrue(tips[0][1].startswith("Nächster GC: frühestens 13.12.2026"))
+        self.assertEqual(tips[1][1], "Nächster GC: fällig, sobald der Datastore frei ist")
+        self.assertTrue(tips[2][1].startswith("Nächster GC: nach dem unterbrochenen Pull, spätestens 13.12.2026"))
+        self.assertEqual(tips[3], ["GC läuft"])
+        self.assertEqual(tips[4], ["Letzter GC: unbekannt"])
+
     def test_the_light_pushes_itself_to_the_right_edge(self):
         css = (ROOT / "static" / "style.css").read_text()
         rule = re.search(r"button\.topo-light \{[^}]*\}", css).group(0)

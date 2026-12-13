@@ -226,6 +226,21 @@ def _plan_tip(plan: Any, offsite: str | None, conflict: list[str]) -> str:
     return "\n".join(lines)
 
 
+def _gc_times() -> dict[tuple[str, str], dict[str, Any]]:
+    """(pbs_host, store) -> `ds_health.gc_times` by the last tick's state, for the datastores it could read;
+    {} before the first tick (the tooltip then says nothing about the GC)."""
+    try:
+        from app.services.conductor import ds_health, engine  # the engine reaches this module
+
+        state = engine.last_state()
+        if state is None:
+            return {}
+        return {d.key: ds_health.gc_times(state, d) for d in state.datastores if d.known}
+    except Exception:
+        logger.warning("The GC times could not be worked out", exc_info=True)
+        return {}
+
+
 def _datastores(
     topology: Mapping[str, Any],
     connections: list[dict[str, Any]],
@@ -244,6 +259,7 @@ def _datastores(
     for item in db.list_open_takeovers():
         undo.setdefault((item["pbs_host"], item["store"]), []).append(item)
     pulled_into = proposal_store.pull_targets(routes, hosts=hosts)
+    gc_times = _gc_times()
     arriving: dict[str, set[str]] = {}
     for edge in topology.get("edges", []):
         arriving.setdefault(edge["to"], set()).add(edge.get("to_ns") or "")
@@ -289,6 +305,7 @@ def _datastores(
                     "title": t("conductor.ds_title", pbs=pbs_name, store=store),
                     "row": row,
                     "gc": _inherited(inh, "gc_interval_days", host),
+                    "gc_times": gc_times.get((host, store)),  # last and next GC, for the diagram's tooltip
                     "verify": _inherited(inh, "verify_recheck_days", host),
                     "verify_every": _inherited(inh, "verify_every_days", host),
                     "read_threads": _read_threads(host),
