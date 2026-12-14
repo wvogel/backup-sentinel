@@ -43,7 +43,7 @@ def test_a_group_is_covered_when_the_planner_would_not_verify_it_now() -> None:
     assert (row["status"], row["since"]) == ("open", NOW - timedelta(hours=6))
 
 
-def test_a_failed_verification_is_never_covered_and_the_share_is_truncated() -> None:
+def test_a_failed_verification_is_not_covered_and_the_share_is_truncated() -> None:
     d = ds()
     failed = replace(snap(NOW - DAY), verify_failed_at=NOW - timedelta(hours=5))
     snaps = {group(i): (snap(NOW - DAY, verified=NOW - timedelta(hours=1)),) for i in range(1, 7)}
@@ -127,3 +127,22 @@ def test_the_chips_name_the_share_the_open_groups_with_their_guests_and_the_over
     (only,) = tv._health_chips(health, data, DS_A, "active", ZoneInfo("Europe/Berlin"), NOW)
     assert (only["text"], only["cls"]) == ("Verify 100 %", "is-muted")
     assert tv._health_chips(None, data, DS_A, "active", ZoneInfo("Europe/Berlin"), NOW) == []
+
+
+def test_a_failure_with_a_newer_verified_snapshot_counts_as_covered() -> None:
+    d = ds(verify_every_days=5)
+    failed = replace(snap(NOW - 6 * DAY), verify_failed_at=NOW - 4 * DAY)
+    cured = (failed, snap(NOW - 3 * DAY, verified=NOW - 2 * DAY), snap(NOW - timedelta(hours=3)))
+    # the snapshot after the failed one is verified: the guest has a verified backup again, the planner waits
+    # for the cadence - covered, no red chip
+    cover = ds_health.verify_cover(state([], datastores=[d], snaps={group(1): cured}), d)
+    assert (cover["ok"], cover["pct"], cover["level"], cover["open"]) == (1, 100, "", [])
+    # only an OLDER snapshot is verified: the newest judged one failed - still failed
+    older = (snap(NOW - 8 * DAY, verified=NOW - 2 * DAY), failed, snap(NOW - timedelta(hours=3)))
+    cover = ds_health.verify_cover(state([], datastores=[d], snaps={group(1): older}), d)
+    assert (cover["ok"], cover["level"], cover["open"][0]["status"]) == (0, "critical", "failed")
+    # the failed snapshot is due again after a week: open since that moment, not since it was written
+    again = (replace(snap(NOW - 12 * DAY), verify_failed_at=NOW - 8 * DAY), snap(NOW - 3 * DAY, verified=NOW - 2 * DAY))
+    cover = ds_health.verify_cover(state([], datastores=[d], snaps={group(1): again}), d)
+    assert (cover["ok"], cover["level"]) == (0, "")
+    assert cover["open"] == [{"ns": "", "group": "vm/1", "since": NOW - DAY, "status": "open"}]

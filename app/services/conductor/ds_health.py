@@ -2,9 +2,11 @@
 
 Verify coverage: of the groups with a finished snapshot (in the namespaces asked about), how many need no
 verify right now by the planner's own rule - no snapshot open (`planner._needs_verify`), or open ones whose
-turn by the datastore's cadence has not come (`planner._verify_turn`). A group with a failed verification is
-never covered. A group whose turn came more than LATE_DAYS ago is late: only that is a warning, since right
-after the night's backups an open group is the normal state.
+turn by the datastore's cadence has not come (`planner._verify_turn`). A group whose newest judged snapshot
+failed its verification is never covered; once a newer snapshot is verified the guest has a verified backup
+again and the group counts by the rule above (the failed snapshot is open again when its retry is due). A group
+whose turn came more than LATE_DAYS ago is late: only that is a warning, since right after the night's backups
+an open group is the normal state.
 
 Garbage collection: the planner starts one when its interval has passed and the datastore is idle, so one
 that failed or was aborted comes again by itself. What it cannot heal is never finding a free moment: the
@@ -27,10 +29,20 @@ Place = tuple[str, str, str]  # pbs_host, store, namespace
 
 
 def _open_since(s: Snap, d: Datastore) -> datetime:
-    """Since when a snapshot is open: its end, or the day its verification grew too old."""
+    """Since when a snapshot is open: its end, the day its verification grew too old, or the day the retry
+    of its failed verification came due."""
+    if s.verify_failed_at is not None:
+        return s.verify_failed_at + timedelta(days=planner.VERIFY_FAILED_RETRY_DAYS)
     if s.verified is not None:
         return s.verified + timedelta(days=d.verify_recheck_days + 1)
     return s.ended or s.time
+
+
+def _failed_since(snaps: Collection[Snap]) -> datetime | None:
+    """When the group's newest judged snapshot (verified or failed) failed its verification; None when that
+    one is verified, or none is judged: a failure with a newer verified snapshot is over."""
+    judged = [s for s in snaps if s.verified is not None or s.verify_failed_at is not None]
+    return max(judged, key=lambda s: s.time).verify_failed_at if judged else None
 
 
 def verify_cover(state: State, d: Datastore, places: Collection[Place] | None = None) -> dict[str, Any] | None:
@@ -47,14 +59,16 @@ def verify_cover(state: State, d: Datastore, places: Collection[Place] | None = 
         if not snaps:
             continue
         count += 1
-        failed = [s.verify_failed_at for s in snaps if s.verify_failed_at is not None]
+        failed = _failed_since(snaps)
         pending = [s for s in snaps if planner._needs_verify(s, d, now)]
-        if failed:
-            rest.append({"ns": key[2], "group": key[3], "since": min(failed), "status": "failed"})
+        if failed is not None:
+            rest.append({"ns": key[2], "group": key[3], "since": failed, "status": "failed"})
         elif pending and planner._verify_turn(d, snaps, now):
             since = min(_open_since(s, d) for s in pending)
             last = max((s.verified for s in snaps if s.verified is not None), default=None)
-            if last is not None and d.verify_every_days:  # its turn came with the cadence, not with the snapshot
+            retry = any(planner._retry_due(s, now) for s in pending)  # then its turn came with the retry
+            # its turn came with the cadence, not with the snapshot
+            if last is not None and d.verify_every_days and not retry:
                 # the planner's turn comes VERIFY_EVERY_SLACK before the full days (seen live: "open since" a
                 # time twelve hours ahead)
                 since = max(since, last + timedelta(days=d.verify_every_days) - planner.VERIFY_EVERY_SLACK)

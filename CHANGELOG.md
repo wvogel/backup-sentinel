@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.30.2] - 2026-12-14
+
+### Changed
+
+- Run tab: the verify chip no longer counts a group as failed for as long as a failed snapshot exists. Once a
+  newer snapshot of the group is verified, the guest has a verified backup again: the group counts as current
+  by the normal rule (as the guest list has shown it all along), and the chip is no longer red. The failed
+  snapshot is verified again after seven days; from then on the group is open since that moment.
+
 ## [v4.30.1] - 2026-12-14
 
 ### Added
