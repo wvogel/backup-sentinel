@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.30.0] - 2026-12-14
+
+### Changed
+
+- A release is built once and pulled, no server builds its image any more. `docker-compose.yml` starts the
+  release image (`ghcr.io/wvogel/backup-sentinel:latest`, or the repository in `BSENTINEL_IMAGE`), so a plain
+  `docker compose up -d` needs no build; `docker compose up -d --build` still builds from the checkout.
+- `deploy.sh` pulls the image of the newest release tag before it touches the checkout, marks it `:latest`,
+  starts with `--no-build` and removes the images of earlier releases. A failed pull changes nothing.
+  `BSENTINEL_BUILD=true` keeps the build on the server (a fork with changes of its own).
+
+### Added
+
+- The public image `ghcr.io/wvogel/backup-sentinel` (`vX.Y.Z` and `latest`), pushed by the GitHub release
+  workflow: the image the release's SBOMs describe.
+- GitLab CI job `build-image` (stage `build`, before `deploy`): builds the image of a release tag and pushes it
+  to the project's registry or to `IMAGE_REPOSITORY`, so an internal installation does not depend on GitHub and
+  the deploy webhook is called only once the image is there.
+
+### Upgrade
+
+- The update to this version still builds on the server (it runs with the previous `deploy.sh`); from the
+  next release on the image is pulled. With a registry of your own, set `BSENTINEL_IMAGE` in `.env` and log the
+  server in to it before the next release. Without the entry the server pulls the public image.
+
 ## [v4.29.0] - 2026-12-13
 
 ### Added

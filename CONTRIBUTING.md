@@ -23,8 +23,8 @@ cp oauth2-proxy.env.example oauth2-proxy.env
 python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
 # Paste it into .env as BSENTINEL_SECRET_KEY
 
-# Start the stack
-docker compose up -d
+# Start the stack, built from your checkout (without --build the release image is pulled)
+docker compose up -d --build
 
 # Or run the app locally (requires a running Postgres)
 python -m venv .venv

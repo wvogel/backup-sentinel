@@ -18,6 +18,11 @@ services:
       start_period: 10s
 
   backup-sentinel:
+    # The release image: `docker compose up -d` pulls it, nothing is built. A
+    # registry of your own goes into BSENTINEL_IMAGE (repository without tag);
+    # deploy.sh pulls the release tag from there and marks it ":latest".
+    # `docker compose up -d --build` builds from this checkout instead.
+    image: ${BSENTINEL_IMAGE:-ghcr.io/wvogel/backup-sentinel}:latest
     build:
       context: .
       dockerfile: Dockerfile

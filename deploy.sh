@@ -27,14 +27,36 @@ else
   echo "NOTE: $signers not found, the signature of $tag is not checked" >&2
 fi
 
-git reset --hard "$tag"
+# The image of the release. docker-compose.yml starts "<repository>:latest", the
+# repository being BSENTINEL_IMAGE (environment or .env) or the project's public
+# one; the default here is the one in docker-compose.yml.
+setting() {
+  sed -n "s/^$1=//p" .env 2>/dev/null | tail -n 1 | tr -d "\"'"
+}
+repository="${BSENTINEL_IMAGE:-$(setting BSENTINEL_IMAGE)}"
+repository="${repository:-ghcr.io/wvogel/backup-sentinel}"
+build="${BSENTINEL_BUILD:-$(setting BSENTINEL_BUILD)}"
 
-# Build first, swap afterwards: a failed build leaves the running version up.
-docker compose build --no-cache
+if [ "$build" = "true" ]; then
+  # A fork with changes of its own builds here. Build first, swap afterwards:
+  # a failed build leaves the running version up.
+  git reset --hard "$tag"
+  docker compose build --no-cache
+else
+  # The release pipeline built the image once and pushed it as
+  # <repository>:vX.Y.Z. Pulled BEFORE the checkout moves: a failed pull (image
+  # not pushed yet, not logged in to the registry) ends the deploy here with
+  # nothing changed. Marked ":latest" it is the one compose starts, so a
+  # `docker compose up -d` by hand stays on the release deployed last.
+  echo "Pulling $repository:$tag"
+  docker pull "$repository:$tag"
+  git reset --hard "$tag"
+  docker tag "$repository:$tag" "$repository:latest"
+fi
 
 # The app runs as an unprivileged user; the mounted host directories must
 # belong to it, or e.g. the monthly report cannot be written. Its UID/GID
-# come from the image just built, so a change in the Dockerfile follows.
+# come from the image of this release, so a change in the Dockerfile follows.
 owner="$(docker compose run --rm --no-deps -T --entrypoint sh backup-sentinel -c 'echo "$(id -u):$(id -g)"')"
 for dir in data reports; do
   mkdir -p "$dir"
@@ -43,5 +65,12 @@ for dir in data reports; do
   fi
 done
 
-docker compose up -d --remove-orphans
+docker compose up -d --remove-orphans --no-build
+
+# The images of earlier releases have had their day.
+if [ "$build" != "true" ]; then
+  docker images --format '{{.Repository}}:{{.Tag}}' --filter "reference=$repository" |
+    { grep -v -e ":$tag\$" -e ':latest$' || true; } |
+    while read -r old; do docker rmi "$old" >/dev/null 2>&1 || true; done
+fi
 echo "Deployed $tag"

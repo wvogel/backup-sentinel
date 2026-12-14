@@ -12,6 +12,8 @@ login wall, and seeds sample data.
 
 - Docker Desktop running (`open -a Docker`).
 - No local Python/Node needed — dependencies are installed inside the image.
+- `dev.sh` always builds the image from your checkout (`--build`); the release image that a plain
+  `docker compose up -d` would pull from the registry is not used.
 
 ## Start
 

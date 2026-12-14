@@ -68,7 +68,8 @@ cp oauth2-proxy.env.example oauth2-proxy.env
 docker network create shared-npm    2>/dev/null || true
 docker network create shared-valkey 2>/dev/null || true
 
-# Then start the stack
+# Then start the stack: pulls the release image from ghcr.io, nothing is built
+# (to build from this checkout instead: docker compose up -d --build)
 docker compose up -d
 ```
 
@@ -89,6 +90,7 @@ The most important variables are listed below. See [`.env.example`](.env.example
 | `BSENTINEL_ADMINS` / `BSENTINEL_OPERATORS` | Roles by e-mail, user name or IdP group; both empty: every signed-in user is admin | *(empty)* |
 | `BSENTINEL_DEFAULT_TIMEZONE` | Timezone for display | `Europe/Berlin` |
 | `BSENTINEL_SYNC_INTERVAL_MINUTES` | Auto-sync interval | `60` |
+| `BSENTINEL_IMAGE` | Repository of the release image (registry/path without tag) | `ghcr.io/wvogel/backup-sentinel` |
 
 For OAuth2-Proxy configuration, see [`oauth2-proxy.env.example`](oauth2-proxy.env.example).
 
@@ -121,19 +123,24 @@ The `/restore` page also shows **live host capacity**: rings for RAM and each ta
 
 ### GitLab CI/CD
 
-`.gitlab-ci.yml` has three stages:
+`.gitlab-ci.yml` has these stages (plus a security scan and a GitLab release):
 
 | Stage | What it does |
 |-------|--------------|
 | `lint` | `ruff check` and `ruff format --check` on `app`, `tests`, `scripts` |
 | `test` | the tests in eight parallel shards (`scripts/run_tests_parallel.py`) against a `postgres:18` service (`BSENTINEL_DB_TESTS=1`, so the DB tests run too) |
-| `deploy` | Only on `main`: sends a `POST` to every CI/CD variable whose name starts with `DEPLOY_WEBHOOK` (e.g. `DEPLOY_WEBHOOK_PROD`) |
+| `build` | Only for release tags `vX.Y.Z`: builds the image once and pushes it to the registry as `<repository>:vX.Y.Z` (the GitLab project's registry, or `IMAGE_REPOSITORY`) |
+| `deploy` | Only for release tags `vX.Y.Z`, once the image is pushed: sends a `POST` to every CI/CD variable whose name starts with `DEPLOY_WEBHOOK` (e.g. `DEPLOY_WEBHOOK_PROD`) |
 
-There is no SSH step: the webhook endpoint on your server decides what happens, typically running [`deploy.sh`](deploy.sh) (see the [Admin Guide](docs/admin-docs-en.md#updating)). The version is set by hand in `APP_VERSION` in `app/config.py` (`vMAJOR.MINOR.PATCH`).
+There is no SSH step: the webhook endpoint on your server decides what happens, typically running [`deploy.sh`](deploy.sh), which pulls the image of the newest release tag and restarts the stack (see the [Admin Guide](docs/admin-docs-en.md#updating)). The version is set by hand in `APP_VERSION` in `app/config.py` (`vMAJOR.MINOR.PATCH`).
 
 ### GitHub Actions
 
-`.github/workflows/` contains `ci.yml` (lint and tests on push and pull requests to `main`), `codeql.yml` (code scanning) and `release.yml` (creates a GitHub Release with the notes from `CHANGELOG.md` when a `v*.*.*` tag is pushed).
+`.github/workflows/` contains `ci.yml` (lint and tests on push and pull requests to `main`), `codeql.yml` (code scanning) and `release.yml` (when a `v*.*.*` tag is pushed: builds the image, pushes it to `ghcr.io/wvogel/backup-sentinel` as `vX.Y.Z` and `latest`, and creates a GitHub Release with the notes from `CHANGELOG.md` and the SBOMs).
+
+### Release images
+
+Every release is built once and pulled, not built on each server. `docker-compose.yml` starts `ghcr.io/wvogel/backup-sentinel:latest`; `deploy.sh` pulls the version tag. For a registry of your own set `BSENTINEL_IMAGE` (repository without tag) in `.env`; to build on the server instead, `BSENTINEL_BUILD=true`. Details: [Admin Guide](docs/admin-docs-en.md#release-images).
 
 All application secrets (`DB_PASSWORD`, `BSENTINEL_SECRET_KEY`, OAuth2 credentials) are configured in `.env` and `oauth2-proxy.env` directly on the server — they are never stored in CI/CD or the repository.
 

@@ -7,6 +7,8 @@ on:
 
 permissions:
   contents: write
+  # the release image goes to ghcr.io/<owner>/<repository>
+  packages: write
 
 jobs:
   release:
@@ -36,7 +38,11 @@ jobs:
       # The SBOM of the image as it is built from this tag: every OS package and every Python package that is
       # really installed (requirements.txt pins only the direct ones), in both common formats.
       - name: Build the image
-        run: docker build -t backup-sentinel:${{ steps.notes.outputs.tag }} .
+        run: |
+          docker build -t backup-sentinel:${{ steps.notes.outputs.tag }} \
+            --label "org.opencontainers.image.source=https://github.com/${{ github.repository }}" \
+            --label "org.opencontainers.image.version=${{ steps.notes.outputs.tag }}" \
+            --label "org.opencontainers.image.revision=${{ github.sha }}" .
 
       - name: SBOM (CycloneDX)
         uses: anchore/sbom-action@v0.24.4
@@ -69,7 +75,8 @@ jobs:
           TAG: ${{ steps.notes.outputs.tag }}
         run: |
           set -euo pipefail
-          images="$(awk '$1 == "image:" { print $2 }' docker-compose.yml)"
+          # the app's own image (named by BSENTINEL_IMAGE) has its SBOM above
+          images="$(awk '$1 == "image:" && $2 !~ /BSENTINEL_IMAGE/ { print $2 }' docker-compose.yml)"
           [ -n "$images" ]
           for image in $images; do
             docker pull -q "$image"
@@ -80,6 +87,25 @@ jobs:
               >> "backup-sentinel-$TAG-images.txt"
           done
           cat "backup-sentinel-$TAG-images.txt"
+
+      # The public release image, the very one the SBOMs above describe: docker-compose.yml starts
+      # ghcr.io/<owner>/<repository>:latest, deploy.sh pulls the version tag. "latest" moves only with the
+      # highest version, so a later patch of an older line does not take it back.
+      - name: Push the image to ghcr.io
+        env:
+          TAG: ${{ steps.notes.outputs.tag }}
+          REPOSITORY: ghcr.io/${{ github.repository }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GITHUB_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker tag "backup-sentinel:$TAG" "$REPOSITORY:$TAG"
+          docker push "$REPOSITORY:$TAG"
+          highest="$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' | sort -V | tail -n 1)"
+          if [ "$highest" = "$TAG" ]; then
+            docker tag "backup-sentinel:$TAG" "$REPOSITORY:latest"
+            docker push "$REPOSITORY:latest"
+          fi
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3

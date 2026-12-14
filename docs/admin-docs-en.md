@@ -62,13 +62,15 @@ cp oauth2-proxy.env.example oauth2-proxy.env
 docker network create shared-npm    2>/dev/null || true
 docker network create shared-valkey 2>/dev/null || true
 
-# 5. Start the stack
-docker compose up -d --build
+# 5. Start the stack (pulls the release image, nothing is built)
+docker compose up -d
 
 # 6. Verify
 docker compose ps
 curl -s https://backup-sentinel.example.com/healthz
 ```
+
+The application's image comes ready-made from the registry: `ghcr.io/wvogel/backup-sentinel`, built with every release (see [Release images](#release-images)). To build from the checkout instead, start with `docker compose up -d --build`.
 
 The stack consists of three containers:
 
@@ -103,6 +105,8 @@ Your reverse proxy should forward traffic to the OAuth2-Proxy container on port 
 | `BSENTINEL_SYNC_INTERVAL_MINUTES` | `60` | Interval in minutes for the automatic background sync loop. |
 | `BSENTINEL_API_TIMEOUT` | `60` | Timeout in seconds for Proxmox/PBS API requests. |
 | `BSENTINEL_DEBUG` | `false` | Enable debug logging (`true` / `false`). |
+| `BSENTINEL_IMAGE` | `ghcr.io/wvogel/backup-sentinel` | Repository of the release image (registry/path without tag). `docker-compose.yml` starts `<repository>:latest`, `deploy.sh` pulls `<repository>:vX.Y.Z`. Change it only for a registry of your own; the server must be logged in there (`docker login`). See [Release images](#release-images). |
+| `BSENTINEL_BUILD` | `false` | `true`: `deploy.sh` builds the image on the server from the checkout instead of pulling it (for a fork with changes of its own). |
 | `BSENTINEL_INSECURE_SSL` | `false` | **No longer needed, not even with self-signed certificates** (see [TLS certificates of PVE and PBS](#tls-certificates-of-pve-and-pbs)). Set to `true`, a changed certificate is only reported instead of refused — meant for the switch-over; remove it afterwards. |
 | `BSENTINEL_BRAND_LOGO_LIGHT_URL` | *(empty = no logo)* | Logo URL for light theme. Also shown in the weekly report header (SVG is converted to PNG and embedded; relative URLs outside `/static/` need `APP_URL`). |
 | `BSENTINEL_BRAND_LOGO_DARK_URL` | *(empty = no logo)* | Logo URL for dark theme. |
@@ -587,7 +591,7 @@ Under **Settings → Clusters** every PVE and PBS carries a lock beside its symb
 
 ## GitLab CI/CD Deployment
 
-The repository includes a `.gitlab-ci.yml` with three stages.
+The repository includes a `.gitlab-ci.yml` with the following stages.
 
 ### Pipeline Stages
 
@@ -597,7 +601,28 @@ The repository includes a `.gitlab-ci.yml` with three stages.
 | `test` | The tests in eight fixed shards side by side (`python scripts/run_tests_parallel.py`, each shard with a database of its own; the split is in `tests/shard_weights.json`) against a `postgres:18` service. `BSENTINEL_DB_TESTS=1` is set, so the database tests (which truncate tables) run as well. |
 | `test` (job `audit`) | `pip-audit` checks the dependencies in `requirements.txt` for known vulnerabilities. The job reports but does not block. |
 | `test` (job `sbom`) | Since v4.20.2: writes the SBOM of the Python side (CycloneDX JSON, `cyclonedx-py environment` on an environment holding exactly `requirements.txt`, the indirect packages included) as the pipeline's artifact and dependency report. Reports, does not block. The SBOM of the whole image (OS packages too), as CycloneDX and SPDX, is attached to every GitHub release. Since v4.20.6 also the SBOMs of the other images of `docker-compose.yml` (PostgreSQL, oauth2-proxy), with a list of the digests they were made from: both are named by tag, so an installation that pulled at another time may run another build. |
-| `deploy` | Release tags `vX.Y.Z` only: sends a `POST` to the URL of every CI/CD variable whose name starts with `DEPLOY_WEBHOOK`. A push to `main` without a tag deploys nothing. |
+| `build` (job `build-image`) | Release tags `vX.Y.Z` only: builds the image once and pushes it to the registry as `<repository>:vX.Y.Z` (see [Release images](#release-images)). Runs on the runner tagged `image-build`. If the job fails, no webhook is called. |
+| `deploy` | Release tags `vX.Y.Z` only, after `build`: sends a `POST` to the URL of every CI/CD variable whose name starts with `DEPLOY_WEBHOOK`. A push to `main` without a tag deploys nothing. |
+
+### Release images
+
+A release (tag `vX.Y.Z`) is **built once** and pulled by the servers; no server builds it any more. Two pipelines build it, each for its registry:
+
+| Where | Image | Tags | For whom |
+|-------|-------|------|----------|
+| GitHub Actions (`release.yml`) | `ghcr.io/wvogel/backup-sentinel` | `vX.Y.Z` and `latest` | public, the default in `docker-compose.yml` and `deploy.sh` |
+| GitLab CI (job `build-image`) | the GitLab project's registry (`$CI_REGISTRY_IMAGE`) or `IMAGE_REPOSITORY` | `vX.Y.Z` | an internal installation of your own that should not depend on GitHub |
+
+On ghcr.io `latest` always points to the highest version; a later patch of an older line does not take it back. The public image is the very one the SBOMs attached to the GitHub release describe.
+
+**Using a registry of your own** (e.g. your GitLab's):
+
+1. The runner tagged `image-build` needs Docker (a Docker executor with the host's Docker socket) and takes protected branches and tags only, which is why `v*` is a protected tag.
+2. Without further variables the job pushes to the project's registry and logs in with the job token. For another target: `IMAGE_REPOSITORY` (registry/path without tag), `IMAGE_REGISTRY_USER` and `IMAGE_REGISTRY_PASSWORD` as protected CI/CD variables.
+3. On the server log in once as the user `deploy.sh` runs as (root): `docker login <registry>` with a token that may only read (in GitLab a deploy token with `read_registry`).
+4. Put `BSENTINEL_IMAGE=<registry>/<path>` into the server's `.env`.
+
+The order of the stages makes sure the webhook is called only once the image is in the registry. If you deploy the public image with a webhook of your own on the same tag, mind this: the image reaches ghcr.io a few minutes after the tag. Until then `deploy.sh` stops without changing anything and can simply be run again.
 
 ### Hardened deploy chain
 
@@ -605,7 +630,10 @@ What reaches the server is decided by `deploy.sh` on the server — the copy fro
 
 1. It fetches `main` and the tags and takes the **newest release tag** (`vX.Y.Z`) on `main`.
 2. If the file `/etc/backup-sentinel/allowed_signers` exists on the server (or the path in `DEPLOY_ALLOWED_SIGNERS`), the release is deployed only if its tag carries a **valid signature** of a key listed there. The check runs before anything of the new release is checked out or run. Without the file nothing is checked (note in the log).
-3. It builds the image and swaps the containers only afterwards; if the build fails, the old version keeps running.
+3. It pulls the image of that tag from the registry (`BSENTINEL_IMAGE`, otherwise the public one) — **before** the checkout moves to the new release. If the pull fails (image not there yet, not logged in to the registry), the deploy ends here and nothing has changed.
+4. It switches to the tag, marks the image as `:latest`, hands `data/` and `reports/` to the application's user and only then swaps the containers (`docker compose up -d --no-build`). Afterwards it removes the images of earlier releases.
+
+With `BSENTINEL_BUILD=true` the server builds the image itself instead (`docker compose build --no-cache`), also before the containers are swapped; if the build fails, the old version keeps running.
 
 On the GitLab side this needs: `main` protected without force-push, tags `v*` protected (only maintainers may create them), `DEPLOY_WEBHOOK` as a protected variable.
 
@@ -613,11 +641,13 @@ On the GitLab side this needs: `main` protected without force-push, tags `v*` pr
 
 ### CI/CD Variables
 
-Configure one or more webhook URLs in **GitLab > Settings > CI/CD > Variables**:
+In **GitLab > Settings > CI/CD > Variables**, all of them as protected variables:
 
 | Variable | Description |
 |----------|-------------|
 | `DEPLOY_WEBHOOK` (or `DEPLOY_WEBHOOK_<NAME>`) | URL that triggers the deploy on a server. Each variable is called once; a failing call fails the job. |
+| `IMAGE_REPOSITORY` | Optional: where `build-image` pushes the release image (registry/path without tag). Without it: the project's registry. |
+| `IMAGE_REGISTRY_USER`, `IMAGE_REGISTRY_PASSWORD` | Optional, with `IMAGE_REPOSITORY`: the login for that registry. Without them: the job token. |
 
 There is no SSH connection and no `SSH_KEY`, `DEPLOY_USER` or `DEPLOY_HOST`. What the webhook does on the server is up to you; typically it runs `deploy.sh` (see [Updating](#updating)).
 
@@ -692,8 +722,11 @@ To update Backup Sentinel to the latest version:
 ```bash
 cd /path/to/backup-sentinel
 git pull
-docker compose up -d --build
+docker compose pull backup-sentinel   # the image of the newest release
+docker compose up -d
 ```
+
+This is for the public image, which also carries the tag `latest`. If you build from the checkout, use `docker compose up -d --build` instead of the last two lines.
 
 Or use the included deploy script (as root):
 
@@ -701,9 +734,11 @@ Or use the included deploy script (as root):
 DEPLOY_PATH=/path/to/backup-sentinel ./deploy.sh
 ```
 
-`DEPLOY_PATH` must be set. The script runs `git fetch` and `git reset --hard origin/main` -- **local changes to tracked files are discarded** -- then `docker compose down`, `docker compose build --no-cache` and `docker compose up -d`. Files ignored by git such as `.env` stay.
+`DEPLOY_PATH` must be set. The script fetches `main` and the tags, takes the newest release tag `vX.Y.Z`, pulls its image (`docker pull <BSENTINEL_IMAGE>:vX.Y.Z`) and marks it as `:latest`, sets the checkout to the tag with `git reset --hard` -- **local changes to tracked files are discarded** -- and starts with `docker compose up -d --no-build`. Files ignored by git such as `.env` stay. Afterwards it removes the images of earlier releases. A `docker compose up -d` by hand stays on the release deployed last, because `:latest` points to it locally. The steps in detail and the signature check: [Hardened deploy chain](#hardened-deploy-chain); a registry of your own: [Release images](#release-images).
 
-The script also hands `data/` and `reports/` to the user the application runs as inside the container (UID/GID taken from the built image). Without that, e.g. the monthly report cannot be written ("Permission denied"). This needs root; otherwise the script prints a warning. When updating manually, fix the ownership once yourself: `chown -R 1000:1000 data reports`.
+**Coming from a version before v4.30.0:** until then every server built its image itself. The first update to v4.30.0 builds once more (it runs with the previous version's `deploy.sh`), from the next one on the image is pulled. If you use a registry of your own, set `BSENTINEL_IMAGE` and log the server in there before the next release arrives; without the entry the server pulls the public image from ghcr.io. To keep building yourself, set `BSENTINEL_BUILD=true`.
+
+The script also hands `data/` and `reports/` to the user the application runs as inside the container (UID/GID taken from the release's image). Without that, e.g. the monthly report cannot be written ("Permission denied"). This needs root; otherwise the script prints a warning. When updating manually, fix the ownership once yourself: `chown -R 1000:1000 data reports`.
 
 The application applies database migrations automatically on startup -- no manual migration steps are needed.
 
@@ -714,10 +749,13 @@ A running restore test survives an update: a restore that has already started ke
 If an update causes issues:
 
 ```bash
-git log --oneline -5          # find the previous commit
-git checkout <commit-sha>     # switch to that version
-docker compose up -d --build  # rebuild with the old version
+git checkout vX.Y.Z                                     # the earlier release
+docker pull ghcr.io/wvogel/backup-sentinel:vX.Y.Z      # or <BSENTINEL_IMAGE>:vX.Y.Z
+docker tag  ghcr.io/wvogel/backup-sentinel:vX.Y.Z ghcr.io/wvogel/backup-sentinel:latest
+docker compose up -d
 ```
+
+Images exist for releases from v4.30.0 on. For an older version or a single commit: `git checkout <commit-sha>` and `docker compose up -d --build`.
 
 ### Version Check
 
