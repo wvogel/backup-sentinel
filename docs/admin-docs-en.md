@@ -632,6 +632,7 @@ What reaches the server is decided by `deploy.sh` on the server — the copy fro
 2. If the file `/etc/backup-sentinel/allowed_signers` exists on the server (or the path in `DEPLOY_ALLOWED_SIGNERS`), the release is deployed only if its tag carries a **valid signature** of a key listed there. The check runs before anything of the new release is checked out or run. Without the file nothing is checked (note in the log).
 3. It pulls the image of that tag from the registry (`BSENTINEL_IMAGE`, otherwise the public one) — **before** the checkout moves to the new release. If the pull fails (image not there yet, not logged in to the registry), the deploy ends here and nothing has changed.
 4. It switches to the tag, marks the image as `:latest`, hands `data/` and `reports/` to the application's user and only then swaps the containers (`docker compose up -d --no-build`). Afterwards it removes the images of earlier releases.
+5. At the end (since v4.30.1) it writes the images of this repository that are there to the log and checks that both `:latest` and the running container are the image of this tag. If not, the script ends with an error message and the deploy counts as failed.
 
 With `BSENTINEL_BUILD=true` the server builds the image itself instead (`docker compose build --no-cache`), also before the containers are swapped; if the build fails, the old version keeps running.
 

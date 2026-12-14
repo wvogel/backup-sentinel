@@ -72,5 +72,22 @@ if [ "$build" != "true" ]; then
   docker images --format '{{.Repository}}:{{.Tag}}' --filter "reference=$repository" |
     { grep -v -e ":$tag\$" -e ':latest$' || true; } |
     while read -r old; do docker rmi "$old" >/dev/null 2>&1 || true; done
+
+  # Proof in the deploy log: what is there under this name, and that both
+  # ":latest" (what a `docker compose up -d` by hand starts) and the running
+  # container are the image of this release. If not, the deploy counts as failed.
+  echo "Images of $repository:"
+  docker images --format '{{.Repository}}:{{.Tag}} {{.ID}}' --filter "reference=$repository"
+  pulled="$(docker image inspect --format '{{.Id}}' "$repository:$tag")"
+  latest="$(docker image inspect --format '{{.Id}}' "$repository:latest" 2>/dev/null || true)"
+  running="$(docker inspect --format '{{.Image}}' "$(docker compose ps -q backup-sentinel)")"
+  if [ "$latest" != "$pulled" ]; then
+    echo "ERROR: $repository:latest is ${latest:-missing}, not the image of $tag ($pulled)" >&2
+    exit 1
+  fi
+  if [ "$running" != "$pulled" ]; then
+    echo "ERROR: the container runs $running, not the image of $tag ($pulled)" >&2
+    exit 1
+  fi
 fi
 echo "Deployed $tag"

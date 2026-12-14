@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.30.1] - 2026-12-14
+
+### Added
+
+- `deploy.sh` ends with a check of its own: it lists the release images that are on the server and fails with a
+  clear message if `:latest` or the running container is not the image of the release just deployed. (It takes
+  effect one release later: a deploy runs with the `deploy.sh` of the release before.)
+
 ## [v4.30.0] - 2026-12-14
 
 ### Changed

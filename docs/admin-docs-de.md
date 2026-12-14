@@ -632,6 +632,7 @@ Was auf den Server kommt, entscheidet `deploy.sh` auf dem Server – die Fassung
 2. Liegt auf dem Server die Datei `/etc/backup-sentinel/allowed_signers` (oder der Pfad in `DEPLOY_ALLOWED_SIGNERS`), wird das Release nur ausgerollt, wenn der Tag eine **gültige Signatur** eines dort eingetragenen Schlüssels trägt. Die Prüfung läuft, bevor irgendetwas vom neuen Stand ausgecheckt oder ausgeführt wird. Ohne die Datei wird nicht geprüft (Hinweis im Log).
 3. Es zieht das Image dieses Tags aus der Registry (`BSENTINEL_IMAGE`, sonst das öffentliche) – **bevor** der Checkout auf den neuen Stand wechselt. Schlägt der Pull fehl (Image noch nicht da, nicht an der Registry angemeldet), endet der Rollout hier, und nichts hat sich geändert.
 4. Es wechselt auf den Tag, markiert das Image als `:latest`, übergibt `data/` und `reports/` an den Benutzer der Anwendung und tauscht dann die Container (`docker compose up -d --no-build`). Die Images früherer Releases räumt es danach weg.
+5. Zum Schluss (seit v4.30.1) schreibt es die vorhandenen Images dieses Repositorys ins Log und prüft, dass sowohl `:latest` als auch der laufende Container das Image dieses Tags sind. Stimmt das nicht, endet das Skript mit einer Fehlermeldung, und der Rollout gilt als fehlgeschlagen.
 
 Mit `BSENTINEL_BUILD=true` baut der Server stattdessen selbst (`docker compose build --no-cache`), ebenfalls vor dem Tausch der Container; schlägt der Build fehl, läuft die alte Version weiter.
 
