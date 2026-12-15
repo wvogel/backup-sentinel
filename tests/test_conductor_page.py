@@ -219,7 +219,7 @@ class ConductorPageTestCase(unittest.TestCase):
         # The column labels are given once per namespace block.
         self.assertEqual(dialog.count("conductor-keepgrid-head"), 6)
         self.assertIn("Daily guests", dialog)
-        self.assertIn("All fields empty = the default (shown in grey).", dialog)
+        self.assertIn("All fields of a row empty = the default (shown in grey).", dialog)
 
     def test_a_stale_default_target_stays_visible_in_the_select(self) -> None:
         db.set_conductor_cluster(self.cid, default_storage="gone")
@@ -457,6 +457,97 @@ class ConductorPageTestCase(unittest.TestCase):
         self.assertIn('<circle cx="12" cy="12" r="3"/>', plain)
         self.assertIn('data-tooltip="Backup: pbs-a · weekly\nOffsite: pbs-c.example.de | store-c"', self.row(html, 101))
         self.assertIn('data-tooltip="no backup"', self.row(html, 102))
+
+    # --- a guest's own retention is marked, a doubled VMID warned of -----------
+
+    def marks(self, html: str, vmid: int) -> list[str]:
+        """The tooltips of the retention symbols in the guest's row, in order (backup target, offsite copy)."""
+        full = re.search(r'<span class="conductor-full">(.*?)<span class="conductor-mini', self.row(html, vmid), re.S)
+        return re.findall(r'<span class="conductor-keep-mark" role="img" aria-label="[^"]*" data-tooltip="([^"]*)"',
+                          full.group(1))  # fmt: skip
+
+    def test_a_guest_without_a_retention_of_its_own_has_no_mark(self) -> None:
+        html = self.page(ADMIN)
+        self.assertEqual((self.marks(html, 100), self.marks(html, 101)), ([], []))
+        self.assertNotIn("conductor-keep-mark", html)
+
+    def test_a_guests_own_retention_is_marked_with_its_values_and_the_default(self) -> None:
+        db.set_conductor_namespace("pbs-a.example.de", "store-a", "", {"keep-daily": 14}, None)
+        db.upsert_guest_conductor(self.ids[100], c_retention={"keep-daily": 7, "keep-monthly": 2})
+        html = self.page(ADMIN)
+        tip = "Own retention: 7 daily · 2 monthly\nDefault pbs-a | store-a: 14 daily"
+        self.assertEqual(self.marks(html, 100), [tip])
+        row = self.row(html, 100)
+        self.assertIn(
+            '<span class="conductor-keep-mark" aria-hidden="true">', row
+        )  # compact: the symbol at the icon ...
+        self.assertIn(f'data-base-tip="Backup: pbs-a\n{tip}"', row)  # ... and the same words in its tooltip
+        # marked as the guest's own also when it equals the default (operator's decision)
+        db.upsert_guest_conductor(self.ids[100], c_retention={"keep-daily": 14})
+        self.assertEqual(
+            self.marks(self.page(ADMIN), 100), ["Own retention: 14 daily\nDefault pbs-a | store-a: 14 daily"]
+        )
+        # under "do not prune" the mark says that the values have no effect
+        db.set_conductor_namespace("pbs-a.example.de", "store-a", "", {"keep-daily": 14}, None, no_prune=True)
+        self.assertEqual(
+            self.marks(self.page(ADMIN), 100),
+            ["Own retention: 14 daily\nNo effect: pbs-a | store-a is set to “do not prune”"],
+        )
+
+    def test_the_offsite_copys_own_retention_has_its_own_mark_behind_the_offsite_place(self) -> None:
+        db.set_conductor_namespace("pbs-c.example.de", "store-c", "", {"keep-last": 4}, None)
+        db.upsert_guest_conductor(self.ids[101], c_retention_offsite={"keep-last": 2})
+        html = self.page(ADMIN)
+        tip = "Own retention offsite: 2 last\nDefault pbs-c.example.de | store-c: 4 last"
+        self.assertEqual(self.marks(html, 101), [tip])
+        self.assertRegex(
+            self.row(html, 101), r"→&nbsp;pbs-c\.example\.de \| store-c&nbsp;<span class=\"conductor-keep-mark\""
+        )
+        # both: the backup target's first
+        db.upsert_guest_conductor(self.ids[101], c_retention={"keep-weekly": 9})
+        both = self.marks(self.page(ADMIN), 101)
+        self.assertEqual([m.split("\n")[0] for m in both], ["Own retention: 9 weekly", "Own retention offsite: 2 last"])
+        # a guest that is not copied any more: its stored offsite retention marks nothing
+        db.upsert_guest_conductor(self.ids[101], c_offsite="none", c_route_id=None, c_retention=None)
+        self.assertEqual(self.marks(self.page(ADMIN), 101), [])
+
+    def test_a_vmid_another_cluster_backs_up_into_the_same_namespace_is_warned_of(self) -> None:
+        self.assertNotIn("Duplicate VM ID", self.page(ADMIN))
+        db.create_cluster("B", "b", "https://pve-b.example.de:8006", "secret")
+        other = db.get_cluster_by_slug("b")["id"]
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO vms (cluster_id, node_name, vmid, name, backup_kind) VALUES (%s, 'node-x', 100, 'twin', 'daily')",
+                (other,),
+            )
+            conn.commit()
+        db.replace_pve_pbs_targets(
+            other,
+            [{"storage_id": "pbs-x", "server": "pbs-a.example.de", "fingerprint": "x", "datastore": "store-a",
+              "namespace": ""}],
+        )  # fmt: skip
+        db.set_conductor_cluster(other, default_storage="pbs-x")
+        html = self.page(ADMIN)
+        tip = "Duplicate VM ID: twin vm/100 (B) uses the same group in pbs-a | store-a. It is pruned by the stricter rule."
+        self.assertIn(f'<span class="conductor-warn" role="img" aria-label="{tip}" data-tooltip="{tip}">',
+                      self.row(html, 100))  # fmt: skip
+        self.assertNotIn("Duplicate VM ID", self.row(html, 101))
+        # the readiness list says the same, as a note (never "missing"), for this cluster's guest only
+        from types import SimpleNamespace
+
+        from app.services.conductor import readiness
+
+        (check,) = readiness._shared_group(SimpleNamespace(cluster={"id": self.cid}), None)
+        self.assertEqual((check.key, check.ok, check.info), ("shared_group:100", False, True))
+        self.assertEqual(check.title, "vm100 vm/100 shares its backup group with a guest of another cluster")
+        self.assertEqual(check.detail, tip)
+        # a twin that is no longer in PVE (the guest moved here, say) is no duplicate
+        with mock.patch.object(db, "list_cluster_guests", side_effect=lambda cid, real=db.list_cluster_guests: [
+            {**g, "gone": cid == other} for g in real(cid)
+        ]):  # fmt: skip
+            self.assertNotIn("Duplicate VM ID", self.page(ADMIN))
+        db.set_conductor_cluster(other, default_storage=None)  # the twin is not backed up there any more
+        self.assertEqual(readiness._shared_group(SimpleNamespace(cluster={"id": self.cid}), None), [])
 
     def test_the_run_tab_marker_comes_from_the_service(self) -> None:
         from app.services.conductor import page

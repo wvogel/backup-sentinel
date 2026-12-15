@@ -67,7 +67,7 @@ ACTIVE = (
 )
 # Notes that belong to the dry-run group but are no check (not counted): PBS not registered in Backup Sentinel;
 # a snapshot protected at the source without an offsite copy (a pull cannot fetch it, stage 4).
-INFO = ("pbs_unregistered", "protected_copy")
+INFO = ("pbs_unregistered", "protected_copy", "shared_group")
 
 
 @dataclass(frozen=True)
@@ -858,6 +858,31 @@ def _protected_copy(ctx: Context, rd: _Reader | None) -> list[Check]:
 _CHECKS["protected_copy"] = _protected_copy
 
 
+def _shared_group(ctx: Context, rd: _Reader | None) -> list[Check]:
+    """A VMID that a guest of another cluster backs up (or copies) into the same namespace as a guest of this
+    one: both write one group, which is pruned by the stricter of their rules. Notes only, one per guest of
+    this cluster; nothing when no group is shared."""
+    from app.services.conductor import observer  # (the observer's modules reach this one)
+
+    connections = db.list_pbs_connections()
+    found = page.retention_guests(proposal_store.pbs_hosts(connections), db.list_conductor_routes())
+    tips = page.shared_tips(ctx.cluster["id"], found, pbs_topology.display_names(connections))
+    if not tips:
+        return []
+    labels = {
+        v["vmid"]: f"{v.get('name') or ''} {observer._group(v)}".strip()
+        for v in db.list_cluster_guests(ctx.cluster["id"])
+    }
+    return [
+        Check(f"shared_group:{vmid}", False, t("readiness.shared_group_row", guest=labels.get(vmid, str(vmid))),
+              tips[vmid].replace("\n", " "), t("readiness.shared_group_fix"), info=True)
+        for vmid in sorted(tips)
+    ]  # fmt: skip
+
+
+_CHECKS["shared_group"] = _shared_group
+
+
 def _protection_fields(notes: _Protection) -> dict[str, Any]:
     return {
         "protected_no_copy": notes.no_copy,
@@ -1235,8 +1260,11 @@ class _Guests:
 
 
 def _guest_places(host: str, store: str) -> _Guests:
+    from app.services.conductor import observer  # (the observer's modules reach this one)
+
     found = _Guests()
     hosts = proposal_store.pbs_hosts()
+    routes = {r["id"]: r for r in db.list_conductor_routes()}
     for cluster in db.list_clusters():
         rows = db.list_cluster_guests(cluster["id"])
         names = {r["vmid"]: (f"{r['name']} ({r['vmid']})" if r.get("name") else str(r["vmid"])) for r in rows}
@@ -1244,12 +1272,19 @@ def _guest_places(host: str, store: str) -> _Guests:
         by_storage = {tg["storage_id"]: tg for tg in targets}
         for vmid, plan in plans.items():
             target = by_storage.get(plan.storage) if plan.backup and plan.storage else None
-            if not target or proposal_store.target_host(target, hosts) != host or target["datastore"] != store:
+            if not target:
                 continue
-            ns = str(target.get("namespace") or "")
-            found.direct.add(ns)
+            place = (proposal_store.target_host(target, hosts), target["datastore"], str(target.get("namespace") or ""))
+            # the guest's offsite copy in this datastore, with a retention of its own there
+            route = routes.get(plan.route_id) if plan.retention_offsite_override else None
+            copy = observer._offsite((*place, ""), route) if route else None
+            if copy is not None and copy[:2] == (host, store):
+                found.overrides.setdefault(copy[2], []).append((names[vmid], dict(plan.retention_offsite_override)))
+            if place[:2] != (host, store):
+                continue
+            found.direct.add(place[2])
             if plan.retention_override:
-                found.overrides.setdefault(ns, []).append((names[vmid], dict(plan.retention_override)))
+                found.overrides.setdefault(place[2], []).append((names[vmid], dict(plan.retention_override)))
     return found
 
 

@@ -1753,14 +1753,48 @@ class ObserverTestCase(unittest.TestCase):
         self.assertNotIn((*self.A, "", "vm/100"), state.retention)
         self.assertNotIn((*self.A, "", "vm/555"), state.retention)
 
-    def test_two_guests_claiming_one_group_with_different_retentions_give_none(self) -> None:
-        mine = observer._RetentionGuest(("h", "s", "", "vm/1"), None, {"keep-last": 9}, "daily")
-        other = observer._RetentionGuest(("h", "s", "", "vm/1"), None, None, "daily")
-        keys = {("h", "s", "", "vm/1")}
-        self.assertEqual(
-            observer._retention(keys, [mine], set(), {}, {}, {}), {("h", "s", "", "vm/1"): {"keep-last": 9}}
-        )
-        self.assertEqual(observer._retention(keys, [mine, other], set(), {}, {}, {}), {})
+    def test_two_guests_claiming_one_group_prune_it_by_the_stricter_value(self) -> None:
+        key = ("h", "s", "", "vm/1")
+        mine = observer._RetentionGuest(key, None, {"keep-daily": 30, "keep-monthly": 6}, "daily", 1, 1)
+        other = observer._RetentionGuest(key, None, {"keep-daily": 14, "keep-monthly": 12}, "daily", 2, 1)
+
+        def resolved(*guests):
+            return observer._retention({key}, list(guests), set(), {}, {}, {}).get(key)
+
+        self.assertEqual(resolved(mine), {"keep-daily": 30, "keep-monthly": 6})
+        self.assertEqual(resolved(mine, other), {"keep-daily": 14, "keep-monthly": 6})
+        # an option only one rule has keeps nothing by the other rule: dropped
+        only_daily = observer._RetentionGuest(key, None, {"keep-daily": 20}, "daily", 3, 1)
+        self.assertEqual(resolved(mine, only_daily), {"keep-daily": 20})
+        # no option in common: the rule that keeps less, whole
+        last = observer._RetentionGuest(key, None, {"keep-last": 3}, "daily", 4, 1)
+        self.assertEqual(resolved(mine, last), {"keep-last": 3})
+        # the default of the chain is a rule like any other
+        plain = observer._RetentionGuest(key, None, None, "daily", 5, 1)
+        self.assertEqual(resolved(plain, mine), {"keep-daily": 30, "keep-monthly": 6})
+        # a claim that cannot be resolved still gives none (fail closed)
+        broken = observer._RetentionGuest(key, None, {"keep-forever": 1}, "daily", 6, 1)
+        self.assertIsNone(resolved(mine, broken))
+
+    def test_shared_groups_names_the_guests_of_a_doubled_group(self) -> None:
+        key, copy = ("h", "s", "", "vm/1"), ("o", "s", "", "vm/1")
+        a = observer._RetentionGuest(key, copy, None, "daily", 1, 1)
+        b = observer._RetentionGuest(key, None, None, "daily", 2, 1)
+        c = observer._RetentionGuest(("h", "s", "", "vm/2"), None, None, "daily", 1, 2)
+        self.assertEqual(observer.shared_groups([a, b, c]), {key: [a, b]})
+
+    def test_a_guests_own_offsite_retention_prunes_its_copy_only(self) -> None:
+        offsite, primary = self.offsite_setup()
+        rid = db.list_conductor_routes()[0]["id"]
+        db.set_conductor_cluster(self.cid, default_offsite_route=rid)
+        db.set_conductor_namespace(*self.B, "", {"keep-last": 8}, None)
+        self.policy(c_retention_offsite={"keep-last": 2, "keep-monthly": 3})
+        state = observer.observe(NOW)
+        self.assertEqual(state.retention[offsite], {"keep-last": 2, "keep-monthly": 3})
+        self.assertEqual(state.retention[primary], chain.DAILY_DEFAULT)  # the backup target: untouched
+        # "do not prune" on the copy's namespace beats the guest's own offsite retention
+        db.set_conductor_namespace(*self.B, "", {"keep-last": 8}, None, no_prune=True)
+        self.assertNotIn(offsite, observer.observe(NOW).retention)
 
     def policy(self, vmid: int = 100, **fields) -> None:
         vm_id = next(g["id"] for g in db.list_cluster_guests(self.cid) if g["vmid"] == vmid)

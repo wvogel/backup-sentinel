@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.31.0] - 2026-12-15
+
+### Added
+
+- A guest's offsite copy can have a retention of its own. The guest's backup settings (its expanded row) show a
+  second row *Retention offsite* below *Retention*, for guests with an offsite copy. Empty means the default: the
+  offsite retention of the namespace the route copies into, shown in grey. Values of its own replace the default
+  whole. Until now a guest's own retention applied to its backup target only (migration 53,
+  `vm_policies.c_retention_offsite`).
+- The guest table marks a guest with a retention of its own: a small clock symbol behind the backup target and
+  behind the offsite target (in the column's symbol form at the lower right of the symbol). The tooltip names the
+  own values and the default they replace. The symbol is shown also when the own values equal the default.
+- A duplicate VM ID is warned of: when a guest of another cluster with the same VM ID backs up or copies into the
+  same namespace, both guests carry a warning sign in the guest table and the tab *Readiness* names it as a note.
+
+### Changed
+
+- A group that two guests share (a duplicate VM ID in one namespace) is pruned. Until now it was left out
+  whenever the two retentions differed, so it grew without anyone seeing it. It is now pruned by both rules with
+  the stricter value: per keep option the smaller one, over the options both rules have; without a common option
+  the rule that keeps less applies. **This deletes snapshots in such groups that were kept until now.** A rule
+  that cannot be resolved still gives no retention.
+- Where a namespace is set to *do not prune*, the retention fields of a guest's form are locked and show in grey
+  what would apply otherwise (before: empty, without grey values).
+- The takeover preview of a datastore counts a guest's own offsite retention in the namespace its copy lands in.
+
 ## [v4.30.2] - 2026-12-14
 
 ### Changed

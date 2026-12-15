@@ -82,6 +82,8 @@ class GuestPlan:
     # (daily) backup as well.
     hourly_every: int | None = None
     hourly_nightly: bool = True
+    # The guest's own retention of its offsite copy (None: the offsite retention of the route's target).
+    retention_offsite_override: Retention | None = None
 
 
 def _get(row: Mapping | None, key: str, default=None):
@@ -114,7 +116,10 @@ def resolve_guest(
     nightly = bool(_get(policy, "c_hourly_nightly", True))
 
     def plan(backup: bool, storage: str | None, problem: str | None = None) -> GuestPlan:
-        return GuestPlan(backup, storage, cadence, route_id, fleecing, override, problem, every, nightly)
+        return GuestPlan(
+            backup, storage, cadence, route_id, fleecing, override, problem, every, nightly,
+            _get(policy, "c_retention_offsite") if route_id else None,
+        )  # fmt: skip
 
     if mode == "none" or (mode == "default" and vm.get("is_template")):
         return plan(False, None)

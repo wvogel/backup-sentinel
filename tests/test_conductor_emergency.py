@@ -671,7 +671,7 @@ class PushTestCase(unittest.TestCase):
         self.assertNotIn("a", {r["original"]["ns"] for r in self.db.list_takeover(HOST, STORE)})
         self.assertIn(("a", "unplaced"), emergency.uncovered(HOST, STORE))
 
-    def test_a_vmid_collision_gives_no_job(self) -> None:
+    def test_a_vmid_collision_is_pruned_by_the_stricter_rule(self) -> None:
         self.db.create_cluster("pve-hamburg", "pve-hamburg", "https://pve-hamburg.example.de:8006", "secret")
         other = self.db.get_cluster_by_slug("pve-hamburg")["id"]
         self.db.upsert_pbs_connection(
@@ -686,8 +686,9 @@ class PushTestCase(unittest.TestCase):
         self.guest(self.cid, 101, "a", c_retention={"keep-last": 5})
         self.guest(other, 101, "a", c_retention={"keep-last": 9})  # the same group vm/101: two claims
         self.push()
-        self.assertNotIn(emergency.job_id(STORE, "a"), self.fake.jobs["prune"])
-        self.assertIn(("a", "unresolved"), emergency.uncovered(HOST, STORE))
+        # the group is pruned (by the stricter of the two rules: keep-last 5), so the namespace has its job
+        self.assertEqual(int(self.job("a")["keep-last"]), 5)
+        self.assertNotIn("a", {ns for ns, _reason in emergency.uncovered(HOST, STORE)})
 
     def test_a_passing_db_error_keeps_the_job_pushes_the_schedule_and_leaves_the_keep(self) -> None:
         self.push()

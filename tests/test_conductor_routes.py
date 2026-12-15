@@ -257,6 +257,23 @@ class ConductorRoutesTestCase(unittest.TestCase):
         self.post("/clusters/a/conductor/guests", {"vm_ids": ids, "retention_change": "1", "fleecing": "default"})
         policy = self.policies()[102]
         self.assertEqual((policy["c_retention"], policy["c_fleecing"]), (None, None))
+        # The offsite copy's own retention: sent by one guest's form only, never touched by anything else.
+        self.assertIsNone(self.policies()[102]["c_retention_offsite"])
+        self.post(
+            "/clusters/a/conductor/guests",
+            {"vm_ids": ids, "retention_offsite_change": "1", "offsite.keep-last": "2", "offsite.keep-daily": ""},
+        )
+        self.assertEqual(self.policies()[102]["c_retention_offsite"], {"keep-last": 2})
+        self.post("/clusters/a/conductor/guests", {"vm_ids": ids, "retention_change": "1", "keep-daily": "7"})
+        policy = self.policies()[102]
+        self.assertEqual((policy["c_retention"], policy["c_retention_offsite"]), ({"keep-daily": 7}, {"keep-last": 2}))
+        self.post("/clusters/a/conductor/guests", {"vm_ids": ids, "retention_change": "1"})
+        # "no offsite copy" takes its retention along (the form does not send the hidden row either)
+        self.post(
+            "/clusters/a/conductor/guests",
+            {"vm_ids": ids, "offsite": "none", "retention_offsite_change": "1", "offsite.keep-last": "2"},
+        )
+        self.assertIsNone(self.policies()[102]["c_retention_offsite"])
         self.post("/clusters/a/conductor/guests", {"vm_ids": ids, "offsite": "none"})
         self.assertEqual((self.policies()[102]["c_offsite"], self.policies()[102]["c_route_id"]), ("none", None))
         self.post("/clusters/a/conductor/guests", {"vm_ids": ids, "offsite": f"route:{rid}"})

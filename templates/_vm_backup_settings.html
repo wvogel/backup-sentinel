@@ -16,10 +16,11 @@
   </form>
 </div>
 {%- endif %}
-<form action="/clusters/{{ cluster.slug }}/conductor/guests" method="post" class="conductor-guest-form js-guest-form" data-retention="{{ settings.retention|tojson|forceescape }}" data-default-storage="{{ settings.default_storage or '' }}">
+<form action="/clusters/{{ cluster.slug }}/conductor/guests" method="post" class="conductor-guest-form js-guest-form" data-retention="{{ settings.retention|tojson|forceescape }}" data-retention-offsite="{{ settings.retention_offsite|tojson|forceescape }}" data-default-route="{{ settings.default_route or '' }}" data-default-storage="{{ settings.default_storage or '' }}">
   <input type="hidden" name="vm_ids" value="{{ settings.vm_id }}">
   <input type="hidden" name="open" value="{{ settings.vm_id }}">
   <input type="hidden" name="retention_change" value="1">
+  <input type="hidden" name="retention_offsite_change" value="1">
   <div class="conductor-guest-grid">
     {{ target_field(settings, guest) }}
     {{ cadence_field(settings, guest) }}
@@ -30,10 +31,17 @@
   {% if not settings.routes %}<p class="muted conductor-hint">{{ t('conductor.routes_hint') }}</p>{% endif %}
   <div class="conductor-retention">
     <span class="conductor-subhead">{{ t('conductor.retention') }}</span>
-    {{ retention_fields(settings, guest, settings.placeholders, settings.placeholder_title) }}
-    <p class="muted conductor-hint js-keep-hint"{% if settings.no_prune %} hidden{% endif %}>{{ t('conductor.ret_hint') }}</p>
-    {#- the target's namespace is set to "do not prune": no grey values, and the fields would change nothing -#}
+    {{ retention_fields(settings, guest, settings.placeholders, settings.placeholder_title, locked=settings.no_prune) }}
+    {#- the target's namespace is set to "do not prune": the fields are locked, grey is what would apply without it -#}
     <p class="conductor-hint conductor-keep-noprune js-keep-noprune"{% if not settings.no_prune %} hidden{% endif %}>{{ t('conductor.ret_no_prune') }}</p>
+    {#- the guest's offsite copy: its own retention there (hidden and not sent while the guest has no copy) -#}
+    {%- set offsite = settings.offsite %}
+    <div class="conductor-keep-offsite js-keep-offsite"{% if not offsite %} hidden{% endif %}>
+      <span class="conductor-subhead">{{ t('conductor.retention_offsite') }}</span>
+      {{ retention_fields(settings, guest, offsite.placeholders if offsite else none, offsite.title if offsite else none, own=guest.keep_offsite, prefix='offsite.', locked=offsite and offsite.no_prune) }}
+      <p class="conductor-hint conductor-keep-noprune js-keep-noprune"{% if not offsite or not offsite.no_prune %} hidden{% endif %}>{{ t('conductor.ret_no_prune_offsite') }}</p>
+    </div>
+    <p class="muted conductor-hint">{{ t('conductor.ret_hint') }}</p>
   </div>
   <div class="conductor-guest-foot"><button type="submit" class="button-primary">{{ t('conductor.save') }}</button></div>
 </form>

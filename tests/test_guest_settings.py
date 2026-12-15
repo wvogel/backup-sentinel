@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 
 from app import db
 from app.db_migrations import MIGRATIONS
-from app.i18n import set_language
+from app.i18n import set_language, t
 from app.web import auth
 from app.web.routes_conductor import router as conductor_router
 
@@ -82,6 +82,7 @@ class GuestSettingsTestCase(ClusterPageCase):
         self.assertIn('action="/clusters/a/conductor/guests"', html)
         self.assertEqual(re.findall(r'<input type="hidden" name="(\w+)" value="([^"]*)">', html), [
             ("vm_ids", str(self.ids[100])), ("open", str(self.ids[100])), ("retention_change", "1"),
+            ("retention_offsite_change", "1"),
         ])  # fmt: skip
         self.assertEqual(html.count("<form"), 1)
         self.assertIn('<button type="submit" class="button-primary">Save</button>', html)
@@ -159,22 +160,73 @@ class GuestSettingsTestCase(ClusterPageCase):
             [n for n, _ in inputs],
             ["keep-last", "keep-hourly", "keep-daily", "keep-weekly", "keep-monthly", "keep-yearly"],
         )
-        self.assertEqual(html.count('class="conductor-keep"'), 1)  # one row
+        self.assertEqual(html.count('class="conductor-keep"'), 2)  # the backup target's row and the offsite copy's
         grey = {n: re.search(r'placeholder="([^"]*)"', a).group(1) if "placeholder" in a else None for n, a in inputs}
         self.assertEqual(grey, {"keep-last": None, "keep-hourly": None, "keep-daily": "14", "keep-weekly": None,
                                 "keep-monthly": None, "keep-yearly": None})  # fmt: skip
         own = self.fragment(101)  # an own retention replaces the default whole: its value, nothing in grey
-        self.assertIn('name="keep-weekly" value="9">', own)
-        self.assertIn('name="keep-monthly">', own)
+        self.assertIn('name="keep-weekly" data-key="keep-weekly" value="9">', own)
+        self.assertIn('name="keep-monthly" data-key="keep-monthly">', own)
         self.assertNotIn("placeholder=", re.search(r'<div class="conductor-keep">.*?</div>', own, re.S).group(0))
 
-    def test_a_target_namespace_set_to_do_not_prune_says_so_instead_of_greys(self) -> None:
+    def test_a_target_namespace_set_to_do_not_prune_locks_the_fields_and_keeps_the_greys(self) -> None:
         db.set_conductor_namespace("pbs-a.example.de", "store-a", "", {"keep-daily": 14}, None, no_prune=True)
         self.addCleanup(db.set_conductor_namespace, "pbs-a.example.de", "store-a", "", None, None, no_prune=False)
         html = self.fragment(100)
-        self.assertNotIn("placeholder=", re.search(r'<div class="conductor-keep">.*?</div>', html, re.S).group(0))
+        row = re.search(r'<div class="conductor-keep is-locked">.*?</div>', html, re.S).group(0)
+        self.assertIn('placeholder="14"', row)  # what would apply without "do not prune"
+        self.assertEqual(row.count(" readonly"), 6)  # read-only: still sent, so saving changes nothing
         self.assertRegex(html, r'<p class="conductor-hint conductor-keep-noprune js-keep-noprune">')
-        self.assertRegex(html, r'<p class="muted conductor-hint js-keep-hint" hidden>')
+
+    # --- the offsite copy's retention -----------------------------------------
+
+    def offsite_row(self, html: str) -> tuple[str, dict[str, str | None]]:
+        """(the opening tag of the offsite box, keep option -> the rest of its input tag) of the offsite row."""
+        box = re.search(r'<div class="conductor-keep-offsite js-keep-offsite"[^>]*>', html).group(0)
+        inputs = re.findall(r'<input type="number"[^>]*name="offsite\.(keep-[a-z]+)"([^>]*)>', html)
+        return box, dict(inputs)
+
+    def test_the_offsite_row_shows_the_default_of_the_copys_namespace_in_grey(self) -> None:
+        import json
+        from html import unescape
+
+        db.set_conductor_namespace("pbs-c.example.de", "store-c", "", {"keep-last": 3}, None)
+        html = self.fragment(101)  # copied by the route
+        box, inputs = self.offsite_row(html)
+        self.assertNotIn("hidden", box)
+        self.assertEqual(list(inputs), ["keep-last", "keep-hourly", "keep-daily", "keep-weekly", "keep-monthly",
+                                        "keep-yearly"])  # fmt: skip
+        self.assertIn('placeholder="3"', inputs["keep-last"])
+        self.assertIn(f'title="{t("conductor.src_namespace")}"', inputs["keep-last"])
+        self.assertNotIn("placeholder", inputs["keep-daily"])
+        data = json.loads(unescape(re.search(r'data-retention-offsite="([^"]*)"', html).group(1)))
+        entry = data[str(self.route)]["pbs-a"]
+        self.assertEqual((entry["keep"], entry["no_prune"]), ({"keep-last": 3}, False))
+        self.assertEqual(entry["place"], "pbs-c.example.de | store-c")
+        self.assertNotIn("pbs-b", data[str(self.route)])  # the route does not copy that storage's datastore
+
+    def test_the_guests_own_offsite_retention_is_its_own_value(self) -> None:
+        db.upsert_guest_conductor(self.ids[101], c_retention_offsite={"keep-last": 2, "keep-monthly": 12})
+        _, inputs = self.offsite_row(self.fragment(101))
+        self.assertIn('value="2"', inputs["keep-last"])
+        self.assertIn('value="12"', inputs["keep-monthly"])
+        self.assertFalse(any("placeholder" in rest for rest in inputs.values()))  # an own retention replaces whole
+
+    def test_a_guest_without_an_offsite_copy_has_the_offsite_row_hidden(self) -> None:
+        box, _ = self.offsite_row(self.fragment(100))
+        self.assertIn(" hidden", box)
+        db.set_conductor_cluster(self.cid, default_offsite_route=self.route)
+        box, _ = self.offsite_row(self.fragment(100))  # the cluster's default route copies it now
+        self.assertNotIn("hidden", box)
+        self.assertIn(f'data-default-route="{self.route}"', self.fragment(100))
+
+    def test_do_not_prune_on_the_copys_namespace_locks_the_offsite_row(self) -> None:
+        db.set_conductor_namespace("pbs-c.example.de", "store-c", "", {"keep-last": 3}, None, no_prune=True)
+        html = self.fragment(101)
+        row = re.search(r'<div class="conductor-keep is-locked" data-keep="offsite">.*?</div>', html, re.S).group(0)
+        self.assertIn('placeholder="3"', row)
+        self.assertEqual(row.count(" readonly"), 6)
+        self.assertNotIn('class="conductor-keep is-locked">', html)  # the backup target's row stays open
 
     def test_the_form_carries_the_numbers_the_greys_follow_the_choices_with(self) -> None:
         import json

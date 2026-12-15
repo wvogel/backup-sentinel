@@ -274,10 +274,15 @@
           </td>
           {%- if conductor %}
           {%- set plan = conductor.plans[row.vmid] %}
-          {%- set warn %}{%- if plan.conflict or plan.problem %}
-          {%- set warn_tip = t('conductor.conflict_tip', storages=plan.conflict|join(', ')) if plan.conflict else t('conductor.problem_' ~ plan.problem) %}
+          {%- set warn %}{%- if plan.conflict or plan.problem or plan.shared_tip %}
+          {%- set warn_tip = t('conductor.conflict_tip', storages=plan.conflict|join(', ')) if plan.conflict else (t('conductor.problem_' ~ plan.problem) if plan.problem else '') %}
+          {#- the same VMID in another cluster claims this guest's group: said beside any other problem -#}
+          {%- set warn_tip = (warn_tip ~ '\n' ~ plan.shared_tip if warn_tip else plan.shared_tip) if plan.shared_tip else warn_tip %}
           <span class="conductor-warn" role="img" aria-label="{{ warn_tip }}" data-tooltip="{{ warn_tip }}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5 22 20.5H2z" fill="currentColor"/><path d="M12 9.5v5" stroke="var(--panel-alt)" stroke-width="2.2" stroke-linecap="round"/><circle cx="12" cy="17.6" r="1.25" fill="var(--panel-alt)"/></svg></span>
           {%- endif %}{% endset %}
+          {#- A retention of the guest's own (backup target / offsite copy): one symbol each, the values in the tooltip. -#}
+          {%- set keep_svg %}<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.2 12a7.8 7.8 0 1 0 2.5-5.7"/><path d="M4 4.2v4.4h4.4"/><path d="M12 8v4.4l2.9 1.8"/></svg>{% endset %}
+          {%- macro keep_mark(tip) %}{% if tip %}&nbsp;<span class="conductor-keep-mark" role="img" aria-label="{{ tip|replace('\n', '. ') }}" data-tooltip="{{ tip }}">{{ keep_svg }}</span>{% endif %}{% endmacro %}
           {%- set plan_tip = plan.tip %}
           {%- set plan_base = plan_tip|replace('\n', '. ') %}
           {%- set plan_aria = plan_base ~ ('. ' ~ osync.tip if osync else '') %}
@@ -287,7 +292,7 @@
             {%- if conductor.admin %}<button type="button" class="conductor-edit js-open-settings" aria-label="{{ edit_label }}" data-base-label="{{ edit_base }}">{% endif %}
             <span class="conductor-full">
               {%- if not plan.backup %}{{ warn }}<span class="muted">{{ t('conductor.no_backup') }}</span>
-              {%- else %}<span class="conductor-plan{% if plan.muted %} muted{% endif %}"><span class="conductor-line">{{ warn }}{{ plan.storage or '–' }}{% if plan.weekly %}&nbsp;·&nbsp;{{ t('conductor.weekly') }}{% endif %}{% if plan.hourly %}&nbsp;·&nbsp;{{ t('conductor_backup.every_short', n=plan.hourly) }}{% endif %}</span>{% if plan.offsite %}<span class="conductor-line">→&nbsp;{{ plan.offsite }}</span>{% endif %}</span>{% endif -%}
+              {%- else %}<span class="conductor-plan{% if plan.muted %} muted{% endif %}"><span class="conductor-line">{{ warn }}{{ plan.storage or '–' }}{% if plan.weekly %}&nbsp;·&nbsp;{{ t('conductor.weekly') }}{% endif %}{% if plan.hourly %}&nbsp;·&nbsp;{{ t('conductor_backup.every_short', n=plan.hourly) }}{% endif %}{{ keep_mark(plan.keep_tip) }}</span>{% if plan.offsite %}<span class="conductor-line">→&nbsp;{{ plan.offsite }}{{ keep_mark(plan.keep_offsite_tip) }}</span>{% endif %}</span>{% endif -%}
               {%- if plan.attention %}<span class="conductor-line"><span class="conductor-attention" data-tooltip="{{ plan.attention }}">{{ t('conductor_backup.attention') }}</span></span>{% endif %}
               {{ off.line(osync) }}
             </span>
@@ -296,7 +301,7 @@
               {%- if not plan.backup %}<circle cx="12" cy="12" r="8"/><path d="M6.5 17.5 17.5 6.5"/>
               {%- elif plan.offsite %}<path d="M3 12h9M9 8l4 4-4 4"/><circle cx="18" cy="12" r="3.5"/>
               {%- else %}<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/>{% endif -%}
-            </svg>{{ off.icon("offsite-sync-mini-icon") }}{{ warn }}{% if plan.attention %}<span class="conductor-attention-dot" role="img" aria-label="{{ t('conductor_backup.attention') }}: {{ plan.attention }}"></span>{% endif %}</span>
+            </svg>{{ off.icon("offsite-sync-mini-icon") }}{% if plan.keep_tip or plan.keep_offsite_tip %}<span class="conductor-keep-mark" aria-hidden="true">{{ keep_svg }}</span>{% endif %}{{ warn }}{% if plan.attention %}<span class="conductor-attention-dot" role="img" aria-label="{{ t('conductor_backup.attention') }}: {{ plan.attention }}"></span>{% endif %}</span>
             {%- if conductor.admin %}</button>{% endif %}
           </td>
           {%- endif %}

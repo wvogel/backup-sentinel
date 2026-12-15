@@ -27,6 +27,7 @@ def has_settings(policy: dict[str, Any] | None) -> bool:
         or policy.get("c_offsite") not in (None, "default")
         or policy.get("c_fleecing") is not None
         or policy.get("c_retention")
+        or policy.get("c_retention_offsite")
     )
 
 

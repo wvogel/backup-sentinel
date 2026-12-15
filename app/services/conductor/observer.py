@@ -1978,6 +1978,7 @@ class _RetentionGuest:
     cadence: str
     cluster_id: int = 0
     vmid: int = 0
+    offsite_override: Mapping[str, int] | None = None  # the guest's own retention of its offsite copy
 
 
 @dataclass
@@ -2044,7 +2045,15 @@ def _retention_guests(
                         found.unplaced_by.setdefault(key, (label, str(clusters[cid].get("name") or cid)))
                     continue
                 found.guests.append(
-                    _RetentionGuest(target, offsite, plan.retention_override, plan.cadence, cid, vm["vmid"])
+                    _RetentionGuest(
+                        target,
+                        offsite,
+                        plan.retention_override,
+                        plan.cadence,
+                        cid,
+                        vm["vmid"],
+                        plan.retention_offsite_override,
+                    )
                 )
         except Exception as exc:
             _once.failed(("retention", cid), f"reading the guests of cluster {clusters[cid]['name']} for prune", exc)
@@ -2065,6 +2074,30 @@ def _valid_keep(keep: Any) -> dict[str, int] | None:
     if any(k not in KEEP_KEYS or isinstance(v, bool) or not isinstance(v, int) or v < 1 for k, v in keep.items()):
         return None
     return dict(keep)
+
+
+def strictest(rules: list[dict[str, int]]) -> dict[str, int]:
+    """One keep set for a group several guests claim (operator's decision: prune by all rules, the stricter
+    value wins - nothing may stay that fills the datastore unseen): the smaller count per keep option, over
+    the options every rule has (an option one rule lacks keeps nothing by that rule). Rules without a common
+    option: the one with the smallest sum of counts, whole (the first of those)."""
+    first = rules[0]
+    if all(r == first for r in rules):
+        return dict(first)
+    common = [k for k in KEEP_KEYS if all(k in r for r in rules)]
+    if common:
+        return {k: min(r[k] for r in rules) for k in common}
+    return dict(min(rules, key=lambda r: sum(r.values())))
+
+
+def shared_groups(guests: Iterable[_RetentionGuest]) -> dict[GroupKey, list[_RetentionGuest]]:
+    """The groups more than one guest claims (the same VMID in two clusters, in one namespace; as a backup
+    target or as an offsite copy) -> those guests, in the order given."""
+    claims: dict[GroupKey, list[_RetentionGuest]] = {}
+    for g in guests:
+        for key in {g.target, g.offsite} - {None}:
+            claims.setdefault(key, []).append(g)
+    return {key: found for key, found in claims.items() if len(found) > 1}
 
 
 def _retention(
@@ -2089,14 +2122,13 @@ def _retention(
 
     - a guest's own group: its override, else its namespace's for its cadence
       (the offsite one when the namespace is exactly a pull root);
-    - a guest's offsite copy: the offsite retention of the route's target
-      namespace (its nearest pull-root ancestor, the row the UI edits), with or
-      without an override of the guest;
+    - a guest's offsite copy: its own offsite retention (`offsite_override`), else the offsite retention
+      of the route's target namespace (its nearest pull-root ancestor, the row the UI edits);
     - any other group: the offsite retention in a pull root, else its namespace's daily default.
     `roots` are exactly `proposal_store.pull_targets` (the UI's definition, not
     the widened provenance one). Several guests claiming one group with different
-    retentions, a retention that is no valid keep set, or a group in `unplaced` give
-    none. A guest's override applies to its primary backup only (operator's decision)."""
+    retentions prune it by `strictest`; a claim that is no valid keep set, or a group in `unplaced`, gives
+    none. A guest's override applies to its primary backup only; its offsite copy has its own."""
     claims: dict[GroupKey, list[dict[str, int] | None]] = {}
 
     def claim(key: GroupKey, keep: Any) -> None:
@@ -2129,15 +2161,15 @@ def _retention(
                 claims.setdefault(g.offsite, []).append(None)
                 continue
             root = max(above, key=lambda r: len(r[2]))
-            claim(g.offsite, chain_for(root, None, None, True))
+            claim(g.offsite, chain_for(root, g.offsite_override, None, True))
     result: dict[GroupKey, dict[str, int]] = {}
     for key in keys:
         if key in unplaced:
             continue
         if key in claims:
             values = claims[key]
-            if values[0] is not None and all(v == values[0] for v in values):
-                result[key] = values[0]
+            if all(v is not None for v in values):
+                result[key] = strictest(values)
             continue
         place, root = key[:3], root_of(key[:3])
         if no_prune(place):

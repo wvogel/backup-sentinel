@@ -931,6 +931,30 @@ class TakeoverTestCase(unittest.TestCase):
         self.assertEqual(len(plan.strict_guests), 1)
         self.assertIn("vm100", plan.strict_guests[0])
 
+    def test_a_guests_own_offsite_retention_counts_in_the_namespace_its_copy_lands_in(self) -> None:
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO vms (cluster_id, node_name, vmid, name, backup_kind) VALUES (%s, 'node-a', 100, 'vm100',"
+                " 'daily') RETURNING id",
+                (self.cid,),
+            )
+            vm_id = cur.fetchone()["id"]
+            conn.commit()
+        db.replace_pve_pbs_targets(
+            self.cid,
+            [{"storage_id": "pbs-src", "server": "pbs-src.example.de", "fingerprint": "x", "datastore": "src",
+              "namespace": ""}],
+        )  # fmt: skip
+        rid = db.upsert_conductor_route(
+            src_host="pbs-src.example.de", src_store="src", src_ns="", dst_host=HOST, dst_store=STORE, dst_ns="a",
+            remote_name="r",
+        )  # fmt: skip
+        db.set_conductor_cluster(self.cid, default_storage="pbs-src", default_offsite_route=rid)
+        db.upsert_guest_conductor(vm_id, c_retention={"keep-last": 9}, c_retention_offsite={"keep-last": 1})
+        found = readiness._guest_places(HOST, STORE)
+        self.assertEqual(found.overrides, {"a": [("vm100 (100)", {"keep-last": 1})]})  # the copy's, not the target's
+        self.assertEqual(found.direct, set())
+
     def test_hand_back_never_aborts_a_gc(self) -> None:
         self.fake.add_snapshot(STORE, "vm", "100", NOW - timedelta(days=1))
         self.assertTrue(self.take().ok)

@@ -248,11 +248,12 @@ _GUEST_FIELDS = {
     "c_route_id",
     "c_fleecing",
     "c_retention",
+    "c_retention_offsite",
     "backup_policy_override",
     "c_hourly_every",  # stage 3 (D1/D2)
     "c_hourly_nightly",
 }
-_GUEST_JSON = {"c_retention"}
+_GUEST_JSON = {"c_retention", "c_retention_offsite"}
 _DATASTORE_FIELDS = {
     "mode",
     "slow",
@@ -405,7 +406,8 @@ def list_guest_conductor(cluster_id: int) -> dict[int, dict[str, Any]]:
     with connect() as conn, conn.cursor() as cur:
         cur.execute(
             "SELECT v.vmid, p.c_backup, p.c_storage, p.c_cadence, p.c_offsite, p.c_route_id, p.c_fleecing,"
-            " p.c_retention, p.backup_policy_override, p.c_hourly_every, p.c_hourly_nightly FROM vm_policies p JOIN vms v ON v.id = p.vm_id"
+            " p.c_retention, p.c_retention_offsite, p.backup_policy_override, p.c_hourly_every, p.c_hourly_nightly"
+            " FROM vm_policies p JOIN vms v ON v.id = p.vm_id"
             " WHERE v.cluster_id = %s",
             (cluster_id,),
         )
@@ -416,7 +418,7 @@ def get_guest_conductor(vm_id: int) -> dict[str, Any] | None:
     """One guest's c_* fields and monitoring override, None when it has no policy row."""
     with connect() as conn, conn.cursor() as cur:
         cur.execute(
-            "SELECT c_backup, c_storage, c_cadence, c_offsite, c_route_id, c_fleecing, c_retention,"
+            "SELECT c_backup, c_storage, c_cadence, c_offsite, c_route_id, c_fleecing, c_retention, c_retention_offsite,"
             " backup_policy_override, c_hourly_every, c_hourly_nightly FROM vm_policies WHERE vm_id = %s",
             (vm_id,),
         )

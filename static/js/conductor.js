@@ -65,19 +65,39 @@
     const kinds = retention[storage] || retention[""] || {};
     const cadence = guestForm.elements.cadence;
     const kind = cadence.value === "inferred" ? cadence.selectedOptions[0].dataset.kind : cadence.value;
-    const shown = kinds[kind] || {};
+    const rows = guestForm.querySelectorAll(".conductor-keep");
+    fillKeepRow(rows[0], kinds[kind] || {});
+    // The offsite copy: by the chosen route (or the cluster's default one) and the target storage. Without a
+    // copy the row is hidden and its fields are not sent (the guest's own offsite retention goes with it).
+    const box = guestForm.querySelector(".js-keep-offsite");
+    if (!box) return;
+    const choice = guestForm.elements.offsite.value;
+    const route = choice === "default" ? guestForm.dataset.defaultRoute : choice.startsWith("route:") ? choice.slice(6) : "";
+    const none = !route || target === "none";
+    box.hidden = none;
+    for (const input of box.querySelectorAll("input")) input.disabled = none;
+    const byStorage = JSON.parse(guestForm.dataset.retentionOffsite || "{}")[route] || {};
+    fillKeepRow(rows[1], byStorage[storage] || {});
+  }
+
+  // One retention row of a guest's form: the grey values (none while one field is filled: a guest's own
+  // retention replaces the default whole), their source as the tooltip, and the lock of a namespace set to
+  // "do not prune" (read-only, still sent, with the note below the row).
+  function fillKeepRow(row, shown) {
+    if (!row) return;
     const keep = shown.keep || {};
-    // A guest's own retention replaces the default whole: with one field filled nothing is inherited,
-    // so nothing is shown in grey.
-    for (const [cls, on] of [[".js-keep-noprune", !!shown.no_prune], [".js-keep-hint", !shown.no_prune]]) {
-      const note = guestForm.querySelector(cls);
-      if (note) note.hidden = !on;
-    }
-    const inputs = [...guestForm.querySelectorAll(".conductor-keep input")];
+    const locked = !!shown.no_prune;
+    row.classList.toggle("is-locked", locked);
+    const note = row.parentElement.querySelector(":scope > .js-keep-noprune");
+    if (note) note.hidden = !locked;
+    const inputs = [...row.querySelectorAll("input")];
     const own = inputs.some((input) => input.value !== "");
     for (const input of inputs) {
-      input.placeholder = own ? "" : (keep[input.name] ?? "");
+      input.placeholder = own ? "" : (keep[input.dataset.key] ?? "");
       input.title = input.placeholder ? shown.source || "" : ""; // the source belongs to the grey value
+      input.readOnly = locked;
+      if (locked) input.setAttribute("aria-disabled", "true");
+      else input.removeAttribute("aria-disabled");
     }
   }
 

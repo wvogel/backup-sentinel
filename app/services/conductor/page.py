@@ -176,7 +176,13 @@ def _guest_plans(
     kinds: dict[int, tuple[str, dict[str, Any]]],
     proposal: Any,
     names: Mapping[str, str],
+    keep: Mapping[str, Mapping[str, Mapping[str, Any]]] | None = None,
+    keep_offsite: Mapping[str, Mapping[str, Mapping[str, Any]]] | None = None,
+    shared: Mapping[int, str] | None = None,
 ) -> dict[int, dict[str, Any]]:
+    """`keep` / `keep_offsite` are `_retention_defaults` / `_offsite_defaults` (what a guest's own retention
+    replaces, for the mark's tooltip); `shared` is vmid -> the warning of a group another cluster's guest
+    claims as well."""
     plans = {}
     resolved = resolve_plans(vm_rows, policies, settings, node_fleecing, storages)
     for row in vm_rows:
@@ -189,6 +195,15 @@ def _guest_plans(
             proposed = proposal.guests[row["vmid"]]
             conflict = proposed["conflict"] or [proposed["storage"] or "–"]
         offsite = _side(names, route["dst_host"], route["dst_store"], route["dst_ns"]) if route else None
+        # A retention of the guest's own is marked as such, also when it equals the default (operator's decision).
+        keep_tip = keep_offsite_tip = None
+        if plan.backup and plan.retention_override:
+            default = ((keep or {}).get(plan.storage or "") or {}).get(plan.cadence)
+            keep_tip = _keep_tip("conductor.keep_tip", plan.retention_override, default)
+        if plan.backup and route and plan.retention_offsite_override:
+            default = ((keep_offsite or {}).get(str(route["id"])) or {}).get(plan.storage or "")
+            keep_offsite_tip = _keep_tip("conductor.keep_tip_offsite", plan.retention_offsite_override, default)
+        shared_tip = (shared or {}).get(row["vmid"]) if plan.backup else None
         plans[row["vmid"]] = {
             "backup": plan.backup,
             "storage": plan.storage,
@@ -198,7 +213,12 @@ def _guest_plans(
             "problem": plan.problem,
             "conflict": conflict,
             "muted": not own,
-            "tip": _plan_tip(plan, offsite, conflict),
+            "tip": "\n".join(
+                x for x in (_plan_tip(plan, offsite, conflict), keep_tip, keep_offsite_tip, shared_tip) if x
+            ),
+            "keep_tip": keep_tip,
+            "keep_offsite_tip": keep_offsite_tip,
+            "shared_tip": shared_tip,
         }
     return plans
 
@@ -458,6 +478,7 @@ def _guest_values(policy: Mapping[str, Any] | None) -> dict[str, Any]:
         else ("default" if offsite == "route" else offsite),
         "fleecing": _fleecing_word(policy.get("c_fleecing")),
         "keep": policy.get("c_retention") or {},
+        "keep_offsite": policy.get("c_retention_offsite") or {},
     }
 
 
@@ -502,8 +523,16 @@ def _retention_defaults(
         no_prune = bool(ns_row and ns_row.get("no_prune"))  # nothing applies there, not even a guest's own
         result = {}
         for kind in ("daily", "weekly", "hourly"):  # an hourly guest resolves like a daily one (D3)
-            found = chain.resolve_retention_sourced(None, kind, ns_row, inh.pbs.get(host), inh.app, pull_target=pull)
-            result[kind] = {"keep": found.value, "source": inh.label(found.source, host), "no_prune": no_prune}
+            # under "do not prune" the grey values are what would apply without it (the fields are locked)
+            found = chain.resolve_retention_sourced(
+                None, kind, _prunable(ns_row), inh.pbs.get(host), inh.app, pull_target=pull
+            )
+            result[kind] = {
+                "keep": found.value,
+                "source": inh.label(found.source, host),
+                "no_prune": no_prune,
+                "place": _side(inh.names, *key) if key else "",
+            }
         return result
 
     result = {"": kinds("", None)}
@@ -512,6 +541,64 @@ def _retention_defaults(
         key = (host, target["datastore"], target.get("namespace") or "")
         result[target["storage_id"]] = kinds(host, key)
     return result
+
+
+def _prunable(ns_row: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """A namespace row without its "do not prune": what its retention would be."""
+    return {**ns_row, "no_prune": False} if ns_row else None
+
+
+def _offsite_defaults(
+    targets: list[dict[str, Any]],
+    hosts: Mapping[int, str],
+    inh: Inherit,
+    route_rows: list[dict[str, Any]],
+    pulled_into: set[tuple[str, str, str]],
+) -> dict[str, dict[str, dict[str, Any]]]:
+    """What a guest's offsite copy keeps without a retention of its own: route id (as text) -> target storage
+    -> {keep, source, no_prune, place}, as the observer resolves it (the offsite retention of the nearest
+    pull root above where the route lands the group; "do not prune" of that root or of the landing
+    namespace). A storage the route does not copy is left out."""
+    from app.services.conductor import observer  # (the observer imports this module)
+
+    result: dict[str, dict[str, dict[str, Any]]] = {}
+    for route in route_rows:
+        for target in targets:
+            host = proposal_store.target_host(target, hosts)
+            copy = observer._offsite((host, target["datastore"], target.get("namespace") or "", ""), route)
+            if copy is None:
+                continue
+            place = copy[:3]
+            above = [r for r in pulled_into if r[:2] == place[:2] and observer._under(place[2], r[2])]
+            if not above:
+                continue
+            root = max(above, key=lambda r: len(r[2]))
+            found = chain.resolve_retention_sourced(
+                None, None, _prunable(inh.ns.get(root)), inh.pbs.get(root[0]), inh.app, pull_target=True
+            )
+            result.setdefault(str(route["id"]), {})[target["storage_id"]] = {
+                "keep": found.value,
+                "source": inh.label(found.source, root[0]),
+                "no_prune": any(bool((inh.ns.get(p) or {}).get("no_prune")) for p in (root, place)),
+                "place": _side(inh.names, *place),
+            }
+    return result
+
+
+def keep_words(keep: Mapping[str, int] | None) -> str:
+    """A retention as the form labels say it: "30 tägliche · 6 monatliche"."""
+    return " · ".join(f"{keep[k]} {t('conductor.' + k)}" for k in KEEP_KEYS if (keep or {}).get(k))
+
+
+def _keep_tip(key: str, own: Mapping[str, int], default: Mapping[str, Any] | None) -> str:
+    """The tooltip of the mark for a guest's own retention: its values, then the default they replace and
+    where that applies ("PBS | datastore | namespace"); under "do not prune" that they have no effect."""
+    first = t(key, own=keep_words(own))
+    if not default:
+        return first
+    if default["no_prune"]:
+        return f"{first}\n{t('conductor.keep_tip_no_prune', place=default['place'])}"
+    return f"{first}\n{t('conductor.keep_tip_default', place=default['place'], keep=keep_words(default['keep']))}"
 
 
 def keep_resolver(cluster_id: int) -> Callable[[str | None, Mapping[str, int] | None], dict[str, int]]:
@@ -587,11 +674,12 @@ def _retention_block(
     names: Mapping[str, str],
     inh: Inherit,
     pulled_into: set[tuple[str, str, str]],
+    found: Any = None,
 ) -> list[dict[str, Any]]:
     """The Run tab's retention block: a grid for each namespace the cluster's guests back up into and one
     for each namespace its offsite routes copy into (the same grids and rows as the datastore dialog)."""
     places = _places(cluster_id, targets, hosts, used_routes, connections, route_rows)
-    not_pruned = unplaced_counts(hosts, route_rows) if places else {}
+    not_pruned = unplaced_counts(hosts, route_rows, found) if places else {}
     grids = []
     for (host, store, ns), offsite_only in places.items():
         grid = retention_grid(inh, host, store, ns, pull=(host, store, ns) in pulled_into)
@@ -610,17 +698,71 @@ def _retention_block(
     return sorted(grids, key=lambda g: (g["prefix"] != "", g["parts"]))
 
 
-def unplaced_counts(hosts: Mapping[int, str], route_rows: list[dict[str, Any]]) -> dict[tuple[str, str, str], int]:
-    """(host, store, ns) -> how many LISTED groups there Backup Sentinel does not prune because their guest has no backup
-    target (no backup, a template, the target unknown): the observer's `unplaced` keys (every registered
-    cluster's guests, in the namespaces its cluster writes into), counted where such a group really lies.
-    The same DB-only computation as the observer's (no PBS or PVE call); {} when it cannot be read."""
+def retention_guests(hosts: Mapping[int, str], route_rows: list[dict[str, Any]]) -> Any:
+    """The observer's `_retention_guests` of every registered cluster (DB only, no PBS or PVE call), for the
+    page: the groups nobody prunes and the groups two guests share. None when it cannot be read."""
     from app.services.conductor import observer  # (the observer imports this module)
 
     try:
         clusters = {c["id"]: c for c in db.list_clusters()}
         settings = {s["cluster_id"]: s for s in db.list_conductor_clusters() if s["cluster_id"] in clusters}
-        keys = observer._retention_guests(clusters, settings, hosts, route_rows).unplaced
+        return observer._retention_guests(clusters, settings, hosts, route_rows)
+    except Exception:
+        logger.exception("Conductor: the guests' groups could not be read for the page")
+        return None
+
+
+def shared_tips(cluster_id: int, found: Any, names: Mapping[str, str]) -> dict[int, str]:
+    """vmid -> the warning for a guest of this cluster whose group (at the backup target or offsite) a guest
+    of another cluster claims as well: the same VMID in one namespace. Who the other guest is, where, and
+    that the group is pruned by the stricter rule. {} when nothing is shared or it cannot be read."""
+    from app.services.conductor import observer  # (the observer imports this module)
+
+    if found is None:
+        return {}
+    try:
+        shared = observer.shared_groups(found.guests)
+        if not shared:
+            return {}
+        tips: dict[int, list[str]] = {}
+        cluster_names = {c["id"]: str(c.get("name") or c["id"]) for c in db.list_clusters()}
+        rows_of: dict[int, dict[int, dict[str, Any]]] = {}
+
+        def row(g: Any) -> dict[str, Any]:
+            if g.cluster_id not in rows_of:
+                rows_of[g.cluster_id] = {v["vmid"]: v for v in db.list_cluster_guests(g.cluster_id)}
+            return rows_of[g.cluster_id].get(g.vmid) or {}
+
+        def label(g: Any, group: str) -> str:
+            name = row(g).get("name") or ""
+            return f"{name} {group} ({cluster_names.get(g.cluster_id, g.cluster_id)})".strip()
+
+        for key, guests in sorted(shared.items()):
+            # A guest that is no longer in PVE (moved to the other cluster, say) is no duplicate: no warning.
+            live = [g for g in guests if not row(g).get("gone")]
+            for mine in (g for g in live if g.cluster_id == cluster_id):
+                others = ", ".join(label(g, key[3]) for g in live if g is not mine)
+                if not others:
+                    continue
+                tips.setdefault(mine.vmid, []).append(
+                    t("conductor.shared_group", guests=others, place=_side(names, *key[:3]))
+                )
+        return {vmid: "\n".join(lines) for vmid, lines in tips.items()}
+    except Exception:
+        logger.exception("Conductor: the shared groups of cluster %s could not be told", cluster_id)
+        return {}
+
+
+def unplaced_counts(
+    hosts: Mapping[int, str], route_rows: list[dict[str, Any]], found: Any = None
+) -> dict[tuple[str, str, str], int]:
+    """(host, store, ns) -> how many LISTED groups there Backup Sentinel does not prune because their guest has no backup
+    target (no backup, a template, the target unknown): the observer's `unplaced` keys (every registered
+    cluster's guests, in the namespaces its cluster writes into), counted where such a group really lies.
+    The same DB-only computation as the observer's (no PBS or PVE call); {} when it cannot be read."""
+    try:
+        found = found if found is not None else retention_guests(hosts, route_rows)
+        keys = found.unplaced if found is not None else set()
         if not keys:
             return {}
         counts: dict[tuple[str, str, str], int] = {}
@@ -666,7 +808,15 @@ def build(
     names = {row["vmid"]: row["vm_name"] for row in vm_rows}
     gone = {row["vmid"] for row in vm_rows if row.get("vm_gone") or row.get("gone")}  # L9: never "entscheiden"
     kinds = {vmid: k for vmid, k in kinds.items() if vmid in names and vmid not in gone}
-    plans = _guest_plans(vm_rows, policies, settings, node_fleecing, storages, routes, kinds, proposal, pbs_names)
+    hosts = proposal_store.pbs_hosts(connections)
+    pulled_into = proposal_store.pull_targets(route_rows, hosts=hosts)
+    found = retention_guests(hosts, route_rows)  # read once: the shared groups and the groups nobody prunes
+    plans = _guest_plans(
+        vm_rows, policies, settings, node_fleecing, storages, routes, kinds, proposal, pbs_names,
+        _retention_defaults(targets, hosts, inh, pulled_into),
+        _offsite_defaults(targets, hosts, inh, route_rows, pulled_into),
+        shared_tips(cid, found, pbs_names),
+    )  # fmt: skip
     attention = _attention(cid) if settings["mode"] == "active" else {}  # L1: until an admin acknowledges it
     for vmid, why in attention.items():
         if vmid in plans:
@@ -698,8 +848,6 @@ def build(
     # The routes of this cluster: copies of a datastore it backs up to, and whatever it already uses.
     used = {settings.get("default_offsite_route")} | {p.get("c_route_id") for p in policies.values()}
     route_choices = _route_choices(cid, used, connections, targets, route_rows, pbs_names)
-    hosts = proposal_store.pbs_hosts(connections)
-    pulled_into = proposal_store.pull_targets(route_rows, hosts=hosts)
     node_of = {row["id"]: row["node_name"] for row in vm_rows}
     # What the selection dialog needs: the node of each guest and the fleecing storages each node can use.
     guest_dialog = {
@@ -746,7 +894,9 @@ def build(
         "stale_default_storage": stale,
         "keep_keys": KEEP_KEYS,
         "new_window": chain.DEFAULT_WINDOWS[0],  # what a added window row starts as
-        "retention": _retention_block(cid, targets, hosts, used, connections, route_rows, pbs_names, inh, pulled_into),
+        "retention": _retention_block(
+            cid, targets, hosts, used, connections, route_rows, pbs_names, inh, pulled_into, found
+        ),
         "datastores": _datastores(topology, connections, route_rows, pbs_names, inh),
         "pbs": _pbs_dialogs(topology, hosts, inh),
     }
@@ -878,9 +1028,10 @@ def guest_settings(cluster: dict[str, Any], vm: Mapping[str, Any], admin: bool) 
         names,
     )
     hosts = proposal_store.pbs_hosts(connections)
-    retention = _retention_defaults(
-        targets, hosts, load_inherit(names), proposal_store.pull_targets(route_rows, hosts=hosts)
-    )
+    inh = load_inherit(names)
+    pulled_into = proposal_store.pull_targets(route_rows, hosts=hosts)
+    retention = _retention_defaults(targets, hosts, inh, pulled_into)
+    retention_offsite = _offsite_defaults(targets, hosts, inh, route_rows, pulled_into)
     storage = guest["target"].partition(":")[2] if guest["target"].startswith("storage:") else None
     storage = settings.get("default_storage") if guest["target"] == "default" else storage
     placeholder = (retention.get(storage) or retention[""])[
@@ -901,9 +1052,31 @@ def guest_settings(cluster: dict[str, Any], vm: Mapping[str, Any], admin: bool) 
         "placeholders": {} if guest["keep"] else placeholder["keep"],
         "placeholder_title": placeholder["source"],
         "no_prune": placeholder["no_prune"],
+        # The same for the offsite copy, by route and target storage (conductor.js reads both maps); `offsite`
+        # is what the form opens with: None = the guest has no offsite copy, the row is hidden.
+        "retention_offsite": retention_offsite,
+        "default_route": settings.get("default_offsite_route"),
+        "offsite": _offsite_row(guest, storage, settings.get("default_offsite_route"), retention_offsite),
         "summary": _summary(guest, labels, routes),
         "vmid": vm["vmid"],
         "attention": _attention(cid).get(vm["vmid"]) if settings["mode"] == "active" else None,  # L1
+    }
+
+
+def _offsite_row(
+    guest: Mapping[str, Any], storage: str | None, default_route: int | None, defaults: Mapping[str, Any]
+) -> dict[str, Any] | None:
+    """The offsite retention row of a guest's form as it opens: the grey values (none beside own ones), where
+    they come from and whether the copy's namespace is set to "do not prune". None without an offsite copy."""
+    choice = guest["offsite"]
+    route = default_route if choice == "default" else choice.partition(":")[2] if choice.startswith("route:") else None
+    if not route:
+        return None
+    found = (defaults.get(str(route)) or {}).get(storage or "") or {"keep": {}, "source": "", "no_prune": False}
+    return {
+        "placeholders": {} if guest["keep_offsite"] else found["keep"],
+        "title": found["source"],
+        "no_prune": found["no_prune"],
     }
 
 

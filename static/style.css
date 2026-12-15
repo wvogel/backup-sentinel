@@ -4734,6 +4734,12 @@ html[data-theme="dark"] .vol-s5 { background: #8fcbd6; }
 #vm-table .select-cell + .status-cell { padding-left: 8px; }
 .conductor-warn { display: inline-flex; vertical-align: -2px; margin-right: 4px; color: var(--warn); cursor: default; }
 .conductor-warn svg { width: 14px; height: 14px; }
+/* A retention of the guest's own (backup target or offsite copy): a small symbol behind the place, in the compact form at the icon's lower right. */
+.conductor-keep-mark { display: inline-flex; vertical-align: -2px; color: var(--running); cursor: default; }
+.conductor-keep-mark svg { width: 13px; height: 13px; }
+.conductor-mini .conductor-keep-mark { position: absolute; bottom: -5px; right: -7px; border-radius: 50%; background: var(--panel); }
+.conductor-mini .conductor-keep-mark svg { width: 12px; height: 12px; }
+.conductor-mini.is-offsite-sync .conductor-keep-mark { bottom: -3px; right: -9px; }
 input.conductor-check,
 input.conductor-check-all {
   width: auto;
@@ -4791,6 +4797,9 @@ button.topo-gear svg { width: 13px; height: 13px; }
 .conductor-keep label { min-width: 0; }
 .conductor-keep label > span { white-space: nowrap; }
 .conductor-subhead { display: block; margin-bottom: 4px; font-size: 0.78rem; font-weight: 600; }
+.conductor-keep-offsite { margin-top: 8px; }
+/* The namespace is set to "do not prune": the fields are locked and show the default in grey. */
+.conductor-keep.is-locked input { background: var(--panel-alt); color: var(--muted); cursor: not-allowed; opacity: 0.55; }
 .conductor-more { grid-template-columns: 1fr; }
 .conductor-retention { display: block; }
 @media (max-width: 640px) {

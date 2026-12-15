@@ -268,6 +268,11 @@ async def update_guests(request: Request, cluster_slug: str) -> RedirectResponse
             fields["c_fleecing"] = value
         if _text(form, "retention_change"):
             fields["c_retention"] = validate.retention({k: _text(form, k) for k in KEEP_KEYS})
+        # One guest's form only: its own retention of the offsite copy (all empty, or no offsite copy: none).
+        if _text(form, "retention_offsite_change"):
+            fields["c_retention_offsite"] = (
+                None if offsite == "none" else validate.retention({k: _text(form, f"offsite.{k}") for k in KEEP_KEYS})
+            )
 
         # The guest whose row the form came from (it has to be one of the posted guests).
         open_raw = _text(form, "open")

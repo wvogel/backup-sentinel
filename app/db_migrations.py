@@ -682,6 +682,12 @@ MIGRATIONS: list[tuple[int, str, list[str]]] = [
         # NULL = one on a slow datastore, else the PBS's own setting. Sent only to a PBS from 4.1 on. Additive.
         ["ALTER TABLE conductor_datastore ADD COLUMN IF NOT EXISTS verify_read_threads INTEGER"],
     ),
+    (
+        53,
+        "Conductor: a guest's own retention of its offsite copy",
+        # NULL = the offsite retention of the route's target. Additive.
+        ["ALTER TABLE vm_policies ADD COLUMN IF NOT EXISTS c_retention_offsite JSONB"],
+    ),
 ]
 
 
