@@ -2320,7 +2320,7 @@
   "conductor_backup.notify_foreign_backup_job_message": "On the active cluster the PVE backup job {subject} (target {storage}) is enabled and is not Backup Sentinel's. It backs up in addition to Backup Sentinel – switch it off or hand the cluster back.",
   "conductor_backup.type_conductor_foreign_backup_job": "Foreign backup job",
   "conductor_backup.notify_backup_target_unreachable_title": "Backup target unreachable: {subject}",
-  "conductor_backup.notify_backup_target_unreachable_message": "The backup target {subject} is not reachable tonight (its PBS does not answer or the datastore is in maintenance mode); its guests are not backed up until it is reachable again.",
+  "conductor_backup.notify_backup_target_unreachable_message": "The backup target {subject} has not been observed since {since} ({minutes} min): {reason}. Backup Sentinel starts nothing there until it answers again; it asks every 5 minutes.",
   "conductor_backup.type_conductor_backup_target_unreachable": "Backup target unreachable",
   "maintenance.title": "Maintenance windows",
   "maintenance.intro": "A planned pause of this cluster with a reason: during a window Backup Sentinel starts no backup of the cluster (hourly ones included) and no offsite pull of its guests. What runs finishes; nothing is aborted. Prune, GC and verify on the datastores go on, the emergency backup jobs keep being pushed. A backup that does not run because of it is not an alarm.",
@@ -2416,5 +2416,6 @@
   "conductor.shared_group": "Duplicate VM ID: {guests} uses the same group in {place}. It is pruned by the stricter rule.",
   "readiness.kind_shared_group": "Duplicate VM IDs",
   "readiness.shared_group_row": "{guest} shares its backup group with a guest of another cluster",
-  "readiness.shared_group_fix": "Give one of the two guests a namespace of its own as the target, or change its VM ID."
+  "readiness.shared_group_fix": "Give one of the two guests a namespace of its own as the target, or change its VM ID.",
+  "conductor_backup.unreachable_no_reason": "reason not known"
 }

@@ -522,7 +522,12 @@ def _read_pbs(host: str, conns: list[Mapping[str, Any]]) -> list[dict[str, Any]]
             if not _health.rights(conn):
                 reasons.append(f"{conn['name']}: no Sys.Audit on /system/tasks")
                 continue
-            tasks = fetch_running_tasks(dict(conn))
+            try:
+                tasks = fetch_running_tasks(dict(conn))
+            except APIError:
+                # One answer that does not come is not an outage: asked once more before the PBS counts as
+                # unknown for RETRY_AFTER_S (nothing starts on its datastores meanwhile).
+                tasks = fetch_running_tasks(dict(conn))
         except APIError as exc:
             reasons.append(f"{conn['name']}: {exc}")
             continue

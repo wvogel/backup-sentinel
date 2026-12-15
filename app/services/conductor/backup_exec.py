@@ -121,6 +121,7 @@ def reset() -> None:
     _held_why.clear()
     _held_task.clear()
     _target_held.clear()
+    _unobserved_since.clear()
     _locked_since.clear()
     _guest_refused.clear()
     for memo in (_unreadable_since, _unknown_ticks, _permission_held, _held_rows, _versions, _logged):
@@ -399,19 +400,44 @@ def _notify_foreign_jobs(obs: Observation, now: datetime, names: Mapping[int, st
                     storage=str(job.get("storage") or ""))  # fmt: skip
 
 
+UNREACHABLE_AFTER = timedelta(minutes=15)  # a target is announced only after it went unobserved this long
+_unobserved_since: dict[tuple[str, str], datetime] = {}  # target datastore -> the first tick of its current gap
+
+
+def _unobserved_why(host: str, store: str) -> str:
+    """Why the last observation left the datastore unknown, in the server's own words ("" when not kept)."""
+    why = observer.unreadable()
+    return str(why.get(("datastore", host, store)) or why.get(("pbs", host)) or why.get(("pbs_config", host)) or "")
+
+
 def _notify_unreachable_targets(obs: Observation, now: datetime, names: Mapping[int, str]) -> None:
-    """L2: in an active cluster's night a target datastore of its guests that is not reachable (not observed this
-    tick: its PBS does not answer, or the datastore is in maintenance) - once per target and night."""
+    """L2: in an active cluster's night a target datastore of its guests that has not been observed for
+    `UNREACHABLE_AFTER` without a break (its PBS does not answer, or the datastore is in maintenance) - once per
+    target in 24 hours, with the reason and since when. A single read that fails is no alarm: the PBS is asked
+    again after five minutes (`observer.RETRY_AFTER_S`), and a gap that closes before the limit is forgotten."""
+    from zoneinfo import ZoneInfo
+
+    from app.config import DEFAULT_TIMEZONE
+
     known = {d.key: d.known for d in obs.state.datastores}
+    for key in [k for k in _unobserved_since if known.get(k, False)]:
+        del _unobserved_since[key]
+    for key, seen in known.items():
+        if not seen:
+            _unobserved_since.setdefault(key, now)
     for c in obs.state.clusters:
         if c.mode != MODE or not (c.day_start <= now and (c.night_end is None or now < c.night_end)):
             continue
         targets = {(g.target[0], g.target[1]) for g in obs.state.guests
                    if g.cluster_id == c.id and g.plan.backup and g.target is not None and not g.gone}  # fmt: skip
         for host, store in sorted(targets):
-            if not known.get((host, store), False):
-                _notify("backup_target_unreachable", f"{names.get(c.id, c.id)}/{host}/{store}",
-                        f"{c.day_start:%Y-%m-%d}")  # fmt: skip
+            since = _unobserved_since.get((host, store))
+            if since is None or now - since < UNREACHABLE_AFTER:
+                continue
+            _notify("backup_target_unreachable", f"{names.get(c.id, c.id)}/{host}/{store}",
+                    minutes=int((now - since).total_seconds() // 60),
+                    since=since.astimezone(ZoneInfo(DEFAULT_TIMEZONE)).strftime("%d.%m.%Y %H:%M"),
+                    reason=_unobserved_why(host, store) or notifications.ts("conductor_backup.unreachable_no_reason"))  # fmt: skip
 
 
 def _notify_hourly_missed(obs: Observation, now: datetime, names: Mapping[int, str]) -> None:

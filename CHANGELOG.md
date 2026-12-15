@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.31.1] - 2026-12-15
+
+### Fixed
+
+- The notification *backup target unreachable* was a false alarm after a single request to a PBS that got no
+  answer: all target datastores of that PBS were announced as "not reachable tonight, its guests are not backed
+  up", although the night ran through. It is now sent only after a target has not been observed for 15 minutes
+  without a break, once per target in 24 hours. The message names the reason (the server's own words) and since
+  when, and says what holds: nothing is started there until it answers again, and it is asked every 5 minutes.
+  The bare date at the end of the message is gone.
+- A PBS whose list of running tasks does not answer is asked once more in the same cycle before its datastores
+  count as unknown for five minutes.
+
 ## [v4.31.0] - 2026-12-15
 
 ### Added

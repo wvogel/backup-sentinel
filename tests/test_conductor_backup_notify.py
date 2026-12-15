@@ -11,7 +11,7 @@ import test_conductor_backup_exec as base
 
 from app import db
 from app.services import notifications
-from app.services.conductor import backup_exec
+from app.services.conductor import backup_exec, observer
 
 
 def setUpModule() -> None:
@@ -22,9 +22,8 @@ class Notify(base.ExecCase):
     def setUp(self) -> None:
         super().setUp()
         self.sent: list[tuple] = []
-        patch = mock.patch.object(
-            notifications, "notify_conductor", side_effect=lambda k, s, d="", **p: self.sent.append((k, s, d))
-        )
+        self.params: list[tuple] = []
+        patch = mock.patch.object(notifications, "notify_conductor", side_effect=self.record)
         patch.start()
         self.addCleanup(patch.stop)
 
@@ -90,20 +89,55 @@ class Notify(base.ExecCase):
         backup_exec.notify_state(self.obs(mode="dry_run"), base.NOW)
         self.assertEqual([k for k, _s, _d in self.sent if k == "foreign_backup_job"], [])
 
-    def test_an_unreachable_target_at_night_is_notified_once_a_night(self) -> None:
+    def record(self, kind: str, subject: str, detail: str = "", **params) -> None:
+        self.sent.append((kind, subject, detail))
+        self.params.append((kind, params))
+
+    def unreachable(self) -> list[tuple]:
+        return [(s, d) for k, s, d in self.sent if k == "backup_target_unreachable"]
+
+    def night(self, known: bool, hours: int = 8):
+        """The observation in the cluster's night with the target datastore observed or not."""
         from dataclasses import replace
 
         obs = self.obs()
-        cluster = replace(obs.state.clusters[0], night_end=base.NOW + base.timedelta(hours=8))
-        down = replace(obs.state.datastores[0], known=False)
-        obs = replace(obs, state=replace(obs.state, clusters=(cluster,), datastores=(down,)))
-        backup_exec.notify_state(obs, base.NOW)
-        self.assertEqual([(s, d) for k, s, d in self.sent if k == "backup_target_unreachable"],
-                         [(f"pve-berlin/{base.PBS}/{base.STORE}", "2026-11-29")])  # fmt: skip
-        self.sent.clear()
-        day = replace(cluster, night_end=base.NOW - base.timedelta(minutes=1))  # the night is over: not now
-        backup_exec.notify_state(replace(obs, state=replace(obs.state, clusters=(day,))), base.NOW)
-        self.assertEqual([k for k, _s, _d in self.sent if k == "backup_target_unreachable"], [])
+        cluster = replace(obs.state.clusters[0], night_end=base.NOW + base.timedelta(hours=hours))
+        store = replace(obs.state.datastores[0], known=known)
+        return replace(obs, state=replace(obs.state, clusters=(cluster,), datastores=(store,)))
+
+    def test_a_single_tick_without_the_target_is_no_alarm(self) -> None:
+        minute = base.timedelta(minutes=1)
+        backup_exec.notify_state(self.night(False), base.NOW)
+        backup_exec.notify_state(self.night(False), base.NOW + 5 * minute)  # the 5 minutes it is not asked again
+        backup_exec.notify_state(self.night(True), base.NOW + 6 * minute)  # it answers again: forgotten
+        backup_exec.notify_state(self.night(False), base.NOW + 16 * minute)  # a new gap starts counting here
+        backup_exec.notify_state(self.night(False), base.NOW + 30 * minute)
+        self.assertEqual(self.unreachable(), [])
+
+    def test_a_target_unobserved_for_15_minutes_is_notified_with_reason_and_since(self) -> None:
+        minute = base.timedelta(minutes=1)
+        why = {("pbs", base.PBS): "pbs-a: PBS API request timed out"}
+        with mock.patch.object(observer, "unreadable", return_value=why):
+            for after in (0, 5, 14):
+                backup_exec.notify_state(self.night(False), base.NOW + after * minute)
+            self.assertEqual(self.unreachable(), [])
+            backup_exec.notify_state(self.night(False), base.NOW + 15 * minute)
+        self.assertEqual(self.unreachable(), [(f"pve-berlin/{base.PBS}/{base.STORE}", "")])  # no bare date line
+        (params,) = [p for k, p in self.params if k == "backup_target_unreachable"]
+        self.assertEqual((params["minutes"], params["reason"]), (15, "pbs-a: PBS API request timed out"))
+        self.assertRegex(params["since"], r"^\d\d\.\d\d\.\d{4} \d\d:\d\d$")
+        self.assertNotIn("backup_target_unreachable", notifications._CONDUCTOR_PER_DETAIL)  # once in 24 h per target
+
+    def test_the_datastores_own_reason_comes_first_and_the_day_is_no_night(self) -> None:
+        minute = base.timedelta(minutes=1)
+        why = {("datastore", base.PBS, base.STORE): "maintenance mode offline", ("pbs", base.PBS): "other"}
+        with mock.patch.object(observer, "unreadable", return_value=why):
+            backup_exec.notify_state(self.night(False), base.NOW)
+            backup_exec.notify_state(self.night(False, hours=-1), base.NOW + 20 * minute)  # the night is over
+            self.assertEqual(self.unreachable(), [])
+            backup_exec.notify_state(self.night(False), base.NOW + 21 * minute)
+        (params,) = [p for k, p in self.params if k == "backup_target_unreachable"]
+        self.assertEqual((params["minutes"], params["reason"]), (21, "maintenance mode offline"))
 
     def test_the_new_kinds_have_texts_in_both_languages(self) -> None:
         from app.i18n import t

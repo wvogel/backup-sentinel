@@ -2320,7 +2320,7 @@
   "conductor_backup.notify_foreign_backup_job_message": "Auf dem aktiven Cluster ist der PVE-Backup-Job {subject} (Ziel {storage}) eingeschaltet, der nicht von Backup Sentinel ist. Er sichert zusätzlich zu Backup Sentinel – ausschalten oder den Cluster zurückgeben.",
   "conductor_backup.type_conductor_foreign_backup_job": "Fremder Backup-Job",
   "conductor_backup.notify_backup_target_unreachable_title": "Backup-Ziel nicht erreichbar: {subject}",
-  "conductor_backup.notify_backup_target_unreachable_message": "Das Backup-Ziel {subject} ist in dieser Nacht nicht erreichbar (PBS antwortet nicht oder der Datastore ist im Wartungsmodus); seine Gäste werden nicht gesichert, bis es wieder erreichbar ist.",
+  "conductor_backup.notify_backup_target_unreachable_message": "Das Backup-Ziel {subject} wird seit {since} ({minutes} min) nicht beobachtet: {reason}. Dort startet Backup Sentinel nichts, bis es wieder antwortet; gefragt wird alle 5 Minuten.",
   "conductor_backup.type_conductor_backup_target_unreachable": "Backup-Ziel nicht erreichbar",
   "maintenance.title": "Wartungsfenster",
   "maintenance.intro": "Eine geplante Pause dieses Clusters mit Grund: Während eines Fensters startet Backup Sentinel keine Backups des Clusters (auch keine stündlichen) und keine Offsite-Pulls seiner Gäste. Was läuft, läuft zu Ende; nichts wird abgebrochen. Prune, GC und Verify der Datastores laufen weiter, die Notfall-Backup-Jobs werden weiter vorgeschoben. Ein Backup, das deshalb ausfällt, ist kein Alarm.",
@@ -2416,5 +2416,6 @@
   "conductor.shared_group": "VM-ID doppelt: {guests} nutzt dieselbe Gruppe in {place}. Geprunt wird nach der strengeren Regel.",
   "readiness.kind_shared_group": "Doppelte VM-IDs",
   "readiness.shared_group_row": "{guest} teilt seine Backup-Gruppe mit einem Gast eines anderen Clusters",
-  "readiness.shared_group_fix": "Einem der beiden Gäste einen eigenen Namespace als Ziel geben oder seine VM-ID ändern."
+  "readiness.shared_group_fix": "Einem der beiden Gäste einen eigenen Namespace als Ziel geben oder seine VM-ID ändern.",
+  "conductor_backup.unreachable_no_reason": "Grund nicht bekannt"
 }

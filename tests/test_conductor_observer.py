@@ -1753,6 +1753,27 @@ class ObserverTestCase(unittest.TestCase):
         self.assertNotIn((*self.A, "", "vm/100"), state.retention)
         self.assertNotIn((*self.A, "", "vm/555"), state.retention)
 
+    def test_one_missed_answer_of_a_pbs_is_asked_again_before_it_counts_as_unknown(self) -> None:
+        conn = {"id": 1, "name": "pbs-a"}
+        observer._health.reset()
+        self.addCleanup(observer._health.reset)
+        answers = [observer.APIError("PBS API request timed out"), [{"upid": "U"}]]
+
+        def running(_conn):
+            answer = answers.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        with mock.patch.object(observer._health, "rights", return_value=True), \
+                mock.patch.object(observer, "fetch_running_tasks", side_effect=running):  # fmt: skip
+            self.assertEqual(observer._read_pbs("pbs-x.example.de", [conn]), [{"upid": "U"}])
+            self.assertEqual(observer._health.down_now(), {})
+            answers[:] = [observer.APIError("timed out"), observer.APIError("timed out again")]
+            self.assertIsNone(observer._read_pbs("pbs-x.example.de", [conn]))
+        self.assertEqual(observer._health.down_now(), {("pbs", "pbs-x.example.de"): "pbs-a: timed out again"})
+        self.assertEqual(answers, [])  # asked twice, not more
+
     def test_two_guests_claiming_one_group_prune_it_by_the_stricter_value(self) -> None:
         key = ("h", "s", "", "vm/1")
         mine = observer._RetentionGuest(key, None, {"keep-daily": 30, "keep-monthly": 6}, "daily", 1, 1)
