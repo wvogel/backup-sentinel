@@ -1321,7 +1321,7 @@ def night_states(due: Collection[int], rows: Iterable[Mapping[str, Any]]) -> dic
 
 def _attempts(mine: Iterable[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
     ended = [r for r in mine if r["ended_at"] is not None and r["ok"] is not None]
-    return [r for r in ended if r["ok"] or not str(r["detail"] or "").startswith(observer.NOT_AN_ATTEMPT)]
+    return [r for r in ended if r["ok"] or observer.failed_attempt(r)]
 
 
 def night_counts(due: Collection[int], rows: Iterable[Mapping[str, Any]]) -> dict[str, int]:

@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.32.0] - 2026-12-16
+
+### Added
+
+- **Back up now.** In a cluster whose backups Backup Sentinel conducts (active), a guest's expanded row has a box
+  *Backup* with the button *Back up now* for admins, meant for the backup before an update. The dialog asks whether
+  the backup runs now or in the coming night (the question is dropped while the night window is open), for how many
+  days the snapshot stays protected (preset 7, or no protection) and for an optional comment. The request is queued:
+  the planner starts it before every other backup that is due, and every rule of the run still applies (one backup
+  per node, the slots at the datastore, stop, pause, maintenance, a locked guest); *now* skips the night window only.
+  The box shows what a request waits for, lets an admin withdraw it while nothing runs, and afterwards shows the
+  date, the comment and until when the snapshot is protected. Backup Sentinel removes the protection after the
+  chosen time, on the offsite copy as well; *End protection* ends it at once. The comment is written as a second
+  line into the snapshot's notes. A request *now* expires after 24 hours, one for the night with the end of the
+  night window; a failed or expired request is notified (two new notification types) and not repeated by itself.
+  Protection and comment need the guest's target datastore to be active. Requests, withdrawals and ended
+  protections are in the settings audit log (migration 54, `conductor_backup_requests`).
+
 ## [v4.31.1] - 2026-12-15
 
 ### Fixed

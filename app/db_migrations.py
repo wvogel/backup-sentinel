@@ -688,6 +688,51 @@ MIGRATIONS: list[tuple[int, str, list[str]]] = [
         # NULL = the offsite retention of the route's target. Additive.
         ["ALTER TABLE vm_policies ADD COLUMN IF NOT EXISTS c_retention_offsite JSONB"],
     ),
+    (
+        54,
+        "Conductor: a backup of one guest on request",
+        # One row per request ("Jetzt sichern"): what was asked (now or in the night, a comment, how many days
+        # the snapshot stays protected), what became of it (`outcome` NULL = open) and the snapshot it made with
+        # the protection Backup Sentinel set and removes again. An own backup started for a request carries its
+        # id (`conductor_tasks.request_id`: provenance) and whether the guest was due anyway at its start. Additive.
+        [
+            """
+            CREATE TABLE IF NOT EXISTS conductor_backup_requests (
+                id BIGSERIAL PRIMARY KEY,
+                cluster_id BIGINT NOT NULL,
+                vmid INTEGER NOT NULL,
+                requested_at TIMESTAMPTZ NOT NULL,
+                requested_by TEXT NOT NULL DEFAULT '',
+                run TEXT NOT NULL CHECK (run IN ('now', 'night')),
+                comment TEXT NOT NULL DEFAULT '',
+                protect_days INTEGER NOT NULL DEFAULT 0,
+                not_before TIMESTAMPTZ NOT NULL,
+                expires_at TIMESTAMPTZ NOT NULL,
+                task_id BIGINT,
+                ended_at TIMESTAMPTZ,
+                outcome TEXT CHECK (outcome IN ('ok', 'failed', 'expired', 'withdrawn')),
+                detail TEXT NOT NULL DEFAULT '',
+                pbs_host TEXT NOT NULL DEFAULT '',
+                store TEXT NOT NULL DEFAULT '',
+                ns TEXT NOT NULL DEFAULT '',
+                grp TEXT NOT NULL DEFAULT '',
+                snapshot_time TIMESTAMPTZ,
+                protect_until TIMESTAMPTZ,
+                protected_at TIMESTAMPTZ,
+                release_asked_at TIMESTAMPTZ,
+                notes_at TIMESTAMPTZ,
+                released_at TIMESTAMPTZ,
+                release TEXT CHECK (release IN ('expired', 'manual', 'foreign', 'gone', 'never'))
+            )
+            """,
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_conductor_backup_requests_open"
+            " ON conductor_backup_requests (cluster_id, vmid) WHERE outcome IS NULL",
+            "CREATE INDEX IF NOT EXISTS idx_conductor_backup_requests_guest"
+            " ON conductor_backup_requests (cluster_id, vmid, requested_at)",
+            "ALTER TABLE conductor_tasks ADD COLUMN IF NOT EXISTS request_id BIGINT",
+            "ALTER TABLE conductor_tasks ADD COLUMN IF NOT EXISTS request_due BOOLEAN NOT NULL DEFAULT FALSE",
+        ],
+    ),
 ]
 
 

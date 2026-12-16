@@ -135,6 +135,33 @@
         });
     }
 
+    // A backup on request ("Jetzt sichern") and what became of the guest's requests: a fragment as
+    // well; its button moves into the box's heading (onto the border, at the right).
+    if (row.querySelector(".conductor-cell")) {
+      const rb = document.createElement("div");
+      rb.className = "vm-backup-request-box";
+      const sr = sectionBox(T("backup_request.title"));
+      sr.classList.add("vm-section-request");
+      sr.hidden = true;
+      sr.append(rb);
+      cell.append(sr);
+      const refused = new URLSearchParams(location.search).get("backup_refused");
+      const query = refused ? `?refused=${encodeURIComponent(refused)}` : "";
+      fetch(`/clusters/${encodeURIComponent(slug)}/vms/${row.dataset.vmId}/backup-request${query}`)
+        .then((resp) => (resp.ok ? resp.text() : ""))
+        .then((html) => {
+          if (!html.trim()) {
+            sr.remove();
+            return;
+          }
+          rb.innerHTML = html; // our own server-rendered (escaped) fragment
+          const actions = rb.querySelector(".vm-section-actions");
+          if (actions) sr.querySelector("legend").append(actions);
+          sr.hidden = false;
+        })
+        .catch(() => sr.remove());
+    }
+
     // Each area in its own bordered box whose heading breaks the border line
     // (fieldset + legend, like the cards elsewhere).
     const box = document.createElement("div");
@@ -257,6 +284,7 @@
     const url = new URL(location.href);
     url.searchParams.delete("vm");
     url.searchParams.delete("saved");
+    url.searchParams.delete("backup_refused");
     history.replaceState(null, "", url);
   }
 

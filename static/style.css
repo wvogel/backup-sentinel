@@ -5818,3 +5818,55 @@ a.maint-wrench:hover, .maint-wrench[data-href]:hover, .maint-wrench:focus-visibl
 }
 .error-banner-line:hover { color: var(--critical); }
 .error-banner-icon { flex: 0 0 auto; width: 16px; height: 16px; margin-top: 2px; color: var(--critical); }
+
+/* — A backup on request ("Jetzt sichern"): the box in a guest's expanded row, its lines and its dialog — */
+/* The button belongs to the heading: in the legend, pinned to the right end of the top border (as
+   .dash-section-actions). */
+.vm-section:has(> legend > .vm-section-actions) { position: relative; }
+.vm-section > legend:has(.vm-section-actions) { display: flex; align-items: center; }
+.vm-section-actions {
+  position: absolute;
+  right: 16px;
+  display: flex;
+  gap: 8px;
+  padding: 0 8px;
+  background: var(--panel);
+  text-transform: none;
+  letter-spacing: normal;
+}
+.vm-section-actions .button { display: inline-flex; align-items: center; gap: 6px; padding: 3px 12px; font-size: 0.78rem; }
+.breq-icon { width: 14px; height: 14px; flex: none; }
+.breq-empty { margin: 8px 0 0; }
+.breq-list { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 6px; }
+.breq-line { display: flex; align-items: center; gap: 8px; min-height: 26px; }
+.breq-mark { display: inline-flex; color: var(--muted); }
+.breq-line.is-done .breq-mark { color: var(--ok); }
+.breq-line.is-running .breq-mark { color: var(--running); }
+.breq-line.is-failed .breq-mark { color: var(--critical); }
+.breq-line.is-expired .breq-mark { color: var(--warn); }
+.breq-text { flex: 1 1 auto; min-width: 0; }
+.breq-sep { margin: 0 6px; color: var(--muted); }
+.breq-protected { font-weight: 600; }
+.breq-line form { margin: 0; flex: none; }
+.breq-x {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 24px; height: 24px; padding: 0;
+  border: 1px solid var(--chip-border); border-radius: 6px;
+  background: transparent; color: var(--muted); cursor: pointer;
+}
+.breq-x:hover { color: var(--critical); border-color: var(--critical); }
+.breq-release { padding: 3px 12px; font-size: 0.78rem; }
+.breq-dialog { width: min(520px, calc(100vw - 32px)); }
+.breq-form { display: grid; gap: 12px; padding-bottom: 14px; }
+.breq-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 20px; font-weight: 400; }
+.breq-label { flex: 0 0 96px; font-size: 0.85rem; font-weight: 600; }
+.breq-choice { display: inline-flex; align-items: center; gap: 6px; flex: none; white-space: nowrap; font-weight: 400; }
+.breq-choice input { flex: none; margin: 0; }
+.breq-choice input[type="radio"] { width: auto; }
+.breq-choice .breq-days { width: 72px; }
+label.breq-row input[type="text"] { flex: 1 1 220px; min-width: 0; font-weight: 400; }
+.conductor-request-mark { display: inline-flex; vertical-align: -2px; color: var(--muted); }
+.conductor-request-mark.is-running { color: var(--running); }
+.conductor-request-mark svg { width: 13px; height: 13px; }
+.conductor-mini .conductor-request-mark { position: absolute; top: -5px; left: -7px; border-radius: 50%; background: var(--panel); color: var(--running); }
+.conductor-mini .conductor-request-mark svg { width: 12px; height: 12px; }

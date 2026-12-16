@@ -380,11 +380,16 @@ def set_protected(
 
 
 MAX_NOTES = 200  # a guest's name; the listing keeps as much of a first line
+MAX_NOTES_LINES = 2 * MAX_NOTES + 1  # with `lines`: the name's line and a comment's
 
 
-def set_notes(conn: Mapping[str, Any], store: str, ns: str, group: str, snapshot: datetime, notes: str) -> None:
+def set_notes(
+    conn: Mapping[str, Any], store: str, ns: str, group: str, snapshot: datetime, notes: str, *, lines: bool = False
+) -> None:
     """Write the notes (the comment) of ONE snapshot (`PUT /admin/datastore/{store}/notes`): one line, the
-    guest's name. The caller has read them empty right before; this replaces whatever is there."""
+    guest's name. The caller has read them empty right before; this replaces whatever is there. `lines`: line
+    breaks are allowed (the comment of a backup on request is a line of its own under the name; the caller
+    passes what was there and appends)."""
     _name("datastore", store)
     backup_type, backup_id = _group(group)
     if not isinstance(snapshot, datetime) or snapshot.tzinfo is None:
@@ -392,8 +397,8 @@ def set_notes(conn: Mapping[str, Any], store: str, ns: str, group: str, snapshot
     if (
         not isinstance(notes, str)
         or not notes.strip()
-        or len(notes) > MAX_NOTES
-        or any(ord(c) < 32 or ord(c) == 127 for c in notes)
+        or len(notes) > (MAX_NOTES_LINES if lines else MAX_NOTES)
+        or any((ord(c) < 32 and not (lines and c == "\n")) or ord(c) == 127 for c in notes)
     ):
         raise ValueError(f"notes are one line of 1 to {MAX_NOTES} characters without control characters")
     data = {

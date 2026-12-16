@@ -21,7 +21,14 @@ from starlette.datastructures import FormData
 from app import db
 from app.config import DEFAULT_TIMEZONE
 from app.i18n import t
-from app.services.conductor import cluster_takeover, maintenance, maintenance_view, switch_view, validate
+from app.services.conductor import (
+    backup_request,
+    cluster_takeover,
+    maintenance,
+    maintenance_view,
+    switch_view,
+    validate,
+)
 from app.services.conductor.validate import Invalid
 from app.web.common import common_context, settings_actor, templates
 
@@ -216,6 +223,72 @@ async def acknowledge_attention(request: Request, cluster_slug: str, vmid: int) 
             else f"/clusters/{cluster_slug}#overview"
         )
         return RedirectResponse(url=target, status_code=status.HTTP_303_SEE_OTHER)
+
+    return await _run(handle)
+
+
+def _guest_back(slug: str, form: FormData, **params: str) -> RedirectResponse:
+    """Back to the guest's expanded row in the overview."""
+    raw = str(form.get("vm_id") or "")
+    query = "&".join([*([f"vm={int(raw)}"] if raw.isdigit() else []), *(f"{k}={v}" for k, v in params.items())])
+    return RedirectResponse(
+        url=f"/clusters/{slug}{'?' + query if query else ''}#overview", status_code=status.HTTP_303_SEE_OTHER
+    )
+
+
+@router.post("/clusters/{cluster_slug}/conductor/guest/{vmid}/backup-now")
+async def backup_now(request: Request, cluster_slug: str, vmid: int) -> RedirectResponse:
+    """A backup of this guest on request: now or in the coming night, with an optional comment and the days its
+    snapshot stays protected (0: not at all). Admin only, audited. The planner starts it; nothing is sent here."""
+    form = await request.form()
+
+    def handle() -> RedirectResponse:
+        cluster = _cluster(cluster_slug)
+        run = validate.choice(str(form.get("run") or "now"), ("now", "night"), "run")
+        days = 0
+        if str(form.get("protect") or "days") != "none":
+            days = validate.number(str(form.get("protect_days") or backup_request.PROTECT_DAYS_DEFAULT), 1,
+                                   backup_request.PROTECT_DAYS_MAX, "protect_days")  # fmt: skip
+        comment = backup_request.comment_text(form.get("comment"))
+        try:
+            request_id = backup_request.create(cluster, vmid, run=run, comment=comment, protect_days=days,
+                                               actor=settings_actor(request), now=datetime.now(UTC))  # fmt: skip
+        except backup_request.Refused as refused:
+            return _guest_back(cluster_slug, form, backup_refused=refused.reason)
+        details = f"guest {vmid}: request {request_id}, {run}, protected {days} d" + (
+            f", {comment!r}" if comment else ""
+        )
+        _audit(request, "conductor.backup_requested", cluster_slug, details)
+        return _guest_back(cluster_slug, form)
+
+    return await _run(handle)
+
+
+@router.post("/clusters/{cluster_slug}/conductor/guest/{vmid}/backup-now/{request_id}/withdraw")
+async def backup_now_withdraw(request: Request, cluster_slug: str, vmid: int, request_id: int) -> RedirectResponse:
+    """Take an open request back (not one whose backup runs: that is never aborted here). Audited."""
+    form = await request.form()
+
+    def handle() -> RedirectResponse:
+        cluster = _cluster(cluster_slug)
+        if backup_request.withdraw(cluster, vmid, request_id, datetime.now(UTC)):
+            _audit(request, "conductor.backup_request_withdrawn", cluster_slug, f"guest {vmid}: request {request_id}")
+        return _guest_back(cluster_slug, form)
+
+    return await _run(handle)
+
+
+@router.post("/clusters/{cluster_slug}/conductor/guest/{vmid}/backup-now/{request_id}/release")
+async def backup_now_release(request: Request, cluster_slug: str, vmid: int, request_id: int) -> RedirectResponse:
+    """End the protection of a requested backup's snapshot early (the plan removes the flag). Audited."""
+    form = await request.form()
+
+    def handle() -> RedirectResponse:
+        cluster = _cluster(cluster_slug)
+        if backup_request.release(cluster, vmid, request_id, datetime.now(UTC)):
+            _audit(request, "conductor.backup_protection_released", cluster_slug,
+                   f"guest {vmid}: request {request_id}")  # fmt: skip
+        return _guest_back(cluster_slug, form)
 
     return await _run(handle)
 

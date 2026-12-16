@@ -1,0 +1,112 @@
+{#- One guest's box "Backup" in its expanded row (vm-history.js): a backup on request ("Jetzt sichern": the button
+    and its dialog for admins) and what became of the guest's requests. `box` comes from
+    app/services/conductor/backup_request.py box (none: nothing to show). The button sits in `.vm-section-actions`;
+    the script moves it into the box's heading, onto the border at the right. -#}
+{%- macro icon(name) -%}
+<svg class="breq-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+  {%- if name == 'waiting' %}<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>
+  {%- elif name == 'running' %}<path d="M8 5.5v13l10.5-6.5z"/>
+  {%- elif name == 'done' %}<path d="M5 12.5l4.5 4.5L19 7.5"/>
+  {%- elif name == 'failed' %}<path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/>
+  {%- else %}<circle cx="12" cy="12" r="8.5"/><path d="M6 6l12 12"/>{% endif -%}
+</svg>
+{%- endmacro %}
+{%- if box %}
+{%- set guest_label = (box.name ~ ' ' if box.name else '') ~ box.group %}
+{%- if box.admin %}
+<span class="vm-section-actions">
+  <button type="button" class="button button-secondary breq-open" data-open-dialog="backup-now-{{ box.vm_id }}"{% if box.refused %} disabled data-tooltip="{{ t('backup_request.refused.' ~ box.refused) }}"{% endif %}>{{ icon('running') }}{{ t('backup_request.button') }}</button>
+</span>
+{%- endif %}
+{%- if notice %}<p class="conductor-takeover-warn" role="status">{{ t('backup_request.refused.' ~ notice) }}</p>{% endif %}
+{%- if not box.lines %}
+<p class="muted breq-empty">{{ t('backup_request.none') }}</p>
+{%- else %}
+<ul class="breq-list">
+  {%- for line in box.lines %}
+  <li class="breq-line is-{{ line.state }}">
+    <span class="breq-mark" role="img" aria-label="{{ t('backup_request.state.' ~ line.state) }}" data-tooltip="{{ t('backup_request.state.' ~ line.state) }}">{{ icon(line.state) }}</span>
+    <span class="breq-text">
+      {%- if line.state == 'waiting' -%}
+        {%- if line.hold == 'not_yet' and line.not_before -%}
+          {{ t('backup_request.waits_night', time=line.not_before|datetime_local('%H:%M')) }}
+        {%- elif line.hold -%}
+          {{ t('backup_request.waits', why=t('backup_request.hold.' ~ line.hold)) }}
+        {%- elif line.refusal -%}
+          {{ t('backup_request.waits', why=line.refusal) }}
+        {%- else -%}
+          {{ t('backup_request.starts') }}
+        {%- endif -%}
+      {%- elif line.state == 'running' -%}
+        {{ t('backup_request.running') }}
+      {%- elif line.state == 'done' -%}
+        {{ line.at|datetime_local('%d.%m. %H:%M') }}
+      {%- elif line.state == 'failed' -%}
+        {{ t('backup_request.failed', time=line.at|datetime_local('%d.%m. %H:%M')) }}{% if line.detail %}: {{ line.detail }}{% endif %}
+      {%- else -%}
+        {{ t('backup_request.expired') }}{% if line.detail and line.detail != 'expired' %}: {{ t('backup_request.hold.' ~ line.detail) }}{% endif %}
+      {%- endif -%}
+      {%- if line.comment %}<span class="breq-sep">·</span><span class="breq-comment">{{ line.comment }}</span>{% endif -%}
+      {%- if line.state == 'done' %}<span class="breq-sep">·</span>
+        {%- if line.protection == 'protected' -%}
+          <span class="breq-protected">{{ t('backup_request.protected_until', date=line.until|datetime_local('%d.%m.')) }}</span>
+        {%- else -%}
+          <span class="muted">{{ t('backup_request.protection.' ~ line.protection) }}</span>
+        {%- endif -%}
+        {%- if line.local_only %}<span class="breq-sep">·</span><span class="muted" data-tooltip="{{ t('backup_request.local_only_tip') }}">{{ t('backup_request.local_only') }}</span>{% endif -%}
+      {%- endif -%}
+    </span>
+    {%- if box.admin and line.can_withdraw %}
+    <form action="/clusters/{{ cluster.slug }}/conductor/guest/{{ box.vmid }}/backup-now/{{ line.id }}/withdraw" method="post" class="sw-inline">
+      <input type="hidden" name="vm_id" value="{{ box.vm_id }}">
+      <button type="submit" class="breq-x" title="{{ t('backup_request.withdraw') }}" aria-label="{{ t('backup_request.withdraw') }}">{{ icon('failed') }}</button>
+    </form>
+    {%- elif box.admin and line.can_release %}
+    <form action="/clusters/{{ cluster.slug }}/conductor/guest/{{ box.vmid }}/backup-now/{{ line.id }}/release" method="post" class="sw-inline">
+      <input type="hidden" name="vm_id" value="{{ box.vm_id }}">
+      <button type="submit" class="button button-secondary breq-release">{{ t('backup_request.release') }}</button>
+    </form>
+    {%- endif %}
+  </li>
+  {%- endfor %}
+</ul>
+{%- endif %}
+{%- if box.admin and not box.refused %}
+<dialog class="log-dialog conductor-dialog breq-dialog" id="backup-now-{{ box.vm_id }}" aria-labelledby="backup-now-title-{{ box.vm_id }}">
+  <div class="log-dialog-head">
+    <h3 id="backup-now-title-{{ box.vm_id }}">{{ t('backup_request.dialog_title', guest=guest_label) }}</h3>
+    <button type="button" class="log-dialog-btn" data-close-dialog title="{{ t('common.close') }}" aria-label="{{ t('common.close') }}">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+    </button>
+  </div>
+  <form action="/clusters/{{ cluster.slug }}/conductor/guest/{{ box.vmid }}/backup-now" method="post" class="conductor-dialog-form">
+    <input type="hidden" name="vm_id" value="{{ box.vm_id }}">
+    <div class="conductor-dialog-body breq-form">
+      {%- if box.ask_run %}
+      <div class="breq-row" role="radiogroup" aria-label="{{ t('backup_request.when') }}">
+        <span class="breq-label">{{ t('backup_request.when') }}</span>
+        <label class="breq-choice"><input type="radio" name="run" value="now" checked> {{ t('backup_request.run_now') }}</label>
+        <label class="breq-choice"><input type="radio" name="run" value="night"> {{ t('backup_request.run_night') }}</label>
+      </div>
+      {%- else %}
+      <input type="hidden" name="run" value="now">
+      {%- endif %}
+      <div class="breq-row" role="radiogroup" aria-label="{{ t('backup_request.protection_label') }}">
+        <span class="breq-label">{{ t('backup_request.protection_label') }}</span>
+        <label class="breq-choice"><input type="radio" name="protect" value="days"{% if not box.datastore_off %} checked{% endif %}{% if box.datastore_off %} disabled{% endif %}>
+          <input type="number" name="protect_days" class="breq-days" min="1" max="{{ box.days_max }}" step="1" inputmode="numeric" value="{{ box.days_default }}" aria-label="{{ t('backup_request.days') }}"{% if box.datastore_off %} disabled{% endif %}> {{ t('backup_request.days') }}</label>
+        <label class="breq-choice"><input type="radio" name="protect" value="none"{% if box.datastore_off %} checked{% endif %}> {{ t('backup_request.protect_none') }}</label>
+      </div>
+      <label class="breq-row"><span class="breq-label">{{ t('backup_request.comment') }}</span>
+        <input type="text" name="comment" maxlength="{{ box.comment_max }}" autocomplete="off"{% if box.datastore_off %} disabled{% endif %}>
+      </label>
+      {%- if box.datastore_off %}<p class="muted conductor-hint">{{ t('backup_request.datastore_off_hint') }}</p>{% endif %}
+    </div>
+    <div class="conductor-dialog-foot">
+      <button type="button" class="button-secondary" data-close-dialog>{{ t('conductor.cancel') }}</button>
+      <button type="submit" class="button-primary">{{ t('backup_request.submit') }}</button>
+    </div>
+  </form>
+</dialog>
+{%- endif %}
+{%- endif %}

@@ -99,6 +99,35 @@ class Guest:
 
 
 @dataclass(frozen=True, slots=True)
+class BackupRequest:
+    """An open backup on request ("Jetzt sichern", `db_backup_requests`): one backup of the guest, before every
+    other due backup. `run` "now": the night window does not hold it; "night": it starts inside the night
+    window only. It counts from `not_before` until `expires_at` (exclusive)."""
+
+    id: int
+    cluster_id: int
+    vmid: int
+    run: str  # now | night
+    requested_at: datetime
+    not_before: datetime
+    expires_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class RequestProtection:
+    """The protection of the snapshot a request's backup made: it lasts `until`; `own` once Backup Sentinel's
+    protect succeeded (only such a protection is removed again); `release_now`: the operator ended it early."""
+
+    request_id: int
+    until: datetime
+    own: bool
+    release_now: bool = False
+    # until when the group's prune waits for a protect that has not succeeded (None: until `until`): a protect
+    # that can never succeed must not hold the prune for the whole time asked
+    hold_until: datetime | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class Copy:
     """A guest's backup group and where a route copies it (any cluster, whatever its switch: the offsite
     datastore's switch decides what Backup Sentinel does with the copy). From the database, not from PVE."""
@@ -256,6 +285,12 @@ class State:
     # completed since (`offsite_observe.interrupted`): PBS keeps the chunks already pulled, the next pull skips
     # them - so these go first, and the destination's GC (and a long verify on a slow one) waits for them.
     interrupted_pulls: Mapping[GroupKey, datetime] = field(default_factory=dict)
+    # Backups on request: the open requests (oldest first), ...
+    backup_requests: tuple[BackupRequest, ...] = ()
+    # ... (target group, snapshot time) of a done request -> its protection while that is not over, ...
+    request_protect: Mapping[tuple[GroupKey, datetime], RequestProtection] = field(default_factory=dict)
+    # ... and the groups of a request that ended OK whose snapshot is not identified yet (not pruned meanwhile).
+    request_pending_groups: frozenset[GroupKey] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)

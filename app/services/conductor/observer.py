@@ -48,6 +48,7 @@ from app.services.conductor import (
 from app.services.conductor import estimates as by_size
 from app.services.conductor import settings as chain
 from app.services.conductor.model import (
+    BackupRequest,
     Cluster,
     Copy,
     Datastore,
@@ -55,6 +56,7 @@ from app.services.conductor.model import (
     GroupKey,
     Guest,
     Node,
+    RequestProtection,
     RestoreWant,
     Route,
     Snap,
@@ -1674,6 +1676,53 @@ OWN_BACKUP_VERIFY_HOLD = timedelta(hours=1)
 NOT_AN_ATTEMPT = ("node_busy", "not_started", "manual")
 # A failed own backup is not tried again before this long after its end.
 RETRY_GAP = timedelta(minutes=30)
+# A request that ended OK: this long its snapshot may stay unidentified (the log unreadable) and not pruned.
+REQUEST_SNAPSHOT_WAIT = timedelta(hours=1)
+
+
+def failed_attempt(row: Mapping[str, Any]) -> bool:
+    """Whether an ended own backup is a failed attempt of its guest's night (or slot): it failed, the node was
+    not merely busy, PVE started it - and, when it ran for a request (`request_id`, provenance), only when the
+    guest was due anyway at its start (`request_due`)."""
+    if row["ok"] is not False or row["ended_at"] is None or str(row["detail"] or "").startswith(NOT_AN_ATTEMPT):
+        return False
+    return row.get("request_id") is None or bool(row.get("request_due"))
+
+
+REQUEST_PRUNE_HOLD = timedelta(hours=24)  # a protect not yet set keeps its group from pruning at most this long
+
+
+def backup_requests(now: datetime) -> tuple[tuple[BackupRequest, ...], dict, frozenset[GroupKey]]:
+    """(State.backup_requests, State.request_protect, State.request_pending_groups) from the database; nothing
+    on an error (no requested backup starts, no protection is touched)."""
+    try:
+        open_rows = db.open_backup_requests()
+        protections = db.request_protections()
+        pending = db.request_snapshots_pending(now - REQUEST_SNAPSHOT_WAIT)
+    except Exception as exc:
+        _once.failed("backup_requests", "reading the backups on request", exc)
+        return (), {}, frozenset()
+    _once.ok("backup_requests", "reading the backups on request")
+    requests = tuple(
+        BackupRequest(
+            r["id"], r["cluster_id"], r["vmid"], r["run"], r["requested_at"], r["not_before"], r["expires_at"]
+        )
+        for r in open_rows
+    )
+    protect = {
+        ((r["pbs_host"], r["store"], r["ns"] or "", r["grp"]), r["snapshot_time"]): RequestProtection(
+            r["id"],
+            r["protect_until"],
+            r["protected_at"] is not None,
+            r["release_asked_at"] is not None,
+            (r["ended_at"] + REQUEST_PRUNE_HOLD) if r["ended_at"] is not None else None,
+        )
+        for r in protections
+    }
+    groups = frozenset((r["pbs_host"], r["store"], r["ns"] or "", r["grp"]) for r in pending)
+    return requests, protect, groups
+
+
 # A stored failed backup without a UPID is the same as an own one that started this close to it.
 _SAME_FAILURE = timedelta(minutes=5)
 _recent: dict[tuple[int, str], tuple[float, list[dict[str, Any]]]] = {}
@@ -1823,7 +1872,7 @@ def _own_failures(
             times.setdefault((r["cluster_id"], r["vmid"]), []).append(r["started_at"])
     out: dict[tuple[int, int], int] = {}
     for r in rows:
-        if r["ok"] is not False or r["ended_at"] is None or str(r["detail"] or "").startswith(NOT_AN_ATTEMPT):
+        if not failed_attempt(r):
             continue
         key = (r["cluster_id"], r["vmid"])
         start = day_starts.get(r["cluster_id"])
@@ -1869,7 +1918,12 @@ def _failure_counts(
 ) -> dict[tuple[int, int], int]:
     """(cluster, vmid) -> failed attempts started in [the cluster's start, its end) (no end: until now): the
     stored PVE failures and Backup Sentinel's own."""
-    stored = list(stored)
+    own = list(own)
+    # a backup on request of a guest that was not due is no attempt of its night, also once PVE's task list
+    # has stored its failure (provenance: the own row's `request_id` / `request_due`)
+    not_counted = {r["upid"] for r in own if r.get("upid") and r["ended_at"] is not None and not failed_attempt(r)
+                   and r.get("request_id") is not None}  # fmt: skip
+    stored = [r for r in stored if not (r.get("upid") and r["upid"] in not_counted)]
     out: dict[tuple[int, int], int] = {}
     for row in stored:
         start, end = starts.get(row["cluster_id"]), ends.get(row["cluster_id"])
@@ -2437,11 +2491,7 @@ def _observe(now: datetime) -> Observation:
     for key in found.held:
         not_before[("verify", key)] = max(not_before.get(("verify", key), now), now + NOT_READY_HOLD)
     for row in own_backups:  # stage 3 A8: the retry of a failed own backup waits RETRY_GAP after its end
-        if (
-            row["ok"] is False
-            and row["ended_at"] is not None
-            and not str(row["detail"] or "").startswith(NOT_AN_ATTEMPT)
-        ):
+        if failed_attempt(row):
             key = ("backup", _own_backup_key(row))
             not_before[key] = max(not_before.get(key, row["ended_at"]), row["ended_at"] + RETRY_GAP)
     for key in laid_over:  # stage 3: an own backup the listing does not show yet
@@ -2449,6 +2499,7 @@ def _observe(now: datetime) -> Observation:
 
     pause_until, stopped, pbs_maintenance = _switches(now)
     own_protected, own_unknown = _own_protected()
+    requests, request_protect, request_pending = backup_requests(now)
     state = State(
         now=now,
         clusters=tuple(p.cluster for p in parts),
@@ -2492,6 +2543,9 @@ def _observe(now: datetime) -> Observation:
         restore_queue=_restore_queue(),  # stage 5: the queued restore tests the gate was asked about
         verify_est_s=verify_est,  # how long a verify of a group runs: a verify waits for a write inside it
         last_verify_start=_last_verify_start(merged["verify"]),
+        backup_requests=requests,
+        request_protect=request_protect,
+        request_pending_groups=request_pending,
     )
     # --- stage 4: offsite --- Backup Sentinel's own pulls: their groups, last pulls, back-off and estimates
     state = offsite_observe.apply(

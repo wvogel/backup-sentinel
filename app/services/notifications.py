@@ -486,6 +486,8 @@ CONDUCTOR_KINDS = {
     "emergency_backup_not_moved": 9,  # a schedule push failed: the job fires though Backup Sentinel is alive
     "foreign_backup_job": 6,  # an enabled PVE backup job not Backup Sentinel's on an active cluster (once a day)
     "backup_target_unreachable": 6,  # a target of an active cluster unobserved for 15 min at night (once in 24 h)
+    "backup_request_failed": 7,  # a backup on request failed (detail = "<request id>: <reason>")
+    "backup_request_expired": 6,  # a backup on request did not start in time (detail = "<request id>: <why>")
     # --- end stage 3 ---
     # --- stage 4: offsite ---
     "offsite_pull_failed": 6,
@@ -503,7 +505,7 @@ CONDUCTOR_KINDS = {
 _CONDUCTOR_PER_DETAIL = {
     "verify_corrupt", "emergency_ran", "backup_failed", "backup_unknown", "backup_failed_twice", "backup_missed",
     "backup_refused", "backup_guest_locked", "emergency_backup_firing", "hourly_missed", "emergency_backup_ran",
-    "emergency_backup_not_moved", "foreign_backup_job",
+    "emergency_backup_not_moved", "foreign_backup_job", "backup_request_failed", "backup_request_expired",
     "offsite_emergency_ran",  # stage 4: offsite
 }  # fmt: skip
 _CONDUCTOR_BACKUP = {
@@ -520,6 +522,8 @@ _CONDUCTOR_BACKUP = {
     "emergency_backup_not_moved",
     "foreign_backup_job",
     "backup_target_unreachable",
+    "backup_request_failed",
+    "backup_request_expired",
 }  # stage 3
 _CONDUCTOR_ONCE_S = 30 * 86400
 # Snapshots protected at the source without an offsite copy are announced once per offsite group and newest

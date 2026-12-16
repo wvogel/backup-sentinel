@@ -1,3 +1,4 @@
+from app.db_backup_requests import *  # noqa: F403
 from app.db_clusters import *  # noqa: F403
 from app.db_conductor import *  # noqa: F403
 from app.db_conductor_backup import *  # noqa: F403

@@ -9,6 +9,7 @@ from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
 
+from app import db
 from app.i18n import t
 from app.services import pbs_topology
 from app.services.conductor import job_retention, readiness
@@ -179,7 +180,17 @@ def dialog_state(
         "min_hours": readiness.MIN_DRY_RUN_HOURS,
         "emergency_removing": emergency_removing,
         "pve_restore": list(pve or []),
+        "request_protected": _request_protected(row) if mode == "active" else 0,
     }
+
+
+def _request_protected(row: Mapping[str, Any]) -> int:
+    """Snapshots here that a backup on request still protects: after a hand-back they stay protected until the
+    datastore is active again (nothing removes the flag meanwhile)."""
+    try:
+        return db.count_request_protections(row["pbs_host"], row["store"])
+    except Exception:
+        return 0
 
 
 def _still_off(row: Mapping[str, Any]) -> str:

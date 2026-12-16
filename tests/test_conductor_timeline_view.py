@@ -1184,6 +1184,7 @@ class FixRoundTests(ViewTestCase):
             "guard_protect_limit": ("protect", "unprotect"),
             "already_protected": ("protect",),
             "source_still_protected": ("unprotect",),
+            "request_gone": ("protect", "unprotect"),
             "global_stop": ("abort",),
             "not_abortable": ("abort",),
             "abort_failed": ("abort",),

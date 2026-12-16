@@ -271,6 +271,27 @@ def vm_restore_tests(request: Request, cluster_slug: str, vm_id: int) -> HTMLRes
     return templates.TemplateResponse(request, "_vm_restore_tests.html", common_context(request) | context)
 
 
+@router.get("/clusters/{cluster_slug}/vms/{vm_id}/backup-request", response_class=HTMLResponse)
+def vm_backup_request(request: Request, cluster_slug: str, vm_id: int) -> HTMLResponse:
+    """The VM's box "Backup" (a backup on request: the button for admins, its requests for everyone) as an HTML
+    fragment for its details section; empty when there is nothing to show."""
+    from app.services.conductor import backup_request
+
+    cluster = db.get_cluster_by_slug(cluster_slug)
+    vm = db.get_vm_for_cluster(cluster["id"], vm_id) if cluster else None
+    if not cluster or not vm:
+        raise HTTPException(status_code=404, detail="VM not found")
+    admin = getattr(request.state, "role", "admin") == "admin"
+    try:
+        box = backup_request.box(cluster, vm, admin, datetime.now(UTC))
+    except Exception:
+        logger.exception("Backups on request of VM %s in cluster %s could not be read", vm_id, cluster["slug"])
+        box = None
+    notice = request.query_params.get("refused")
+    context = {"cluster": cluster, "box": box, "notice": notice if notice in backup_request.REFUSALS else None}
+    return templates.TemplateResponse(request, "_vm_backup_request.html", common_context(request) | context)
+
+
 @router.get("/clusters/{cluster_slug}/vms/{vm_id}/backup-settings", response_class=HTMLResponse)
 def vm_backup_settings(request: Request, cluster_slug: str, vm_id: int) -> HTMLResponse:
     """The VM's backup settings (form for admins, a summary for the other roles) as an HTML

@@ -63,16 +63,35 @@ def record_own_backup(
     detail: str = "",
     ended_at: datetime | None = None,
     ok: bool | None = None,
+    request_id: int | None = None,
+    request_due: bool = False,
 ) -> int:
     """Remember a backup Backup Sentinel starts (BEFORE the start: `upid` "" and detail "starting"); returns its id.
-    Raises `OwnBackupOpen` when the guest has one open already."""
+    Raises `OwnBackupOpen` when the guest has one open already. `request_id`: the request it is started for
+    (`db_backup_requests`), `request_due`: the guest was due by the normal rules as well."""
     try:
         with connect() as conn, conn.cursor() as cur:
             cur.execute(
                 "INSERT INTO conductor_tasks (kind, cluster_id, node, vmid, pbs_host, store, ns, grp, upid,"
-                " started_at, ended_at, ok, detail) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
-                " RETURNING id",
-                (BACKUP, cluster_id, node, vmid, pbs_host, store, ns, grp, upid, started_at, ended_at, ok, detail),
+                " started_at, ended_at, ok, detail, request_id, request_due)"
+                " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id",
+                (
+                    BACKUP,
+                    cluster_id,
+                    node,
+                    vmid,
+                    pbs_host,
+                    store,
+                    ns,
+                    grp,
+                    upid,
+                    started_at,
+                    ended_at,
+                    ok,
+                    detail,
+                    request_id,
+                    bool(request_due),
+                ),
             )
             task_id = cur.fetchone()["id"]
             conn.commit()

@@ -37,10 +37,10 @@ from typing import Any
 from app import db
 from app.services import notifications, pve_tasks, task_log_excerpt
 from app.services.api_client import APIError
-from app.services.conductor import dryrun, job_options, maintenance, observer, pve_write, readiness
+from app.services.conductor import backup_request, dryrun, job_options, maintenance, observer, pve_write, readiness
 from app.services.conductor.model import Action, Cluster, DsKey, Guest
 from app.services.conductor.observer import LOST_PREFIX, Observation
-from app.services.conductor.planner import backup_slots
+from app.services.conductor.planner import REQUESTED, backup_slots, hourly_due, in_night, is_due
 from app.services.conductor.planner import night_due as planner_night_due
 from app.services.pbs import fetch_running_tasks, may_list_all_tasks
 
@@ -88,14 +88,16 @@ CLUSTER_STOP = "cluster_stop"
 CLUSTER_MAINTENANCE = "cluster_maintenance"  # a maintenance window of the cluster holds (read fresh)
 OUTSIDE_NIGHT = "outside_night"  # stage 3 A4: no new backup outside the cluster's night window
 GUEST_REFUSED = "guest_refused"  # R3: PVE refused this guest's start (4xx): left for the rest of the night
+REQUEST_GONE = "request_gone"  # the request this start was planned for is withdrawn, expired or served
 TARGET_DIFFERS = "target_differs_from_job"  # A6: the target is not where the guest's job wrote (a full backup)
-REASONS = (OUTSIDE_NIGHT, TARGET_DIFFERS, GUEST_REFUSED,
+REASONS = (OUTSIDE_NIGHT, TARGET_DIFFERS, GUEST_REFUSED, REQUEST_GONE,
     OWN_OPEN, NO_CONNECTION, NO_TARGET, GUEST_GONE, GUEST_MOVED, GUEST_LOCKED, TEMPLATE, NODE_BUSY, SLOT_FULL,
     RECHECK_FAILED, GUARD_ONE_START, SWITCHED_OFF, HELD_BY_SWITCH, PERMISSION_HELD, OUTCOME_UNKNOWN, START_REFUSED,
     NOT_STARTED_REASON, GLOBAL_STOP, CLUSTER_STOP, CLUSTER_MAINTENANCE,
 )  # fmt: skip
 # Reasons whose row is written once per hold (the planner plans the held start again every minute).
 _HOLD_REASONS = {
+    REQUEST_GONE,
     OUTSIDE_NIGHT,
     GUEST_REFUSED,
     TARGET_DIFFERS,
@@ -205,6 +207,14 @@ def _short(exc: BaseException) -> str:
 
 def _clusters() -> dict[int, Mapping[str, Any]]:
     return {c["id"]: c for c in db.list_clusters()}
+
+
+def _clusters_or_none() -> dict[int, Mapping[str, Any]]:
+    try:
+        return _clusters()
+    except Exception:
+        logger.exception("Conductor: clusters unreadable")
+        return {}
 
 
 def _users(cluster: Mapping[str, Any]) -> tuple[str, ...]:
@@ -533,7 +543,8 @@ def _settle_one(row: Mapping[str, Any], cluster: Mapping[str, Any], now: datetim
             db.note_own_task_log(row["id"], excerpt)
         except Exception:
             logger.exception("Conductor: the log excerpt of own backup %s was not kept", row["id"])
-    if attempt and not detail.startswith("manual"):
+    # (a backup on request reports its own failure: `backup_request.tend`)
+    if attempt and row.get("request_id") is None and not detail.startswith("manual"):
         note = reason or str(exitstatus)
         if KEEP_LIMIT_TEXT in reason:
             from app.i18n import ts
@@ -870,7 +881,9 @@ class _Run:
             _versions[cid] = asked
         return asked[1] is not None and asked[1] >= (9, 0)
 
-    def switch_reason(self, cid: int, node: str, host: str, *, hourly: bool = False) -> str | None:
+    def switch_reason(
+        self, cid: int, node: str, host: str, *, hourly: bool = False, request_now: bool = False
+    ) -> str | None:
         try:
             mode = db.get_conductor_cluster(cid).get("mode")
             pause, stopped, maintenance, clusters, nodes = _fresh_switches(self.now)
@@ -879,7 +892,8 @@ class _Run:
             return RECHECK_FAILED
         if mode != MODE:
             return SWITCHED_OFF
-        if not night_now(cid, self.now) and not (hourly and hourly_window_now(cid, self.now)):  # D1: the exception
+        # D1: the exception; a request of run `now` is the other one (the only check it skips)
+        if not request_now and not night_now(cid, self.now) and not (hourly and hourly_window_now(cid, self.now)):
             return OUTSIDE_NIGHT
         c_pause, c_stopped = clusters.get(cid, (None, False))
         held = [u for u in (pause, c_pause, nodes.get((cid, node)), maintenance.get(host)) if u and u > self.now]
@@ -895,7 +909,12 @@ class _Run:
     # one start
 
     def check(
-        self, action: Action, guest: Guest | None, vmid: int | None, cluster: Mapping[str, Any] | None
+        self,
+        action: Action,
+        guest: Guest | None,
+        vmid: int | None,
+        cluster: Mapping[str, Any] | None,
+        request: Mapping[str, Any] | None = None,
     ) -> str | None:
         cid, node = int(action.cluster_id or 0), action.node
         if guest is None or vmid is None or not guest.plan.storage:
@@ -942,14 +961,35 @@ class _Run:
         busy = sum(1 for t in writers if t.get("kind") == "backup" and t.get("store") == store)
         if busy + self.started_on.get(action.ds, 0) >= slots:
             return SLOT_FULL
-        return self.switch_reason(cid, node, host, hourly=guest is not None and guest.plan.cadence == "hourly")
+        return self.switch_reason(
+            cid,
+            node,
+            host,
+            hourly=guest is not None and guest.plan.cadence == "hourly",
+            request_now=request is not None and request["run"] == "now",
+        )
+
+    def due_anyway(self, guest: Guest) -> bool:
+        """Whether the guest of a requested backup is due by the normal rules right now (stored with the own
+        task: a failure is then the night's or slot's attempt like any other)."""
+        cluster = next((c for c in self.obs.state.clusters if c.id == guest.cluster_id), None)
+        if cluster is None or guest.target is None:
+            return False
+        snaps = self.obs.state.snaps.get(guest.target)
+        return is_due(guest, snaps, cluster) and (in_night(cluster, self.obs.state.now) or hourly_due(guest, snaps))
 
     def start(self, action: Action) -> None:
         cid = int(action.cluster_id or 0)
         vmid = _vmid(action.group)
         guest = self.guests.get((cid, action.group))
         cluster = self.clusters.get(cid)
-        reason = self.check(action, guest, vmid, cluster)
+        request = None
+        if action.reason == REQUESTED:  # read again: withdrawn, expired or served since the plan -> nothing
+            request = backup_request.current(cid, vmid, self.now) if vmid is not None else None
+            if request is None:
+                self.rows.add(action, reason=REQUEST_GONE)
+                return
+        reason = self.check(action, guest, vmid, cluster, request)
         if reason is not None:
             held_task = _held_task.get(cid) if reason == PERMISSION_HELD else None
             self.rows.add(action, reason=reason, task_id=held_task)
@@ -959,8 +999,18 @@ class _Run:
         options = self.options(cid, vmid, guest, set(self._resources.get(cid) or {}))
         notify_none = self.notify_none(cid, cluster)
         try:
-            task_id = db.record_own_backup(cluster_id=cid, node=action.node, vmid=vmid, pbs_host=host, store=store,
-                                           ns=action.ns, grp=action.group, started_at=self.now, detail=STARTING)  # fmt: skip
+            task_id = db.record_own_backup(
+                cluster_id=cid, node=action.node, vmid=vmid, pbs_host=host, store=store, ns=action.ns,
+                grp=action.group, started_at=self.now, detail=STARTING,
+                request_id=request["id"] if request else None,
+                request_due=bool(request) and self.due_anyway(guest),
+            )  # fmt: skip
+            if request and not db.set_backup_request_task(request["id"], task_id, pbs_host=host, store=store,
+                                                          ns=action.ns, grp=action.group):  # fmt: skip
+                # withdrawn or expired while the start was checked: nothing is sent to PVE
+                db.finish_own_task(task_id, ended_at=self.now, ok=False, detail=f"{NOT_STARTED}: {REQUEST_GONE}")
+                self.rows.add(action, reason=REQUEST_GONE)
+                return
         except db.OwnBackupOpen:
             self.rows.add(action, reason=OWN_OPEN)
             return
@@ -1040,6 +1090,7 @@ def act(actions: list[Action], obs: Observation, now: datetime) -> None:
         settled = settle(now)
     except Exception:
         logger.exception("Conductor: settling own backups failed")
+    backup_request.tend(obs.state, now, _clusters_or_none())  # after the settle: what the requests' backups did
     try:
         notify_state(obs, now)
     except Exception:

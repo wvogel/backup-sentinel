@@ -83,6 +83,8 @@ from app.services.conductor.planner import (
     GC_WAITS_FOR_PULL,
     MAX_PROTECTS_PER_DATASTORE,
     MAX_PRUNES_PER_DATASTORE,
+    REQUEST_OVER,
+    REQUESTED,
     protected_without_copy,
     pull_waits,
 )
@@ -138,10 +140,13 @@ NOT_ABORTABLE = "not_abortable"
 ABORT_FAILED = "abort_failed"
 ABORT_SENT = "abort_sent"
 UNSUPPORTED = "unsupported_kind"
+REQUEST_GONE = "request_gone"  # the request a protect / unprotect was planned for is over since the plan
+NOTES_GIVE_UP = timedelta(hours=24)  # a comment whose snapshot is not listed (any more) is dropped after this
 REASONS = (
     NO_CONNECTION, ALREADY_RUNNING, RECHECK_FAILED, GC_RUNNING, OUTCOME_UNKNOWN, GLOBAL_STOP, PERMISSION_HELD,
     GUARD_ONE_START, GUARD_PRUNE_LIMIT, GUARD_PROTECT_LIMIT, NOT_ABORTABLE, ABORT_FAILED, ABORT_SENT, UNSUPPORTED,
     ALREADY_PROTECTED, SOURCE_STILL_PROTECTED, VERIFY_RUNNING, PRUNE_RUNNING, SWITCHED_OFF, HELD_BY_SWITCH,
+    REQUEST_GONE,
 )  # fmt: skip
 _START_KINDS = {"start_gc": "gc", "start_verify": "verify"}
 _PROTECTION_KINDS = ("protect", "unprotect")
@@ -540,6 +545,7 @@ class _Run:
         self._launched: set[tuple[DsKey, str]] = set()  # starts PBS took (or may have: no answer) this tick
         self._prunes: dict[DsKey, int] = {}
         self._protects: dict[DsKey, int] = {}
+        self._requests: dict[tuple[tuple[str, str, str, str], datetime], Mapping[str, Any]] | None = None
         self._guard_logged: set[tuple[str, Any]] = set()
 
     # rows
@@ -907,7 +913,12 @@ class _Run:
         if conn is None:
             return
         snapshot = action.snapshots[0]
-        if not self._live_flag_allows(action, conn, snapshot):
+        request = None
+        if action.reason in (REQUESTED, REQUEST_OVER):  # a backup on request: the flag of its own snapshot
+            request = self._request_flag_allows(action, conn, snapshot)
+            if request is None:
+                return
+        elif not self._live_flag_allows(action, conn, snapshot):
             return
         if self._switch_holds(action):
             return
@@ -925,6 +936,107 @@ class _Run:
             return
         task_id = self.record(action.kind, action, conn, ended=True, ok=True, snapshot=snapshot)
         self.row(action, task_id=task_id)
+        if request is not None:
+            try:
+                if action.kind == "protect":
+                    db.mark_request_protected(request["id"], self.now)
+                else:
+                    release = "manual" if request["release_asked_at"] is not None else "expired"
+                    db.release_backup_request(request["id"], at=self.now, release=release)
+            except Exception:  # the next plan sees the flag and `backup_request.tend` settles the row
+                logger.exception("Conductor: request %s not updated after its %s", request["id"], action.kind)
+
+    def _request_flag_allows(
+        self, action: Action, conn: Mapping[str, Any], snapshot: datetime
+    ) -> Mapping[str, Any] | None:
+        """The request whose snapshot this protect / unprotect is for, when the write is to be sent; None when
+        not. The live flag on the snapshot's own datastore decides: a protect only while it shows `false` (one
+        that is set already is a human's - unless an own protect of unknown outcome set it - and is never
+        removed by Backup Sentinel), an unprotect only while it shows `true` (already gone: the protection is
+        over without a write). Unreadable: nothing."""
+        key = (action.ds[0], action.ds[1], action.ns, action.group)
+        if self._requests is None:
+            self._requests = {
+                ((r["pbs_host"], r["store"], r["ns"] or "", r["grp"]), r["snapshot_time"]): r
+                for r in db.request_protections()
+            }
+        request = self._requests.get((key, snapshot))
+        if request is None:  # over since the plan
+            self.row(action, reason=REQUEST_GONE)
+            return None
+        target = f"{_label(*key)}@{snapshot:%Y-%m-%d %H:%M}"
+        try:
+            live = fetch_snapshot_protected(dict(conn), action.ds[1], action.ns, action.group, snapshot)
+        except Exception as exc:
+            logger.warning("Conductor: protection of %s unreadable (%s); %s not carried out", target, exc, action.kind)
+            self.row(action, reason=RECHECK_FAILED)
+            return None
+        if action.kind == "protect" and live:
+            # ours: an own protect of unknown outcome, or one that succeeded and could not be marked
+            if (key, snapshot) in self.obs.state.own_unknown or (key, snapshot) in self.obs.state.own_protected:
+                db.mark_request_protected(request["id"], self.now)
+            else:
+                db.release_backup_request(request["id"], at=self.now, release="foreign")
+                logger.info("Conductor: %s is protected already, not by Backup Sentinel; left as it is", target)
+            self.row(action, reason=ALREADY_PROTECTED)
+            return None
+        if action.kind == "unprotect" and not live:
+            release = "manual" if request["release_asked_at"] is not None else "expired"
+            db.release_backup_request(request["id"], at=self.now, release=release)
+            return None
+        return request
+
+    def request_notes(self) -> None:
+        """The comment of a backup on request goes into its snapshot's notes, once, as a line of its own under
+        what is there (the first line stays the guest's name PVE or `name_snapshots` wrote: the listing reads the
+        name from it). Notes still empty and no name known: left for the next tick.
+        Like `name_snapshots`: on datastores switched to `active`, never under a stop, a pause or a PBS's
+        maintenance; the live notes are read right before the write. Not a task, no decision row."""
+        todo = db.request_notes()
+        state = self.obs.state
+        if not todo or state.global_stopped or not self.by_id:
+            return
+        pause, stopped, maintenance = observer._switches(self.now)
+        if stopped or (pause is not None and pause > self.now):
+            return
+        resting = {h for h, until in maintenance.items() if until is None or until > self.now}
+        names = guest_names.by_place(state)
+        for request in todo:
+            host, store, ns, group = key = (request["pbs_host"], request["store"], request["ns"] or "",
+                                            request["grp"])  # fmt: skip
+            at = request["snapshot_time"]
+            conn = self.by_host.get(host)
+            if conn is None or host in resting or _note_held.get((host, store), self.now) > self.now:
+                continue
+            if not any(s.time == at and s.ended is not None for s in state.snaps.get(key, ())):
+                # not listed yet (the listing lags) - or gone: given up after a day
+                if state.snaps.get(key) and self.now - (request["ended_at"] or self.now) >= NOTES_GIVE_UP:
+                    db.mark_request_notes(request["id"], self.now)
+                continue
+            if db.get_conductor_datastore(host, store).get("mode") != MODE:
+                continue
+            target = f"{_label(*key)}@{at:%Y-%m-%d %H:%M}"
+            comment = " ".join(str(request["comment"]).split())
+            try:
+                live = fetch_snapshot_notes(dict(conn), store, ns, group, at).strip()
+                if comment not in live.splitlines():
+                    above = live or " ".join(str(names(key) or "").split())
+                    if not above:
+                        continue
+                    room = pbs_write.MAX_NOTES_LINES - len(above) - 1
+                    if room >= min(len(comment), 20):  # what is there is never cut; no room: no comment
+                        pbs_write.set_notes(conn, store, ns, group, at, f"{above}\n{comment[:room]}", lines=True)
+                    else:
+                        logger.info("Conductor: no room for the comment in the notes of %s; left as they are", target)
+            except Exception as exc:
+                if isinstance(exc, APIError) and exc.status == 403:
+                    _note_held[(host, store)] = self.now + PERMISSION_HOLD
+                    readiness.reset()
+                logger.warning("Conductor: comment of %s not written (%s)", target, short(exc))
+                if isinstance(exc, ValueError):  # refused before it was sent: asking again changes nothing
+                    db.mark_request_notes(request["id"], self.now)
+                continue
+            db.mark_request_notes(request["id"], self.now)
 
     def name_snapshots(self) -> None:
         """Snapshots without a comment get their guest's name (`snapshot_notes`): on datastores switched to
@@ -1041,6 +1153,10 @@ def act(actions: list[Action], obs: Observation, now: datetime) -> None:
         run.name_snapshots()
     except Exception:
         logger.exception("Conductor: naming snapshots failed")
+    try:
+        run.request_notes()
+    except Exception:
+        logger.exception("Conductor: writing the comments of requested backups failed")
     try:
         db.insert_conductor_decisions(run.rows)
     except Exception:

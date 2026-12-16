@@ -103,6 +103,17 @@ Verify cadence: a group is verified every `Datastore.verify_every_days` days (on
 since), planned anew every cycle - the longest group first after the night's backups, then only what is expected
 to end before the next backup day starts (`_verify_order`).
 
+Backups on request (`State.backup_requests`, "Jetzt sichern"): the guest of an open request that counts now
+(`requested`: from `not_before` until `expires_at`) is a backup candidate whatever its snapshots say, and goes
+before every other due backup (operator decision 2026-12-16), the oldest request first. Every switch and every
+resource holds it like any backup (stop, pause, maintenance, node busy, datastore slots); what does not: the
+night window for a request of run `now`, the back-off after a failure and the attention mark. Nothing running is
+aborted for it. `request_holds` names why a request does not start with this plan. The snapshot a request's
+backup made (`State.request_protect`) is protected on its own datastore until its time is over and unprotected
+then - a duty of that datastore's switch; only a protection Backup Sentinel set itself is removed, an unknown
+flag decides nothing. Its group is not pruned between the backup's end and the protect. The copy of such a
+snapshot follows by the rule below (protection follows the source); one without a copy is not reported.
+
 Maintenance windows (`Cluster.maintenance`): while one of a cluster's windows holds at `state.now`, the cluster
 is held exactly like a paused one - no backup of its guests (hourly ones included) and no pull of their
 offsite groups starts, nothing is aborted, its datastores' duties go on. The gate reads `state.now`, so a plan
@@ -121,6 +132,7 @@ from app.services.conductor import maintenance
 from app.services.conductor.maintenance import Span
 from app.services.conductor.model import (
     Action,
+    BackupRequest,
     Cluster,
     Copy,
     Datastore,
@@ -314,6 +326,7 @@ class _Ctx:
     datastores: dict[DsKey, Datastore]
     actions: list[Action] = field(default_factory=list)
     restore: list[RestoreVerdict] = field(default_factory=list)
+    requests: dict[tuple[int, int], BackupRequest] = field(default_factory=dict)
     _emitted: set[Action] = field(default_factory=set)
     _writers: dict[GroupKey, list[Guest]] | None = None
 
@@ -325,6 +338,7 @@ class _Ctx:
             clusters={c.id: c for c in state.clusters},
             nodes={(n.cluster_id, n.name): n for n in state.nodes},
             datastores={d.key: d for d in state.datastores},
+            requests=requested(state),
         )
 
     def emit(self, action: Action) -> None:
@@ -402,27 +416,49 @@ def _duties_allowed(ctx: _Ctx, d: Datastore) -> bool:
     return d.mode in _ACTIVE_MODES and d.known and not _pbs_held(ctx, d.key[0]) and not _globally_held(ctx.state)
 
 
+def requested(state: State) -> dict[tuple[int, int], BackupRequest]:
+    """(cluster id, vmid) -> the guest's open request that counts at `state.now` (the oldest one)."""
+    out: dict[tuple[int, int], BackupRequest] = {}
+    for r in sorted(state.backup_requests, key=lambda r: (r.requested_at, r.id)):
+        if r.not_before <= state.now < r.expires_at:
+            out.setdefault((r.cluster_id, r.vmid), r)
+    return out
+
+
+def _request_of(ctx: _Ctx, g: Guest) -> BackupRequest | None:
+    """The guest's request that may make it a candidate now: one of run `night` only inside the night window."""
+    request = ctx.requests.get((g.cluster_id, g.vmid))
+    cluster = ctx.clusters.get(g.cluster_id)
+    if request is None or cluster is None or cluster.mode != "active":  # never played through in a dry run
+        return None
+    return request if request.run == "now" or in_night(cluster, ctx.state.now) else None
+
+
 def _backup_candidates(ctx: _Ctx) -> list[Guest]:
-    """Due guests that may be started at all, before resources are checked."""
+    """Due guests, and guests with a request, that may be started at all, before resources are checked."""
     out = []
     for g in ctx.state.guests:
         cluster = ctx.clusters.get(g.cluster_id)
-        if not g.plan.backup or g.target is None or g.needs_attention or g.gone:  # gone from PVE: never due
+        if not g.plan.backup or g.target is None or g.gone:  # gone from PVE: never due
+            continue
+        request = _request_of(ctx, g)
+        if g.needs_attention and request is None:
             continue
         if not _cluster_may_start(cluster, ctx.state):
             continue
         snaps = ctx.state.snaps.get(g.target)
         # stage 3: no new backup outside the night window - but an hourly guest's slot (D1: the exception, it
-        # starts inside the daytime window only)
-        if not in_night(cluster, ctx.state.now) and not hourly_due(g, snaps):
+        # starts inside the daytime window only) and a request of run `now`
+        if not in_night(cluster, ctx.state.now) and not hourly_due(g, snaps) and request is None:
             continue
-        if g.attempts and _held_back(ctx, "backup", g.target):  # stage 3 A8: a gap before the retry
+        # stage 3 A8: a gap before the retry (not for a request: a human asked)
+        if g.attempts and request is None and _held_back(ctx, "backup", g.target):
             continue
         if ctx.occ.has_group("backup", g.target):  # its backup is running right now
             continue
         if g.target in ctx.state.open_backup_groups:  # an own backup of it is still open (not settled yet)
             continue
-        if is_due(g, snaps, cluster):
+        if request is not None or is_due(g, snaps, cluster):
             out.append(g)
     return out
 
@@ -435,7 +471,10 @@ def _due_class(ctx: _Ctx, g: Guest) -> int:
 
 
 def _sort_key(ctx: _Ctx, g: Guest) -> tuple:
+    request = _request_of(ctx, g)
     return (
+        # a backup on request goes before every other due one, the oldest request first
+        (0, request.requested_at, request.id) if request is not None else (1, _NEVER, 0),
         _due_class(ctx, g),  # hourly-due, then all dailies, then the weeklies
         expected_backup_s(g),
         _last_backup(ctx.state.snaps.get(g.target)),  # never backed up = oldest
@@ -478,11 +517,14 @@ def _plan_backups(ctx: _Ctx) -> None:
         if g.attempts == 0:
             fresh_by_node.setdefault((g.cluster_id, g.node), []).append(g)
     for g in candidates:
-        if g.attempts >= 1 and _fresh_can_start(ctx, fresh_by_node.get((g.cluster_id, g.node), ())):
+        request = _request_of(ctx, g)
+        if g.attempts >= 1 and request is None and _fresh_can_start(ctx, fresh_by_node.get((g.cluster_id, g.node), ())):
             continue
         if not _can_start(ctx, g):
             continue
-        if g.attempts >= 1:
+        if request is not None:
+            reason = REQUESTED
+        elif g.attempts >= 1:
             reason = "retry"
         elif hourly_due(g, ctx.state.snaps.get(g.target)):
             reason = "due_hourly"
@@ -499,6 +541,78 @@ def _plan_backups(ctx: _Ctx) -> None:
                 reason=reason,
             )
         )
+
+
+# --- backups on request: why one does not start ---
+
+REQUESTED = "requested"  # the reason of a start_backup (and of the protect) made for a request
+REQUEST_OVER = "request_over"  # the reason of the unprotect when a request's protection is over
+
+
+def _request_wait(ctx: _Ctx, r: BackupRequest, g: Guest | None) -> str:
+    """Why an open request does not start (checked in this order, the first match wins)."""
+    state = ctx.state
+    if g is None or g.gone:
+        return "guest_gone"
+    if g.target is None or not g.plan.backup:
+        return "no_target"
+    c = ctx.clusters.get(g.cluster_id)
+    if c is None or c.mode != "active":  # a request is never played through in a dry run
+        return "cluster_off"
+    if state.now >= r.expires_at:
+        pass  # asked why it never started: what holds now, whatever the clock says
+    elif state.now < r.not_before or (r.run == "night" and not in_night(c, state.now)):
+        return "not_yet"
+    if state.global_stopped:
+        return "global_stop"
+    if _active(state.global_pause_until, state.now):
+        return "global_pause"
+    if c.stopped:
+        return "cluster_stopped"
+    if _active(c.pause_until, state.now):
+        return "cluster_paused"
+    if in_maintenance(c, state.now) is not None:
+        return "cluster_maintenance"
+    if g.target in state.open_backup_groups or any(
+        t.kind == "backup" and (*t.ds, t.ns, t.group) == g.target for t in state.tasks
+    ):
+        return "backup_running"
+    node = ctx.nodes.get((g.cluster_id, g.node))
+    if node is None or not node.online:
+        return "node_offline"
+    if _active(node.maintenance_until, state.now):
+        return "node_maintenance"
+    if _active(node.settle_until, state.now) or ctx.occ.node_busy(g.cluster_id, g.node):
+        return "node_busy"
+    ds = ctx.datastores.get((g.target[0], g.target[1]))
+    if ds is None or not ds.known:
+        return "datastore_unknown"
+    if _pbs_held(ctx, g.target[0]):
+        return "pbs_maintenance"
+    return "slot_full"
+
+
+def request_holds(state: State, *, why_expired: bool = False) -> dict[int, str]:
+    """Request id -> why it does not start with this plan ("" = it starts), for every open request. The
+    resources are judged after the plan's backups were chosen: a node another requested guest took is busy.
+    `why_expired`: a request whose time is over gets what holds it now instead of "expired" ("slot_full",
+    the last reason of the list, means none of the others: then "expired" stays)."""
+    ctx = _Ctx.build(state)
+    _plan_backups(ctx)
+    started = {(a.cluster_id, a.group) for a in ctx.actions if a.kind == "start_backup" and a.reason == REQUESTED}
+    guests = {(g.cluster_id, g.vmid): g for g in state.guests}
+    out: dict[int, str] = {}
+    for r in state.backup_requests:
+        g = guests.get((r.cluster_id, r.vmid))
+        current = ctx.requests.get((r.cluster_id, r.vmid))
+        if g is not None and current is not None and current.id == r.id and (g.cluster_id, g.group) in started:
+            out[r.id] = ""
+        elif state.now >= r.expires_at:
+            why = _request_wait(ctx, r, g) if why_expired else "expired"
+            out[r.id] = "expired" if why == "slot_full" else why
+        else:
+            out[r.id] = _request_wait(ctx, r, g)
+    return out
 
 
 # --- aborts (only these two, only for Backup Sentinel's own tasks) ---
@@ -1244,6 +1358,17 @@ def _prune_order(ctx: _Ctx, key: GroupKey) -> tuple:
     return (last is not None, last or _NEVER, key)  # never pruned first, then oldest
 
 
+def _protect_pending(state: State, key: GroupKey) -> bool:
+    """A request's backup into the group ended and the snapshot it made is not protected yet (or not even
+    identified): the group is not pruned in that gap."""
+    if key in state.request_pending_groups:
+        return True
+    return any(
+        group == key and not p.own and not p.release_now and state.now < min(p.until, p.hold_until or p.until)
+        for (group, _at), p in state.request_protect.items()
+    )
+
+
 def _plan_prunes(ctx: _Ctx) -> None:
     for d in ctx.maintained():
         if ctx.occ.count(d.key, "gc"):  # deferred while GC runs
@@ -1256,6 +1381,7 @@ def _plan_prunes(ctx: _Ctx) -> None:
             and not _group_busy(ctx, k)
             and not _held_back(ctx, "prune", k)
             and pinned(ctx, k) is None  # source or target of a begun pull: not pruned, whatever the retention
+            and not _protect_pending(ctx.state, k)  # a requested backup's snapshot before its protect
             and ctx.state.retention.get(k)  # no resolved retention: not pruned
         ]
         for key in sorted(due, key=lambda k: _prune_order(ctx, k))[:MAX_PRUNES_PER_DATASTORE]:
@@ -1344,6 +1470,23 @@ def _protection_wanted(state: State, c: Copy) -> list[tuple[datetime, str]]:
     return out
 
 
+def _request_protection_wanted(state: State) -> list[tuple[GroupKey, datetime, str]]:
+    """(group, snapshot time, "protect" | "unprotect") for the snapshots of done requests (see the module
+    docstring): protect while it is listed unprotected, not ours yet and its time is not over; unprotect once
+    it is ours, listed protected, and its time is over or the operator ended it."""
+    out = []
+    for (key, at), p in sorted(state.request_protect.items(), key=lambda item: (item[0][1], item[0][0])):
+        snap = next((s for s in finished(state.snaps.get(key)) if s.time == at), None)
+        if snap is None:
+            continue
+        over = p.release_now or state.now >= p.until
+        if not p.own and not over and snap.protected is False:
+            out.append((key, at, "protect"))
+        elif p.own and over and snap.protected is True:
+            out.append((key, at, "unprotect"))
+    return out
+
+
 def _plan_protection(ctx: _Ctx) -> None:
     allowed = {d.key for d in ctx.maintained()}
     per_ds: dict[DsKey, list[tuple[datetime, Copy, str]]] = {}
@@ -1353,8 +1496,16 @@ def _plan_protection(ctx: _Ctx) -> None:
             continue
         for at, kind in _protection_wanted(ctx.state, c):
             per_ds.setdefault((c.offsite[0], c.offsite[1]), []).append((at, c, kind))
+    left = dict.fromkeys(allowed, MAX_PROTECTS_PER_DATASTORE)
+    for key, at, kind in _request_protection_wanted(ctx.state):  # on the snapshot's own datastore
+        dskey = (key[0], key[1])
+        if left.get(dskey, 0) <= 0:
+            continue
+        left[dskey] -= 1
+        reason = REQUESTED if kind == "protect" else REQUEST_OVER
+        ctx.emit(Action(kind=kind, ds=dskey, ns=key[2], group=key[3], snapshots=(at,), reason=reason))
     for dskey, wanted in sorted(per_ds.items()):
-        for at, c, kind in sorted(wanted, key=lambda w: (w[0], w[1].offsite))[:MAX_PROTECTS_PER_DATASTORE]:
+        for at, c, kind in sorted(wanted, key=lambda w: (w[0], w[1].offsite))[: left.get(dskey, 0)]:
             reason = "source_protected" if kind == "protect" else "source_unprotected"
             ctx.emit(
                 Action(
@@ -1400,7 +1551,10 @@ def protected_without_copy(state: State) -> list[NoCopy]:
         missing = [
             s.time
             for s in finished(state.snaps.get(c.target))
-            if s.protected is True and s.time < last and s.time not in copies
+            if s.protected is True
+            and s.time < last
+            and s.time not in copies
+            and (c.target, s.time) not in state.request_protect  # a pull takes the newest only: expected
         ]
         if missing:
             out.append(NoCopy(c, len(missing), max(missing)))

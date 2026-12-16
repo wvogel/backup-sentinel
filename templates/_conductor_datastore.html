@@ -168,6 +168,7 @@
         <p class="muted">{{ t('takeover.undo_none') }}</p>
         {%- endif %}
       </fieldset>
+      {%- if tk.request_protected %}<p class="conductor-takeover-warn">{{ t('takeover.hand_back_request_protected', n=tk.request_protected) }}</p>{% endif %}
       <p class="muted conductor-hint">{{ t('takeover.hand_back_hint') }}</p>
     </div>
     <div class="conductor-dialog-foot">

@@ -817,6 +817,10 @@ def build(
         _offsite_defaults(targets, hosts, inh, route_rows, pulled_into),
         shared_tips(cid, found, pbs_names),
     )  # fmt: skip
+    for vmid, mark in _request_marks(cid).items():  # a backup on request that waits or runs
+        if vmid in plans:
+            plans[vmid]["request"] = mark
+            plans[vmid]["tip"] = f"{plans[vmid]['tip']}\n{t('backup_request.mark_' + mark)}"
     attention = _attention(cid) if settings["mode"] == "active" else {}  # L1: until an admin acknowledges it
     for vmid, why in attention.items():
         if vmid in plans:
@@ -1078,6 +1082,17 @@ def _offsite_row(
         "title": found["source"],
         "no_prune": found["no_prune"],
     }
+
+
+def _request_marks(cluster_id: int) -> dict[int, str]:
+    """vmid -> "waiting" | "running" of the open backups on request; never takes the page down."""
+    from app.services.conductor import backup_request  # (it reaches the planner)
+
+    try:
+        return backup_request.open_marks(cluster_id)
+    except Exception:
+        logger.exception("Conductor: the open backups on request could not be read")
+        return {}
 
 
 def _attention(cluster_id: int) -> dict[int, str]:
