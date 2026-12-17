@@ -653,6 +653,45 @@ async def activate_datastore(request: Request) -> RedirectResponse:
     return await _run(handle)
 
 
+@router.post("/conductor/datastore/gc-now")
+async def gc_now(request: Request) -> RedirectResponse:
+    """Ask for a GC of an active datastore ahead of its interval (`gc_request`): it is due at once and starts
+    by the planner's rules. Refused (409) while Backup Sentinel does not conduct the datastore or a GC runs."""
+    form = await request.form()
+
+    def handle() -> RedirectResponse:
+        host, store = _datastore_of(_text(form, "pbs"), _text(form, "store"))
+        back = validate.relative_path(_text(form, "next"))
+        if db.get_conductor_datastore(host, store).get("mode") != "active":
+            raise HTTPException(status_code=409, detail=t("conductor.gc_now_not_active"))
+        from app.services.conductor import engine  # imported here: it reaches the page, which this module uses
+
+        state = engine.last_state()
+        if state is not None and any(task.kind == "gc" and task.ds == (host, store) for task in state.tasks):
+            raise HTTPException(status_code=409, detail=t("topology.gc_running"))
+        db.set_conductor_datastore(host, store, gc_requested_at=datetime.now(UTC))
+        _audit(request, "conductor.gc_now", f"{host}/{store}", "requested")
+        return _redirect(back)
+
+    return await _run(handle)
+
+
+@router.post("/conductor/datastore/gc-now/withdraw")
+async def gc_now_withdraw(request: Request) -> RedirectResponse:
+    """Take the request for a GC back (a GC that already runs is never aborted)."""
+    form = await request.form()
+
+    def handle() -> RedirectResponse:
+        host, store = _datastore_of(_text(form, "pbs"), _text(form, "store"))
+        back = validate.relative_path(_text(form, "next"))
+        if db.get_conductor_datastore(host, store).get("gc_requested_at") is not None:
+            db.set_conductor_datastore(host, store, gc_requested_at=None)
+            _audit(request, "conductor.gc_now", f"{host}/{store}", "withdrawn")
+        return _redirect(back)
+
+    return await _run(handle)
+
+
 @router.post("/conductor/datastore/hand-back")
 async def hand_back_datastore(request: Request) -> RedirectResponse:
     """Hand the datastore back to its own jobs (app.services.conductor.takeover.hand_back)."""

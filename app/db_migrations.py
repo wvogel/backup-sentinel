@@ -733,6 +733,13 @@ MIGRATIONS: list[tuple[int, str, list[str]]] = [
             "ALTER TABLE conductor_tasks ADD COLUMN IF NOT EXISTS request_due BOOLEAN NOT NULL DEFAULT FALSE",
         ],
     ),
+    (
+        55,
+        "Conductor: a garbage collection on request",
+        # When an admin asked for a GC of the datastore ahead of its interval ("GC jetzt"); NULL = not asked.
+        # The request is open for 24 hours and until a GC ended successfully after it. Additive.
+        ["ALTER TABLE conductor_datastore ADD COLUMN IF NOT EXISTS gc_requested_at TIMESTAMPTZ"],
+    ),
 ]
 
 

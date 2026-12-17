@@ -51,6 +51,51 @@
       </div>
     </form>
 
+    {%- set gc = d.gc_now %}
+    {%- if gc %}
+    {#- "GC jetzt": the request makes the GC due at once, nothing else; the button sits on the border at right. #}
+    <fieldset class="dash-section conductor-takeover conductor-gc">
+      <legend>{{ t('conductor.gc_box') }} <span class="help-dot" tabindex="0" role="img" aria-label="{{ t('conductor.gc_now_help') }}" data-tooltip="{{ t('conductor.gc_now_help') }}">?</span>
+        {%- if not gc.running and not gc.asked %}
+        <span class="dash-section-actions">
+          <form action="/conductor/datastore/gc-now" method="post">
+            <input type="hidden" name="pbs" value="{{ d.host }}">
+            <input type="hidden" name="store" value="{{ d.store }}">
+            <input type="hidden" name="next" value="/clusters/{{ cluster.slug }}#overview">
+            <button type="submit" class="button button-secondary">{{ t('conductor.gc_now') }}</button>
+          </form>
+        </span>
+        {%- endif %}
+      </legend>
+      <p class="conductor-gc-line">
+        {%- if gc.running %}{{ t('topology.gc_running') }}
+        {%- elif gc.last %}{{ t('topology.gc_last', when=gc.last|datetime_local('%d.%m.%Y %H:%M')) }}
+        {%- elif gc.known %}{{ t('topology.gc_last_unknown') }}
+        {%- else %}{{ t('conductor.gc_unread') }}{% endif %}
+        {%- if not gc.running and not gc.asked and gc.next %}<span class="breq-sep">·</span>{{ t('topology.gc_next', when=gc.next|datetime_local('%d.%m.%Y %H:%M')) }}{% endif %}
+      </p>
+      {%- if gc.asked and not gc.running %}
+      <div class="breq-line is-waiting conductor-gc-asked">
+        <span class="breq-text">{{ t('conductor.gc_asked', when=gc.asked|datetime_local('%d.%m. %H:%M')) }}<span class="breq-sep">·</span>
+          {%- if gc.wait is none %}{{ t('conductor.gc_wait_next_tick') }}
+          {%- elif not gc.wait %}{{ t('backup_request.starts') }}
+          {%- elif gc.wait == 'pull' and gc.hold %}{{ t('backup_request.waits', why=t('conductor.gc_wait.pull_until', when=gc.hold|datetime_local('%d.%m.%Y %H:%M'))) }}
+          {%- elif gc.wait == 'backoff' and gc.next %}{{ t('backup_request.waits', why=t('conductor.gc_wait.backoff_until', when=gc.next|datetime_local('%d.%m.%Y %H:%M'))) }}
+          {%- else %}{{ t('backup_request.waits', why=t('conductor.gc_wait.' ~ gc.wait)) }}{% endif %}
+        </span>
+        <form action="/conductor/datastore/gc-now/withdraw" method="post">
+          <input type="hidden" name="pbs" value="{{ d.host }}">
+          <input type="hidden" name="store" value="{{ d.store }}">
+          <input type="hidden" name="next" value="/clusters/{{ cluster.slug }}#overview">
+          <button type="submit" class="breq-x" title="{{ t('backup_request.withdraw') }}" aria-label="{{ t('backup_request.withdraw') }}">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+          </button>
+        </form>
+      </div>
+      {%- endif %}
+    </fieldset>
+    {%- endif %}
+
     {%- set tk = d.takeover %}
     <fieldset class="dash-section conductor-takeover" id="conductor-takeover-{{ dom_id }}">
       <legend>{{ t('takeover.box_title') }}</legend>

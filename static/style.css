@@ -5525,6 +5525,9 @@ button.topo-light:hover { transform: none; box-shadow: none; background: var(--p
 /* — Backup conductor: switching a datastore to active (takeover) and handing it back —
    The box in the datastore dialog and the two confirm boxes; headings in the border. */
 .conductor-takeover { margin: var(--gap) 0; box-shadow: none; }
+.conductor-gc-line { margin: 0; font-size: 0.85rem; }
+.conductor-gc-asked { margin-top: 6px; font-size: 0.85rem; }
+.conductor-gc .dash-section-actions form { margin: 0; display: flex; }
 .conductor-takeover-state { margin: 0 0 4px; font-size: 0.85rem; }
 .conductor-takeover-warn { margin: 0 0 8px; color: var(--warn); font-size: 0.82rem; font-weight: 600; }
 .conductor-takeover-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }

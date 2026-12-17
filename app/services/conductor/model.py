@@ -160,6 +160,9 @@ class Datastore:
     verify_read_threads: int | None = None
     # Whether the PBS takes `read-threads` at all (4.1 on, `pbs_release`); an older one refuses the parameter.
     read_threads_known: bool = True
+    # A GC an admin asked for ahead of the interval (`gc_request`): when, while the request is open. It makes
+    # the GC due at once; every other rule stays.
+    gc_requested_at: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)

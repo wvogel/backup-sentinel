@@ -261,6 +261,27 @@ def _gc_times() -> dict[tuple[str, str], dict[str, Any]]:
         return {}
 
 
+def _gc_now(row: Mapping[str, Any], times: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """The box "Garbage Collection" of an active datastore's dialog (None for any other): the last GC, what
+    comes next and the request "GC jetzt". `asked` is the open request by the stored row (the last tick may
+    not know it yet: then `wait` is None and the box only says it was asked for)."""
+    if row.get("mode") != "active":
+        return None
+    from app.services.conductor import gc_request
+
+    times = times or {}
+    asked = gc_request.open_request(row.get("gc_requested_at"), times.get("last"), datetime.now(UTC))
+    return {
+        "known": bool(times),
+        "last": times.get("last"),
+        "running": bool(times.get("running")),
+        "next": times.get("next"),
+        "hold": times.get("hold"),
+        "asked": asked,
+        "wait": times.get("wait") if asked and times.get("requested") else None,
+    }
+
+
 def _datastores(
     topology: Mapping[str, Any],
     connections: list[dict[str, Any]],
@@ -326,6 +347,7 @@ def _datastores(
                     "row": row,
                     "gc": _inherited(inh, "gc_interval_days", host),
                     "gc_times": gc_times.get((host, store)),  # last and next GC, for the diagram's tooltip
+                    "gc_now": _gc_now(row, gc_times.get((host, store))),
                     "verify": _inherited(inh, "verify_recheck_days", host),
                     "verify_every": _inherited(inh, "verify_every_days", host),
                     "read_threads": _read_threads(host),

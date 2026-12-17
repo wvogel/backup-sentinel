@@ -1396,6 +1396,8 @@ def _gc_interval_passed(ctx: _Ctx, d: Datastore) -> bool:
     """Due after its interval, unless a failed GC holds it back (`not_before`)."""
     if _held_back(ctx, "gc", (*d.key, "", "")):
         return False
+    if d.gc_requested_at is not None:  # asked for ("GC jetzt"): due at once, every other rule stays
+        return True
     now = ctx.state.now
     return d.last_gc_end is None or now - d.last_gc_end >= timedelta(days=d.gc_interval_days)
 
@@ -1416,6 +1418,39 @@ def _plan_gcs(ctx: _Ctx) -> None:
         idle = not ctx.occ.heavy(d.key) and not ctx.occ.count(d.key, "prune")
         if _gc_due(ctx, d) and idle and not ctx.occ.chosen("prune", d.key):
             ctx.emit(Action(kind="start_gc", ds=d.key))
+
+
+def gc_hold(state: State, key: DsKey) -> str:
+    """Why the datastore's GC does not start with this plan ("" = it starts), for a GC on request: the first
+    match of "not_active", "unknown", "global_stop", "global_pause", "pbs_maintenance", "running", "backoff",
+    "pull" (an interrupted pull into it waits), "not_due" (nobody asked and the interval has not passed), a
+    heavy task's kind ("backup", "sync", "verify", "restore") or "prune"."""
+    ctx = _run(state)
+    d = ctx.datastores.get(key)
+    if d is None or d.mode != "active":  # a dry run plans the GC too, but starts none
+        return "not_active"
+    if any(a.kind == "start_gc" and a.ds == key for a in ctx.actions):
+        return ""
+    if not d.known:
+        return "unknown"
+    if state.global_stopped:
+        return "global_stop"
+    if _active(state.global_pause_until, state.now):
+        return "global_pause"
+    if _pbs_held(ctx, key[0]):
+        return "pbs_maintenance"
+    if any(t.kind == "gc" and t.ds == key for t in state.tasks):
+        return "running"
+    if _held_back(ctx, "gc", (*key, "", "")):
+        return "backoff"
+    if _waiting_pulls(ctx, key):
+        return "pull"
+    if not _gc_interval_passed(ctx, d):
+        return "not_due"
+    for kind in _HEAVY:
+        if kind != "gc" and ctx.occ.count(key, kind):
+            return kind
+    return "prune"
 
 
 # --- protection follows the source ---

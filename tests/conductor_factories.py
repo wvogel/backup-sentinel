@@ -68,8 +68,10 @@ def ds(
     verify_every_days=0,
     verify_read_threads=None,
     read_threads_known=True,
+    gc_requested_at=None,
 ):
     return Datastore(
+        gc_requested_at=gc_requested_at,
         verify_every_days=verify_every_days,
         verify_read_threads=verify_read_threads,
         read_threads_known=read_threads_known,

@@ -262,6 +262,7 @@ _DATASTORE_FIELDS = {
     "verify_every_days",
     "verify_read_threads",
     "active_since",
+    "gc_requested_at",
 }
 _DATASTORE_DEFAULTS: dict[str, Any] = {
     "mode": "off",
@@ -270,6 +271,7 @@ _DATASTORE_DEFAULTS: dict[str, Any] = {
     "verify_recheck_days": None,
     "verify_every_days": None,
     "verify_read_threads": None,
+    "gc_requested_at": None,
 }
 _ROUTE_KEYS = ("src_host", "src_store", "src_ns", "dst_host", "dst_store", "dst_ns")
 _ROUTE_FIELDS = {*_ROUTE_KEYS, "remote_name", "windows", "cycle_start", "rate_in"}

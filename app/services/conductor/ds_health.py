@@ -108,17 +108,30 @@ def gc_state(state: State, d: Datastore) -> dict[str, Any] | None:
 
 def gc_times(state: State, d: Datastore) -> dict[str, Any]:
     """When the datastore's garbage collection last ended and when the next one may start, for the diagram:
-    {"last" (None: no successful one known), "running", "next", "due", "hold"}. `next` is the earliest start by
+    {"last" (None: no successful one known), "running", "next", "due", "hold", "requested", "wait"}. `next` is the earliest start by
     the planner's rule (the interval after the last success, or the back-off after a failed one), only where
     Backup Sentinel starts the GC itself (mode active) and none runs; `due` says that moment has come (it starts
-    once the datastore is idle); `hold` the end of the wait for an interrupted pull (`planner.pull_waits`)."""
-    out: dict[str, Any] = {"last": d.last_gc_end, "running": False, "next": None, "due": False, "hold": None}
+    once the datastore is idle); `hold` the end of the wait for an interrupted pull (`planner.pull_waits`);
+    `requested` when an admin asked for a GC that is still open (`gc_request`) and `wait` why that one does not
+    start with this plan (`planner.gc_hold`, "" = it starts; None without a request)."""
+    out: dict[str, Any] = {
+        "last": d.last_gc_end,
+        "running": False,
+        "next": None,
+        "due": False,
+        "hold": None,
+        "requested": d.gc_requested_at,
+        "wait": None,
+    }
     if any(t.kind == "gc" and t.ds == d.key for t in state.tasks):
         out["running"] = True
         return out
     if d.mode != "active" or d.gc_interval_days <= 0:
         return out
     at = d.last_gc_end + timedelta(days=d.gc_interval_days) if d.last_gc_end is not None else state.now
+    if d.gc_requested_at is not None:  # asked for: due at once (a back-off after a failed one still counts)
+        at = state.now
+        out["wait"] = planner.gc_hold(state, d.key)
     retry = state.not_before.get(("gc", (*d.key, "", "")))
     if retry is not None and retry > state.now:
         at = max(at, retry)

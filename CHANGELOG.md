@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.33.0] - 2026-12-17
+
+### Added
+
+- **GC now.** The dialog of a datastore Backup Sentinel conducts (active) has a box *Garbage collection* with the
+  last GC, the earliest next one and the button *GC now* for admins. A click makes the GC due at once instead of
+  after its interval and changes nothing else: it starts as soon as the datastore is idle (no backup, sync, verify,
+  restore test or prune), still waits for an interrupted pull into the datastore and for the back-off after a
+  failed GC, and stop, pause and PBS maintenance hold it as before. The box says what the request waits for and
+  lets an admin take it back; a request expires after 24 hours, and a GC that already runs is never aborted. The
+  datastore's tooltip in the diagram names the request. Requests and withdrawals are in the settings audit log
+  (`conductor.gc_now`; migration 55, `conductor_datastore.gc_requested_at`).
+
 ## [v4.32.0] - 2026-12-16
 
 ### Added

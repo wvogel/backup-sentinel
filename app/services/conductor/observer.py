@@ -35,6 +35,7 @@ from app.services.backup_location import connection_location
 from app.services.conductor import (
     app_defaults,
     cadence,
+    gc_request,
     job_retention,
     maintenance,
     offsite_ids,
@@ -2452,6 +2453,7 @@ def _observe(now: datetime) -> Observation:
                 # Asked only of a PBS that answered this tick (kept an hour): an older one refuses the parameter.
                 read_threads_known=known and pbs_release.takes_read_threads(key[0], by_host.get(key[0], [])),
                 last_gc_end=last_gc_end,
+                gc_requested_at=gc_request.open_request(row.get("gc_requested_at"), last_gc_end, now),
                 known=known,
                 pull_namespaces=frozenset(p[2] for p in pulled if p[:2] == key),
             )

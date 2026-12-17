@@ -104,6 +104,20 @@ def test_gc_on_the_destination_waits_for_an_interrupted_pull_and_says_so() -> No
     assert pull_waits(gc_state(None)) == []
 
 
+def test_a_gc_on_request_waits_for_the_interrupted_pull_too() -> None:
+    from app.services.conductor import ds_health
+    from app.services.conductor.planner import gc_hold
+
+    first = NOW - timedelta(days=2)
+    s = gc_state(first)
+    asked = replace(ds(DS_B, last_gc_end=NOW - timedelta(days=1)), gc_requested_at=NOW - timedelta(minutes=5))
+    s = replace(s, datastores=(ds(DS_A), asked, ds(DS_C)))
+    assert gcs(plan(s)) == [DS_A, DS_C]
+    assert gc_hold(s, DS_B) == "pull"
+    times = ds_health.gc_times(s, asked)
+    assert (times["wait"], times["hold"]) == ("pull", first + timedelta(days=GC_HOLD_FOR_PULL_DAYS))
+
+
 def test_the_gc_hold_ends_after_fourteen_days_from_the_first_abort() -> None:
     almost = gc_state(NOW - timedelta(days=GC_HOLD_FOR_PULL_DAYS) + timedelta(minutes=1))
     assert DS_B not in gcs(plan(almost))
