@@ -109,6 +109,22 @@ class RestoreLaneTests(Texts):
         self.assertEqual(out["planned"][0]["end"], NOW)
         self.assertIn("wartet noch", out["planned"][0]["tip"])
 
+    def test_a_wait_whose_run_was_deleted_does_not_wait_any_more(self):
+        at = NOW - timedelta(hours=1)
+        out = rt.shape([gate_row(1, at, "restore_wait_busy_slow")], [], SINCE, UNTIL, NOW, NAMES, BERLIN, {100: "web"})
+        (bar,) = out["planned"]
+        self.assertEqual(bar["end"], at)
+        self.assertNotIn("wartet noch", bar["tip"])
+        self.assertIn("Lauf gelöscht", bar["tip"])
+        self.assertIn("web vm/100", bar["tip"])  # the guest's name, though the run is gone
+
+    def test_a_wait_whose_run_left_the_queue_does_not_wait_any_more(self):
+        at = NOW - timedelta(hours=1)
+        out = shape([gate_row(1, at, "restore_wait_busy_slow")], [run(status="cancelled")])
+        self.assertEqual(out["planned"][0]["end"], at)
+        self.assertNotIn("wartet noch", out["planned"][0]["tip"])
+        self.assertNotIn("Lauf gelöscht", out["planned"][0]["tip"])
+
     def test_decision_row_says_why_it_waits(self):
         (row,) = shape([gate_row(1, NOW - timedelta(hours=1), "restore_wait_gc")], [run()])["rows"]
         self.assertEqual(row["reason"], "Restore-Test wartet: GC läuft auf pbs-a | store-a")

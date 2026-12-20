@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.47.1] - 2026-12-20
+
+### Fixed
+
+- **The timeline showed a deleted restore test as still waiting.** A held test's bar ran on to "now" until
+  its run started or ended; a run that was deleted (or left the queue otherwise) never did either. Such a
+  wait is now shown at its moment only, says that its run was deleted, and names the guest.
+
 ## [v4.47.0] - 2026-12-20
 
 ### Added

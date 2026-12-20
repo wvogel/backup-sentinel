@@ -99,8 +99,12 @@ def shape(
     now: datetime,
     names: Mapping[str, str],
     tz: tzinfo,
+    guests: Mapping[int, str] | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
-    """The lane's bar sources and the table rows (see the module docstring)."""
+    """The lane's bar sources and the table rows (see the module docstring). A wait ends with the next
+    decision for its run or the run's start or end; a wait whose run was deleted, or is no longer queued,
+    ended unseen and is shown at its moment only, never as "still waiting". `guests`: vmid -> name, for the
+    rows of a deleted run."""
     runs_by_id = {int(r["id"]): r for r in runs}
     by_run: dict[int, list[Mapping[str, Any]]] = {}
     for row in sorted(rows, key=lambda r: (r["decided_at"], r["id"])):
@@ -117,6 +121,7 @@ def shape(
             store = row["store"]
             words = reason_words(row["reason"], store, pbs)
             wait = is_wait(row["reason"]) and row["kind"] == KIND
+            over = False
             start = row["decided_at"]
             end = start
             stops: list[datetime] = []
@@ -125,13 +130,21 @@ def shape(
                 for moment in ((run or {}).get("started_at"), (run or {}).get("finished_at")):
                     if moment is not None and moment >= start:
                         stops.append(moment)
-                end = min(stops) if stops else max(now, start)
+                # nothing ends it, yet the run is deleted or no longer queued: it does not wait any more
+                over = not stops and (run is None or run.get("status") != "queued")
+                end = min(stops) if stops else (start if over else max(now, start))
             guest, group = _guest_label(run, row["grp"])
+            if run is None and not group:  # a deleted run: the guest's name from the cluster's guests
+                vmid = str(row["grp"]).rpartition("/")[2]
+                known = (guests or {}).get(int(vmid)) if vmid.isdigit() else None
+                guest, group = (known, row["grp"]) if known else (guest, group)
             where = place(pbs, store, row["ns"] or "")
             what = t("conductor.restore_gate.what")
             state = state_text(row, words)
             reason = decision_reason(row["reason"], store, pbs)
             if not wait:
+                times = _clock(start, tz, True)
+            elif over:
                 times = _clock(start, tz, True)
             elif not stops:  # still waiting
                 times = t("conductor.restore_gate.waiting_since", start=_clock(start, tz, True))
@@ -139,6 +152,8 @@ def shape(
                 other_day = end.astimezone(tz).date() != start.astimezone(tz).date()
                 times = f"{_clock(start, tz, True)} – {_clock(end, tz, other_day)}"
             tip = "\n".join([f"{what}: {guest}" + (f" {group}" if group else ""), times, where, state, reason])
+            if wait and over and run is None:
+                tip += "\n" + t("conductor.restore_gate.run_gone")
             if since <= row["decided_at"] < until:
                 held = wait and row["mode"] == "active"
                 table.append(
@@ -232,7 +247,11 @@ def load(
     rows = db_conductor_restore.gate_rows_between(cluster_id, since - LOOKBACK, until)
     ids = sorted({i for r in rows if (i := _run_id(r)) is not None})
     runs = db_conductor_restore.cluster_runs_between(cluster_id, since, until, ids)
-    return shape(rows, runs, since, until, now, names, tz or ZoneInfo(DEFAULT_TIMEZONE))
+    from app.services.conductor import guest_names
+
+    return shape(
+        rows, runs, since, until, now, names, tz or ZoneInfo(DEFAULT_TIMEZONE), guest_names.of_cluster(cluster_id)
+    )
 
 
 def queue_text(note: Mapping[str, Any] | None) -> str:

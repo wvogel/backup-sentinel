@@ -2237,6 +2237,7 @@
   "conductor.restore_gate.starts": "Restore test may start: nothing on {store} holds it",
   "conductor.restore_gate.free": "nothing on {store} holds it",
   "conductor.restore_gate.waiting_since": "{start} – still waiting",
+  "conductor.restore_gate.run_gone": "Run deleted",
   "conductor.restore_gate.wait.unknown_datastore": "{store} cannot be read right now",
   "conductor.restore_gate.wait.global_stop": "the conductor is stopped globally",
   "conductor.restore_gate.wait.global_pause": "the conductor is paused globally",

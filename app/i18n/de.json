@@ -2237,6 +2237,7 @@
   "conductor.restore_gate.starts": "Restore-Test darf starten: auf {store} hält ihn nichts auf",
   "conductor.restore_gate.free": "auf {store} hält ihn nichts auf",
   "conductor.restore_gate.waiting_since": "{start} – wartet noch",
+  "conductor.restore_gate.run_gone": "Lauf gelöscht",
   "conductor.restore_gate.wait.unknown_datastore": "{store} ist gerade nicht lesbar",
   "conductor.restore_gate.wait.global_stop": "der Ablauf ist global gestoppt",
   "conductor.restore_gate.wait.global_pause": "der Ablauf ist global pausiert",
