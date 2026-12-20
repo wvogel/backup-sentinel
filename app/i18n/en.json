@@ -1697,6 +1697,7 @@
   "conductor.rt_note_ds_dry": "Prune, GC and verify on the datastores in dry run are only planned.",
   "conductor.rt_ds_dry": "dry run",
   "conductor.rt_legend_foreign": "lined: not started by Backup Sentinel",
+  "conductor.rt_pull_copied": "Transferred: {size}",
   "conductor.rt_gc_freed": "Freed: {size}",
   "conductor.rt_gc_pending": "Not removable yet (PBS's 24-hour grace): {size}",
   "conductor.rt_gc_short_pending": "{removed} · {pending} after 24 h",

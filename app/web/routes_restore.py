@@ -765,12 +765,13 @@ def update_vm_restore_policy(
             ),
         )
         conn.commit()
-    # Enabling auto on a VM that was never successfully restored should enter the
-    # queue right now (not wait for the next sync tick, and not be skipped while a
-    # restore is already running). Enqueue directly, then kick the drain.
+    # A VM that is due with these settings (auto switched on, a shorter cadence) and one that was never
+    # successfully restored enter the queue right now: not at the next hourly pass, and not skipped while a
+    # restore is already running (then no pass starts). Enqueue directly, then kick the drain.
     if auto_restore_enabled:
         try:
-            db_restore.enqueue_if_never_passed(vm_id, trigger="scheduled")
+            if db_restore.enqueue_if_due(vm_id, trigger="scheduled") is None:
+                db_restore.enqueue_if_never_passed(vm_id, trigger="scheduled")
         except Exception as exc:
             logger.debug("eager enqueue after policy save failed: %s", exc)
         try:

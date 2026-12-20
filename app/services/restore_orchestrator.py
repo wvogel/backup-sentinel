@@ -1078,6 +1078,12 @@ def run_restore_queue() -> None:
         recover_stuck_runs(server, config)
         enqueue_due(server, config)
         drain(config, server)
+        # A drain lasts as long as its restores (hours), and while one runs no other pass starts: guests that
+        # became due meanwhile (a cadence shortened on several guests, one after the other) were queued only by
+        # the next hourly pass. One more look after the drain; once only, so a run that is dequeued at once can
+        # never spin here.
+        if not restore_config.queue_paused() and enqueue_due(server, config):
+            drain(config, server)
     except Exception as exc:
         logger.error("restore queue processing failed: %s", exc)
         # the whole pass failed (the restore host does not answer, ...): nothing of the queue starts

@@ -839,7 +839,10 @@ def list_own_tasks(since: datetime) -> list[dict[str, Any]]:
 _OWN_TASK_COLUMNS = (
     "id, pbs_host, store, ns, grp, kind, upid, started_at, ended_at, ok, detail, snapshot_time, cluster_id, log_excerpt,"
     " src_host, src_store, src_ns, route_id,"  # a running pull's end: its source snapshot's disks, its route's windows
-    " gc_removed_bytes, gc_pending_bytes"  # what an ended GC freed
+    " gc_removed_bytes, gc_pending_bytes,"  # what an ended GC freed
+    # what an ended pull fetched, all volumes together (NULL: its log was not read)
+    " CASE WHEN pull_fetched IS NULL THEN NULL ELSE (SELECT COALESCE(SUM((e->>'bytes')::bigint), 0)"
+    " FROM jsonb_array_elements(pull_fetched) e) END AS pull_bytes"
 )
 
 

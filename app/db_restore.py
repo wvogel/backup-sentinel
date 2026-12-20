@@ -489,6 +489,24 @@ _DUE_CANDIDATE_SQL = """
 """
 
 
+def enqueue_if_due(vm_id: int, trigger: str = "scheduled") -> int | None:
+    """Queue a run for ``vm_id`` if it is due by the same rule as the queue pass (`_DUE_CANDIDATE_SQL`: auto
+    enabled, no live run, its cadence or next-run time reached). Atomic, so it is safe to call the moment a
+    guest's settings are saved - also while a restore runs, when no queue pass starts: a cadence shortened on
+    several guests one after the other queued only the first (seen live). Returns the new run id, or None."""
+    due = _DUE_CANDIDATE_SQL.replace("ORDER BY v.id", "AND v.id = %s")
+    with connect() as conn, conn.cursor() as cur:
+        # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
+        cur.execute(
+            f"INSERT INTO restore_runs (vm_id, trigger, status)"  # nosec B608
+            f" SELECT d.vm_id, %s, 'queued' FROM ({due}) d RETURNING id",
+            (trigger, vm_id),
+        )
+        row = cur.fetchone()
+        conn.commit()
+        return row["id"] if row else None
+
+
 def due_auto_restore_candidates() -> list[dict[str, Any]]:
     """Enabled VMs whose cadence/next_run_at makes them due and which have no
     live run. The *auto-restorable* (3-tuple) filter is applied by the enqueue

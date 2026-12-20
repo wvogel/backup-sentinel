@@ -907,6 +907,7 @@ def timeline(
                 "excerpt": own.get("log_excerpt"),
                 "gc_removed": own.get("gc_removed_bytes"),  # what an ended GC freed (None: not read)
                 "gc_pending": own.get("gc_pending_bytes"),
+                "pull_bytes": own.get("pull_bytes"),  # what an ended pull fetched (None: not read)
                 "task_id": own["id"],
                 "upid": own.get("upid") or "",  # a running pull: what its log says now (`pbs_activity.pull`)
                 "cluster_id": own.get("cluster_id"),  # an own backup's cluster (its count is the cluster's)
@@ -1040,6 +1041,7 @@ def timeline(
                     "excerpt": task.get("log_excerpt"),
                     "gc_removed": task.get("gc_removed_bytes"),
                     "gc_pending": task.get("gc_pending_bytes"),
+                    "pull_bytes": task.get("pull_bytes"),
                 }
                 if task
                 else None,

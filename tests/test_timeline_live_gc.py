@@ -138,3 +138,16 @@ def test_a_finished_gc_says_what_it_freed() -> None:
         assert timeline_view.gc_freed({"gc_removed": None}) is None  # not read: nothing is claimed
     finally:
         set_language(DEFAULT_LANGUAGE)
+
+
+def test_a_finished_pull_says_what_it_copied() -> None:
+    set_language("en")
+    try:
+        done = {**bar(), "kind": "sync", "end": NOW, "ok": True, "pull_bytes": 152 * 1024**2}
+        assert "Transferred: 152 MiB" in timeline_view._real_tip(done, TZ, now=NOW).split("\n")
+        assert timeline_view.task_yield("sync", done)["short"] == "152 MiB"
+        assert timeline_view.task_yield("sync", {"pull_bytes": 0})["short"] == "0 B"  # nothing new to pull
+        assert timeline_view.task_yield("sync", {"pull_bytes": None}) is None  # its log was not read
+        assert timeline_view.task_yield("verify", {"pull_bytes": 5}) is None
+    finally:
+        set_language(DEFAULT_LANGUAGE)

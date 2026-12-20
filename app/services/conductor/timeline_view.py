@@ -412,6 +412,21 @@ def gc_freed(src: Mapping[str, Any] | None) -> dict[str, Any] | None:
     return {"short": short, "lines": lines}
 
 
+def pull_copied(src: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """What an ended own pull fetched over the line, as its log counts it volume by volume: {"short", "lines"}
+    like `gc_freed`. 0 B: PBS found nothing new to pull. None when the log was not read."""
+    size = (src or {}).get("pull_bytes")
+    if size is None:
+        return None
+    return {"short": format_size(int(size)), "lines": [t("conductor.rt_pull_copied", size=format_size(int(size)))]}
+
+
+def task_yield(kind: str, src: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """What an ended task brought, for the table's brackets and the bar's hover: a GC's freed space, a pull's
+    copied size."""
+    return gc_freed(src) if kind == "gc" else pull_copied(src) if kind == "sync" else None
+
+
 def log_block(task_id: int | None, excerpt: str | None) -> dict[str, Any] | None:
     """The stored log excerpt of an own task for the table: its lines (a left-out stretch as one translated marker
     line, `skip`) and the first line that says why (`reason`, "" when none does). None without an excerpt. The
@@ -499,7 +514,7 @@ def _active_decision(
         lines.append(_clock(d["decided_at"], tz, True))
     if where:
         lines.append(" → ".join(where))
-    freed = gc_freed(task) if kind == "gc" and not held else None
+    freed = task_yield(kind, task) if not held and (kind == "gc" or (task or {}).get("end") is not None) else None
     if freed:
         lines += freed["lines"]
     lines.append(f"{state}: {reason_line}" if held and reason_line else state)
@@ -584,7 +599,7 @@ def _real_tip(
             )
     if place:
         lines.append(place)
-    if kind == "gc" and end is not None and (freed := gc_freed(bar)):
+    if end is not None and (freed := task_yield(kind, bar)):
         lines += freed["lines"]
     if kind == "backup" and bar.get("node"):  # a datastore's lane has a line per node: say which
         lines.append(t("conductor.rt_node", node=bar["node"]))
@@ -1190,7 +1205,7 @@ def _real_jobs(
                 if result in ("ok", "failed", "running")
                 else _outcome_text(result, str(r.get("detail") or ""), why=True),
                 "failed": result == "failed",
-                "freed": gc_freed(r) if kind == "gc" and result == "ok" else None,
+                "freed": task_yield(kind, r) if result == "ok" or (kind == "sync" and r.get("end")) else None,
                 "at": r["start"],
                 "task_id": r.get("task_id"),
                 "detail": str(r.get("detail") or ""),

@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.36.0] - 2026-12-20
+
+### Added
+
+- **What a pull copied.** The table of the run and the hover of the bar name the size an ended pull of Backup
+  Sentinel transferred (the sum of its volumes by the task log), in brackets like a GC's freed space. *0 B*
+  says that PBS found nothing new to pull.
+
+### Fixed
+
+- **A guest that becomes due by its settings is queued at once.** The restore queue was filled only at the start
+  of a pass, and no pass starts while a restore runs. A cadence shortened on several guests one after the other
+  started the first guest's test; the others were not queued until the next hourly pass. Saving a guest's
+  restore settings now queues it right away when it is due with them, also while a restore runs, and a pass
+  looks once more for due guests when its drain ends.
+
 ## [v4.35.1] - 2026-12-20
 
 ### Fixed

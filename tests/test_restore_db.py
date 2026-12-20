@@ -53,6 +53,34 @@ class RestoreDbTestCase(unittest.TestCase):
         # Already has an active (queued) run → skipped.
         self.assertIsNone(db_restore.enqueue_if_never_passed(self.vm_id))
 
+    def _policy(self, cadence: str, tested_days_ago: int, auto: bool = True) -> None:
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO vm_policies (vm_id, owner_name, criticality, rpo_hours, auto_restore_enabled,"
+                " restore_cadence) VALUES (%s, 'unassigned', 'medium', 24, %s, %s) ON CONFLICT (vm_id) DO UPDATE"
+                " SET auto_restore_enabled = EXCLUDED.auto_restore_enabled, restore_cadence = EXCLUDED.restore_cadence",
+                (self.vm_id, auto, cadence),
+            )
+            cur.execute("DELETE FROM restore_tests WHERE vm_id = %s", (self.vm_id,))
+            cur.execute(
+                "INSERT INTO restore_tests (vm_id, tested_at, result, recovery_type, duration_minutes, evidence_note,"
+                " created_at) VALUES (%s, CURRENT_DATE - %s::int, 'passed', 'auto-full-vm', 1, '', NOW())",
+                (self.vm_id, tested_days_ago),
+            )
+            conn.commit()
+
+    def test_a_guest_that_is_due_by_its_settings_is_queued_at_once_and_only_once(self) -> None:
+        # Seen live: the cadence of several guests was shortened while a restore ran - none of them was queued.
+        self._policy("halfyear", 48)
+        self.assertIsNone(db_restore.enqueue_if_due(self.vm_id))  # tested 48 days ago, due after 182
+        self._policy("month", 48)
+        rid = db_restore.enqueue_if_due(self.vm_id)
+        self.assertEqual(db_restore.get_run(rid)["status"], "queued")
+        self.assertIsNone(db_restore.enqueue_if_due(self.vm_id))  # it has a live run
+        db_restore.update_run(rid, status="cancelled")
+        self._policy("month", 48, auto=False)
+        self.assertIsNone(db_restore.enqueue_if_due(self.vm_id))  # auto is off
+
     def test_enqueue_if_never_passed_skips_after_a_pass(self) -> None:
         db_restore.record_run_result(
             db_restore.create_run(self.vm_id), self.vm_id, "passed", duration_seconds=1, status="passed"
