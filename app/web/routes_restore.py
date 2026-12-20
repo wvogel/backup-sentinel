@@ -421,11 +421,19 @@ def restore_runs(request: Request) -> HTMLResponse:
         # still running — show "loading", not "unreachable".
         host_loading = snap["data"] is None and snap["error"] is None
     # --- conductor (stage 5): why a queued restore test waits (the gate's last answer, in memory) ---
-    queue_notes = {
-        r["id"]: text
-        for r in runs
-        if r["status"] == "queued" and (text := restore_timeline.queue_text(restore_gate.queue_note(r["id"])))
-    }
+    gate_notes = {r["id"]: note for r in runs if r["status"] == "queued" and (note := restore_gate.queue_note(r["id"]))}
+    queue_notes = {}
+    if gate_notes:
+        from app.services.conductor import guest_names
+
+        label = guest_names.labeller()  # one lookup of the guests' names for all notes
+        pbs_names: dict[str, str] = {}
+        for run_id, note in gate_notes.items():
+            host = str(note.get("pbs") or "")
+            if host not in pbs_names:
+                pbs_names[host] = restore_timeline.pbs_name(host)
+            if text := restore_timeline.queue_text({**note, "pbs_name": pbs_names[host]}, label=label):
+                queue_notes[run_id] = text
     # ... and why the queue itself did not start one on its last pass (its source unreadable, no room)
     for r in runs:
         if r["status"] == "queued" and (wait := restore_orchestrator.queue_wait(r["id"])):

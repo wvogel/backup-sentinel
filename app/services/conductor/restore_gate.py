@@ -67,6 +67,9 @@ class GateAnswer:
     reason: str
     mode: str
     group: GroupKey | None
+    # What the run waits for, when it is a task: (kind, namespace, group, started, upid); started None for a
+    # task the last plan has only just started.
+    holder: tuple[str, str, str, datetime | None, str] | None = None
 
 
 _NOT_GATED = GateAnswer(hold=False, reason="", mode="off", group=None)
@@ -198,15 +201,18 @@ def check(run: Mapping[str, Any], plan: Any, *, now: datetime | None = None) -> 
         queued_at=run.get("queued_at") or queued.get("queued_at") or now,
         scheduled=scheduled,
     )
+    holder = None
     try:
-        reason = _reason(want, mode, now)
+        reason, holder = _reason(want, mode, now)
     except Exception:
         _log_once(
             _errors_logged, "after_mode", "Conductor: restore gate failed; restore tests from active datastores wait"
         )
         reason = WAIT_ERROR
     waits = reason not in (planner.RESTORE_START, planner.RESTORE_NOT_CONDUCTED)
-    answer = GateAnswer(hold=waits and mode == "active" and scheduled, reason=reason, mode=mode, group=group)
+    answer = GateAnswer(
+        hold=waits and mode == "active" and scheduled, reason=reason, mode=mode, group=group, holder=holder
+    )
     try:
         record(run_id, want, reason, mode, now)
     except Exception:
@@ -246,13 +252,29 @@ def _notify_held(run_id: int, group: GroupKey, reason: str) -> None:
         _log_once(_errors_logged, "notify", "Conductor: notifying a held restore test failed")
 
 
-def _reason(want: RestoreWant, mode: str, now: datetime) -> str:
-    """The planner's reason on the last tick's state, with the source datastore's fresh mode."""
+_HOLDER_KINDS = {"restore_wait_gc": ("gc",), "restore_wait_busy_slow": ("verify", "restore", "sync", "backup", "gc")}
+Holder = tuple[str, str, str, datetime | None, str]
+
+
+def _holder(tasks: Any, key: tuple[str, str], reason: str) -> Holder | None:
+    """The running task a waiting run waits for: of the kinds that make this reason, the one that holds
+    longest (a verify before a pull before a backup), and of those the one started first."""
+    for kind in _HOLDER_KINDS.get(reason, ()):
+        mine = [t for t in tasks if t.kind == kind and (t.ds == key or t.src == key)]
+        if mine:
+            task = min(mine, key=lambda t: t.started)
+            return (task.kind, task.ns, task.group, task.started, task.upid)
+    return None
+
+
+def _reason(want: RestoreWant, mode: str, now: datetime) -> tuple[str, Holder | None]:
+    """The planner's reason on the last tick's state, with the source datastore's fresh mode; and the task
+    the run waits for, when the reason is one."""
     from app.services.conductor import engine  # engine imports observer, observer imports this module
 
     last = _tick(engine.last())
     if last is None or now - last[0].state.now > GATE_MAX_AGE:
-        return WAIT_UNKNOWN
+        return WAIT_UNKNOWN, None
     obs, actions = last
     # Judged alone: the queue starts one run at a time, so another queued want (skipped before the gate, e.g.
     # by the disk check) must not take the slot; and the drain only asks when no restore run is active, so a
@@ -272,23 +294,24 @@ def _reason(want: RestoreWant, mode: str, now: datetime) -> str:
     key = (want.group[0], want.group[1])
     store = next((d for d in state.datastores if d.key == key), None)
     if store is None:  # the tick has not seen this datastore yet (just switched on)
-        return WAIT_UNKNOWN
+        return WAIT_UNKNOWN, None
     if store.mode != mode:
         state = replace(state, datastores=tuple(replace(d, mode=mode) if d.key == key else d for d in state.datastores))
         store = replace(store, mode=mode)
     verdict = planner.restore_verdict(state, want)
     if not verdict.start:
-        return verdict.reason
+        return verdict.reason, _holder(state.tasks, key, verdict.reason)
     # What the last real plan started (the executor may have started it a moment ago; the next tick's
     # observation shows it running): a GC there, or on a slow datastore anything heavy reading or writing it.
     for a in actions:
         if a.kind == "start_gc" and a.ds == key:
-            return "restore_wait_gc"
+            return "restore_wait_gc", ("gc", "", "", None, "")
     if store.slow:
         for a in actions:
             if a.kind.startswith("start_") and (a.ds == key or a.src == key):
-                return "restore_wait_busy_slow"
-    return verdict.reason
+                just = (a.kind.removeprefix("start_"), str(getattr(a, "ns", "") or ""), str(a.group or ""), None, "")
+                return "restore_wait_busy_slow", just
+    return verdict.reason, None
 
 
 def _ended_reads(at: datetime) -> set[tuple[tuple[str, str], str, str]]:
@@ -458,7 +481,8 @@ def running_tasks(observed: Iterable[Task], conns: list[Mapping[str, Any]]) -> l
 
 
 def queue_note(run_id: int) -> dict[str, Any] | None:
-    """The gate's last answer for a queued run while it waits: {"reason", "mode", "store"}; None otherwise
+    """The gate's last answer for a queued run while it waits: {"reason", "mode", "store", "pbs"} and, when it
+    waits for a task, "holder" (kind, ns, group, started, upid); None otherwise
     (never asked since the start, not gated, or allowed to start)."""
     with _lock:
         answer = _answers.get(run_id)
@@ -466,4 +490,13 @@ def queue_note(run_id: int) -> dict[str, Any] | None:
         return None
     if answer.reason in (planner.RESTORE_START, planner.RESTORE_NOT_CONDUCTED, ""):
         return None
-    return {"reason": answer.reason, "mode": answer.mode, "store": answer.group[1], "pbs": answer.group[0]}
+    note: dict[str, Any] = {
+        "reason": answer.reason,
+        "mode": answer.mode,
+        "store": answer.group[1],
+        "pbs": answer.group[0],
+    }
+    if answer.holder is not None:
+        kind, ns, group, started, upid = answer.holder
+        note["holder"] = {"kind": kind, "ns": ns, "group": group, "started": started, "upid": upid}
+    return note

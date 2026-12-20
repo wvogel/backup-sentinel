@@ -128,6 +128,51 @@ def restore_status_tooltip(run: dict) -> str:
     return (head + "\n" + "\n".join(lines)).strip() if lines else head
 
 
+_CARD_ICONS = {"passed": "✓", "failed": "✗", "error": "!", "limited": "◐", "held": "‖", "cancelled": "⊘"}
+
+
+def restore_status_card(run: dict) -> dict | None:
+    """The same breakdown as ``restore_status_tooltip``, in parts, for the hover card of a finished run: the
+    result, one row per probed IP with a chip per check (and when it first answered, counted from the VM's
+    start), then the notes. None for a run with nothing but its result word (the plain tooltip does)."""
+    from app.i18n import t
+    from app.services.restore_notes import localize
+
+    status = (run.get("result") or run.get("status") or "").strip()
+    checks = run.get("checks")
+    if not isinstance(checks, dict) or status not in _CARD_ICONS:
+        return None
+    head = t(f"cluster.result_{status}") if status in ("passed", "limited", "failed") else t(f"restore.result_{status}")
+    card: dict = {"status": status, "icon": _CARD_ICONS[status], "head": head, "error": "", "rows": [], "notes": []}
+    if checks.get("error"):
+        card["error"] = localize(str(checks["error"]), t)
+        return card
+    times = checks.get(SINCE_BOOT) if isinstance(checks.get(SINCE_BOOT), dict) else {}
+    for ip, r in checks.items():
+        if not isinstance(r, dict) or "icmp" not in r:
+            continue
+        found = [("ICMP", "ICMP", r.get("icmp"))]
+        if "arp" in r:
+            found.append(("ARP", "ARP", bool(r.get("arp"))))
+        found += [(f":{port}", f"TCP {port}", bool(ok)) for port, ok in (r.get("ports") or {}).items()]
+        chips = [
+            {"label": label, "ok": ok, "since": fmt_since(times.get(key)) if ok else ""} for label, key, ok in found
+        ]
+        card["rows"].append({"ip": ip, "chips": chips, "alive": any(ch["ok"] for ch in chips)})
+    card["rows"].sort(key=lambda row: not row["alive"])  # the address that answered first
+    for key, label, warn in (
+        (AGENT_NOTE, t("restore.note_agent"), False),
+        (DNS_NOTE, "DNS", False),
+        (CPU_NOTE, "CPU", True),
+        (EFI_NOTE, "EFI", True),
+        (ACTIVITY_NOTE, "VM", False),
+    ):
+        said = checks.get(key)
+        if isinstance(said, str) and said:
+            card["notes"].append({"label": label, "lines": localize(said, t).split("; "), "warn": warn})
+    return card if card["rows"] or card["notes"] else None
+
+
 def _clock(seconds: float) -> str:
     s = max(0, int(seconds))
     h, rest = divmod(s, 3600)
@@ -344,6 +389,7 @@ def restore_phase_timings(run: dict) -> list[dict]:
 
 templates.env.filters["datetime_local"] = datetime_local
 templates.env.filters["restore_status_tooltip"] = restore_status_tooltip
+templates.env.filters["restore_status_card"] = restore_status_card
 templates.env.filters["restore_eta"] = restore_eta_text
 
 

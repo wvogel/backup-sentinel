@@ -242,6 +242,41 @@ class RestoreLaneTests(Texts):
         )
         self.assertEqual(rt.queue_text(None), "")
 
+    def test_queue_text_names_the_task_it_waits_for(self):
+        from datetime import UTC, datetime
+        from unittest import mock
+        from zoneinfo import ZoneInfo
+
+        tz, now = ZoneInfo("UTC"), datetime(2026, 1, 5, 20, 0, tzinfo=UTC)
+        started = datetime(2026, 1, 5, 9, 37, tzinfo=UTC)
+        holder = {"kind": "verify", "ns": "", "group": "vm/103", "started": started, "upid": "UPID:x"}
+        note = {
+            "reason": "restore_wait_busy_slow",
+            "mode": "active",
+            "store": "store-a",
+            "pbs": HOST,
+            "pbs_name": HOST,
+            "holder": holder,
+        }
+        where = f"{HOST} | store-a"
+
+        def shown(key):
+            return f"NAME {tuple(key)[3]}"
+
+        with mock.patch.object(rt, "_holder_end", return_value=None):
+            self.assertIn("Wartet auf Verify ", rt.queue_text(note, now, tz, shown))
+            self.assertTrue(rt.queue_text(note, now, tz, shown).endswith(f"vm/103 auf {where} (läuft seit 09:37)"))
+            just = {**note, "holder": {**holder, "started": None}}
+            self.assertTrue(rt.queue_text(just, now, tz, shown).endswith(f"vm/103 auf {where}"))
+        with mock.patch.object(rt, "_holder_end", return_value=datetime(2026, 1, 5, 22, 30, tzinfo=UTC)):
+            said = rt.queue_text(note, now, tz, shown)
+            self.assertTrue(said.startswith("Wartet voraussichtlich bis 22:30 auf Verify "), said)
+            self.assertTrue(said.endswith(f"vm/103 auf {where}"), said)
+            dry = rt.queue_text({**note, "mode": "dry_run"}, now, tz, shown)
+            self.assertTrue(dry.startswith("Dry-Run: würde warten voraussichtlich bis 22:30 auf Verify "), dry)
+        with mock.patch.object(rt, "_holder_end", return_value=datetime(2026, 1, 6, 1, 5, tzinfo=UTC)):
+            self.assertIn("voraussichtlich bis 06.01. 01:05 auf", rt.queue_text(note, now, tz, shown))  # another day
+
 
 @unittest.skipUnless(os.environ.get("BSENTINEL_DB_TESTS") == "1", "database test (truncates tables)")
 class LoadTests(Texts):

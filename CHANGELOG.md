@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.51.0] - 2026-12-20
+
+### Changed
+
+- **A queued restore test says what it waits for and until when.** Instead of "slow and already busy" the
+  line names the task that holds the datastore, with its guest, and the end its own log tells (a GC, a
+  verify): "Wartet voraussichtlich bis 22:30 auf Verify NAME vm/103 auf pbs-a | store-a". Where no end can
+  be told (a pull, a backup), it names since when that task runs.
+- **The hover over a finished restore test's result is a laid-out card.** The result as a coloured head,
+  one row per probed address with a chip per check (green or red, with the time of its first answer), the
+  address nothing answered on set quietly, then the notes with their labels; a replaced CPU model or EFI
+  disk stands out in amber, an error's reason in its own block.
+
 ## [v4.50.2] - 2026-12-20
 
 ### Fixed

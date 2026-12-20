@@ -13,7 +13,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
-from datetime import datetime, timedelta, tzinfo
+from datetime import UTC, datetime, timedelta, tzinfo
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -254,10 +254,86 @@ def load(
     )
 
 
-def queue_text(note: Mapping[str, Any] | None) -> str:
-    """The restore page's muted line under a queued run that the gate holds (or would hold, dry run)."""
+_HOLDER_WORDS = ("backup", "sync", "verify", "gc", "restore")
+
+
+def _holder_end(note: Mapping[str, Any], holder: Mapping[str, Any], now: datetime) -> datetime | None:
+    """When the task a run waits for would end, by the task's own log (a GC, a verify); None when nothing
+    tells, or when the estimate is already over."""
+    kind = holder.get("kind")
+    if kind not in ("gc", "verify"):
+        return None
+    try:
+        from app.services import pbs_activity
+        from app.services.conductor import proposal_store
+        from app.services.conductor.timeline_view import _verify_log_eta
+
+        ids = [i for i, host in proposal_store.pbs_hosts().items() if host == note.get("pbs")]
+        tasks = pbs_activity.running_on(ids, note["store"], kind)
+        if kind == "gc":
+            end = pbs_activity.gc_eta(tasks[0]) if tasks else None
+        else:
+            end = _verify_log_eta({"upid": holder.get("upid"), "group": holder.get("group")}, tasks)
+    except Exception:
+        return None
+    return end if end is not None and end > now else None
+
+
+def _holder_words(
+    note: Mapping[str, Any],
+    holder: Mapping[str, Any],
+    now: datetime,
+    tz: tzinfo,
+    label: Callable[[Iterable[str]], str] | None = None,
+) -> str:
+    """ "voraussichtlich bis 22:30 auf Verify NAME vm/103 auf pbs-a | store-a": what a queued run waits for and,
+    when the task's log tells, until when; else since when that task runs."""
+    kind = str(holder.get("kind") or "")
+    pbs = note.get("pbs_name") or pbs_name(note.get("pbs") or "")
+    store = place(pbs, note["store"])
+    what = t(f"conductor.rt_kind_{kind}") if kind in _HOLDER_WORDS else kind
+    group = str(holder.get("group") or "")
+    if group:
+        try:
+            if label is None:
+                from app.services.conductor import guest_names
+
+                label = guest_names.labeller()
+            guest = label((note.get("pbs") or "", note["store"], holder.get("ns") or "", group))
+        except Exception:
+            guest = group
+        what = f"{what} {guest}"
+    today = now.astimezone(tz).date()
+    end = _holder_end(note, holder, now)
+    if end is not None:
+        until = _clock(end, tz, with_date=end.astimezone(tz).date() != today)
+        return t("conductor.restore_gate.wait_until", until=until, what=what, store=store)
+    started = holder.get("started")
+    if isinstance(started, datetime):
+        since = _clock(started, tz, with_date=started.astimezone(tz).date() != today)
+        return t("conductor.restore_gate.wait_since", since=since, what=what, store=store)
+    return t("conductor.restore_gate.wait_for", what=what, store=store)
+
+
+def queue_text(
+    note: Mapping[str, Any] | None,
+    now: datetime | None = None,
+    tz: tzinfo | None = None,
+    label: Callable[[Iterable[str]], str] | None = None,
+) -> str:
+    """The restore page's muted line under a queued run that the gate holds (or would hold, dry run): the task
+    it waits for and until when; for a reason that is no task, the reason. `label`: (pbs_host, store, ns,
+    group) -> "NAME vm/100", for a caller with many notes (one lookup for all)."""
     if not note:
         return ""
+    if note.get("holder"):
+        words = _holder_words(note, note["holder"], now or datetime.now(UTC), tz or ZoneInfo(DEFAULT_TIMEZONE), label)
+        key = (
+            "conductor.restore_gate.queue_note_task_held"
+            if note["mode"] == "active"
+            else "conductor.restore_gate.queue_note_task_dry"
+        )
+        return t(key, words=words)
     words = reason_words(note["reason"], note["store"], note.get("pbs_name") or pbs_name(note.get("pbs") or ""))
     key = (
         "conductor.restore_gate.queue_note_held"

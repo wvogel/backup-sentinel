@@ -234,7 +234,7 @@
                 ICMP + each port individually, so "limited" shows exactly what
                 worked and what didn't (restore_status_tooltip, multi-line). -#}
             {%- set _icon = {'passed': '✓', 'failed': '✗', 'error': '!', 'limited': '◐', 'held': '‖', 'queued': '…', 'planned': '…', 'cancelled': '⊘'}.get(run.status, '•') -%}
-            <span class="status-icon status-{{ run.status }}" data-tooltip="{{ run|restore_status_tooltip }}" aria-label="{{ run.status }}">{{ _icon }}</span>
+            <span class="status-icon status-{{ run.status }}" data-tooltip="{{ run|restore_status_tooltip }}" aria-label="{{ run.status }}">{{ _icon }}{% with card = run|restore_status_card %}{% include "_run_tip.html" %}{% endwith %}</span>
           {%- endif -%}
         </td>
         <td>

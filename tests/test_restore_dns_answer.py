@@ -161,3 +161,37 @@ def test_the_note_of_a_replaced_efi_disk_reads_in_german():
     )
     said = localize(note, lambda k, **kw: tl("de", k, **kw))
     assert said.endswith("efitype=4m: Test-VM mit neuer EFI-Disk gestartet; die echte VM braucht ebenfalls eine neue")
+
+
+def test_the_hover_card_of_a_run_has_its_checks_per_address_and_its_notes():
+    from app.web.common import restore_status_card, templates
+
+    run = {
+        "result": "passed",
+        "checks": {
+            "100.64.0.200": {"icmp": False, "arp": False, "ports": {"445": False}},
+            "10.0.8.14": {"icmp": True, "arp": True, "ports": {"445": True}},
+            "since_boot": {"ICMP": 21, "ARP": 21, "TCP 445": 98},
+            "agent": "reported 10.0.8.14 36 s after the start (query 5); last answer: x",
+            "cpu": "custom model x86-64-v3-win is unknown on the restore host: started with host",
+        },
+    }
+    card = restore_status_card(run)
+    assert [row["ip"] for row in card["rows"]] == ["10.0.8.14", "100.64.0.200"]  # the address that answered first
+    assert card["rows"][0]["chips"] == [
+        {"label": "ICMP", "ok": True, "since": "21 s"},
+        {"label": "ARP", "ok": True, "since": "21 s"},
+        {"label": ":445", "ok": True, "since": "1:38"},
+    ]
+    assert not card["rows"][1]["alive"] and all(not ch["since"] for ch in card["rows"][1]["chips"])
+    assert [(n["label"], n["warn"], len(n["lines"])) for n in card["notes"]] == [
+        ("Gast-Agent", False, 2),
+        ("CPU", True, 1),
+    ]
+    html = templates.env.get_template("_run_tip.html").render(card=card)
+    assert '<template class="tip-card">' in html and "tipc-passed" in html and "x86-64-v3-win" in html
+    failed = restore_status_card({"result": "error", "checks": {"error": "boom <b>"}})
+    assert failed["error"] == "boom <b>" and not failed["rows"]
+    assert "boom &lt;b&gt;" in templates.env.get_template("_run_tip.html").render(card=failed)  # escaped
+    assert restore_status_card({"status": "queued", "checks": None}) is None
+    assert templates.env.get_template("_run_tip.html").render(card=None).strip() == ""

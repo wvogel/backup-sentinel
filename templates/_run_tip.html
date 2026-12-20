@@ -1,0 +1,28 @@
+{#- The hover card of a finished restore run (static/js/common.js shows a <template class="tip-card"> inside a
+    [data-tooltip] element in place of the plain text). `card`: restore_status_card(run), may be none. -#}
+{%- if card -%}
+<template class="tip-card"><div class="tipc tipc-{{ card.status }}">
+  <div class="tipc-head"><span class="tipc-icon">{{ card.icon }}</span><span>{{ card.head }}</span></div>
+  <div class="tipc-body">
+    {%- if card.error %}<div class="tipc-reason">{{ card.error }}</div>{% endif -%}
+    {%- for row in card.rows %}
+    <div class="tipc-row{% if not row.alive %} is-dead{% endif %}">
+      <span class="tipc-ip">{{ row.ip }}</span>
+      <span class="tipc-chips">
+        {%- for ch in row.chips -%}
+        <span class="tipc-chip {{ 'is-none' if ch.ok is none else ('is-ok' if ch.ok else 'is-bad') }}"><b>{{ ch.label }}</b>{% if ch.since %}<i>{{ ch.since }}</i>{% endif %}</span>
+        {%- endfor -%}
+      </span>
+    </div>
+    {%- endfor %}
+    {%- if card.notes %}
+    <dl class="tipc-notes">
+      {%- for note in card.notes %}
+      <dt{% if note.warn %} class="is-warn"{% endif %}>{{ note.label }}</dt>
+      <dd{% if note.warn %} class="is-warn"{% endif %}>{% for line in note.lines %}<span>{{ line }}</span>{% endfor %}</dd>
+      {%- endfor %}
+    </dl>
+    {%- endif %}
+  </div>
+</div></template>
+{%- endif -%}

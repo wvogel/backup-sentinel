@@ -548,7 +548,11 @@ window.copyText = copyText;
     const text = el.dataset.tooltip;
     if (!text) return;
     current = el;
-    render(text, Boolean(el.closest("[data-tooltip-head]")));
+    // A <template class="tip-card"> inside the element is a laid-out card and takes the place of the text.
+    const card = el.querySelector(":scope > template.tip-card");
+    tip.classList.toggle("is-card", Boolean(card));
+    if (card) tip.replaceChildren(card.content.cloneNode(true));
+    else render(text, Boolean(el.closest("[data-tooltip-head]")));
     // The headline takes the colour of the bar it describes (a filled SVG shape); else a neutral band.
     const paint = el instanceof SVGElement ? getComputedStyle(el) : null;
     const colour = paint && [paint.fill, paint.stroke].find((c) => /^(rgb|#|color)/.test(c) && !/, 0\)$/.test(c));

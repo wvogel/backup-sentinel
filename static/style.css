@@ -2773,6 +2773,94 @@ details[open] > .encryption-alert-summary::before {
   padding-left: 1em;
 }
 
+/* A laid-out card in the tooltip (a finished restore run: result, checks per address, notes). The tooltip is
+   dark in both themes, so the card's colours are fixed. */
+.tooltip-float.is-card {
+  padding: 0;
+  white-space: normal;
+  max-width: min(520px, calc(100vw - 16px));
+  font-size: 0.76rem;
+  overflow: hidden;
+  box-shadow: 0 10px 30px rgba(2, 6, 23, 0.45);
+}
+.tipc { --tipc: #94a3b8; }
+.tipc-passed { --tipc: #4ade80; }
+.tipc-limited, .tipc-held { --tipc: #fbbf24; }
+.tipc-failed, .tipc-error { --tipc: #f87171; }
+.tipc-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  font-size: 0.86rem;
+  font-weight: 700;
+  color: var(--tipc);
+  background: linear-gradient(90deg, color-mix(in srgb, var(--tipc) 24%, transparent), transparent 75%);
+  border-bottom: 1px solid #334155;
+}
+.tipc-icon {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--tipc);
+  color: #0f172a;
+  font-size: 0.78rem;
+  line-height: 1;
+}
+.tipc-body { display: grid; gap: 6px; padding: 10px 12px; }
+.tipc-row { display: grid; grid-template-columns: 9em 1fr; align-items: center; gap: 10px; }
+.tipc-ip { font-family: var(--font-mono, ui-monospace, monospace); font-weight: 600; color: #f1f5f9; }
+.tipc-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.tipc-chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  padding: 1px 8px;
+  border: 1px solid #334155;
+  border-radius: 999px;
+  font-variant-numeric: tabular-nums;
+  color: #94a3b8;
+}
+.tipc-chip b { font-weight: 600; }
+.tipc-chip i { font-style: normal; font-size: 0.92em; color: #e2e8f0; }
+.tipc-chip.is-ok { color: #86efac; border-color: #166534; background: rgba(22, 101, 52, 0.35); }
+.tipc-chip.is-bad { color: #fca5a5; border-color: #7f1d1d; background: rgba(127, 29, 29, 0.3); }
+/* an address nothing answered on (the sandbox's fallback address beside the guest's real one): quiet */
+.tipc-row.is-dead .tipc-ip { font-weight: 400; color: #64748b; }
+.tipc-row.is-dead .tipc-chip { color: #64748b; border-color: #334155; background: none; }
+.tipc-row.is-dead .tipc-chip b { font-weight: 400; }
+.tipc-notes {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 4px 12px;
+  margin: 4px 0 0;
+  padding-top: 8px;
+  border-top: 1px solid #334155;
+}
+.tipc-notes dt {
+  padding-top: 0.15em;
+  font-size: 0.66rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #94a3b8;
+}
+.tipc-notes dd { margin: 0; color: #e2e8f0; }
+.tipc-notes dd span { display: block; }
+.tipc-notes dt.is-warn { color: #fbbf24; }
+.tipc-notes dd.is-warn { color: #fde68a; }
+.tipc-reason {
+  padding: 6px 8px;
+  border-left: 3px solid #f87171;
+  background: rgba(127, 29, 29, 0.3);
+  color: #fecaca;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 /* ── Notification page ───────────────────────────────────────────────────── */
 .notification-type-backup_critical,
 .notification-type-datastore_full,

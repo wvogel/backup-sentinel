@@ -450,7 +450,8 @@ class RunningTasksTest(GateCase):
         run = self.queued()
         self.assertIsNone(restore_gate.queue_note(run["id"]))
         restore_gate.check(run, plan_for(), now=NOW)
-        self.assertEqual(
-            restore_gate.queue_note(run["id"]),
-            {"reason": "restore_wait_gc", "mode": "active", "store": STORE, "pbs": HOST},
-        )
+        note = restore_gate.queue_note(run["id"])
+        holder = note.pop("holder")
+        self.assertEqual(note, {"reason": "restore_wait_gc", "mode": "active", "store": STORE, "pbs": HOST})
+        self.assertEqual((holder["kind"], holder["group"]), ("gc", ""))  # the running GC it waits for
+        self.assertIsNotNone(holder["started"])
