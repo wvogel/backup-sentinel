@@ -210,6 +210,9 @@ def _probe_loop(
             out[restore_probe.AGENT_NOTE] = "; ".join(n for n in (agent["note"], wire["note"]) if n)
         if dns["said"]:
             out[restore_probe.DNS_NOTE] = dns["said"]
+        model = getattr(server, "cpu_replaced", "")
+        if isinstance(model, str) and model:
+            out[restore_probe.CPU_NOTE] = f"custom model {model} is unknown on the restore host: started with host"
         if work["busy"]:
             out["busy"] = True
         # For the live card only (lists and words, so nothing takes them for a probe result): the guest's load

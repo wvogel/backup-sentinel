@@ -32,6 +32,10 @@ _PHRASES: tuple[tuple[re.Pattern[str], str], ...] = tuple(
         (r"address heard on the sandbox network \(ARP\): (?P<ips>[0-9.:, ()VLAN]+)", "restore.note_heard"),
         (r"(?P<n>\d+) name lookups answered with no such name", "restore.note_dns_answered"),
         (r"(?P<n>\d+) time requests answered", "restore.note_ntp_answered"),
+        (
+            r"custom model (?P<model>\S+) is unknown on the restore host: started with host",
+            "restore.note_cpu_host",
+        ),
         (rf"working until {_T} after the start", "restore.note_working_until"),
         (rf"\(last {_LOAD}\)", "restore.note_last_load"),
         (rf"; then quiet \({_LOAD}\)", "restore.note_then_quiet"),

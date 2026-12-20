@@ -1769,9 +1769,11 @@ class RestoreServer:
         - drop CPU and RAM affinity: ``affinity`` pins vCPUs to host cores and
           ``numaN`` (``hostnodes=…``) binds guest memory to host NUMA nodes — the
           scratch host's CPU differs, so those cores/nodes may not exist there.
-          ``numa: 1`` (NUMA emulation without host binding) stays."""
+          ``numa: 1`` (NUMA emulation without host binding) stays;
+        - replace a custom CPU model the scratch host does not know by ``host`` (``_replace_unknown_cpu``)."""
         node = self.node()
         config = self.pve.get(f"/nodes/{node}/qemu/{vmid}/config") or {}
+        self.cpu_replaced = self._replace_unknown_cpu(vmid, node, config)
         bridge = self.config["sandbox_bridge"]
         changes = {}
         if name:
@@ -1797,6 +1799,27 @@ class RestoreServer:
         host_bound += [k for k in sorted(config) if k == "affinity" or re.fullmatch(r"numa\d+", k)]
         if host_bound:
             self.pve_root.post(f"/nodes/{node}/qemu/{vmid}/config", {"delete": ",".join(host_bound)})
+
+    def _replace_unknown_cpu(self, vmid: int, node: str, config: Any) -> str:
+        """A custom CPU model of the source cluster (``cpu: custom-NAME``, defined there in
+        /etc/pve/virtual-guest/cpu-models.conf) does not exist on the scratch host. PVE then cannot parse the
+        line, drops it, and starts the guest as ``kvm64`` — without what the model added (1 GB pages, the
+        host's address width, AVX ...), on which a guest's firmware can hang before its first picture. Such
+        a guest gets ``host``: everything the scratch host's CPU offers, and it always starts. Returns the
+        replaced model's name ("" when nothing was replaced). A standard type, or no ``cpu`` line at all,
+        runs here as it does at home and is left alone."""
+        if config.get("cpu"):
+            return ""  # PVE could read it: a standard type, or a custom model this host knows
+        try:
+            raw = self.ssh.run(f"grep -m1 '^cpu:' /etc/pve/qemu-server/{int(vmid)}.conf 2>/dev/null || true")
+        except Exception:
+            return ""
+        found = re.search(r"^cpu:\s*(?:cputype=)?custom-([A-Za-z0-9_.+-]+)", str(raw or ""), re.M)
+        if not found:
+            return ""
+        self.pve_root.post(f"/nodes/{node}/qemu/{vmid}/config", {"cpu": "host"})
+        logger.info("vm %s: custom CPU model %s unknown here, started with host", vmid, found.group(1))
+        return found.group(1)
 
     def start(self, vmid: int) -> None:
         self.pve.post(f"/nodes/{self.node()}/qemu/{vmid}/status/start", {})

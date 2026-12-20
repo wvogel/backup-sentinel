@@ -35,6 +35,7 @@ from app.services.restore_probe import (
     ACTIVITY_NOTE,
     AGENT_NOTE,
     AGENT_STATE,
+    CPU_NOTE,
     DNS_NOTE,
     LOAD_NOW,
     SINCE_BOOT,
@@ -114,6 +115,9 @@ def restore_status_tooltip(run: dict) -> str:
     lookups = checks.get(DNS_NOTE)
     if isinstance(lookups, str) and lookups:
         lines.append(f"DNS: {localize(lookups, t)}")
+    cpu = checks.get(CPU_NOTE)
+    if isinstance(cpu, str) and cpu:
+        lines.append(f"CPU: {localize(cpu, t)}")
     worked = checks.get(ACTIVITY_NOTE)
     if isinstance(worked, str) and worked:
         lines.append(f"VM: {localize(worked, t)}")

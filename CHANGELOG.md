@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.48.1] - 2026-12-20
+
+### Fixed
+
+- **A guest with a custom CPU model hung in its firmware in the restore test.** The model is defined on the
+  source cluster only; the restore host could not read the `cpu` line, dropped it and started the guest as
+  `kvm64`. Such a guest now starts with `host`, and the run's tooltip says so. A standard CPU type, or none
+  at all, is left as it is.
+
 ## [v4.48.0] - 2026-12-20
 
 ### Added

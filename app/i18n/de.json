@@ -729,6 +729,7 @@
   "restore.note_never_working": "nie arbeitend gesehen ({cores} CPU-Kerne, {mib} MiB/s geschrieben)",
   "restore.note_dns_answered": "{n} Namensanfragen mit „gibt es nicht“ beantwortet",
   "restore.note_ntp_answered": "{n} Zeitanfragen beantwortet",
+  "restore.note_cpu_host": "eigenes Modell {model} ist auf dem Restore-Host unbekannt: mit „host“ gestartet",
   "restore.live_screen": "Bildschirm der VM (alle 5 s)",
   "restore.screen_last": "Letzter Bildschirm der VM im Test",
   "restore.live_agent_wire": "Adresse im Testnetz gehört (ARP)",

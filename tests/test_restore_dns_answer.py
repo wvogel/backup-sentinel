@@ -137,3 +137,9 @@ def test_a_quoted_api_path_keeps_its_words():
     note = "last answer: HTTP 500 for /qemu/9000/agent/network-get-interfaces: not running; interfaces: none"
     said = localize(note, lambda k, **kw: tl("de", k, **kw))
     assert "network-get-interfaces:" in said and "; interfaces: " not in said
+
+
+def test_the_note_of_a_replaced_cpu_model_reads_in_german():
+    note = "custom model x86-64-v3-win is unknown on the restore host: started with host"
+    said = localize(note, lambda k, **kw: tl("de", k, **kw))
+    assert said == "eigenes Modell x86-64-v3-win ist auf dem Restore-Host unbekannt: mit „host“ gestartet"

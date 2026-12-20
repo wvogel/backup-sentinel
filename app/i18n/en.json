@@ -729,6 +729,7 @@
   "restore.note_never_working": "never seen working ({cores} CPU cores, {mib} MiB/s written)",
   "restore.note_dns_answered": "{n} name lookups answered with no such name",
   "restore.note_ntp_answered": "{n} time requests answered",
+  "restore.note_cpu_host": "custom model {model} is unknown on the restore host: started with \"host\"",
   "restore.live_screen": "The VM's screen (every 5 s)",
   "restore.screen_last": "The VM's last screen during the test",
   "restore.live_agent_wire": "Address heard on the test network (ARP)",

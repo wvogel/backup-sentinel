@@ -247,6 +247,34 @@ def test_rewrite_nics_strips_hostpci_before_start():
     assert delete["delete"] == "hostpci0,hostpci1"  # both passthrough devices removed via root
 
 
+def test_a_custom_cpu_model_unknown_on_the_restore_host_becomes_host():
+    # PVE cannot parse "cpu: custom-NAME" without the model's definition: the parsed config has no cpu at all
+    responses = {
+        "/nodes": [{"node": "r1", "status": "online"}],
+        "/nodes/r1/qemu/9000/config": {
+            "net0": "virtio=AA:BB:CC:DD:EE:01,bridge=vmbr0",
+            "scsi0": "local:vm-9000-disk-0",
+        },
+    }
+    srv = _server(responses)
+    srv.ssh = _RecSsh(
+        replies={"grep -m1 '^cpu:' /etc/pve/qemu-server/9000.conf": "cpu: custom-x86-64-v3-win,flags=+aes\n"}
+    )
+    srv.rewrite_nics(9000, 901)
+    assert {"cpu": "host"} in [d for p, d in srv.pve.posts if p == "/nodes/r1/qemu/9000/config"]
+    assert srv.cpu_replaced == "x86-64-v3-win"
+
+
+def test_a_standard_cpu_type_or_none_is_left_alone():
+    for cpu, raw in (("x86-64-v2-AES", "cpu: x86-64-v2-AES\n"), (None, ""), (None, "cpu: bogus\n")):
+        config = {"net0": "virtio=AA:BB:CC:DD:EE:01,bridge=vmbr0"} | ({"cpu": cpu} if cpu else {})
+        srv = _server({"/nodes": [{"node": "r1", "status": "online"}], "/nodes/r1/qemu/9000/config": config})
+        srv.ssh = _RecSsh(replies={"grep -m1 '^cpu:'": raw})
+        srv.rewrite_nics(9000, 901)
+        assert not any("cpu" in d for _, d in srv.pve.posts)
+        assert srv.cpu_replaced == ""
+
+
 def test_rewrite_nics_strips_cpu_and_ram_affinity():
     # The scratch host's CPU differs: pinned cores / host NUMA nodes may not exist.
     responses = {
