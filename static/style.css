@@ -2773,7 +2773,7 @@ details[open] > .encryption-alert-summary::before {
 }
 
 /* ── Instant tooltip (replaces native title delay) ──────────────────── */
-[data-tooltip]:not([data-tooltip-title]) {
+[data-tooltip]:not([data-tooltip-native]) {
   position: relative;
   cursor: default;
 }
@@ -2800,17 +2800,39 @@ details[open] > .encryption-alert-summary::before {
 }
 .tooltip-float[hidden] { display: none; }
 .tooltip-float.is-plain { padding: 6px 11px; max-width: min(360px, calc(100vw - 16px)); }
+.tooltip-float[data-tone="ok"] { --tip-accent: #4ade80; }
+.tooltip-float[data-tone="warn"] { --tip-accent: #fbbf24; }
+.tooltip-float[data-tone="bad"] { --tip-accent: #f87171; }
 .tooltip-float.has-colour { --tip-accent: color-mix(in srgb, var(--tip-head-bg) 65%, #fff); border-color: var(--tip-head-bg); }
+/* The headline: a round mark in the tone's colour and a short title on a band that fades out to the right
+   (the look of the restore result card). */
 .tooltip-float .tip-head {
-  display: block;
-  margin: -8px -12px 7px;
-  padding: 7px 12px;
-  font-size: 0.82rem;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: -8px -12px 8px;
+  padding: 7px 14px 7px 10px;
+  font-size: 0.84rem;
   font-weight: 700;
-  color: var(--tip-accent);
-  background: linear-gradient(90deg, color-mix(in srgb, var(--tip-accent) 20%, transparent), transparent 80%);
+  letter-spacing: 0.01em;
+  color: color-mix(in srgb, var(--tip-accent) 80%, #fff);
+  background: linear-gradient(90deg, color-mix(in srgb, var(--tip-accent) 26%, transparent), transparent 85%);
   border-bottom: 1px solid #3b4a63;
 }
+.tooltip-float .tip-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--tip-accent);
+  color: #0f172a;
+  font-size: 0.7rem;
+  font-weight: 800;
+  line-height: 1;
+}
+.tooltip-float[data-tone="info"] .tip-icon { font-family: Georgia, "Times New Roman", serif; font-style: italic; }
 .tooltip-float .tip-head:last-child { margin-bottom: -8px; border-bottom: 0; }
 .tooltip-float .tip-grid { display: grid; grid-template-columns: minmax(0, max-content) 1fr; gap: 2px 14px; }
 .tooltip-float .tip-k { color: #94a3b8; }

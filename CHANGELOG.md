@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.52.4] - 2026-12-20
+
+### Changed
+
+- **Every tooltip of more than one line has a short headline** with a round mark in the colour of what it
+  says (green, amber, red, else neutral). The headline is the one the element names (`data-tooltip-title`),
+  the first line when it is short, the subject before a value ("Datastore pbs | store", a day), or what
+  stands around the element: the column's heading, the field's or box's name. A sentence is never a
+  headline. Long one-line explanations get the name of their field as the headline too.
+
 ## [v4.52.3] - 2026-12-20
 
 ### Fixed

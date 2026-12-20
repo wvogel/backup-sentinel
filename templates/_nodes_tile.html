@@ -4,7 +4,7 @@
 {% macro nodes_tile(count, qdevice) -%}
 {%- set connected = qdevice and (qdevice.state or '')|lower == 'connected' %}
 <div class="cluster-stat{% if qdevice and not connected %} is-warn{% endif %}"
-     {%- if qdevice %} data-tooltip="{{ t('cluster.qdevice_tooltip', state=qdevice.state or '?', host=qdevice.host or '?') }}"{% endif %}>
+     {%- if qdevice %} data-tooltip-title="Quorum" data-tooltip="{{ t('cluster.qdevice_tooltip', state=qdevice.state or '?', host=qdevice.host or '?') }}"{% endif %}>
   <strong>{{ count }}{% if qdevice %}<span class="qdevice-tag">{{ t('cluster.qdevice_short') }}</span>{% endif %}</strong>
   <span>{{ t('common.nodes') }}</span>
 </div>

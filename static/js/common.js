@@ -560,29 +560,93 @@ window.copyText = copyText;
     });
     return node;
   }
+  // The headline an element's surroundings give a tooltip that has none of its own: the column's heading for
+  // a table cell, the name of the field, box or section a help mark stands in, else the element's own name.
+  const HEAD_MAX = 44;
+  const short = (text) => {
+    const said = (text || "").replace(/\s+/g, " ").trim();
+    return said && said.length <= HEAD_MAX ? said : "";
+  };
+  // An element's own words, without those of the tooltip marks, buttons and fields inside it.
+  function words(node) {
+    if (!node) return "";
+    const copy = node.cloneNode(true);
+    copy.querySelectorAll("[data-tooltip], [title], input, select, textarea, svg, template, .muted, .help-dot").forEach((n) => n.remove());
+    return short(copy.textContent);
+  }
+  function around(target, text) {
+    const cell = target.closest("td");
+    if (cell) {
+      const row = cell.parentElement;
+      const table = cell.closest("table");
+      const heading = table?.querySelector("thead tr")?.children[[...row.children].indexOf(cell)];
+      const said = heading && (short(heading.dataset.label) || words(heading));
+      if (said) return said;
+    }
+    const own = short(target.getAttribute("aria-label"));
+    if (own && own !== text && !text.startsWith(own)) return own;
+    for (const sel of ["label", "th", "legend", "h1, h2, h3, h4", "summary", ".field, .form-row, .setting-row", "fieldset"]) {
+      const host = target.closest(sel);
+      if (!host) continue;
+      if (host === target) {
+        // The mark is the label itself (a field's name with its explanation as the tooltip).
+        const copy = host.cloneNode(true);
+        copy.querySelectorAll("input, select, textarea, svg, template, .help-dot").forEach((n) => n.remove());
+        const said = short(copy.textContent);
+        if (said) return said;
+        continue;
+      }
+      const named = sel === "fieldset" ? host.querySelector(":scope > legend") : sel.startsWith(".field") ? host.querySelector("label, .label") : host;
+      const said = words(named);
+      if (said) return said;
+    }
+    return own && own !== text ? own : "";
+  }
+  // The headline's mark and colour: said by the element (`data-tooltip-tone`), else by what the text says.
+  const TONES = { ok: "✓", warn: "!", bad: "✕", info: "i" };
+  function toneOf(target, body) {
+    const said = target.dataset.tooltipTone;
+    if (said in TONES) return said;
+    if (body.querySelector(".tip-bad")) return "bad";
+    if (body.querySelector(".tip-warn")) return "warn";
+    return body.querySelector(".tip-ok") ? "ok" : "info";
+  }
+
   function render(text, head, target) {
     let lines = text.split("\n");
     if (lines.length === 1) {
       const parts = text.split(" · ");
       if (parts.filter((part) => pairOf(part)).length > 1) lines = parts;
     }
-    const limit = lines.length === 1 ? 48 : 90;
-    // A first line that names a place or a long subject before its value ("Datastore pbs-a | store-a: 4 TiB
-    // of 8 TiB used") is the headline with the value as the first line below, whatever the name's length:
-    // the same tooltip must not be laid out three ways for three names.
-    const subject = lines.length > 1 && !ADDRESS.test(lines[0]) && lines[0].match(/^([^:]{3,80}):\s+(\S.*)$/);
-    if (subject && (subject[1].includes(" | ") || subject[1].length > 24 || /( \| | → )/.test(subject[2]))) {
-      lines = [subject[1], subject[2], ...lines.slice(1)];
-      head = true;
-    }
-    const many = lines.length > 1;
+    // The headline, in this order: the one the element names (`data-tooltip-title`); the first line when it
+    // is one (short, no pair, no list item, no address); the subject of a first line "subject: value" (a
+    // place, a long name), whose value then opens the content; else what stands around the element. A
+    // headline is short: a sentence never is one. One short line needs none.
+    let title = short(target.dataset.tooltipTitle);
     const first = lines[0];
-    const headed = many && (head || (first.length <= 70 && !pairOf(first) && !BULLET.test(first) && !ADDRESS.test(first)));
-    const last = lines[lines.length - 1];
+    const subject = !title && lines.length > 1 && !ADDRESS.test(first) && first.match(/^([^:]{3,80}):\s+(\S.*)$/);
+    if (title && short(first) === title) lines = lines.slice(1);
+    else if (title) lines = [...lines];
+    else if (subject && short(subject[1]) && (subject[1].includes(" | ") || subject[1].length > 24 || /( \| | → )/.test(subject[2]))) {
+      title = subject[1];
+      lines = [subject[2], ...lines.slice(1)];
+    } else if (lines.length > 1 && short(first) && (head || (!pairOf(first) && !BULLET.test(first) && !ADDRESS.test(first) && !/[.!?]$/.test(first)))) {
+      title = first;
+      lines = lines.slice(1);
+    } else if (lines.length === 1 && pairOf(first, 400) && (first.length > 56 || pairOf(first, 400)[2].includes(" · "))) {
+      // One line "name: a long value" or "day: ok · 4 GiB · 20 min": the name is the headline.
+      const pair = pairOf(first, 400);
+      title = short(pair[1]);
+      lines = title ? [pair[2]] : lines;
+    } else if (lines.length > 1 || text.length > 56) {
+      title = around(target, text);
+    }
+    const limit = lines.length === 1 && !title ? 48 : 90;
+    const last = lines[lines.length - 1] || "";
     const hinted =
-      lines.length > (headed ? 2 : 1) && target.closest("a[href], button") && last.length <= 40 && !pairOf(last) && !BULLET.test(last) && !/[.:!]$/.test(last);
+      lines.length > 1 && target.closest("a[href], button") && last.length <= 40 && !pairOf(last) && !BULLET.test(last) && !/[.:!]$/.test(last);
     const body = el("tip-grid");
-    lines.slice(headed ? 1 : 0, hinted ? -1 : undefined).forEach((line) => {
+    lines.slice(0, hinted ? -1 : undefined).forEach((line) => {
       const item = line.match(BULLET);
       const pair = !item && pairOf(line, limit);
       if (pair) return body.append(el("tip-k", pair[1].trim()), value(pair[2]));
@@ -593,10 +657,16 @@ window.copyText = copyText;
       body.append(row);
     });
     tip.replaceChildren();
-    if (headed) tip.append(el("tip-head", first));
+    const tone = toneOf(target, body);
+    tip.dataset.tone = title ? tone : "";
+    if (title) {
+      const band = el("tip-head");
+      band.append(el("tip-icon", TONES[tone]), el("tip-title", title));
+      tip.append(band);
+    }
     if (body.childNodes.length) tip.append(body);
     if (hinted) tip.append(el("tip-hint", last));
-    tip.classList.toggle("is-plain", !many && lines.length === 1);
+    tip.classList.toggle("is-plain", !title && lines.length === 1);
   }
 
   // A native title is taken over as a tooltip of this kind (no delay, same look); a script that sets the title
@@ -608,9 +678,9 @@ window.copyText = copyText;
     titled.removeAttribute("title");
     if (text) {
       titled.dataset.tooltip = text;
-      titled.dataset.tooltipTitle = "1";
+      titled.dataset.tooltipNative = "1";
       if (!titled.hasAttribute("aria-label") && !titled.textContent.trim()) titled.setAttribute("aria-label", text);
-    } else if (titled.dataset.tooltipTitle) {
+    } else if (titled.dataset.tooltipNative) {
       delete titled.dataset.tooltip;
     }
   }

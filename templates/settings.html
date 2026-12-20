@@ -252,7 +252,7 @@
     <span class="ampel ampel-{{ 'ok' if _api and _api.ok else ('bad' if _api else 'off') }}" data-tooltip="API: {{ _api.msg if _api else t('restore.not_tested') }}">●</span>
     <span class="ampel ampel-{{ 'ok' if _ssh and _ssh.ok else ('bad' if _ssh else 'off') }}" data-tooltip="SSH: {{ _ssh.msg if _ssh else t('restore.not_tested') }}">●</span>
     <span class="ampel ampel-{{ 'ok' if _host and _host.ok else ('bad' if _host else 'off') }}" data-tooltip="{{ t('restore.test_host') }}: {{ _host.msg if _host else t('restore.not_tested') }}">●</span>
-    {{ t('restore.server_config') }} <span class="help-dot" data-tooltip="{{ t('restore.server_hint') }}">?</span></p></div>
+    {{ t('restore.server_config') }} <span class="help-dot" data-tooltip-title="{{ t('restore.server_config') }}" data-tooltip="{{ t('restore.server_hint') }}">?</span></p></div>
     {% if rc %}
     <form action="/settings/restore-server/test" method="post" class="restore-test-form">
       {% if restore_test %}

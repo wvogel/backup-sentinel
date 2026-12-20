@@ -99,14 +99,14 @@
           {%- if cluster.last_pve_sync_failure_started_at %}&#10;{{ t('dashboard.error_since') }} {{ cluster.last_pve_sync_failure_started_at|datetime_local }}{% endif %}
           {%- for pbs in cluster.pbs_syncs %}&#10;{% if pbs.ok is none %}{{ t('dashboard.pbs_sync_never', name=pbs.name) }}{% elif pbs.ok %}{{ t('dashboard.pbs_sync_ok', name=pbs.name, time=pbs.at|datetime_local) }}{% else %}{{ t('dashboard.pbs_sync_failed', name=pbs.name, time=pbs.at|datetime_local) }}{% endif %}{% endfor %}
         {%- endset %}
-        <span class="sync-icons" role="img" aria-label="{{ sync_lines|replace('&#10;', ' · ') }}" data-tooltip="{{ sync_lines }}">
+        <span class="sync-icons" role="img" aria-label="{{ sync_lines|replace('&#10;', ' · ') }}" data-tooltip-title="Sync {{ cluster.cluster_name }}" data-tooltip="{{ sync_lines }}">
           <svg class="sync-icon sync-fresh-{{ cluster.sync_freshness }}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg>
           {%- for pbs in cluster.pbs_syncs %}
           {#- Garbage collection / verify running on it: the symbol moves and
               gets a tooltip of its own (static/js/pbs-activity.js keeps it current). #}
           {%- set act = pbs_activity(pbs.id, cluster_id=cluster.cluster_id) %}
           {%- set pbs_line %}{% if pbs.ok is none %}{{ t('dashboard.pbs_sync_never', name=pbs.name) }}{% elif pbs.ok %}{{ t('dashboard.pbs_sync_ok', name=pbs.name, time=pbs.at|datetime_local) }}{% else %}{{ t('dashboard.pbs_sync_failed', name=pbs.name, time=pbs.at|datetime_local) }}{% endif %}{% endset %}
-          <span class="sync-icon-wrap{% for kind in act.kinds if act %} is-{{ kind }}{% endfor %}" data-pbs-activity="{{ pbs.id }}@{{ cluster.cluster_id }}" data-tooltip-busy="{{ pbs_line }}"
+          <span class="sync-icon-wrap{% for kind in act.kinds if act %} is-{{ kind }}{% endfor %}" data-pbs-activity="{{ pbs.id }}@{{ cluster.cluster_id }}" data-tooltip-title="PBS {{ pbs.name }}" data-tooltip-busy="{{ pbs_line }}"
                 {%- if act %} data-tooltip="{{ pbs_line }}&#10;{{ act.tooltip }}"{% endif %}>{{ dots.pbs_svg('sync-icon sync-fresh-' ~ pbs.state) }}</span>
           {%- endfor %}
         </span>
