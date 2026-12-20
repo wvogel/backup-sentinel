@@ -1736,3 +1736,31 @@ def test_guest_activity_is_cores_in_use_and_the_write_rate_since_the_last_look(m
     clock["t"], state["written"] = 55.0, 1050 * 1048576
     assert srv.guest_activity(9000) == {"cores": 2.0, "cpus": 8.0, "write_bps": 10 * 1048576}
     assert _server({"/nodes": [{"node": "r1", "status": "online"}]}).guest_activity(9000) is None
+
+
+def test_destroy_waits_until_the_hosts_delete_task_has_ended():
+    # The delete is a task; the vmid stays taken until it ends. The next run reuses the vmid at once.
+    upid = "UPID:r1:0001:0002:0003:vzdestroy:9001:root@pam:"
+    polls = {"n": 0}
+
+    def task_status(path):
+        polls["n"] += 1
+        return {"status": "stopped", "exitstatus": "OK"} if polls["n"] >= 3 else {"status": "running"}
+
+    listed = {"n": 0}
+
+    def guests(path):  # the host still lists the container once after the task ended
+        listed["n"] += 1
+        return [{"vmid": 9001}] if listed["n"] == 1 else []
+
+    responses = {
+        "/nodes": [{"node": "r1", "status": "online"}],
+        "/nodes/r1/lxc/9001/status/current": {"status": "stopped"},
+        f"/nodes/r1/tasks/{upid}/status": task_status,
+        "/nodes/r1/lxc": guests,
+    }
+    srv = _server(responses)
+    srv.pve.delete = lambda path: upid
+    slept = []
+    srv.destroy(9001, is_lxc=True, sleep=slept.append)
+    assert polls["n"] == 3 and listed["n"] == 2 and slept == [1.0, 1.0, 1.0]

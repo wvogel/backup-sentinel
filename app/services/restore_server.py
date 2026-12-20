@@ -1962,7 +1962,25 @@ class RestoreServer:
             if not self._is_running(vmid, is_lxc=is_lxc):
                 break
             sleep(1.0)
-        self.pve.delete(f"/nodes/{node}/{kind}/{vmid}?purge=1&destroy-unreferenced-disks=1")
+        upid = self.pve.delete(f"/nodes/{node}/{kind}/{vmid}?purge=1&destroy-unreferenced-disks=1")
+        # The delete is a task on the host; until it has ended the vmid is still taken. The next run uses the
+        # same vmids right away (its helper was refused with "CT … already exists"), so wait for the task.
+        if isinstance(upid, str) and upid.startswith("UPID:"):
+            for _ in range(120):
+                try:
+                    st = self.pve.get(f"/nodes/{node}/tasks/{upid}/status") or {}
+                except Exception as exc:
+                    logger.debug("destroy task status of %s %s: %s", kind, vmid, exc)
+                    st = {}
+                if st.get("status") == "stopped":
+                    if st.get("exitstatus") not in (None, "OK"):
+                        logger.warning("destroying %s %s ended with: %s", kind, vmid, st.get("exitstatus"))
+                    break
+                sleep(1.0)
+            for _ in range(30):  # and until the host no longer lists the guest
+                if not self.exists(vmid, is_lxc=is_lxc):
+                    break
+                sleep(1.0)
 
     # reaper -----------------------------------------------------------------
 

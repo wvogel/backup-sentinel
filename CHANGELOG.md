@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.42.2] - 2026-12-20
+
+### Fixed
+
+- **A run that started right after another could fail with "CT … already exists".** Deleting a guest is a task
+  on the restore host; the vmid stays taken until it has ended. The teardown did not wait for it, and the next
+  run, which reuses the same vmids, was refused its helper container. Destroying a guest now waits for the
+  delete task and until the host no longer lists the guest.
+
 ## [v4.42.1] - 2026-12-20
 
 ### Fixed
