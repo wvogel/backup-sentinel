@@ -235,7 +235,23 @@ class SshClient(Protocol):
 # --- pure helpers ------------------------------------------------------------
 
 
-def rewrite_net_line(net_line: str, bridge: str, tag: int | None, trunks: int | None = None) -> str:
+def _with_vlan(ip: str, vlans: dict[str, int]) -> str:
+    return f"{ip} (VLAN {vlans[ip]})" if ip in vlans else ip
+
+
+def all_vlans_but(tag: int) -> str:
+    """Every VLAN except the port's own (``tag``, which stays its untagged one) as a PVE ``trunks`` value:
+    the sandbox ports of the restored guest and of the helper carry whatever VLAN the guest tags itself, so
+    the helper hears it and nobody has to enter it. The bridge is isolated; there is nothing else on it."""
+    parts = []
+    if tag > 2:
+        parts.append(f"2-{tag - 1}" if tag > 3 else "2")
+    if tag < 4094:
+        parts.append(f"{tag + 1}-4094" if tag < 4093 else "4094")
+    return ";".join(parts)
+
+
+def rewrite_net_line(net_line: str, bridge: str, tag: int | None, trunks: int | str | None = None) -> str:
     """Rewrite a PVE ``netN`` config value to a new bridge (+ optional VLAN tag)
     while **preserving the MAC address and model** and dropping any old tag/trunks.
 
@@ -1695,13 +1711,24 @@ class RestoreServer:
             changes["hostname"] = name
         for key, value in config.items():
             if re.fullmatch(r"net\d+", key) and isinstance(value, str):
-                changes[key] = rewrite_lxc_net_line(value, bridge, vlan_tag, trunks=guest_vlan)
+                changes[key] = rewrite_lxc_net_line(
+                    value, bridge, vlan_tag, trunks=guest_vlan or all_vlans_but(vlan_tag)
+                )
         deletes = bind_mount_deletes(config)
         if deletes:
             changes["delete"] = ",".join(deletes)
         if changes:
             # LXC config is PUT (POST /lxc/{vmid}/config is "not implemented", 501).
-            self.pve.put(f"/nodes/{node}/lxc/{vmid}/config", changes)
+            try:
+                self.pve.put(f"/nodes/{node}/lxc/{vmid}/config", changes)
+            except Exception as exc:
+                if guest_vlan:
+                    raise
+                # a host that refuses the trunk of all VLANs: the test runs as before, without VLAN detection
+                logger.warning("restore host refused the VLAN trunk on ct %s (%s): without VLAN detection", vmid, exc)
+                for key in [k for k in changes if re.fullmatch(r"net\d+", k)]:
+                    changes[key] = rewrite_lxc_net_line(config[key], bridge, vlan_tag)
+                self.pve.put(f"/nodes/{node}/lxc/{vmid}/config", changes)
 
     def rewrite_nics(self, vmid: int, vlan_tag: int, guest_vlan: int | None = None, name: str = "") -> None:
         """Prepare the restored guest's config for an isolated sandbox boot, in one
@@ -1711,7 +1738,8 @@ class RestoreServer:
         - re-point every NIC to the sandbox bridge + this env's VLAN tag (keeping
           MACs, spec §10);
         - when the guest tags internally (``guest_vlan`` set), also carry that VID
-          as a trunk on the port so the guest's tagged frames reach the helper;
+          as a trunk on the port so the guest's tagged frames reach the helper; without one the port
+          carries every VLAN (``all_vlans_but``), and the helper finds the guest's VLAN by listening;
         - eject any CD-ROM still backed by a source-cluster ISO (whose storage
           doesn't exist here, which would fail the start);
         - drop every ``hostpciN`` PCI passthrough: the physical device doesn't
@@ -1730,10 +1758,19 @@ class RestoreServer:
             changes["name"] = name
         for key, value in config.items():
             if re.fullmatch(r"net\d+", key) and isinstance(value, str):
-                changes[key] = rewrite_net_line(value, bridge, vlan_tag, trunks=guest_vlan)
+                changes[key] = rewrite_net_line(value, bridge, vlan_tag, trunks=guest_vlan or all_vlans_but(vlan_tag))
         changes.update(eject_cdroms(config))
         if changes:
-            self.pve.post(f"/nodes/{node}/qemu/{vmid}/config", changes)
+            try:
+                self.pve.post(f"/nodes/{node}/qemu/{vmid}/config", changes)
+            except Exception as exc:
+                if guest_vlan:
+                    raise
+                # a host that refuses the trunk of all VLANs: the test runs as before, without VLAN detection
+                logger.warning("restore host refused the VLAN trunk on vm %s (%s): without VLAN detection", vmid, exc)
+                for key in [k for k in changes if re.fullmatch(r"net\d+", k)]:
+                    changes[key] = rewrite_net_line(config[key], bridge, vlan_tag)
+                self.pve.post(f"/nodes/{node}/qemu/{vmid}/config", changes)
         # Deleting hostpci (and the affinity settings) is root-only like setting
         # them, so it goes over SSH — separately from the token-safe update above.
         host_bound = sorted(k for k in config if re.fullmatch(r"hostpci\d+", k))
@@ -2129,38 +2166,42 @@ class RestoreServer:
         mgmt_prefix = _prefix_from_netmask(cfg["mgmt_netmask"])
         netmask = _netmask_from_prefix(sandbox_prefix)
         sbx_tag = guest_vlan or vlan_tag
-        net_ifaces = helper_legs(
-            bridge,
-            sbx_tag,
-            cfg["mgmt_iface"],
-            mgmt_ip,
-            mgmt_prefix,
-            cfg.get("mgmt_vlan"),
-            cfg.get("mgmt_gateway", ""),
-            sandbox_ip,
-            sandbox_prefix,
-        )
+        legs = (bridge, sbx_tag, cfg["mgmt_iface"], mgmt_ip, mgmt_prefix, cfg.get("mgmt_vlan"))
+        legs += (cfg.get("mgmt_gateway", ""), sandbox_ip, sandbox_prefix)
+        # No VLAN entered: the leg carries every VLAN, and the helper finds the one the guest tags itself.
+        net_ifaces = helper_legs(*legs, trunks="" if guest_vlan else all_vlans_but(vlan_tag))
+        if not guest_vlan:
+            try:  # VLAN interfaces in the helper need the host's module; loading it twice does nothing
+                self.ssh.run("modprobe 8021q 2>/dev/null || true")
+            except Exception as exc:
+                logger.debug("8021q not loaded on the restore host: %s", exc)
         # All via the API token: a non-root token may pass an ostemplate that is a
         # storage VOLUME ID, just not an absolute filesystem path ("Only root can
         # pass arbitrary filesystem paths"). So resolve the template to its volid
         # first; rootfs goes on the selected container-capable target storage.
         template = self.ensure_helper_template()
-        self.pve.post(
-            f"/nodes/{node}/lxc",
-            {
-                "vmid": helper_vmid,
-                "ostemplate": template,
-                "storage": helper_storage,
-                # Name the helper after the cluster+VM it serves (+ '-helper'), so
-                # it is obvious what vmid 9001 belongs to; fall back to the vmid.
-                "hostname": sandbox_name(label, "", suffix="helper") if label else f"{OWNED_TAG}-helper-{helper_vmid}",
-                "memory": 256,
-                "cores": 1,
-                **net_ifaces,
-                "tags": OWNED_TAG,
-                "start": 0,
-            },
-        )
+        create = {
+            "vmid": helper_vmid,
+            "ostemplate": template,
+            "storage": helper_storage,
+            # Name the helper after the cluster+VM it serves (+ '-helper'), so
+            # it is obvious what vmid 9001 belongs to; fall back to the vmid.
+            "hostname": sandbox_name(label, "", suffix="helper") if label else f"{OWNED_TAG}-helper-{helper_vmid}",
+            "memory": 256,
+            "cores": 1,
+            **net_ifaces,
+            "tags": OWNED_TAG,
+            "start": 0,
+        }
+        try:
+            self.pve.post(f"/nodes/{node}/lxc", create)
+        except Exception as exc:
+            if guest_vlan or "trunks" not in create.get("net0", ""):
+                raise
+            # a host that refuses the trunk of all VLANs: the test runs as before, without VLAN detection
+            logger.warning("restore host refused the helper's VLAN trunk (%s): without VLAN detection", exc)
+            create.update(helper_legs(*legs))
+            self.pve.post(f"/nodes/{node}/lxc", create)
         self.start_lxc(helper_vmid)
         # Configure the helper over its management IP — no SSH. The baked-in agent
         # (restore_helper_agent) serves DHCP and answers probes; we hand it the
@@ -2230,6 +2271,7 @@ class RestoreServer:
         from app.services.restore_ip_collect import macs_from_config
 
         self.wire_said = None
+        self.wire_vlans: dict[str, int] = {}
         try:
             cfg = self.pve.get(f"/nodes/{self.node()}/qemu/{int(vmid)}/config", timeout=AGENT_QUERY_TIMEOUT)
             macs = sorted(set(macs_from_config(cfg if isinstance(cfg, dict) else {}).values()))
@@ -2255,7 +2297,12 @@ class RestoreServer:
                     and (str(addr), self.WIRE_PREFIX) not in out
                 ):
                     out.append((str(addr), self.WIRE_PREFIX))
-        self.wire_said = f"{', '.join(macs)}: " + (", ".join(ip for ip, _ in out) or "nothing heard yet")
+        vlans = heard.get("vlans") if isinstance(heard, dict) and isinstance(heard.get("vlans"), dict) else {}
+        # the VLAN the VM tagged an address with (it does so itself; the helper talks to it in that VLAN)
+        self.wire_vlans = {ip: int(vlans[ip]) for ip, _ in out if str(vlans.get(ip, "")).isdigit()}
+        self.wire_said = f"{', '.join(macs)}: " + (
+            ", ".join(_with_vlan(ip, self.wire_vlans) for ip, _ in out) or "nothing heard yet"
+        )
         return out
 
     def _agent_url(self, mgmt_ip: str, path: str) -> str:
@@ -2602,6 +2649,7 @@ def helper_legs(
     mgmt_gateway: str,
     sandbox_ip: str,
     sandbox_prefix: int,
+    trunks: str = "",
 ) -> dict[str, str]:
     """The helper's two network legs. net1 (mgmt, on the real interface) carries
     the management IP + gateway so the app can reach the agent; net0 (sbx, on the
@@ -2638,6 +2686,8 @@ def helper_legs(
     except ValueError:
         pass
     net0 = f"name=sbx,bridge={bridge},tag={vlan_tag},ip={sandbox_ip}/{sbx_prefix}"
+    if trunks:  # the leg also carries the VLANs a guest tags itself (the helper listens for them)
+        net0 += f",trunks={trunks}"
     return {"net0": net0, "net1": mgmt_net}
 
 

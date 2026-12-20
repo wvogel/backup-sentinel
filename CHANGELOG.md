@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.47.0] - 2026-12-20
+
+### Added
+
+- **A restore test finds the VLAN a guest tags itself.** A firewall with its WAN on a tagged interface was
+  only reachable when its VLAN was entered in the VM's restore settings. Without an entry the test network's
+  ports of the VM and of the helper now carry every VLAN; the helper hears the VM's ARP packets with their
+  tag, makes itself an interface in that VLAN and probes the VM over it (DNS refusal and time answer work
+  there too). The run's tooltip names the VLAN with the address heard. An entered VLAN still wins and goes
+  the way it always did; a restore host that refuses the trunk gets the ports without it.
+
 ## [v4.46.0] - 2026-12-20
 
 ### Changed

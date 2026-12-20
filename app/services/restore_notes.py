@@ -26,10 +26,10 @@ _PHRASES: tuple[tuple[re.Pattern[str], str], ...] = tuple(
         (r"(?<=; )interfaces: ", "restore.note_interfaces"),
         (r" -> no usable IPv4 \(loopback and 169\.254\.x\.x do not count\)", "restore.note_no_ipv4"),
         (
-            rf"address heard on the sandbox network \(ARP\): (?P<ips>[0-9.:, ]+?) {_T} after the start",
+            rf"address heard on the sandbox network \(ARP\): (?P<ips>[0-9.:, ()VLAN]+?) {_T} after the start",
             "restore.note_heard_at",
         ),
-        (r"address heard on the sandbox network \(ARP\): (?P<ips>[0-9.:, ]+)", "restore.note_heard"),
+        (r"address heard on the sandbox network \(ARP\): (?P<ips>[0-9.:, ()VLAN]+)", "restore.note_heard"),
         (r"(?P<n>\d+) name lookups answered with no such name", "restore.note_dns_answered"),
         (r"(?P<n>\d+) time requests answered", "restore.note_ntp_answered"),
         (rf"working until {_T} after the start", "restore.note_working_until"),

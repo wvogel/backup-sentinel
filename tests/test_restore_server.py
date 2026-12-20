@@ -241,7 +241,7 @@ def test_rewrite_nics_strips_hostpci_before_start():
     # (pve_root defaults to the same fake here, so both land in srv.pve.posts).
     cfg_posts = [d for p, d in srv.pve.posts if p == "/nodes/r1/qemu/9000/config"]
     nic = next(d for d in cfg_posts if "net0" in d)
-    assert nic["net0"] == "virtio=AA:BB:CC:DD:EE:01,bridge=vmbr9,mtu=1500,tag=901"
+    assert nic["net0"] == "virtio=AA:BB:CC:DD:EE:01,bridge=vmbr9,mtu=1500,tag=901,trunks=2-900;902-4094"
     assert "delete" not in nic  # hostpci not deleted in the token-safe update
     delete = next(d for d in cfg_posts if "delete" in d)
     assert delete["delete"] == "hostpci0,hostpci1"  # both passthrough devices removed via root
@@ -481,7 +481,7 @@ def test_rewrite_nics_only_touches_net_lines_and_keeps_mac():
     srv.rewrite_nics(9000, 901)
     path, data = srv.pve.posts[-1]
     assert path == "/nodes/r1/qemu/9000/config"
-    assert data == {"net0": "virtio=AA:BB:CC:DD:EE:01,bridge=vmbr9,mtu=1500,tag=901"}
+    assert data == {"net0": "virtio=AA:BB:CC:DD:EE:01,bridge=vmbr9,mtu=1500,tag=901,trunks=2-900;902-4094"}
 
 
 def test_restore_raises_on_task_error():

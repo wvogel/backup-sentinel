@@ -819,7 +819,7 @@
   "restore.primary_ip": "Primary IP (override)",
   "restore.primary_ip_hint": "IP or IP/prefix (CIDR), e.g. 10.0.0.5/24. Without a prefix, /24 is assumed.",
   "restore.probe_vlan": "VLAN",
-  "restore.probe_vlan_hint": "Only needed when the guest tags internally (its IP is on a VLAN sub-interface). The VID is trunked through into the sandbox.",
+  "restore.probe_vlan_hint": "Usually left empty: when the guest tags a VLAN itself (its IP on a VLAN sub-interface), the test finds it by listening. An entered VLAN is fixed: the helper then sits in exactly that VLAN.",
   "restore.run_ip": "IP",
   "restore.probe_timeout": "Timeout (min)",
   "restore.custom_timeout": "Custom timeout: {minutes} min",

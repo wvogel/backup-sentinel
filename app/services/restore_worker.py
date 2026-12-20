@@ -290,7 +290,10 @@ def _probe_loop(
                     for ip, prefix in server.wire_nics(plan.restore_vmid, plan.mgmt_ip) or []
                 ]
                 if heard and not wire["ips"]:
-                    wire["note"] = f"address heard on the sandbox network (ARP): {', '.join(ip for ip, _ in heard)}" + (
+                    vlans = getattr(server, "wire_vlans", None)
+                    vlans = vlans if isinstance(vlans, dict) else {}
+                    said = ", ".join(f"{ip} (VLAN {vlans[ip]})" if ip in vlans else ip for ip, _ in heard)
+                    wire["note"] = f"address heard on the sandbox network (ARP): {said}" + (
                         "" if untimed else f" {restore_probe.fmt_since(now() - boot_at)} after the start"
                     )
                 if heard:

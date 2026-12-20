@@ -118,6 +118,73 @@ _seen: dict[str, dict[str, float]] = {}  # mac -> {ip: when last heard}
 _seen_lock = threading.Lock()
 _PACKET_OUTGOING = 4
 
+# A guest that tags a VLAN itself (a firewall with its WAN on "vtnet0.2001") sends its packets with that
+# tag. The sandbox leg carries every VLAN (a trunk port), so the listener hears them with their VLAN, and
+# the helper then talks to such an address over a VLAN interface of its own on the leg ("sbx.2001"): nobody
+# has to enter the VLAN.
+_vlan_of: dict[str, int] = {}  # ip -> the VLAN its owner tagged it with
+_vlan_legs: dict[int, str] = {}  # VLAN -> our interface in it
+_SOL_PACKET, _PACKET_AUXDATA, _TP_STATUS_VLAN_VALID = 263, 8, 0x10
+
+
+def aux_vlan(ancdata) -> int | None:
+    """The VLAN a received frame carried when the kernel took the tag off it (packet auxdata), else None."""
+    import struct
+
+    for level, kind, data in ancdata or ():
+        if level == _SOL_PACKET and kind == _PACKET_AUXDATA and len(data) >= 20:
+            status, _len, _snap, _mac, _net, tci, _tpid = struct.unpack("IIIHHHH", data[:20])
+            if (status & _TP_STATUS_VLAN_VALID or tci) and tci & 0x0FFF:
+                return tci & 0x0FFF
+    return None
+
+
+def split_tag(frame: bytes, vlan: int | None = None) -> tuple[int | None, bytes]:
+    """(VLAN, the frame without its tag): the tag still in the frame (802.1Q) wins over ``vlan`` (the one the
+    kernel took off); (None, frame) for an untagged frame."""
+    if len(frame) >= 18 and frame[12:14] == b"\x81\x00":
+        return (int.from_bytes(frame[14:16], "big") & 0x0FFF) or None, frame[:12] + frame[16:]
+    return vlan, frame
+
+
+def vlan_leg(vlan: int, iface: str = SBX_IFACE) -> str:
+    """Our interface in ``vlan`` on the sandbox leg, made on first use (with its listeners); the leg itself
+    when it cannot be made (the address then stays unreachable, as before)."""
+    with _seen_lock:
+        have = _vlan_legs.get(vlan)
+    if have:
+        return have
+    name = f"{iface}.{int(vlan)}"
+    try:
+        subprocess.run(
+            ["ip", "link", "add", "link", iface, "name", name, "type", "vlan", "id", str(int(vlan))],
+            capture_output=True,
+        )
+        subprocess.run(["ip", "link", "set", name, "up"], capture_output=True)
+    except OSError:
+        return iface
+    if not os.path.exists(f"/sys/class/net/{name}"):
+        return iface
+    with _seen_lock:
+        if vlan in _vlan_legs:
+            return _vlan_legs[vlan]
+        _vlan_legs[vlan] = name
+    threading.Thread(target=_listen, args=(name, vlan), daemon=True).start()
+    threading.Thread(target=_answer_dns, args=(name,), daemon=True).start()
+    return name
+
+
+def leg_for(ip: str) -> str:
+    """The interface an address is reached over: its VLAN's when its owner tags one, else the leg."""
+    with _seen_lock:
+        vlan = _vlan_of.get(ip)
+    return vlan_leg(vlan) if vlan else SBX_IFACE
+
+
+def heard_vlans() -> dict[str, int]:
+    with _seen_lock:
+        return dict(_vlan_of)
+
 
 def arp_claim(frame: bytes) -> tuple[str, str] | None:
     """(mac, ip) an ARP frame says about its sender, or None. A normal ARP packet names the sender's own
@@ -133,9 +200,13 @@ def arp_claim(frame: bytes) -> tuple[str, str] | None:
     return mac, ".".join(str(b) for b in ip)
 
 
-def note_claim(mac: str, ip: str, when: float) -> None:
+def note_claim(mac: str, ip: str, when: float, vlan: int | None = None) -> None:
     with _seen_lock:
         _seen.setdefault(mac.lower(), {})[ip] = when
+        if vlan:
+            _vlan_of[ip] = int(vlan)
+        else:
+            _vlan_of.pop(ip, None)
         if len(_seen) > 256:  # the sandbox leg holds one guest; never grow without bound
             _seen.pop(next(iter(_seen)))
 
@@ -273,35 +344,47 @@ def _own_mac(iface: str) -> bytes:
         return bytes.fromhex(fh.read().strip().replace(":", ""))
 
 
-_own_ips_cache: dict = {"at": 0.0, "ips": frozenset()}
+_own_ips_cache: dict = {}  # interface -> (when read, addresses)
 
 
 def _own_ips(iface: str) -> frozenset:
-    """Our own IPv4 addresses on the leg (read again every few seconds: the probe adds some)."""
+    """Our own IPv4 addresses on an interface of the leg (read again every few seconds: the probe adds some)."""
     import time
 
-    if time.time() - _own_ips_cache["at"] > 5:
+    at, ips = _own_ips_cache.get(iface, (0.0, frozenset()))
+    if time.time() - at > 5:
         out = subprocess.run(["ip", "-4", "-o", "addr", "show", "dev", iface], capture_output=True, text=True).stdout
-        _own_ips_cache.update(at=time.time(), ips=frozenset(re.findall(r"inet (\d+\.\d+\.\d+\.\d+)", out)))
-    return _own_ips_cache["ips"]
+        ips = frozenset(re.findall(r"inet (\d+\.\d+\.\d+\.\d+)", out))
+        _own_ips_cache[iface] = (time.time(), ips)
+    return ips
 
 
-def _listen(iface: str = SBX_IFACE) -> None:
-    """Hear every ARP packet on the sandbox leg (never the management leg: that is the real network). Our
-    own packets are left out. Retries while the interface is not there yet; never ends."""
+def _listen(iface: str = SBX_IFACE, vlan: int | None = None) -> None:
+    """Hear every ARP packet on the sandbox leg (never the management leg: that is the real network), with
+    the VLAN its sender tagged it with; a VLAN heard for the first time gets an interface of ours
+    (``vlan_leg``), whose own listener (``vlan`` given) answers in it. Our own packets are left out. Retries
+    while the interface is not there yet; never ends."""
     import time
 
     while True:
         try:
-            with socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(0x0806)) as sock:
-                sock.bind((iface, 0x0806))
+            # every protocol: a frame that still carries its VLAN tag is not "ARP" to the socket filter
+            with socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(0x0003)) as sock:
+                sock.bind((iface, 0x0003))
+                sock.setsockopt(_SOL_PACKET, _PACKET_AUXDATA, 1)
                 while True:
-                    frame, addr = sock.recvfrom(128)
+                    frame, ancdata, _flags, addr = sock.recvmsg(256, 64)
                     if len(addr) > 2 and addr[2] == _PACKET_OUTGOING:
+                        continue
+                    tagged, frame = split_tag(frame, aux_vlan(ancdata))
+                    if frame[12:14] != b"\x08\x06":
                         continue
                     claim = arp_claim(frame)
                     if claim:
-                        note_claim(claim[0], claim[1], time.time())
+                        note_claim(claim[0], claim[1], time.time(), vlan or tagged)
+                    if tagged and vlan is None:
+                        vlan_leg(tagged, iface)  # answers there, in the VLAN; not from here, untagged
+                        continue
                     if _answer["dns"]:
                         reply = arp_answer(frame, _own_mac(iface), _claimed)
                         if reply:
@@ -319,12 +402,17 @@ def _answer_dns(iface: str = SBX_IFACE) -> None:
 
     while True:
         try:
-            with socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(0x0800)) as sock:
-                sock.bind((iface, 0x0800))
+            # every protocol, as the listener: a socket for IP alone is also handed the frames of a VLAN
+            # interface on this leg, their tag already gone, and would answer them a second time, untagged
+            with socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(0x0003)) as sock:
+                sock.bind((iface, 0x0003))
+                sock.setsockopt(_SOL_PACKET, _PACKET_AUXDATA, 1)
                 while True:
-                    frame, addr = sock.recvfrom(2048)
+                    frame, ancdata, _flags, addr = sock.recvmsg(2048, 64)
                     if not _answer["dns"] or (len(addr) > 2 and addr[2] == _PACKET_OUTGOING):
                         continue
+                    if aux_vlan(ancdata):
+                        continue  # tagged: answered on that VLAN's own interface, in the VLAN
                     mac, ours = _own_mac(iface), _own_ips(iface)
                     for build, count in ((dns_refusal, "dns_answers"), (ntp_answer, "ntp_answers")):
                         reply = build(frame, mac, ours, time.time()) if build is ntp_answer else build(frame, mac, ours)
@@ -374,8 +462,9 @@ def _ensure_reachable(ip: str, prefix: int = 24) -> None:
         # and make the mgmt leg unreachable. The /32 host route below is what carries
         # guest traffic out the isolated sandbox leg; the /32 address only gives it a
         # same-subnet source so the guest replies on-link.
-        subprocess.run(["ip", "addr", "add", f"{host}/32", "dev", SBX_IFACE], capture_output=True)
-        subprocess.run(["ip", "route", "replace", f"{ip}/32", "dev", SBX_IFACE, "src", str(host)], capture_output=True)
+        leg = leg_for(ip)  # the guest's own VLAN when it tags one
+        subprocess.run(["ip", "addr", "add", f"{host}/32", "dev", leg], capture_output=True)
+        subprocess.run(["ip", "route", "replace", f"{ip}/32", "dev", leg, "src", str(host)], capture_output=True)
     except ValueError, OSError:
         pass
 
@@ -567,7 +656,9 @@ class _Handler(BaseHTTPRequestHandler):
                 self._send(200, answer_state(self._body().get("dns")))
             elif self.path == "/seen":
                 macs = self._body().get("macs")
-                self._send(200, seen_addresses(macs if isinstance(macs, list) else []))
+                heard: dict = seen_addresses(macs if isinstance(macs, list) else [])
+                vlans = {ip: v for ip, v in heard_vlans().items() if any(ip in ips for ips in heard.values())}
+                self._send(200, {**heard, "vlans": vlans} if vlans else heard)
             else:
                 self._send(404, {"error": "not found"})
         except Exception as exc:  # never crash the agent on a bad request
