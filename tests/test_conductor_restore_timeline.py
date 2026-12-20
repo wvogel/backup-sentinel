@@ -277,6 +277,27 @@ class RestoreLaneTests(Texts):
         with mock.patch.object(rt, "_holder_end", return_value=datetime(2026, 1, 6, 1, 5, tzinfo=UTC)):
             self.assertIn("voraussichtlich bis 06.01. 01:05 auf", rt.queue_text(note, now, tz, shown))  # another day
 
+    def test_a_task_in_a_namespace_is_named_by_its_guest(self):
+        """A task's worker id spells its namespace "ns/a": the guest is looked up under "a" (else the group
+        stood alone), and the place names the namespace."""
+        from datetime import UTC, datetime
+        from unittest import mock
+        from zoneinfo import ZoneInfo
+
+        now = datetime(2026, 1, 5, 20, 0, tzinfo=UTC)
+        holder = {"kind": "verify", "ns": "ns/site-a", "group": "vm/103", "started": now, "upid": "UPID:x"}
+        note = {"reason": "restore_wait_busy_slow", "mode": "active", "store": "store-a", "pbs": HOST, "pbs_name": HOST}
+        asked = []
+
+        def shown(key):
+            asked.append(tuple(key))
+            return "NAME vm/103"
+
+        with mock.patch.object(rt, "_holder_end", return_value=None):
+            parts = rt.queue_note_shown({**note, "holder": holder}, now, ZoneInfo("UTC"), shown)["parts"]
+        self.assertEqual(asked, [(HOST, "store-a", "site-a", "vm/103")])
+        self.assertEqual((parts["guest"], parts["store"]), ("NAME vm/103", f"{HOST} | store-a | site-a"))
+
 
 @unittest.skipUnless(os.environ.get("BSENTINEL_DB_TESTS") == "1", "database test (truncates tables)")
 class LoadTests(Texts):

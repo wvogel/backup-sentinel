@@ -289,12 +289,15 @@ def holder_parts(
     """What a queued run waits for, in parts: {"kind": "Verify", "guest": "NAME vm/103" or "", "store":
     "pbs-a | store-a", "until": "22:30" or "", "since": "09:37" or ""}. "until" when the task's own log tells
     its end; else "since", when the task was seen running."""
+    from app.services.conductor.light import _ns  # a task's worker id spells a namespace "ns/a/ns/b"
+
     kind = str(holder.get("kind") or "")
     pbs = note.get("pbs_name") or pbs_name(note.get("pbs") or "")
+    ns = _ns(str(holder.get("ns") or ""))
     parts = {
         "kind": t(f"conductor.rt_kind_{kind}") if kind in _HOLDER_WORDS else kind,
         "guest": "",
-        "store": place(pbs, note["store"]),
+        "store": place(pbs, note["store"], ns),
         "until": "",
         "since": "",
     }
@@ -305,7 +308,7 @@ def holder_parts(
                 from app.services.conductor import guest_names
 
                 label = guest_names.labeller()
-            parts["guest"] = label((note.get("pbs") or "", note["store"], holder.get("ns") or "", group))
+            parts["guest"] = label((note.get("pbs") or "", note["store"], ns, group))
         except Exception:
             parts["guest"] = group
     today = now.astimezone(tz).date()

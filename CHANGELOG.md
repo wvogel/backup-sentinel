@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.52.0] - 2026-12-20
+
+### Changed
+
+- **Every tooltip is laid out.** Several lines get a headline, "label: value" lines stand as an aligned pair
+  with the value in bold, list items keep their bullet, an address is set in monospace, a status word (ok,
+  failed, never, overdue) takes its colour, and the tooltip of a link or button ends with what a click does.
+  One line of several " · "-separated pairs is laid out as those pairs. The browser's own delayed titles are
+  shown the same way, at once. On a wide element (a table row) the tooltip appears at the pointer.
+
+### Fixed
+
+- **The line under a queued restore test named a guest in a namespace without its name** ("vm/100" alone).
+  The task spells its namespace "ns/a"; the name is now looked up under "a", and the place shows the namespace.
+
 ## [v4.51.4] - 2026-12-20
 
 ### Fixed

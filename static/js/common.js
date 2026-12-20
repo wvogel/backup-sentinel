@@ -519,40 +519,104 @@ window.copyText = copyText;
   tip.setAttribute("role", "tooltip");
   let current = null;
 
-  // One block per line; "• item" lines get a hanging indent so a wrapped
-  // item continues under its text, not at the tooltip's left edge.
-  // `head`: the first of several lines is a small headline (opt-in: `data-tooltip-head` on the element or above).
-  function render(text, head) {
-    const lines = text.split("\n");
-    tip.replaceChildren(
-      ...lines.map((line, index) => {
-        const row = document.createElement("div");
-        if (head && index === 0 && lines.length > 1) row.classList.add("tip-head");
-        const item = line.match(/^[\s\u2003]*•\s*(.*)$/);
-        if (item) {
-          row.classList.add("tip-item");
-          const mark = document.createElement("span");
-          mark.textContent = "•";
-          const body = document.createElement("span");
-          body.textContent = item[1];
-          row.append(mark, body);
-        } else {
-          row.textContent = line || "\u00a0";
-        }
-        return row;
-      }),
-    );
+  // The text is laid out, not just printed: several lines get a headline (the first line, unless it is itself
+  // a "Label: value" pair, a bullet or an address), "Label: value" lines stand as an aligned pair, "• item"
+  // lines as a list, an address in monospace, and the last short line of a link's or button's tooltip as the
+  // hint what a click does. One line of several " · "-separated pairs is laid out as those pairs.
+  // `head`: force the first line as the headline (`data-tooltip-head` on the element or above).
+  const PAIR = /^([^:·]{1,32}):\s+(\S.*)$/;
+  const BULLET = /^[\s\u2003]*•\s*(.*)$/;
+  const ADDRESS = /^https?:\/\/\S+$/;
+  const WORDS = [
+    ["tip-ok", /(^|[^\p{L}\p{N}])(ok|erfolgreich|successful|passed|bestanden|aktuell|up to date|✓)(?![\p{L}\p{N}])/iu],
+    ["tip-bad", /(^|[^\p{L}\p{N}])(fehlgeschlagen|failed|fehler|error|refused|kritisch|critical|✗)(?![\p{L}\p{N}])/iu],
+    ["tip-warn", /(^|[^\p{L}\p{N}])(nie|never|überfällig|overdue|veraltet|stale|warnung|warning)(?![\p{L}\p{N}])/iu],
+  ];
+  const el = (cls, text) => {
+    const node = document.createElement("span");
+    node.className = cls;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  };
+  // A pair has a short label and a value that is no sentence (`limit`: its longest value).
+  const pairOf = (line, limit = 90) => {
+    const m = !ADDRESS.test(line) && line.match(PAIR);
+    return m && m[1].trim().split(/\s+/).length <= 4 && m[2].length <= limit ? m : null;
+  };
+  // A status word in its colour, the rest as it is.
+  function coloured(node, text) {
+    const hit = WORDS.map(([cls, re]) => [cls, text.match(re)]).find(([, m]) => m);
+    if (!hit) return node.append(text);
+    const [cls, m] = hit;
+    const at = m.index + m[1].length;
+    node.append(text.slice(0, at), el(cls, m[2]), text.slice(at + m[2].length));
+  }
+  // A value: its " · " parts set apart, a status word in its colour.
+  function value(text) {
+    const node = el("tip-v");
+    text.split(" · ").forEach((part, index) => {
+      if (index) node.append(el("tip-dot", "·"));
+      coloured(node, part);
+    });
+    return node;
+  }
+  function render(text, head, target) {
+    let lines = text.split("\n");
+    if (lines.length === 1) {
+      const parts = text.split(" · ");
+      if (parts.filter((part) => pairOf(part)).length > 1) lines = parts;
+    }
+    const limit = lines.length === 1 ? 48 : 90;
+    const many = lines.length > 1;
+    const first = lines[0];
+    const headed = many && (head || (first.length <= 70 && !pairOf(first) && !BULLET.test(first) && !ADDRESS.test(first)));
+    const last = lines[lines.length - 1];
+    const hinted =
+      lines.length > (headed ? 2 : 1) && target.closest("a[href], button") && last.length <= 40 && !pairOf(last) && !BULLET.test(last) && !/[.:!]$/.test(last);
+    const body = el("tip-grid");
+    lines.slice(headed ? 1 : 0, hinted ? -1 : undefined).forEach((line) => {
+      const item = line.match(BULLET);
+      const pair = !item && pairOf(line, limit);
+      if (pair) return body.append(el("tip-k", pair[1].trim()), value(pair[2]));
+      const row = el(item ? "tip-line tip-item" : ADDRESS.test(line) ? "tip-line tip-url" : "tip-line");
+      if (item) row.append(el("tip-mark", "•"), el("", item[1]));
+      else if (line.length <= 48 && !ADDRESS.test(line)) coloured(row, line || "\u00a0");
+      else row.textContent = line;
+      body.append(row);
+    });
+    tip.replaceChildren();
+    if (headed) tip.append(el("tip-head", first));
+    if (body.childNodes.length) tip.append(body);
+    if (hinted) tip.append(el("tip-hint", last));
+    tip.classList.toggle("is-plain", !many && lines.length === 1);
   }
 
-  function show(el) {
+  // A native title is taken over as a tooltip of this kind (no delay, same look); a script that sets the title
+  // again later is followed. Not where the title is a form field's validation message.
+  function adopt(node) {
+    const titled = node.closest?.("[title]");
+    if (!titled || titled.matches("[pattern], html, body, iframe, link, style")) return;
+    const text = titled.getAttribute("title");
+    titled.removeAttribute("title");
+    if (text) {
+      titled.dataset.tooltip = text;
+      titled.dataset.tooltipTitle = "1";
+      if (!titled.hasAttribute("aria-label") && !titled.textContent.trim()) titled.setAttribute("aria-label", text);
+    } else if (titled.dataset.tooltipTitle) {
+      delete titled.dataset.tooltip;
+    }
+  }
+
+  function show(el, pointerX) {
     const text = el.dataset.tooltip;
     if (!text) return;
     current = el;
     // A <template class="tip-card"> inside the element is a laid-out card and takes the place of the text.
     const card = el.querySelector(":scope > template.tip-card");
     tip.classList.toggle("is-card", Boolean(card));
+    tip.classList.remove("is-plain");
     if (card) tip.replaceChildren(card.content.cloneNode(true));
-    else render(text, Boolean(el.closest("[data-tooltip-head]")));
+    else render(text, Boolean(el.closest("[data-tooltip-head]")), el);
     // The headline takes the colour of the bar it describes (a filled SVG shape); else a neutral band.
     const paint = el instanceof SVGElement ? getComputedStyle(el) : null;
     const colour = paint && [paint.fill, paint.stroke].find((c) => /^(rgb|#|color)/.test(c) && !/, 0\)$/.test(c));
@@ -567,7 +631,9 @@ window.copyText = copyText;
     const w = tip.offsetWidth;
     const h = tip.offsetHeight;
     const gap = 6;
-    const left = Math.min(Math.max(8, r.left + r.width / 2 - w / 2), window.innerWidth - w - 8);
+    // Centred on the element; on a wide one (a table row) at the pointer, not far away in its middle.
+    const centre = r.width > 360 && pointerX !== undefined ? pointerX : r.left + r.width / 2;
+    const left = Math.min(Math.max(8, centre - w / 2), window.innerWidth - w - 8);
     const above = r.top - h - gap;
     tip.style.left = left + "px";
     tip.style.top = (above >= 8 ? above : r.bottom + gap) + "px";
@@ -579,12 +645,14 @@ window.copyText = copyText;
   }
 
   document.addEventListener("mouseover", (event) => {
+    adopt(event.target);
     const el = event.target.closest?.("[data-tooltip]");
     if (el === current) return;
-    if (el) show(el);
+    if (el) show(el, event.clientX);
     else hide();
   });
   document.addEventListener("focusin", (event) => {
+    adopt(event.target);
     const el = event.target.closest?.("[data-tooltip]");
     if (el) show(el);
   });
