@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.47.2] - 2026-12-20
+
+### Fixed
+
+- **The VLAN detection never heard a tagged guest.** The helper's port was to carry every VLAN through the
+  container's network setting, which takes single VLANs only: PVE refused the ranges, and the helper was
+  made without them. The running helper's port is now opened for every VLAN on the bridge itself. When that
+  fails, the run's agent note says why.
+
 ## [v4.47.1] - 2026-12-20
 
 ### Fixed

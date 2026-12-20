@@ -82,9 +82,16 @@ def test_a_host_that_refuses_the_trunk_gets_the_port_without_it():
     ]
 
 
-def test_the_helpers_leg_carries_every_vlan_too():
-    nets = helper_legs("vmbr9", 901, "vmbr0", "10.20.0.10", 24, None, "", "10.0.5.1", 26, trunks=all_vlans_but(901))
-    assert nets["net0"].endswith("tag=901,ip=10.0.5.1/26,trunks=2-900;902-4094")
+def test_the_running_helpers_port_is_opened_for_every_vlan_on_the_bridge():
+    # a container's network line takes no VLAN ranges (PVE refuses them), so the bridge is told directly
+    ssh = FakeSsh()
+    srv = RestoreServer(CFG, FakePve(VM), ssh)
+    ssh.run = lambda cmd: ssh_ran.append(cmd) or "VLANS_OPEN"
+    ssh_ran: list[str] = []
+    assert srv._open_helper_vlans(9001, 901) == ""
+    assert "bridge vlan add dev veth9001i0 vid 2-900 && bridge vlan add dev veth9001i0 vid 902-4094" in ssh_ran[0]
+    ssh.run = lambda cmd: "RTNETLINK answers: Operation not supported"
+    assert "Operation not supported" in srv._open_helper_vlans(9001, 901)
     assert "trunks" not in helper_legs("vmbr9", 901, "vmbr0", "10.20.0.10", 24, None, "", "10.0.5.1", 26)["net0"]
 
 

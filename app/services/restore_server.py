@@ -2168,8 +2168,9 @@ class RestoreServer:
         sbx_tag = guest_vlan or vlan_tag
         legs = (bridge, sbx_tag, cfg["mgmt_iface"], mgmt_ip, mgmt_prefix, cfg.get("mgmt_vlan"))
         legs += (cfg.get("mgmt_gateway", ""), sandbox_ip, sandbox_prefix)
-        # No VLAN entered: the leg carries every VLAN, and the helper finds the one the guest tags itself.
-        net_ifaces = helper_legs(*legs, trunks="" if guest_vlan else all_vlans_but(vlan_tag))
+        # A container's network line takes single VLANs only, no ranges (PVE refuses "2-900"), so the leg is
+        # made plain and opened for every VLAN on the bridge once the helper runs (_open_helper_vlans).
+        net_ifaces = helper_legs(*legs)
         if not guest_vlan:
             try:  # VLAN interfaces in the helper need the host's module; loading it twice does nothing
                 self.ssh.run("modprobe 8021q 2>/dev/null || true")
@@ -2193,15 +2194,7 @@ class RestoreServer:
             "tags": OWNED_TAG,
             "start": 0,
         }
-        try:
-            self.pve.post(f"/nodes/{node}/lxc", create)
-        except Exception as exc:
-            if guest_vlan or "trunks" not in create.get("net0", ""):
-                raise
-            # a host that refuses the trunk of all VLANs: the test runs as before, without VLAN detection
-            logger.warning("restore host refused the helper's VLAN trunk (%s): without VLAN detection", exc)
-            create.update(helper_legs(*legs))
-            self.pve.post(f"/nodes/{node}/lxc", create)
+        self.pve.post(f"/nodes/{node}/lxc", create)
         self.start_lxc(helper_vmid)
         # Configure the helper over its management IP — no SSH. The baked-in agent
         # (restore_helper_agent) serves DHCP and answers probes; we hand it the
@@ -2216,6 +2209,7 @@ class RestoreServer:
             raise RestoreTaskError(
                 f"{exc}\n\n{self._helper_netdiag(helper_vmid, cfg.get('mgmt_gateway', ''))}"
             ) from exc
+        self.helper_vlans = "" if guest_vlan else self._open_helper_vlans(helper_vmid, vlan_tag)
         # The agent builds the config itself from the two addresses.
         res = self._agent_post(
             mgmt_ip,
@@ -2226,6 +2220,23 @@ class RestoreServer:
         )
         if isinstance(res, dict) and res.get("ok") is False:
             raise RestoreTaskError(f"helper dnsmasq setup failed: {res.get('dnsmasq_error', 'unknown error')}")
+
+    def _open_helper_vlans(self, helper_vmid: int, vlan_tag: int) -> str:
+        """Let the running helper's sandbox port carry every VLAN beside its own untagged one, on the bridge
+        itself (root SSH: ``bridge vlan add``): a guest that tags a VLAN is then heard by the helper, which
+        finds that VLAN. The helper lives for one run, so nothing has to outlast a restart. "" when done,
+        else why not (the test then runs without VLAN detection, as before)."""
+        port = f"veth{int(helper_vmid)}i0"
+        adds = " && ".join(f"bridge vlan add dev {port} vid {part}" for part in all_vlans_but(int(vlan_tag)).split(";"))
+        try:
+            out = self.ssh.run(f"({adds}) 2>&1 && echo VLANS_OPEN")
+        except Exception as exc:
+            out = str(exc)
+        if "VLANS_OPEN" in str(out):
+            return ""
+        why = " ".join(str(out).split())[:200] or "no answer"
+        logger.warning("helper port %s not opened for the guest's VLANs: %s", port, why)
+        return why
 
     def start_lxc(self, vmid: int) -> None:
         self.pve.post(f"/nodes/{self.node()}/lxc/{vmid}/status/start", {})
@@ -2303,6 +2314,8 @@ class RestoreServer:
         self.wire_said = f"{', '.join(macs)}: " + (
             ", ".join(_with_vlan(ip, self.wire_vlans) for ip, _ in out) or "nothing heard yet"
         )
+        if getattr(self, "helper_vlans", ""):  # the helper cannot hear a VLAN the guest tags: say why
+            self.wire_said += f"; helper port carries no VLANs: {self.helper_vlans}"
         return out
 
     def _agent_url(self, mgmt_ip: str, path: str) -> str:
@@ -2649,7 +2662,6 @@ def helper_legs(
     mgmt_gateway: str,
     sandbox_ip: str,
     sandbox_prefix: int,
-    trunks: str = "",
 ) -> dict[str, str]:
     """The helper's two network legs. net1 (mgmt, on the real interface) carries
     the management IP + gateway so the app can reach the agent; net0 (sbx, on the
@@ -2686,8 +2698,6 @@ def helper_legs(
     except ValueError:
         pass
     net0 = f"name=sbx,bridge={bridge},tag={vlan_tag},ip={sandbox_ip}/{sbx_prefix}"
-    if trunks:  # the leg also carries the VLANs a guest tags itself (the helper listens for them)
-        net0 += f",trunks={trunks}"
     return {"net0": net0, "net1": mgmt_net}
 
 
