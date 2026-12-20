@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.52.6] - 2026-12-20
+
+### Fixed
+
+- **Minutes of idle time between two restore tests, again after every app restart.** The queue now learns
+  each waiting test's source datastore from the host's PBS storages (read once per pass) and asks the
+  conductor before it asks anything about the test's backups. v4.52.1 only skipped tests it remembered as
+  held, and a restart forgot them. The host's storages, their content and its free resources are read once
+  per pass instead of several times per waiting test; the log says how long the pass took to find the start.
+
 ## [v4.52.5] - 2026-12-20
 
 ### Fixed

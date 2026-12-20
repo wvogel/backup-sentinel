@@ -1,4 +1,4 @@
-"""The restore queue asks the conductor's gate as its LAST check (stage 5). The gate only ever holds a run
+"""The restore queue asks the conductor's gate early with a run's source alone and again as its LAST check (stage 5). The gate only ever holds a run
 back; without any conductor switch the queue behaves exactly as before. `restore_worker.execute` is always
 patched: no test here starts a real restore."""
 
@@ -88,6 +88,45 @@ class DrainGateTest(unittest.TestCase):
         self.drain(server)  # asked again: still held while the GC runs
         self.assertEqual(self.ran, [other])
 
+    def test_a_held_run_costs_no_question_about_its_backups(self):
+        """Fresh after an app start (nothing remembered): the held run is passed over from its source
+        datastore alone; only the run that can start is asked for its snapshots."""
+        db.set_conductor_datastore(*DS_1, mode="active")
+        self.tick_gc_on_ds1()
+        server = _TwoStoreServer(avail=10**6, size_by_vmid={100: 10, 101: 10})
+        asked: list[tuple[str, int]] = []
+        listed = server.list_snapshots
+
+        def list_snapshots(storage, vmid):
+            asked.append((storage, vmid))
+            return listed(storage, vmid)
+
+        server.list_snapshots = list_snapshots
+        held = db_restore.create_run(self.ids[100])
+        other = db_restore.create_run(self.ids[101])
+        self.drain(server)
+        self.assertEqual(self.ran, [other])
+        self.assertEqual(asked, [("other-pbs", 101)])
+        self.assertEqual(restore_gate.queue_note(held)["reason"], "restore_wait_gc")
+
+    def test_the_host_describes_itself_once_per_pass(self):
+        """Two tests wait for room: the host's storages and its free resources are read once, not per test."""
+        server = _TwoStoreServer(avail=100, size_by_vmid={100: 200, 101: 300})
+        calls: dict[str, int] = {}
+        for name in ("list_pbs_storages", "free_resources"):
+            real = getattr(server, name)
+
+            def counted(*a, _name=name, _real=real, **kw):
+                calls[_name] = calls.get(_name, 0) + 1
+                return _real(*a, **kw)
+
+            setattr(server, name, counted)
+        db_restore.create_run(self.ids[100])
+        db_restore.create_run(self.ids[101])
+        self.drain(server)
+        self.assertEqual(self.ran, [])
+        self.assertEqual(calls, {"list_pbs_storages": 1, "free_resources": 1})
+
     def test_without_any_conductor_switch_drain_is_unchanged(self):
         # As DrainSkipTest.test_too_big_run_is_skipped_small_one_runs, with the gate in place.
         server = _TwoStoreServer(avail=100, size_by_vmid={100: 200, 101: 50})
@@ -140,7 +179,10 @@ class DrainGateTest(unittest.TestCase):
             self.drain(server)
         self.assertEqual(self.ran, [small])
         self.assertEqual(db_restore.get_run(big)["status"], "queued")
-        self.assertEqual([c.args[0]["id"] for c in gate.call_args_list], [small])
+        # asked early with the source alone (both runs) and once more with the real plan of the one that fits
+        asked = [(c.args[0]["id"], hasattr(c.args[1], "snapshot_id")) for c in gate.call_args_list]
+        self.assertEqual([i for i, real in asked if real], [small])
+        self.assertEqual({i for i, real in asked if not real}, {big, small})
 
     def test_the_queue_pause_still_wins(self):
         db.set_conductor_datastore(*DS_1, mode="active")

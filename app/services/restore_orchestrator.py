@@ -11,6 +11,8 @@ from __future__ import annotations
 import logging
 import re
 import threading
+import time
+from types import SimpleNamespace
 from typing import Any
 
 from app import db, db_restore
@@ -592,15 +594,23 @@ def _drain(config: dict[str, Any], server: RestoreServer) -> None:
         if not queued:
             return
         executed = False
+        # The host's PBS storages, read once per pass: they tell each run's source datastore, which is all the
+        # conductor's gate needs. A held run is then passed over before anything is asked about its backups.
+        view = _PassView(server)  # what the host says about itself is asked once per pass, not once per run
+        began = time.monotonic()
+        try:
+            entries: list[dict[str, Any]] | None = restore_host_pbs_entries(view)
+        except Exception:
+            entries = None
         for run in queued:
             cand = _candidate_for_vm(run["vm_id"])
             if cand is None:
                 db_restore.record_run_result(run["id"], run["vm_id"], "error", duration_seconds=0, status="error")
                 continue  # dequeued (no longer queued), try the next
-            if restore_gate.held_without_plan(run["id"]):
-                continue  # still waits for its busy source datastore: no need to ask the host for its backups
+            if restore_gate.held_without_plan(run["id"]) or _held_by_source(run, cand, entries):
+                continue  # waits for its busy source datastore: no need to ask the host for its backups
             try:
-                plan = build_plan(cand, server, config)
+                plan = build_plan(cand, view, config)
             except NotRunnable as exc:
                 logger.info("restore run %s dequeued: %s", run["id"], exc)
                 db_restore.record_run_result(
@@ -621,13 +631,13 @@ def _drain(config: dict[str, Any], server: RestoreServer) -> None:
                 logger.info("restore run %s waiting for a free management IP", run["id"])
                 _set_wait(run["id"], "no_mgmt_ip")
                 return
-            if not _fits_disk(server, plan):
+            if not _fits_disk(view, plan):
                 # Too big for the target storage right now: skip, leave queued,
                 # try the next (smaller) due run. Retried on a later pass.
                 logger.info("restore run %s skipped: does not fit target storage yet", run["id"])
                 _set_wait(run["id"], "disk")
                 continue
-            if not _fits_ram(server, plan):
+            if not _fits_ram(view, plan):
                 # Guest RAM would eat into the host's reserve: skip, try the next
                 # (smaller) run. Left queued; retried on a later pass (no spin —
                 # the pass returns below once nothing executes).
@@ -648,12 +658,67 @@ def _drain(config: dict[str, Any], server: RestoreServer) -> None:
             _clear_wait(run["id"])
             if restore_gate.check(run, plan).hold:
                 continue  # the conductor holds it (source datastore active and busy); asked again next pass
+            logger.info(
+                "restore queue: run %s starts, found in %.1f s among %d queued",
+                run["id"],
+                time.monotonic() - began,
+                len(queued),
+            )
             result = restore_worker.execute(run["id"], plan, server, production_hosts=prod)
             _notify_result(run["vm_id"], result)
             executed = True
             break  # free space changed; re-evaluate the queue from the top
         if not executed:
             return  # nothing runnable fits right now
+
+
+class _PassView:
+    """The restore server for one pass over the queue: its storages, their content and its free resources
+    are read once and reused for every queued run (they describe the host, not the run, and nothing starts
+    during a pass). Everything else goes straight to the server. The restore itself gets the real server."""
+
+    _ONCE = ("list_pbs_storages", "storage_content_map", "free_resources")
+
+    def __init__(self, server: Any) -> None:
+        self._server = server
+        self._seen: dict[str, Any] = {}
+
+    def __getattr__(self, name: str) -> Any:
+        real = getattr(self._server, name)
+        if name not in self._ONCE:
+            return real
+
+        def once() -> Any:
+            if name not in self._seen:
+                self._seen[name] = real()
+            return self._seen[name]
+
+        return once
+
+
+def _held_by_source(run: dict[str, Any], cand: dict[str, Any], entries: list[dict[str, Any]] | None) -> bool:
+    """True when the conductor holds this run, asked with its source datastore alone (from the host's PBS
+    storages and the VM's backup locations, no question about its snapshots or the host's resources).
+    Building a plan costs several host calls per run, and the source PBS answers slowly exactly while it is
+    busy: with dozens of held runs ahead, minutes passed before the one that could start was reached.
+    False on anything unclear: the plan is built and the gate asked as before. Never raises."""
+    if not entries:
+        return False
+    try:
+        match = restore_match.match_source(vm_backup_locations(cand["vm_id"]), entries)
+        if match is None:
+            return False
+        source = {
+            "storage": match["storage"],
+            "src_vmid": cand["vmid"],
+            "pbs": match["pbs"],
+            "datastore": match["datastore"],
+            "namespace": match["namespace"],
+        }
+        light = SimpleNamespace(source=source, guest_type=cand.get("guest_type") or "qemu")
+        return bool(restore_gate.check(run, light).hold)
+    except Exception:
+        return False
 
 
 def _notify_result(vm_id: int, result: str) -> None:
