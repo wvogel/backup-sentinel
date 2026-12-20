@@ -63,6 +63,27 @@ class RestorePageGate(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         return re.search(rf'<tr data-run-id="{run_id}".*?</tr>', response.text, re.S).group(0)
 
+    def test_a_queue_note_leaves_the_host_graphs_alone(self) -> None:
+        """The note's PBS host must not take the place of the restore host's view: the page lost its
+        storage graph (or the whole row) as soon as a queued run had a note."""
+        from app.web import routes_restore
+
+        store = {"storage": "restore-a", "type": "lvmthin", "images": True, "disk_class": "nvme"}
+        view = {"host": {"stores": [store]}, "host_pbs": [], "vm_locations": []}
+        snap = {"at": routes_restore.time.monotonic(), "data": view, "error": None}
+        with mock.patch.dict(routes_restore._host_view, snap):
+            run_id = db_restore.create_run(self.vm_id)
+            for pbs in ("pbs-a.example.com", ""):
+                answer = restore_gate.GateAnswer(
+                    hold=True, reason="restore_wait_gc", mode="active", group=(pbs, "store-a", "", "vm/100")
+                )
+                with restore_gate._lock:
+                    restore_gate._answers[run_id] = answer
+                page = self.client.get("/restore", headers=VIEWER).text
+                self.assertIn("run-queue-note", page)
+                self.assertIn('data-metric="store" data-name="restore-a"', page)
+                self.assertIn('data-metric="net"', page)
+
     def test_queued_run_shows_the_conductors_reason(self) -> None:
         run_id = db_restore.create_run(self.vm_id)
         before = self.row(run_id)

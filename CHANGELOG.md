@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.51.4] - 2026-12-20
+
+### Fixed
+
+- **The restore page lost its host graphs while a queued test showed what it waits for** (since v4.51.0). The
+  storage graph, or the whole row with RAM, disk and network, was missing until a reload at a moment without
+  such a note. A page rendered while the host gave no answer now reloads once the host has one.
+
 ## [v4.51.3] - 2026-12-20
 
 ### Changed

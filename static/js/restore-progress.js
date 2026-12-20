@@ -158,6 +158,15 @@
       location.reload();
       return;
     }
+    // Rendered while the host gave no answer, and it has one now: reload for the graphs (at most once a minute).
+    if (data.host === "ready" && !onDashboard && !document.querySelector("[data-rhost]")) {
+      const last = Number(sessionStorage.getItem("bs.rhost.reload") || 0);
+      if (Date.now() - last > 60000) {
+        sessionStorage.setItem("bs.rhost.reload", String(Date.now()));
+        location.reload();
+        return;
+      }
+    }
     updateGraphs(data.res);
     // The dashboard card shows only the first running restore.
     const running = onDashboard ? (data.running || []).slice(0, 1) : data.running || [];

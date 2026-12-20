@@ -448,10 +448,11 @@ def restore_runs(request: Request) -> HTMLResponse:
         label = guest_names.labeller()  # one lookup of the guests' names for all notes
         pbs_names: dict[str, str] = {}
         for run_id, note in gate_notes.items():
-            host = str(note.get("pbs") or "")
-            if host not in pbs_names:
-                pbs_names[host] = restore_timeline.pbs_name(host)
-            if shown := restore_timeline.queue_note_shown({**note, "pbs_name": pbs_names[host]}, label=label):
+            # (not `host`: that is the restore host's view the page renders its graphs from)
+            pbs_host = str(note.get("pbs") or "")
+            if pbs_host not in pbs_names:
+                pbs_names[pbs_host] = restore_timeline.pbs_name(pbs_host)
+            if shown := restore_timeline.queue_note_shown({**note, "pbs_name": pbs_names[pbs_host]}, label=label):
                 queue_notes[run_id] = shown
     # ... and why the queue itself did not start one on its last pass (its source unreadable, no room)
     for r in runs:
