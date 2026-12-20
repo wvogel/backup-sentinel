@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.50.2] - 2026-12-20
+
+### Fixed
+
+- **The restore test after a cancelled one failed with "CT … already exists".** The cancelled run's end
+  freed the queue although its helper was still on the host: the teardown took a failed look at the host
+  for "nothing there", and a failed destroy was only logged. A run now ends only when the host's own
+  guest list no longer shows its test guest and helper; a guest still listed is destroyed again.
+
 ## [v4.50.1] - 2026-12-20
 
 ### Fixed

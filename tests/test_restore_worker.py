@@ -1062,6 +1062,35 @@ class WorkerTest(unittest.TestCase):
         self.assertNotIn("provision_helper", srv.calls)
         self.assertNotIn("rewrite_nics", srv.calls)
 
+    def test_teardown_returns_only_when_the_host_no_longer_lists_the_guests(self):
+        # exists() reads an unreachable host as "not there" and skipped the helper: the next run met "CT 9001
+        # already exists". The host's own list decides, and a guest still listed is destroyed again.
+        from app.services.restore_worker import _teardown
+
+        plan = _plan(self.vm_id)
+
+        class Lingering(FakeServer):
+            lists = 0
+
+            def exists(self, vmid, is_lxc=False):
+                return False  # the hiccup: nothing seems to be there
+
+            def present_vmids(self):
+                self.lists += 1
+                if self.lists == 1:
+                    raise RuntimeError("host not reachable")
+                return {plan.helper_vmid, 4711} if self.lists < 4 else {4711}
+
+            def destroy(self, vmid, is_lxc=False):
+                self.calls.append(f"destroy:{vmid}:{is_lxc}")
+
+        srv, waits = Lingering(), []
+        _teardown(srv, plan, sleep=waits.append)
+        self.assertEqual(srv.lists, 4)  # asked until the helper was gone
+        self.assertEqual(srv.calls.count(f"destroy:{plan.helper_vmid}:True"), 2)
+        self.assertFalse(any(c.startswith("destroy:4711") for c in srv.calls))  # a foreign guest is not ours
+        self.assertEqual(len(waits), 3)
+
     def test_teardown_skips_shutdown_when_vm_absent(self):
         from app.services.restore_worker import _teardown
 

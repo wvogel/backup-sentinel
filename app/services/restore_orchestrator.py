@@ -1055,7 +1055,8 @@ def recover_stuck_runs(server: RestoreServer, config: dict[str, Any]) -> int:
         except Exception as exc:
             logger.debug("stuck-run cancel flag (ignored): %s", exc)
         try:
-            restore_worker._teardown(server, plan_from_run(run, config))  # best-effort, usually a no-op
+            # best-effort, usually a no-op: the host's guest list was just read as empty of this run
+            restore_worker._teardown(server, plan_from_run(run, config), confirm=False)
         except Exception as exc:
             logger.debug("stuck-run teardown (ignored): %s", exc)
         # Only if it is STILL 'running': the worker may have finished it meanwhile

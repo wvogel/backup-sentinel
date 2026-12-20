@@ -574,7 +574,7 @@ def _finalize(
     return result
 
 
-def _teardown(server: Any, plan: RunPlan) -> None:
+def _teardown(server: Any, plan: RunPlan, sleep: Callable[[float], None] = time.sleep, *, confirm: bool = True) -> None:
     # Only act on guests that actually exist — a run that errored before the
     # restore leaves no VM, so shutting it down would just spam task errors.
     steps = []
@@ -596,10 +596,49 @@ def _teardown(server: Any, plan: RunPlan) -> None:
             fn()
         except Exception as exc:
             logger.warning("teardown step failed: %s", exc)
+    if confirm:
+        _confirm_gone(server, plan, sleep)
     try:
         server.reap(owned_vmids())
     except Exception as exc:
         logger.warning("reap after teardown failed: %s", exc)
+
+
+TEARDOWN_ROUNDS = 12  # with 10 s between them: two minutes for a guest that would not go
+
+
+def _confirm_gone(server: Any, plan: RunPlan, sleep: Callable[[float], None]) -> None:
+    """Return only when the host no longer lists the run's test guest and helper. The caller records the
+    run's end after this, and that frees the queue: the next run takes the same vmids at once and is refused
+    while one is still there ("CT … already exists"). ``exists`` reads an unreachable host as "not there"
+    and a failed destroy is only logged, so the host's own guest list decides here, and a guest still
+    listed is destroyed again. Gives up after ``TEARDOWN_ROUNDS`` so a broken host cannot hold a run for ever."""
+    listed = getattr(server, "present_vmids", None)
+    if not callable(listed):
+        return
+    guests = [(plan.restore_vmid, plan.guest_type == "lxc"), (plan.helper_vmid, True)]
+    left: list[int] = []
+    for attempt in range(TEARDOWN_ROUNDS):
+        try:
+            found = listed()
+            if not isinstance(found, (set, frozenset, list, tuple)):
+                return  # no guest list to judge by
+            present = {int(v) for v in found}
+        except Exception as exc:
+            logger.warning("teardown: guest list not read (round %s): %s", attempt + 1, exc)
+            sleep(10.0)
+            continue
+        left = [int(vmid) for vmid, _ in guests if vmid and int(vmid) in present]
+        if not left:
+            return
+        for vmid, is_lxc in guests:
+            if vmid and int(vmid) in left:
+                try:
+                    server.destroy(vmid, is_lxc=is_lxc)
+                except Exception as exc:
+                    logger.warning("teardown: destroying %s again failed: %s", vmid, exc)
+        sleep(10.0)
+    logger.warning("teardown: not confirmed gone after %s rounds: %s", TEARDOWN_ROUNDS, left or "guest list unread")
 
 
 def _error_log(server: Any, plan: RunPlan, error: str) -> str:
