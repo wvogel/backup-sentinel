@@ -597,6 +597,8 @@ def _drain(config: dict[str, Any], server: RestoreServer) -> None:
             if cand is None:
                 db_restore.record_run_result(run["id"], run["vm_id"], "error", duration_seconds=0, status="error")
                 continue  # dequeued (no longer queued), try the next
+            if restore_gate.held_without_plan(run["id"]):
+                continue  # still waits for its busy source datastore: no need to ask the host for its backups
             try:
                 plan = build_plan(cand, server, config)
             except NotRunnable as exc:

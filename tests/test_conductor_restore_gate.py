@@ -134,6 +134,25 @@ class GateTest(GateCase):
         self.assertFalse(answer.hold)
         self.assertEqual([(r["kind"], r["reason"]) for r in self.rows()], [("restore_test_manual", "restore_wait_gc")])
 
+    def test_a_held_run_is_skipped_without_its_plan_while_it_still_waits(self):
+        """The queue asks a held run again without building its plan: still busy -> skipped; the datastore
+        free, or the full question long ago -> the queue asks in full."""
+        self.mode("active")
+        run = self.queued()
+        self.assertFalse(restore_gate.held_without_plan(run["id"], now=NOW))  # never asked
+        self.tick(tasks=self.gc_running())
+        self.assertTrue(restore_gate.check(run, plan_for(), now=NOW).hold)
+        later = NOW + timedelta(minutes=1)
+        self.assertTrue(restore_gate.held_without_plan(run["id"], now=later))
+        self.assertEqual(restore_gate.queue_note(run["id"])["reason"], "restore_wait_gc")
+        self.assertFalse(restore_gate.held_without_plan(run["id"], now=NOW + timedelta(minutes=31)))
+        self.tick(at=later)  # the GC has ended
+        self.assertFalse(restore_gate.held_without_plan(run["id"], now=later))
+        other = self.queued(101)
+        self.tick()
+        self.assertFalse(restore_gate.check(other, plan_for(vmid=101), now=NOW).hold)
+        self.assertFalse(restore_gate.held_without_plan(other["id"], now=NOW))  # was not held
+
     def test_a_free_datastore_lets_it_start_and_says_so(self):
         self.mode("active")
         self.tick()

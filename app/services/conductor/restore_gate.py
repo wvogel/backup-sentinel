@@ -78,6 +78,7 @@ _lock = threading.Lock()
 _wants: dict[int, RestoreWant] = {}  # run id -> its want (runs the gate was asked about)
 _asked: dict[int, datetime] = {}  # run id -> when the gate was asked about it last
 _answers: dict[int, GateAnswer] = {}  # run id -> the last answer
+_planned: dict[int, datetime] = {}  # run id -> when it was last asked with its plan (the full question)
 _held_logged: dict[int, str] = {}  # run id -> the held reason logged last
 _held_since: dict[int, datetime] = {}  # run id -> when its current hold began (in memory: a restart starts again)
 _unresolved_logged: set[str] = set()
@@ -96,6 +97,7 @@ def reset() -> None:
         _wants.clear()
         _asked.clear()
         _answers.clear()
+        _planned.clear()
         _held_logged.clear()
         _held_since.clear()
         _unresolved_logged.clear()
@@ -221,6 +223,7 @@ def check(run: Mapping[str, Any], plan: Any, *, now: datetime | None = None) -> 
         _wants[run_id] = want
         _asked[run_id] = now
         _answers[run_id] = answer
+        _planned[run_id] = now
         logged = _held_logged.get(run_id)
         if answer.hold:
             _held_logged[run_id] = reason
@@ -233,6 +236,40 @@ def check(run: Mapping[str, Any], plan: Any, *, now: datetime | None = None) -> 
     if answer.hold and now - since >= NOTIFY_AFTER:
         _notify_held(run_id, group, reason)
     return answer
+
+
+# How long a held run is asked without its plan: after that the queue builds the plan again (its source may
+# have changed, and the full question also records and notifies).
+REPLAN_AFTER = timedelta(minutes=30)
+
+
+def held_without_plan(run_id: int, *, now: datetime | None = None) -> bool:
+    """True when a run the gate held at its last full question is still held, judged from what that question
+    learned (its source datastore) and the last tick: the queue then skips it without building its plan.
+    Building a plan asks the restore host for the guest's backups; with dozens of runs waiting for one busy
+    datastore that took minutes on every pass, before the one run that can start was reached. False for
+    anything else (never asked, not held, asked long ago, any error): the queue asks in full. Never raises."""
+    now = now or datetime.now(UTC)
+    with _lock:
+        want, answer, planned = _wants.get(run_id), _answers.get(run_id), _planned.get(run_id)
+    if want is None or answer is None or not answer.hold or planned is None or now - planned > REPLAN_AFTER:
+        return False
+    try:
+        if not db.conductor_active():
+            return False
+        mode = _fresh_mode((want.group[0], want.group[1]))
+        if mode != "active":
+            return False
+        reason, holder = _reason(want, mode, now)
+    except Exception:
+        return False
+    if reason in (planner.RESTORE_START, planner.RESTORE_NOT_CONDUCTED):
+        return False
+    with _lock:
+        if run_id in _answers:  # not forgotten meanwhile
+            _asked[run_id] = now
+            _answers[run_id] = GateAnswer(hold=True, reason=reason, mode=mode, group=want.group, holder=holder)
+    return True
 
 
 def _notify_held(run_id: int, group: GroupKey, reason: str) -> None:
@@ -353,6 +390,7 @@ def _drop(run_id: int) -> None:  # under _lock
     _wants.pop(run_id, None)
     _asked.pop(run_id, None)
     _answers.pop(run_id, None)
+    _planned.pop(run_id, None)
     _held_logged.pop(run_id, None)
 
 

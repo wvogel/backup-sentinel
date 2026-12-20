@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.52.1] - 2026-12-20
+
+### Fixed
+
+- **Minutes passed between two restore tests while many queued tests waited for a busy datastore.** Before
+  each start the queue asked the restore host for the backups of every waiting test ahead of the one that
+  could start. A test the conductor holds is now asked again from what is already known, without that
+  lookup (the full question is repeated every 30 minutes).
+
 ## [v4.52.0] - 2026-12-20
 
 ### Changed
