@@ -451,12 +451,12 @@ def restore_runs(request: Request) -> HTMLResponse:
             host = str(note.get("pbs") or "")
             if host not in pbs_names:
                 pbs_names[host] = restore_timeline.pbs_name(host)
-            if text := restore_timeline.queue_text({**note, "pbs_name": pbs_names[host]}, label=label):
-                queue_notes[run_id] = text
+            if shown := restore_timeline.queue_note_shown({**note, "pbs_name": pbs_names[host]}, label=label):
+                queue_notes[run_id] = shown
     # ... and why the queue itself did not start one on its last pass (its source unreadable, no room)
     for r in runs:
         if r["status"] == "queued" and (wait := restore_orchestrator.queue_wait(r["id"])):
-            queue_notes[r["id"]] = t(f"restore.wait.{wait[0]}", value=wait[1])
+            queue_notes[r["id"]] = {"text": t(f"restore.wait.{wait[0]}", value=wait[1]), "parts": None, "dry": False}
     context = {
         "runs": runs,
         "queue_notes": queue_notes,

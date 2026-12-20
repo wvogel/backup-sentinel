@@ -279,19 +279,25 @@ def _holder_end(note: Mapping[str, Any], holder: Mapping[str, Any], now: datetim
     return end if end is not None and end > now else None
 
 
-def _holder_words(
+def holder_parts(
     note: Mapping[str, Any],
     holder: Mapping[str, Any],
     now: datetime,
     tz: tzinfo,
     label: Callable[[Iterable[str]], str] | None = None,
-) -> str:
-    """ "voraussichtlich bis 22:30 auf Verify NAME vm/103 auf pbs-a | store-a": what a queued run waits for and,
-    when the task's log tells, until when; else since when that task runs."""
+) -> dict[str, str]:
+    """What a queued run waits for, in parts: {"kind": "Verify", "guest": "NAME vm/103" or "", "store":
+    "pbs-a | store-a", "until": "22:30" or "", "since": "09:37" or ""}. "until" when the task's own log tells
+    its end; else "since", when the task was seen running."""
     kind = str(holder.get("kind") or "")
     pbs = note.get("pbs_name") or pbs_name(note.get("pbs") or "")
-    store = place(pbs, note["store"])
-    what = t(f"conductor.rt_kind_{kind}") if kind in _HOLDER_WORDS else kind
+    parts = {
+        "kind": t(f"conductor.rt_kind_{kind}") if kind in _HOLDER_WORDS else kind,
+        "guest": "",
+        "store": place(pbs, note["store"]),
+        "until": "",
+        "since": "",
+    }
     group = str(holder.get("group") or "")
     if group:
         try:
@@ -299,20 +305,43 @@ def _holder_words(
                 from app.services.conductor import guest_names
 
                 label = guest_names.labeller()
-            guest = label((note.get("pbs") or "", note["store"], holder.get("ns") or "", group))
+            parts["guest"] = label((note.get("pbs") or "", note["store"], holder.get("ns") or "", group))
         except Exception:
-            guest = group
-        what = f"{what} {guest}"
+            parts["guest"] = group
     today = now.astimezone(tz).date()
     end = _holder_end(note, holder, now)
-    if end is not None:
-        until = _clock(end, tz, with_date=end.astimezone(tz).date() != today)
-        return t("conductor.restore_gate.wait_until", until=until, what=what, store=store)
     started = holder.get("started")
-    if isinstance(started, datetime):
-        since = _clock(started, tz, with_date=started.astimezone(tz).date() != today)
-        return t("conductor.restore_gate.wait_since", since=since, what=what, store=store)
-    return t("conductor.restore_gate.wait_for", what=what, store=store)
+    if end is not None:
+        parts["until"] = _clock(end, tz, with_date=end.astimezone(tz).date() != today)
+    elif isinstance(started, datetime):
+        parts["since"] = _clock(started, tz, with_date=started.astimezone(tz).date() != today)
+    return parts
+
+
+def _holder_words(parts: Mapping[str, str]) -> str:
+    """ "voraussichtlich bis 22:30 auf Verify NAME vm/103 auf pbs-a | store-a" from the parts."""
+    what = f"{parts['kind']} {parts['guest']}".strip()
+    if parts["until"]:
+        return t("conductor.restore_gate.wait_until", until=parts["until"], what=what, store=parts["store"])
+    if parts["since"]:
+        return t("conductor.restore_gate.wait_since", since=parts["since"], what=what, store=parts["store"])
+    return t("conductor.restore_gate.wait_for", what=what, store=parts["store"])
+
+
+def queue_note_shown(
+    note: Mapping[str, Any] | None,
+    now: datetime | None = None,
+    tz: tzinfo | None = None,
+    label: Callable[[Iterable[str]], str] | None = None,
+) -> dict[str, Any] | None:
+    """The line under a queued run for the page: {"text": the whole sentence, "parts": the task it waits for
+    in parts (None for a reason that is no task), "dry": only a dry run would wait}. None without a note."""
+    if not note:
+        return None
+    parts = None
+    if note.get("holder"):
+        parts = holder_parts(note, note["holder"], now or datetime.now(UTC), tz or ZoneInfo(DEFAULT_TIMEZONE), label)
+    return {"text": _queue_text(note, parts), "parts": parts, "dry": note["mode"] != "active"}
 
 
 def queue_text(
@@ -321,19 +350,20 @@ def queue_text(
     tz: tzinfo | None = None,
     label: Callable[[Iterable[str]], str] | None = None,
 ) -> str:
-    """The restore page's muted line under a queued run that the gate holds (or would hold, dry run): the task
-    it waits for and until when; for a reason that is no task, the reason. `label`: (pbs_host, store, ns,
-    group) -> "NAME vm/100", for a caller with many notes (one lookup for all)."""
-    if not note:
-        return ""
-    if note.get("holder"):
-        words = _holder_words(note, note["holder"], now or datetime.now(UTC), tz or ZoneInfo(DEFAULT_TIMEZONE), label)
+    """The sentence of ``queue_note_shown``: the task a held queued run waits for and until when; for a
+    reason that is no task, the reason. "" without a note."""
+    shown = queue_note_shown(note, now, tz, label)
+    return shown["text"] if shown else ""
+
+
+def _queue_text(note: Mapping[str, Any], parts: Mapping[str, str] | None) -> str:
+    if parts is not None:
         key = (
             "conductor.restore_gate.queue_note_task_held"
             if note["mode"] == "active"
             else "conductor.restore_gate.queue_note_task_dry"
         )
-        return t(key, words=words)
+        return t(key, words=_holder_words(parts))
     words = reason_words(note["reason"], note["store"], note.get("pbs_name") or pbs_name(note.get("pbs") or ""))
     key = (
         "conductor.restore_gate.queue_note_held"

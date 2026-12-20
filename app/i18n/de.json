@@ -730,6 +730,8 @@
   "restore.note_dns_answered": "{n} Namensanfragen mit „gibt es nicht“ beantwortet",
   "restore.note_ntp_answered": "{n} Zeitanfragen beantwortet",
   "restore.note_cpu_host": "eigenes Modell {model} ist auf dem Restore-Host unbekannt: mit „host“ gestartet",
+  "restore.qn_until": "bis ≈ {at}",
+  "restore.qn_since": "seit {at}",
   "restore.note_efi_mismatch": "EFI-Disk im Backup hat das {have}-Format ({size} Bytes), die Konfiguration sagt efitype={want}: Aus diesem Backup startet die VM nicht verlässlich; die VM braucht eine neue EFI-Disk",
   "restore.note_efi_replaced": "EFI-Disk im Backup hat das {have}-Format ({size} Bytes), die Konfiguration sagt efitype={want}: Test-VM mit neuer EFI-Disk gestartet; die echte VM braucht ebenfalls eine neue",
   "restore.note_efi_failed": "; neue EFI-Disk für die Test-VM fehlgeschlagen: ",

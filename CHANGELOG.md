@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.51.3] - 2026-12-20
+
+### Changed
+
+- **The line under a queued restore test is short.** An hourglass, the task it waits for and its guest as
+  chips, the place and the time ("bis ≈ 22:30" or "seit 20:27"); the whole sentence is the hover. The long
+  sentence had taken the room of the other columns.
+
+### Fixed
+
+- **The buttons in a box's top border had a lighter patch above the border.** Their backing reached above the
+  box; it now starts at the border line.
+
 ## [v4.51.2] - 2026-12-20
 
 ### Fixed

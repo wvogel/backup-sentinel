@@ -730,6 +730,8 @@
   "restore.note_dns_answered": "{n} name lookups answered with no such name",
   "restore.note_ntp_answered": "{n} time requests answered",
   "restore.note_cpu_host": "custom model {model} is unknown on the restore host: started with \"host\"",
+  "restore.qn_until": "until ≈ {at}",
+  "restore.qn_since": "since {at}",
   "restore.note_efi_mismatch": "EFI disk in the backup has the {have} format ({size} bytes), its config says efitype={want}: the guest does not start reliably from this backup; give the VM a new EFI disk",
   "restore.note_efi_replaced": "EFI disk in the backup has the {have} format ({size} bytes), its config says efitype={want}: the test VM got a new EFI disk; the real VM needs one too",
   "restore.note_efi_failed": "; giving the test VM a new one failed: ",

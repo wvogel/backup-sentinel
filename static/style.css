@@ -1932,7 +1932,34 @@ button.log-dialog-btn svg { width: 18px; height: 18px; }
 
 /* Why a queued run waits, under its name: it may wrap. Unwrapped (cells do not wrap) a long line set the
    table's width and pushed it out of its box at the right. */
-.run-queue-note { white-space: normal; max-width: 62ch; font-size: 0.82em; line-height: 1.35; }
+.run-queue-note { white-space: normal; max-width: 46ch; font-size: 0.82em; line-height: 1.35; }
+/* ... and when it waits for a task: an hourglass, the task and its guest as chips, the place, the time. The
+   whole sentence is the hover. */
+.run-queue-note.is-task {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 6px;
+  max-width: none;
+  margin-top: 3px;
+  font-size: 0.74rem;
+  color: var(--muted);
+  cursor: default;
+}
+.qn-wait { font-size: 0.9em; }
+.qn-chip {
+  padding: 0 7px;
+  border: 1px solid var(--chip-border, var(--line));
+  border-radius: 999px;
+  background: var(--panel-alt);
+  color: var(--ink);
+  white-space: nowrap;
+}
+.qn-kind { font-weight: 600; color: var(--running); border-color: color-mix(in srgb, var(--running) 45%, transparent); }
+.qn-place { font-family: var(--font-mono); font-size: 0.95em; white-space: nowrap; }
+.qn-time { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.qn-until { font-weight: 600; color: var(--ink); }
+.qn-dry { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, transparent); }
 
 /* Live ETA shown by the running-restore ring (permanent while restoring):
    a point in time like the running-backup tiles ("until 16:20"), set like the
@@ -4663,7 +4690,9 @@ fieldset.rhost-graph { height: 58px; width: 100%; }
   display: flex;
   gap: 8px;
   padding: 0 8px;
-  background: var(--panel);
+  /* The buttons stand half above the box: only the half inside it, from the border line down, is backed with
+     the box's colour (it hides the line between the buttons); above it shows whatever lies behind the box. */
+  background: linear-gradient(to bottom, transparent calc(50% - 1px), var(--panel) calc(50% - 1px));
   text-transform: none;
   letter-spacing: normal;
 }
@@ -6139,7 +6168,9 @@ a.maint-wrench:hover, .maint-wrench[data-href]:hover, .maint-wrench:focus-visibl
   display: flex;
   gap: 8px;
   padding: 0 8px;
-  background: var(--panel);
+  /* The buttons stand half above the box: only the half inside it, from the border line down, is backed with
+     the box's colour (it hides the line between the buttons); above it shows whatever lies behind the box. */
+  background: linear-gradient(to bottom, transparent calc(50% - 1px), var(--panel) calc(50% - 1px));
   text-transform: none;
   letter-spacing: normal;
 }
