@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.49.1] - 2026-12-20
+
+### Fixed
+
+- **A guest with a custom CPU model the restore host does not know started as `kvm64` all the same.** The
+  model was looked up in the restored guest's config file, but PVE writes that file anew at the end of the
+  restore and the unreadable line is gone by then. The model is now read from the backup's own config.
+
 ## [v4.49.0] - 2026-12-20
 
 ### Added

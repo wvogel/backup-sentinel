@@ -1184,7 +1184,8 @@ class RestoreServer:
         volid = self._archive_volid(source, snapshot_id)
         try:
             text = self.pve.get(f"/nodes/{node}/vzdump/extractconfig?volume={quote(volid, safe='')}")
-            return text if isinstance(text, str) else ""
+            self.backup_config = text if isinstance(text, str) else ""
+            return self.backup_config
         except Exception as exc:
             hint = backup_error_hint(str(exc))
             if hint:
@@ -1840,14 +1841,14 @@ class RestoreServer:
         host's address width, AVX ...), on which a guest's firmware can hang before its first picture. Such
         a guest gets ``host``: everything the scratch host's CPU offers, and it always starts. Returns the
         replaced model's name ("" when nothing was replaced). A standard type, or no ``cpu`` line at all,
-        runs here as it does at home and is left alone."""
+        runs here as it does at home and is left alone.
+
+        The model is read from the backup's own config (``preflight_check`` keeps it): the restored guest's
+        config file no longer has the line, PVE writes that file anew at the end of the restore."""
         if config.get("cpu"):
             return ""  # PVE could read it: a standard type, or a custom model this host knows
-        try:
-            raw = self.ssh.run(f"grep -m1 '^cpu:' /etc/pve/qemu-server/{int(vmid)}.conf 2>/dev/null || true")
-        except Exception:
-            return ""
-        found = re.search(r"^cpu:\s*(?:cputype=)?custom-([A-Za-z0-9_.+-]+)", str(raw or ""), re.M)
+        current = re.split(r"^\[", str(getattr(self, "backup_config", "") or ""), maxsplit=1, flags=re.M)[0]
+        found = re.search(r"^cpu:\s*(?:cputype=)?custom-([A-Za-z0-9_.+-]+)", current, re.M)
         if not found:
             return ""
         self.pve_root.post(f"/nodes/{node}/qemu/{vmid}/config", {"cpu": "host"})
