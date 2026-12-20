@@ -8,7 +8,9 @@ before the hourly task-history sync stored it. This fills that in from Backup Se
 (b) a running sync of a pull slot job (its `job_id`) that started after the slot was prepared (2 minutes
     slack) names the slot's group - also when the run was never recorded (crash between run and record): it
     stays foreign (`ours=False`), so it occupies the group and the line and is never aborted;
-(c) the end of the latest successful own pull counts as the group's last pull (`last_sync`);
+(c) the end of the latest successful own pull counts as the group's last pull (`last_sync`) - except one that
+    copied nothing (`pull_fetched` read and empty) once a source snapshot became pullable after it: that pull
+    was too early (the new snapshot not verified yet), and the cycle's pull is still owed;
 (d) failed own pulls back off (`not_before["sync", group]`, observer.backoff_until);
 (e) the duration of the latest successful own pull is the group's estimate (`sync_est_s`);
 (f) an own pull still open (not settled yet, or of unknown outcome) holds its group (`not_before["sync",
@@ -55,6 +57,18 @@ def _slot_task(t: Task, slots: Iterable[Mapping[str, Any]]) -> Mapping[str, Any]
     return None
 
 
+def _pullable_since(state: State, offsite: GroupKey, since: datetime) -> bool:
+    """A source snapshot of the group became pullable after `since`: finished, encrypted and verified, and either
+    taken or verified after it (a snapshot a pull passed over as unverified counts once its verify ended)."""
+    for g in state.guests:
+        if g.offsite != offsite or g.target is None:
+            continue
+        for s in state.snaps.get(g.target, ()):
+            if s.ended is not None and s.encrypted and s.verified is not None and max(s.time, s.verified) > since:
+                return True
+    return False
+
+
 def apply(
     state: State,
     own_rows: Iterable[Mapping[str, Any]],
@@ -87,9 +101,15 @@ def apply(
         key = _key(row)
         runs.setdefault(key, []).append((row["started_at"], row["ended_at"], row["ok"]))
         if row["ok"] and row["ended_at"] is not None:
+            # A pull whose log names no volume copied nothing ("no new data to pull"): its seconds are no
+            # estimate, and it stands for the cycle only while nothing became pullable after it (below).
+            empty = row.get("pull_fetched") == []
+            if empty and _pullable_since(state, key, row["ended_at"]):
+                continue
             if key not in last_sync or row["ended_at"] > last_sync[key]:
                 last_sync[key] = row["ended_at"]
-            sync_est[key] = max(1, int((row["ended_at"] - row["started_at"]).total_seconds()))
+            if not empty:
+                sync_est[key] = max(1, int((row["ended_at"] - row["started_at"]).total_seconds()))
     # A group never pulled: its newest source snapshot over the pull's share of the line (`estimates`)
     factors = estimates.pull_factors(own_rows)
     basis: dict[GroupKey, tuple[int, int]] = {}

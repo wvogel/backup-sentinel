@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.35.0] - 2026-12-20
+
+### Added
+
+- **Week view of the run timeline.** The switches above the timeline now say how much time they show: *6 h*,
+  *24 h*, *36 h* (the usual window, until now "all") and *7 d* - the last seven days and the next twelve hours,
+  loaded on the click and kept across the refresh and the next visit. The axis of the week has a tick at midnight
+  and at noon, a row keeps five times the bars, and the table below shows the same period.
+- **Night and pull windows behind the bars.** The cluster's night (start of the day to the end of the night, by
+  the times that hold for this cluster: its own, else the app's) lies as a faint tint in the colour of the
+  backups behind the lanes its backups run on. The pull windows of each offsite route lie in the colour of the
+  pulls behind the lane of the datastore it copies into, each route by its own windows (else the app's); routes
+  with different windows into one datastore share the lane's height. The tooltip names the window's real start
+  and end.
+
+### Fixed
+
+- **A pull that copied nothing no longer uses up the week.** One pull per guest per cycle is the rule, and the end
+  of a successful pull marked the cycle done - also of one whose log says "no new data to pull". Seen with a
+  guest that keeps a single snapshot: the pull ran between the evening's backup and its verify, the new
+  snapshot was not verified yet and the one before was pruned, so nothing was copied and the copy stayed two
+  weeks old with a verified snapshot waiting at the source. Such a pull now stands for the cycle only until a
+  source snapshot becomes pullable after it (taken or verified later); then the pull is owed again. Its few
+  seconds are no longer taken as the estimate of the group's next pull.
+
 ## [v4.34.1] - 2026-12-20
 
 ### Fixed

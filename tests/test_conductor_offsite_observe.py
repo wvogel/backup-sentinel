@@ -154,3 +154,35 @@ def test_an_own_pull_aborted_at_the_window_end_is_interrupted_until_a_pull_compl
     # an abort sent but not settled yet already counts (no end yet: its start)
     open_ = own(id=4, upid="UPID:n4", detail="aborted: window_end")
     assert offsite_observe.apply(state([]), [open_], [], TOKENS, NOW).interrupted_pulls == {GROUP: open_["started_at"]}
+
+
+def test_a_pull_that_copied_nothing_does_not_use_up_the_cycle_once_a_snapshot_became_pullable() -> None:
+    # Seen live (v4.34.0): a guest keeping one snapshot was pulled between its evening backup and the verify of
+    # it. PBS found "no new data to pull" (the new snapshot was not verified yet, the one before pruned), the task
+    # ended OK and counted as the cycle's pull: the copy stayed 13 days old with a verified snapshot waiting.
+    from conductor_factories import vsnap
+
+    g = guest(100, offsite=DS_B, route_id=1)
+    source = (*DS_A, "", "vm/100")
+    ended = NOW - timedelta(hours=2)
+    empty = own(ended_at=ended, ok=True, pull_fetched=[])
+    old = vsnap(NOW - timedelta(days=11), verified=NOW - timedelta(days=11))
+
+    def last(snaps, row=empty):
+        return offsite_observe.apply(state([g], snaps={source: snaps}), [row], [], TOKENS, NOW).last_sync.get(GROUP)
+
+    # nothing became pullable since: the empty pull stands for the cycle (no pull every minute)
+    assert last((old,)) == ended
+    unverified = vsnap(NOW - timedelta(hours=3), verified=None)
+    assert last((old, unverified)) == ended
+    # the snapshot it passed over was verified after it, or a newer verified one came: the pull is owed again
+    assert last((old, vsnap(NOW - timedelta(hours=3), verified=NOW - timedelta(hours=1)))) is None
+    assert last((old, vsnap(NOW - timedelta(hours=1), verified=NOW - timedelta(minutes=30)))) is None
+    # a pull that fetched something, or whose log was not read yet, counts as before
+    fetched = own(ended_at=ended, ok=True, pull_fetched=[{"archive": "drive-scsi0.img.fidx", "bytes": 1, "done": True}])
+    late = (old, vsnap(NOW - timedelta(hours=1), verified=NOW - timedelta(minutes=30)))
+    assert last(late, fetched) == ended
+    assert last(late, own(ended_at=ended, ok=True)) == ended
+    # and an empty pull's few seconds are no estimate of the group's next pull
+    s = offsite_observe.apply(state([g], snaps={source: (old,)}), [empty], [], TOKENS, NOW)
+    assert s.sync_est_s.get(GROUP) != int((ended - empty["started_at"]).total_seconds())

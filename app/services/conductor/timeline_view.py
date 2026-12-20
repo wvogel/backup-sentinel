@@ -32,10 +32,12 @@ from app.services.conductor import (
     restore_timeline,
     sync_exec,  # stage 4: offsite
 )
+from app.services.conductor import settings as chain
 from app.services.conductor.planner import PULL_HOLDS
 from app.services.human_format import format_bitrate, format_count, format_size
 
 BACK = timedelta(hours=24)
+WEEK = timedelta(days=7)  # the week view's reach back, loaded on request
 AHEAD = timedelta(hours=12)
 TICK_HOURS = 3
 LATEST_DECISIONS = 30
@@ -45,6 +47,8 @@ KINDS = ("backup", "sync", "verify", "gc", "prune")
 KNOWN = (*KINDS, "restore", "protect", "unprotect")
 INSTANT = dryrun.INSTANT  # no duration: drawn as a tick at their moment
 MAX_BARS = 150  # per row of a lane; beyond that the ones nearest to "now" stay
+WIDE = 5  # the week view is five times the usual window: its rows keep five times the bars, its table 3 times the rows
+WIDE_ROWS = 3
 MAX_JOBS = 1000  # real tasks read for the table: all of the window (the filter covers every row); a bound, not a view
 ROWS_PER_PAGE = 20  # lines of the one table on a page (the pager turns them in the browser)
 MAX_ROWS = 1000  # lines of the one table (decisions and real tasks): all of the window, paged in the browser
@@ -111,6 +115,14 @@ class Info:
     # The cluster's maintenance windows around the shown period (`maintenance.Span`, overlapping ones as one):
     # a shaded band across its node lanes, and the text of a backup held by one.
     maintenance: tuple[Any, ...] = ()
+    # The cluster's night windows around the shown period ((start, end) in UTC, `night_spans`): a tint behind
+    # the lanes its backups run on.
+    nights: tuple[tuple[datetime, datetime], ...] = ()
+    # Every datastore a route pulls into, whatever the route's switch (no night band there).
+    pull_targets: Collection[tuple[str, str]] = ()
+    # Per destination datastore the open stretches of each route into it (`pull_windows`): every route by its
+    # own windows (the route's, else the app's).
+    pull_windows: Mapping[tuple[str, str], list[dict[str, Any]]] = field(default_factory=dict)
 
 
 def _pct(moment: datetime, since: datetime, until: datetime) -> float:
@@ -139,12 +151,14 @@ def _span(start: datetime, end: datetime | None, tz: tzinfo) -> str:
 def ticks(since: datetime, until: datetime, tz: tzinfo) -> list[dict[str, Any]]:
     """A tick at every third hour of local time inside the window (linear in
     real time: around a clock change two ticks are 2 or 4 hours apart); the
-    one at local midnight carries the date."""
+    one at local midnight carries the date. A window of more than two days (the week view) has a tick at
+    midnight and noon only."""
     found: dict[datetime, dict[str, Any]] = {}
     day = since.astimezone(tz).date() - timedelta(days=1)
+    step = TICK_HOURS if until - since <= timedelta(hours=48) else 12
     for offset in range((until - since).days + 4):
         date = day + timedelta(days=offset)
-        for hour in range(0, 24, TICK_HOURS):
+        for hour in range(0, 24, step):
             at = datetime(date.year, date.month, date.day, hour, tzinfo=tz).astimezone(UTC)
             if since <= at <= until:
                 local = at.astimezone(tz)
@@ -1118,8 +1132,9 @@ def _real_jobs(
     lane_names: Mapping[str, list[str]],
     tz: tzinfo,
     foreign: Callable[[Mapping[str, Any]], bool] = lambda _r: False,
+    cap: int = MAX_JOBS,
 ) -> tuple[list[dict[str, Any]], int]:
-    """The real tasks as text, newest first, at most MAX_JOBS (and how many more
+    """The real tasks as text, newest first, at most `cap` (MAX_JOBS; and how many more
     there were). A backup seen on its node and on the datastore is listed once.
     `foreign` tells a task that is not Backup Sentinel's where Backup Sentinel conducts its kind (marked "foreign")."""
     on_datastore: dict[str, list[datetime]] = {}
@@ -1147,7 +1162,7 @@ def _real_jobs(
             return 2
         return 4 if r["kind"] in INSTANT else 3
 
-    kept = sorted(shown, key=lambda r: (rank(r), -r["start"].timestamp()))[:MAX_JOBS]
+    kept = sorted(shown, key=lambda r: (rank(r), -r["start"].timestamp()))[:cap]
     kept.sort(key=lambda r: r["start"], reverse=True)
     rows = []
     for r in kept:
@@ -1181,7 +1196,7 @@ def _real_jobs(
                 "detail": str(r.get("detail") or ""),
             }
         )
-    return rows, max(0, len(shown) - MAX_JOBS)
+    return rows, max(0, len(shown) - cap)
 
 
 def _own_counts(
@@ -1257,10 +1272,10 @@ def _row_filter(rows: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
 
 
 def _rows(
-    decisions: Iterable[Mapping[str, Any]], jobs: Iterable[Mapping[str, Any]], cut: int = 0
+    decisions: Iterable[Mapping[str, Any]], jobs: Iterable[Mapping[str, Any]], cut: int = 0, cap: int = MAX_ROWS
 ) -> tuple[list[dict[str, Any]], int]:
     """The one table of the box (operator decision 2026-12-04): what Backup Sentinel decided (would start, did, held
-    back) and the real tasks no decision stands for, newest first, at most MAX_ROWS (rows that need a look are
+    back) and the real tasks no decision stands for, newest first, at most `cap` (MAX_ROWS; rows that need a look are
     never cut). An abort has no row of its own: the aborted task says it in its hover. A row's status is a symbol
     (`key`); `text` beside it only where it adds something (why not started, why failed), `tip` in its hover."""
     decisions = [d for d in decisions if d["kind"] != "abort"]
@@ -1310,7 +1325,7 @@ def _rows(
     newest = lambda r: (-r["at"].timestamp(), r["uid"])  # noqa: E731
     first = sorted((r for r in out if r["key"] in LOUD or r["key"] == "running"), key=newest)
     rest = sorted((r for r in out if not (r["key"] in LOUD or r["key"] == "running")), key=newest)
-    kept = sorted(first + rest[: max(0, MAX_ROWS - len(first))], key=newest)
+    kept = sorted(first + rest[: max(0, cap - len(first))], key=newest)
     return kept, cut + len(out) - len(kept)
 
 
@@ -1691,6 +1706,10 @@ def build(
         return None
     now, since, until = data["now"], data["since"], data["until"]
     node_lanes = info.cluster_mode == "dry_run"
+    wide = until - since > BACK + AHEAD  # the week view
+    max_bars = MAX_BARS * (WIDE if wide else 1)
+    night_bands = window_bands(info.nights, since, until, tz, "night", t("conductor.rt_band_night"))
+    used_bands: set[str] = set()
 
     decisions = {d["id"]: _decision(d, tz, words) for d in data["decisions"]}
     active_rows = {
@@ -1793,16 +1812,18 @@ def build(
                 if bar["count"] > 1:
                     used_agg = True
                 bars.append(bar)
-            more = max(0, len(bars) - MAX_BARS)
+            more = max(0, len(bars) - max_bars)
             if more:  # keep the bars nearest to now
                 centre = float(_num(_pct(now, since, until)))
                 bars = sorted(
                     bars,
                     key=lambda b: (_rank(b["cls"], b["tick"]), abs(float(b["x"]) + float(b["w"]) / 2 - centre)),
-                )[:MAX_BARS]
+                )[:max_bars]
                 bars.sort(key=lambda b: b["order"])
             levels = _place_by_node(bars) if lane["kind"] == "datastore" else _place(bars)
             caption = t("conductor.rt_row_virtual" if virtual else "conductor.rt_row_real")
+            if wide and not virtual:
+                caption = t("conductor.rt_row_real_week")  # "today" does not fit seven days
             if lane_active and not virtual:
                 caption = t("conductor.rt_row_active")
             rows.append(
@@ -1817,9 +1838,27 @@ def build(
             )
         key = (lane.get("host"), lane.get("store"))
         mode = info.ds_modes.get(key, "off") if lane["kind"] == "datastore" else ""
+        # Behind the bars: where a route pulls into the datastore its pull windows (each route's own, one above
+        # the other when they differ), on every other lane the cluster's night.
+        pulled = info.pull_windows.get(key) if lane["kind"] == "datastore" else None
+        if pulled:
+            lane_bands = []
+            for i, entry in enumerate(pulled):
+                sources = ", ".join(
+                    f"{names.get(h, h)} | {store}" + (f" → {ns}" if ns else "") for h, store, ns in entry["routes"]
+                )
+                label = f"{t('conductor.rt_band_pull')} {sources}"
+                for band in window_bands(entry["spans"], since, until, tz, "pull", label):
+                    lane_bands.append(band | {"y": _num(100 * i / len(pulled)), "h": _num(100 / len(pulled))})
+        elif lane["kind"] == "datastore" and key in info.pull_targets:
+            lane_bands = []  # pulled into by a route that is off: no window of Backup Sentinel's, and no night
+        else:
+            lane_bands = [band | {"y": "0", "h": "100"} for band in night_bands]
+        used_bands.update(band["cls"] for band in lane_bands)
         lanes.append(
             {
                 "id": lane["id"],
+                "bands": lane_bands,
                 "kind": lane["kind"],
                 "label": label,
                 "parts": parts,
@@ -1849,8 +1888,9 @@ def build(
     every = [*decisions.values(), *active_rows.values(), *restore_rows]
     table, table_more = _table(every, tz)
     legend_kinds = [k for k in (*KNOWN, "other") if k in KINDS or k in used_kinds]
-    jobs, jobs_more = _real_jobs(data["real"], lane_names, tz, foreign)
-    rows, rows_more = _rows(every, jobs, jobs_more)
+    cap = MAX_ROWS * (WIDE_ROWS if wide else 1)
+    jobs, jobs_more = _real_jobs(data["real"], lane_names, tz, foreign, cap)
+    rows, rows_more = _rows(every, jobs, jobs_more, cap)
 
     # Headline: what Backup Sentinel really runs (active datastores), and what it would run (dry run).
     parts_text: list[dict[str, str]] = []
@@ -1893,6 +1933,10 @@ def build(
         # the cluster's maintenance windows: a band behind the bars of its node lanes (legend only when drawn)
         "maint_bands": bands,
         "legend_maint": bool(bands),
+        "legend_night": "night" in used_bands,
+        "legend_pull": "pull" in used_bands,
+        "hours": int((until - since).total_seconds() // 3600),
+        "week": wide,
         "show_state": show_active,
         "decisions": table,
         "decisions_more": t("conductor.rt_more_not_shown", count=table_more) if table_more else "",
@@ -1907,9 +1951,90 @@ def build(
         "rows_per_page": ROWS_PER_PAGE,
         "rows_more": t("conductor.rt_more_not_shown", count=rows_more) if rows_more else "",
         "span": t(
-            "conductor.rt_span", back=int(BACK.total_seconds() // 3600), ahead=int(AHEAD.total_seconds() // 3600)
+            "conductor.rt_span_week",
+            days=int((now - since) / timedelta(days=1)),
+            ahead=int((until - now).total_seconds() // 3600),
+        )
+        if wide
+        else t(
+            "conductor.rt_span",
+            back=int((now - since).total_seconds() // 3600),
+            ahead=int((until - now).total_seconds() // 3600),
         ),
     }
+
+
+def night_spans(
+    start_time: Any, night_end: Any, since: datetime, until: datetime, tz: ZoneInfo
+) -> tuple[tuple[datetime, datetime], ...]:
+    """The cluster's night windows that touch the period: from each local day's `start_time` to the first
+    `night_end` after it. () when the cluster has no night end (its backups may run all day)."""
+    if start_time is None or night_end is None:
+        return ()
+    as_time = lambda v: v if hasattr(v, "hour") else observer._hhmm(v)  # noqa: E731
+    begin, end = as_time(start_time), as_time(night_end)
+    out = []
+    day = since.astimezone(tz).date() - timedelta(days=1)
+    while True:
+        start = datetime.combine(day, begin, tzinfo=tz).astimezone(UTC)
+        if start >= until:
+            break
+        stop = observer.night_end_after(start, tz, end)
+        if stop > since:
+            out.append((start, stop))
+        day += timedelta(days=1)
+    return tuple(out)
+
+
+def pull_windows(
+    routes: Iterable[Mapping[str, Any]],
+    since: datetime,
+    until: datetime,
+    tz: ZoneInfo,
+    app: Mapping[str, Any] | None = None,
+) -> dict[tuple[str, str], list[dict[str, Any]]]:
+    """Per destination datastore: {"routes" ((source host, source store, destination namespace) each), "spans"}
+    for every route into it that is not off, each by the windows that hold for it (its own, else the app's).
+    Routes with the same open stretches share one entry. A stretch that reaches past the period keeps its real
+    start and end (the band is cut when drawn, its text says the whole window)."""
+    if app is None:
+        from app.services.conductor import app_defaults  # reads the database: only where the box is loaded
+
+        app = app_defaults.load()
+    reach = timedelta(days=8)  # a window is at most a week long: one that is open at `since` began after this
+    days = int((until - since + 2 * reach) / timedelta(days=1)) + 1
+    found: dict[tuple[str, str], dict[tuple, list[tuple[str, str, str]]]] = {}
+    for r in routes:
+        if (r.get("mode") or "off") == "off":
+            continue
+        windows = chain.resolve_route_value("windows", r, app).value
+        spans = tuple(
+            (a, b) for a, b in chain.open_spans(windows, since - reach, tz, days=days) if a < until and b > since
+        )
+        found.setdefault((r["dst_host"], r["dst_store"]), {}).setdefault(spans, []).append(
+            (r["src_host"], r["src_store"], r.get("dst_ns") or "")
+        )
+    return {
+        key: [{"routes": sources, "spans": spans} for spans, sources in by_spans.items()]
+        for key, by_spans in found.items()
+    }
+
+
+def window_bands(
+    spans: Iterable[tuple[datetime, datetime]], since: datetime, until: datetime, tz: tzinfo, cls: str, label: str
+) -> list[dict[str, Any]]:
+    """Open stretches as bands behind a lane's bars (x and width in percent, like the bars): the cluster's
+    nights (`cls` "night") or a route's pull windows ("pull"), each with "<label> · <from> – <until>"."""
+    out = []
+    for begin, end in spans:
+        start, stop = max(begin, since), min(end, until)
+        if stop <= start:
+            continue
+        x = _pct(start, since, until)
+        same_day = begin.astimezone(tz).date() == end.astimezone(tz).date()
+        tip = f"{label} · {_clock(begin, tz, True)} – {_clock(end, tz, not same_day)}"
+        out.append({"x": _num(x), "w": _num(_pct(stop, since, until) - x), "cls": cls, "tip": tip})
+    return out
 
 
 def maintenance_bands(spans: Iterable[Any], since: datetime, until: datetime, tz: tzinfo) -> list[dict[str, Any]]:
@@ -1999,17 +2124,18 @@ def dry_run_on(cluster_id: int, topology: Mapping[str, Any], connections: list[M
     return db.own_tasks_exist(stores, datetime.now(UTC) - timedelta(days=OWN_DAYS))
 
 
-def load(cluster: Mapping[str, Any], now: datetime | None = None) -> dict[str, Any] | None:
+def load(cluster: Mapping[str, Any], now: datetime | None = None, back: timedelta = BACK) -> dict[str, Any] | None:
     """The box for one cluster (None when nothing of the conductor is on there): the timeline of
-    the last 24 and the next 12 hours plus the switches. Reads the database
+    the last 24 (`back`; the week view: WEEK) and the next 12 hours plus the switches. Reads the database
     and what the last observations found unreadable — no call to PVE or PBS."""
     now = now or datetime.now(UTC)
+    since, until = now - back, now + AHEAD
     cid = cluster["id"]
     settings = db.get_conductor_cluster(cid)
     datastores = {(d["pbs_host"], d["store"]): d for d in db.list_conductor_datastores()}
     connections = db.list_pbs_connections()
     topology = topology_store.load(cid)
-    data = dryrun.timeline(cid, now - BACK, now + AHEAD, now, connections, topology)
+    data = dryrun.timeline(cid, since, until, now, connections, topology)
     keys = {(lane["host"], lane["store"]) for lane in data["lanes"] if lane["kind"] == "datastore"}
     shown = {k: d for k, d in datastores.items() if k in keys}
     if (
@@ -2026,7 +2152,9 @@ def load(cluster: Mapping[str, Any], now: datetime | None = None) -> dict[str, A
     active_marks = [d["active_since"] for d in shown.values() if d["mode"] == "active" and d.get("active_since")]
     night = _night_or_none(cid, settings, now)
     route_modes: dict[tuple[str, str], list[str]] = {}
-    for route in db.list_conductor_routes():
+    routes = db.list_conductor_routes()
+    tz = ZoneInfo(DEFAULT_TIMEZONE)
+    for route in routes:
         route_modes.setdefault((route["dst_host"], route["dst_store"]), []).append(route.get("mode") or "off")
     info = Info(
         cluster_id=cid,
@@ -2046,10 +2174,46 @@ def load(cluster: Mapping[str, Any], now: datetime | None = None) -> dict[str, A
         pulls=_pull_holds(),
         pull_waits=_pull_waits(),
         maintenance=_maintenance_or_none(cid, now),
+        nights=_nights_or_none(settings, since, until, tz),
+        pull_windows=_pull_windows_or_none(routes, since, until, tz),
+        pull_targets={(r["dst_host"], r["dst_store"]) for r in routes},
     )
     display = pbs_topology.display_names(connections)
-    data["restore"] = restore_timeline.load(cid, now - BACK, now + AHEAD, now, display)  # stage 5
+    data["restore"] = restore_timeline.load(cid, since, until, now, display)  # stage 5
     return build(data, info, display)
+
+
+def _nights_or_none(
+    settings: Mapping[str, Any], since: datetime, until: datetime, tz: ZoneInfo
+) -> tuple[tuple[datetime, datetime], ...]:
+    """The night windows of a cluster that is in dry run or active, by the times that hold for it (its own, else
+    the app's). A background only: never takes the box down."""
+    if settings.get("mode") not in ("dry_run", "active"):
+        return ()
+    try:
+        from app.services.conductor import app_defaults
+
+        app = app_defaults.load()
+        start = chain.resolve_cluster_value("start_time", settings, app).value
+        end = chain.resolve_cluster_value("night_end", settings, app).value
+        return night_spans(start, end, since, until, tz)
+    except Exception:
+        import logging
+
+        logging.getLogger(__name__).exception("The night windows of the timeline could not be read")
+        return ()
+
+
+def _pull_windows_or_none(
+    routes: Iterable[Mapping[str, Any]], since: datetime, until: datetime, tz: ZoneInfo
+) -> dict[tuple[str, str], list[dict[str, Any]]]:
+    try:
+        return pull_windows(routes, since, until, tz)
+    except Exception:
+        import logging
+
+        logging.getLogger(__name__).exception("The pull windows of the timeline could not be read")
+        return {}
 
 
 def _pull_holds() -> list[dict[str, Any]]:

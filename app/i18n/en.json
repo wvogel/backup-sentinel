@@ -1201,6 +1201,7 @@
   "conductor.rt_span": "Last {back} hours and next {ahead} hours",
   "conductor.rt_now_label": "now",
   "conductor.rt_row_real": "Jobs today",
+  "conductor.rt_row_real_week": "Jobs",
   "conductor.rt_row_virtual": "Backup Sentinel",
   "conductor.rt_slow": "slow",
   "conductor.rt_ds_off": "dry run off",
@@ -1704,7 +1705,7 @@
   "conductor.rt_zoom_label": "Span",
   "conductor.rt_zoom_6h": "6 h",
   "conductor.rt_zoom_24h": "24 h",
-  "conductor.rt_zoom_all": "all",
+  "conductor.rt_zoom_all": "36 h",
   "conductor.rt_zoom_in": "Zoom in",
   "conductor.rt_zoom_out": "Zoom out",
   "conductor.rt_zoom_hint": "Drag to pan · Ctrl + wheel zooms",
@@ -2521,5 +2522,13 @@
   "conductor.gc_wait.sync": "a sync is running",
   "conductor.gc_wait.verify": "a verify is running",
   "conductor.gc_wait.restore": "a restore test is running",
-  "conductor.gc_wait.prune": "a prune is running"
+  "conductor.gc_wait.prune": "a prune is running",
+  "conductor.rt_zoom_week": "7 d",
+  "conductor.rt_zoom_6h_tip": "6 hours around now",
+  "conductor.rt_zoom_24h_tip": "24 hours around now",
+  "conductor.rt_zoom_all_tip": "Last 24 and next 12 hours",
+  "conductor.rt_zoom_week_tip": "Last 7 days and next 12 hours (loaded on request)",
+  "conductor.rt_span_week": "Last {days} days and next {ahead} hours",
+  "conductor.rt_band_night": "Night: backups may start",
+  "conductor.rt_band_pull": "Pull window"
 }

@@ -90,9 +90,11 @@
   <div class="rt-toolbar" role="toolbar" aria-label="{{ t('conductor.rt_zoom_label') }}">
     <span class="rt-toolbar-label" aria-hidden="true">{{ t('conductor.rt_zoom_label') }}</span>
     <span class="rt-toolbar-group">
-      <button type="button" class="button-secondary rt-zoom-button" data-rt-span="6" aria-pressed="false">{{ t('conductor.rt_zoom_6h') }}</button>
-      <button type="button" class="button-secondary rt-zoom-button" data-rt-span="24" aria-pressed="false">{{ t('conductor.rt_zoom_24h') }}</button>
-      <button type="button" class="button-secondary rt-zoom-button" data-rt-span="all" aria-pressed="true">{{ t('conductor.rt_zoom_all') }}</button>
+      {#- How much time the chart shows: 6 or 24 hours around "now", the usual window, or the week (loaded on request). -#}
+      <button type="button" class="button-secondary rt-zoom-button" data-rt-span="6" aria-pressed="false" data-tooltip="{{ t('conductor.rt_zoom_6h_tip') }}">{{ t('conductor.rt_zoom_6h') }}</button>
+      <button type="button" class="button-secondary rt-zoom-button" data-rt-span="24" aria-pressed="false" data-tooltip="{{ t('conductor.rt_zoom_24h_tip') }}">{{ t('conductor.rt_zoom_24h') }}</button>
+      <button type="button" class="button-secondary rt-zoom-button" data-rt-span="all" aria-pressed="{{ 'false' if run.week else 'true' }}" data-tooltip="{{ t('conductor.rt_zoom_all_tip') }}">{{ t('conductor.rt_zoom_all') }}</button>
+      <button type="button" class="button-secondary rt-zoom-button" data-rt-span="week" aria-pressed="{{ 'true' if run.week else 'false' }}" data-tooltip="{{ t('conductor.rt_zoom_week_tip') }}">{{ t('conductor.rt_zoom_week') }}</button>
     </span>
     <span class="rt-toolbar-group">
       <button type="button" class="button-secondary rt-zoom-button" data-rt-zoom="out" aria-label="{{ t('conductor.rt_zoom_out') }}" data-tooltip="{{ t('conductor.rt_zoom_out') }}">−</button>
@@ -102,7 +104,7 @@
   </div>
 
   <div class="rt-scroll">
-    <div class="rt-chart" data-tooltip-head role="group" aria-label="{{ t('conductor.rt_chart_label') }} · {{ run.span }}" data-now="{{ run.now.x }}">
+    <div class="rt-chart" data-tooltip-head role="group" aria-label="{{ t('conductor.rt_chart_label') }} · {{ run.span }}" data-now="{{ run.now.x }}" data-hours="{{ run.hours }}" data-week="{{ '1' if run.week else '' }}">
       <div class="rt-corner" aria-hidden="true"></div>
       <div class="rt-axis" aria-hidden="true">
         <svg class="rt-svg" width="100%" height="46">
@@ -133,6 +135,7 @@
         <div class="rt-track{% if loop.first %} is-first{% endif %}">
           {#- One tab stop for the whole chart (static/js/run-box.js: arrow keys move between bars); the text of a bar is its data-tooltip, the script derives its accessible name from it. -#}
           <svg class="rt-svg" width="100%" height="{{ row.height }}" role="group" aria-label="{{ row.label }}">
+            {%- for band in lane.bands %}<rect class="rt-window is-{{ band.cls }}" x="{{ band.x }}%" y="{{ band.y }}%" width="{{ band.w }}%" height="{{ band.h }}%" role="img" aria-label="{{ band.tip }}" data-tooltip="{{ band.tip }}"/>{% endfor %}
             {%- if lane.kind == 'node' %}{% for band in run.maint_bands %}<rect class="rt-maint" x="{{ band.x }}%" y="0" width="{{ band.w }}%" height="100%" role="img" aria-label="{{ band.tip }}" data-tooltip="{{ band.tip }}"/>{% endfor %}{% endif %}
             <use href="#rt-grid"/>
             {#- A tick is a few pixels wide: an unseen, wider line below everything else catches the pointer
@@ -188,6 +191,12 @@
     <li><svg width="16" height="10" aria-hidden="true"><rect aria-hidden="true" class="rt-swatch is-real is-ink is-failed" x="1" y="1" width="14" height="8" rx="2"/></svg>{{ t('conductor.rt_legend_failed') }}</li>
     {% if run.legend_guess %}
     <li><svg width="16" height="10" aria-hidden="true"><rect aria-hidden="true" class="rt-guess is-ink" x="1" y="1" width="14" height="8" rx="2"/></svg>{{ t('conductor.rt_legend_guess') }}</li>
+    {% endif %}
+    {% if run.legend_night %}
+    <li><svg width="16" height="10" aria-hidden="true"><rect aria-hidden="true" class="rt-window is-night is-swatch" x="1" y="1" width="14" height="8" rx="2"/></svg>{{ t('conductor.rt_band_night') }}</li>
+    {% endif %}
+    {% if run.legend_pull %}
+    <li><svg width="16" height="10" aria-hidden="true"><rect aria-hidden="true" class="rt-window is-pull is-swatch" x="1" y="1" width="14" height="8" rx="2"/></svg>{{ t('conductor.rt_band_pull') }}</li>
     {% endif %}
     {% if run.legend_maint %}
     <li><svg width="16" height="10" aria-hidden="true"><rect aria-hidden="true" class="rt-maint is-swatch" x="1" y="1" width="14" height="8" rx="2"/></svg>{{ t('conductor_backup.maint_legend') }}</li>

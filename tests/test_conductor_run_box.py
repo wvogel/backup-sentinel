@@ -93,7 +93,7 @@ class RunBoxTest(ClusterPageCase):
             box = re.sub(r'<div class="sw-line.*?(?=<p class="rt-headline")', "", self.box(headers), flags=re.S)
             self.assertNotIn("<form", box)
             buttons = re.findall(r"<button[^>]*>", box)
-            self.assertEqual(len(buttons), 5)
+            self.assertEqual(len(buttons), 6)  # 6 h, 24 h, 36 h, 7 d, −, +
             for button in buttons:
                 self.assertIn('type="button"', button)
                 self.assertRegex(button, r"data-rt-(span|zoom)=")
@@ -613,14 +613,15 @@ class RunBoxTest(ClusterPageCase):
             "reveal(",
         ):
             self.assertIn(needle, script)
-        # Two things are kept in the browser: the zoom and the table's filter.
-        self.assertEqual((script.count("localStorage.getItem"), script.count("localStorage.setItem")), (2, 2))
+        # Three things are kept in the browser: the zoom, the week view and the table's filter.
+        self.assertEqual((script.count("localStorage.getItem"), script.count("localStorage.setItem")), (3, 3))
+        self.assertIn('(view.week ? "?span=week" : "")', script)  # the week is fetched, not zoomed into
         self.assertEqual(script.count("try {"), script.count("} catch"))
         from app.i18n import set_language
 
         set_language("de")
         run = self.box()
-        for text in ("Ausschnitt", ">6 h<", ">24 h<", ">alles<", 'aria-label="Vergrößern"', 'aria-label="Verkleinern"',
+        for text in ("Ausschnitt", ">6 h<", ">24 h<", ">36 h<", ">7 T<", 'aria-label="Vergrößern"', 'aria-label="Verkleinern"',
                      "Ziehen verschiebt · Strg + Mausrad zoomt"):  # fmt: skip
             self.assertIn(text, run)
 

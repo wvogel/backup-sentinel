@@ -1201,6 +1201,7 @@
   "conductor.rt_span": "Letzte {back} Stunden und nächste {ahead} Stunden",
   "conductor.rt_now_label": "jetzt",
   "conductor.rt_row_real": "Jobs heute",
+  "conductor.rt_row_real_week": "Jobs",
   "conductor.rt_row_virtual": "Backup Sentinel",
   "conductor.rt_slow": "langsam",
   "conductor.rt_ds_off": "Dry-Run aus",
@@ -1704,7 +1705,7 @@
   "conductor.rt_zoom_label": "Ausschnitt",
   "conductor.rt_zoom_6h": "6 h",
   "conductor.rt_zoom_24h": "24 h",
-  "conductor.rt_zoom_all": "alles",
+  "conductor.rt_zoom_all": "36 h",
   "conductor.rt_zoom_in": "Vergrößern",
   "conductor.rt_zoom_out": "Verkleinern",
   "conductor.rt_zoom_hint": "Ziehen verschiebt · Strg + Mausrad zoomt",
@@ -2521,5 +2522,13 @@
   "conductor.gc_wait.sync": "ein Sync läuft",
   "conductor.gc_wait.verify": "ein Verify läuft",
   "conductor.gc_wait.restore": "ein Restore-Test läuft",
-  "conductor.gc_wait.prune": "ein Prune läuft"
+  "conductor.gc_wait.prune": "ein Prune läuft",
+  "conductor.rt_zoom_week": "7 T",
+  "conductor.rt_zoom_6h_tip": "6 Stunden um jetzt",
+  "conductor.rt_zoom_24h_tip": "24 Stunden um jetzt",
+  "conductor.rt_zoom_all_tip": "Letzte 24 und nächste 12 Stunden",
+  "conductor.rt_zoom_week_tip": "Letzte 7 Tage und nächste 12 Stunden (wird nachgeladen)",
+  "conductor.rt_span_week": "Letzte {days} Tage und nächste {ahead} Stunden",
+  "conductor.rt_band_night": "Nacht: Backups dürfen starten",
+  "conductor.rt_band_pull": "Pull-Fenster"
 }

@@ -12,7 +12,9 @@
 // from it here. A focused bar is scrolled into the visible part of the track.
 //
 // Zoom and pan: the toolbar of the fragment picks the visible span (6 h, 24 h,
-// all = the whole window of 36 h) or zooms in and out; Ctrl/⌘ + wheel (and a
+// 36 h = the whole usual window, 7 d = the week, which is fetched with
+// ?span=week and stays the fetched window until another span is picked) or
+// zooms in and out; Ctrl/⌘ + wheel (and a
 // trackpad's pinch, which the browser sends as one) zooms around the pointer,
 // a plain wheel scrolls the page as before. Dragging with the mouse pans; touch
 // scrolls natively (no pinch zoom of its own). Zooming widens the track column
@@ -30,11 +32,14 @@
   if (!host) return;
   const panel = host.closest('[role="tabpanel"]');
   const EVERY_MS = 60000;
-  const WINDOW_H = 36; // 24 h back, 12 h ahead (timeline_view.BACK + AHEAD)
-  const MIN_SPAN_H = 2; // the deepest zoom shows two hours
+  // The hours the fetched chart covers (data-hours: 36, or 180 in the week view) and the deepest zoom (2 h; 6 h
+  // of a week, so the track stays a width a browser draws).
+  const windowH = () => parseFloat((chart() || {}).dataset?.hours) || 36;
+  const minSpanH = () => (windowH() > 48 ? 6 : 2);
   const STEP = 1.5; // one click of + / −
   const PAD = 22; // the track's padding on each side (style.css .rt-track)
   const STORE_KEY = "bsentinel.rt-zoom";
+  const WEEK_KEY = "bsentinel.rt-week";
   let last = 0; // when a request was last started, whatever came of it
   let loaded = false;
   let busy = false;
@@ -44,8 +49,10 @@
   const idle = () => !host.matches(":hover") && !host.contains(document.activeElement);
 
   // — zoom state: kept here, the markup is replaced by every refresh —
-  const view = { zoom: 1, span: "all", centre: null, centred: false };
+  const view = { zoom: 1, span: "all", centre: null, centred: false, week: false, pending: false };
   try {
+    view.week = localStorage.getItem(WEEK_KEY) === "1";
+    if (view.week) view.span = "week";
     const stored = parseFloat(localStorage.getItem(STORE_KEY));
     if (stored > 1) {
       view.zoom = stored;
@@ -57,6 +64,7 @@
   function remember() {
     try {
       localStorage.setItem(STORE_KEY, String(view.zoom));
+      localStorage.setItem(WEEK_KEY, view.week ? "1" : "");
     } catch (_e) {
       /* no storage: kept for this page only */
     }
@@ -91,10 +99,10 @@
     };
   }
   function maxZoom(m) {
-    return Math.max(1, ((m.visibleW * WINDOW_H) / MIN_SPAN_H + 2 * PAD) / m.baseW);
+    return Math.max(1, ((m.visibleW * windowH()) / minSpanH() + 2 * PAD) / m.baseW);
   }
   function zoomForSpan(m, hours) {
-    return Math.max(1, ((m.visibleW * WINDOW_H) / hours + 2 * PAD) / m.baseW);
+    return Math.max(1, ((m.visibleW * windowH()) / hours + 2 * PAD) / m.baseW);
   }
   // Percent of the window <-> px in the chart.
   const xOfPct = (m, pct) => m.trackX + PAD + (pct / 100) * (m.trackW - 2 * PAD);
@@ -158,6 +166,12 @@
     else scrollToPct(m, pct, anchor);
     view.centre = centrePct(m);
     remember();
+  }
+
+  // Shows the span of the pressed button: the whole fetched window, or so many hours around "now".
+  function applySpan(m) {
+    if (view.span === "all" || view.span === "week") zoomTo(1, undefined, false);
+    else if (view.span) zoomTo(zoomForSpan(m, parseFloat(view.span)), undefined, true);
   }
 
   // — details kept open, whole logs kept read (by the block's key) —
@@ -328,14 +342,26 @@
     if (!m) return;
     if (button.dataset.rtSpan) {
       view.span = button.dataset.rtSpan;
-      if (view.span === "all") zoomTo(1, undefined, false);
-      else zoomTo(zoomForSpan(m, parseFloat(view.span)), undefined, true);
+      const week = view.span === "week";
+      if (week !== view.week) {
+        // another window: fetch it, then show the span (a percent of the old window says nothing in the new one)
+        view.week = week;
+        view.zoom = 1;
+        view.centre = null;
+        view.centred = false;
+        view.pending = true;
+        remember();
+        layout();
+        refresh(true);
+        return;
+      }
+      applySpan(m);
       return;
     }
     const first = view.zoom <= 1.001; // the first zoom-in centres on "now"
     view.span = "";
     const zoom = button.dataset.rtZoom === "in" ? view.zoom * STEP : view.zoom / STEP;
-    if (zoom <= 1.001) view.span = "all";
+    if (zoom <= 1.001) view.span = view.week ? "week" : "all";
     zoomTo(zoom <= 1.001 ? 1 : zoom, undefined, first && zoom > 1.001 && !view.centred);
     if (first) view.centred = true;
   });
@@ -491,26 +517,33 @@
   }
 
   // — loading —
-  async function refresh() {
+  // `force`: a span button asked for another window - now, whatever the pointer is on.
+  async function refresh(force) {
     if (busy || !visible()) return;
-    if (loaded && (!idle() || Date.now() - last < EVERY_MS)) return;
-    if (!loaded && Date.now() - last < EVERY_MS) return; // a failed first try waits a minute
+    if (force !== true && loaded && (!idle() || Date.now() - last < EVERY_MS)) return;
+    if (force !== true && !loaded && Date.now() - last < EVERY_MS) return; // a failed first try waits a minute
     busy = true;
     last = Date.now(); // also when it fails: no retry storm
     try {
-      const response = await fetch(host.dataset.runFragment, { cache: "no-store", credentials: "same-origin" });
+      const url = host.dataset.runFragment + (view.week ? "?span=week" : "");
+      const response = await fetch(url, { cache: "no-store", credentials: "same-origin" });
       if (response.status === 204) {
         host.replaceChildren(); // nothing is in dry run any more: no placeholder, no box
         loaded = true;
       } else if (response.ok) {
         const m = measures();
-        if (m && visible()) view.centre = centrePct(m); // the time in the middle, not the scroll offset
+        if (m && visible() && !view.pending) view.centre = centrePct(m); // the time in the middle, not the scroll offset
         const keys = openKeys();
         host.innerHTML = await response.text();
         reopen(keys);
         showPage();
         decorate();
         restore();
+        if (view.pending) {
+          view.pending = false;
+          const fresh = measures();
+          if (fresh) applySpan(fresh);
+        }
         loaded = true;
       } else {
         failed(); // any other answer

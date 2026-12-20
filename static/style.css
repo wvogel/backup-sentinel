@@ -5048,6 +5048,12 @@ button.topo-gear svg { width: 13px; height: 13px; }
 .rt-note-tip { cursor: help; }
 .rt-defs { position: absolute; width: 0; height: 0; }
 /* The cluster's maintenance window: a light tint with a fine hatch behind the bars (and in the axis). */
+/* When work may start, behind the bars: the cluster's night (the backups' colour) and a route's pull windows (the
+   pulls' colour), faint enough for every bar to stay the foreground. */
+.rt-window { fill-opacity: 0.1; }
+.rt-window.is-night { fill: var(--kind-backup); }
+.rt-window.is-pull { fill: var(--kind-sync); }
+.rt-window.is-swatch { fill-opacity: 0.22; stroke: var(--muted); stroke-width: 1; }
 .rt-maint { fill: url(#rt-hatch-maint); }
 .rt-maint.is-axis { fill-opacity: 0.8; }
 .rt-maint.is-swatch { stroke: var(--muted); stroke-width: 1; }

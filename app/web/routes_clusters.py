@@ -334,23 +334,24 @@ def _dry_run_on(cluster: dict, topology: dict) -> bool:
         return False
 
 
-def _dry_run_box(cluster: dict) -> dict | None:
-    """The Run tab's dry-run box (None: no dry run on, or it could not be read)."""
+def _dry_run_box(cluster: dict, week: bool = False) -> dict | None:
+    """The Run tab's dry-run box (None: no dry run on, or it could not be read); `week`: the last seven days
+    instead of the last 24 hours."""
     try:
-        return timeline_view.load(cluster)
+        return timeline_view.load(cluster, back=timeline_view.WEEK if week else timeline_view.BACK)
     except Exception:
         logger.exception("The dry run of cluster %s could not be read", cluster["slug"])
         return None
 
 
 @router.get("/clusters/{cluster_slug}/conductor/run-fragment", response_class=HTMLResponse)
-def dry_run_fragment(request: Request, cluster_slug: str) -> HTMLResponse:
+def dry_run_fragment(request: Request, cluster_slug: str, span: str = "") -> HTMLResponse:
     """The dry-run box on its own (read-only, any role): the Run tab asks for it
-    once a minute while it is open."""
+    once a minute while it is open. `span=week`: the week view (seven days back)."""
     cluster = db.get_cluster_by_slug(cluster_slug)
     if not cluster:
         raise HTTPException(status_code=404, detail="Cluster not found")
-    run = _dry_run_box(cluster)
+    run = _dry_run_box(cluster, week=span == "week")
     if run is None:
         return HTMLResponse("", status_code=204)
     return templates.TemplateResponse(
