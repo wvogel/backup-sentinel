@@ -4758,8 +4758,87 @@ fieldset.rhost-graph { height: 58px; width: 100%; }
 /* — /restore diagnostic (resolved PBS locations) — */
 .restore-diag { margin-top: 14px; font-size: 0.9em; }
 .restore-diag summary { cursor: pointer; color: var(--muted); }
-.restore-diag-list { margin: 8px 0 0; padding-left: 18px; line-height: 1.6; }
-.restore-diag-list code { font-size: 0.9em; }
+.restore-diag-sub { margin: 18px 0 6px; }
+/* One box per storage; CSS columns balance boxes of very different length without holes. */
+.rdiag-grid { columns: 3 420px; column-gap: 14px; margin-top: 14px; }
+fieldset.rdiag-box {
+  position: relative;
+  break-inside: avoid;
+  margin: 0 0 16px;
+  min-width: 0;
+  padding: 8px 12px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-box);
+  background: var(--panel-alt);
+}
+fieldset.rdiag-box > legend {
+  padding: 0 6px;
+  margin-left: -2px;
+  max-width: calc(100% - 90px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.86rem;
+  font-weight: 700;
+  color: var(--ink);
+}
+/* the number of guests sits in the border line at the right, like a heading button */
+.rdiag-count {
+  position: absolute;
+  top: -1.35em;
+  right: 10px;
+  padding: 0 6px;
+  background: var(--panel);
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.rdiag-place {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 6px;
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  color: var(--muted);
+}
+.rdiag-sep { opacity: 0.5; }
+.rdiag-flag { font-family: inherit; color: var(--warn); font-weight: 600; margin-left: 6px; }
+fieldset.rdiag-box.is-warn { border-color: var(--warn); }
+.rdiag-cluster { margin-top: 8px; }
+.rdiag-cl {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 0.66rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.rdiag-vms { display: flex; flex-wrap: wrap; gap: 4px; }
+.rdiag-vm {
+  padding: 1px 8px;
+  border: 1px solid var(--chip-border, var(--line));
+  border-radius: 999px;
+  background: var(--chip);
+  font-size: 0.76rem;
+  white-space: nowrap;
+}
+.rdiag-none { margin-top: 8px; font-size: 0.8rem; }
+.rdiag-locs { display: flex; flex-wrap: wrap; gap: 8px; }
+.rdiag-loc {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+  padding: 5px 10px;
+  border: 1px dashed var(--line);
+  border-radius: var(--radius-box);
+}
+.rdiag-loc .rdiag-place { color: var(--ink); }
+.rdiag-n { font-size: 0.76rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+.rdiag-sample { font-size: 0.76rem; color: var(--muted); }
 /* Per-check breakdown under a run's result (ICMP + each TCP port). */
 .check-detail { font-size: 0.78rem; margin-top: 3px; }
 .check-detail .chk { margin-right: 8px; white-space: nowrap; }

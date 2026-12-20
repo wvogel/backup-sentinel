@@ -291,6 +291,22 @@ _host_view_lock = threading.Lock()
 _host_view_refreshing = threading.Event()
 
 
+def diag_place(location: str) -> list[str]:
+    """A canonical location ("pbs:host/store/ns/deeper") as its parts for display: PBS, datastore, namespace."""
+    parts = str(location or "").removeprefix("pbs:").split("/", 2)
+    return [p for p in parts if p]
+
+
+def diag_by_cluster(vms: list[str]) -> list[tuple[str, list[str]]]:
+    """``["cluster:vm", …]`` grouped as ``[(cluster, [vm, …]), …]`` in the given order: the cluster is named
+    once, not before every guest."""
+    out: dict[str, list[str]] = {}
+    for entry in vms or []:
+        cluster, _, vm = str(entry).partition(":")
+        out.setdefault(cluster if vm else "", []).append(vm or cluster)
+    return list(out.items())
+
+
 def _compute_host_view(config: dict) -> dict:
     server = restore_orchestrator.build_server(config)
     host = server.free_resources()
@@ -298,10 +314,13 @@ def _compute_host_view(config: dict) -> dict:
     matched = restore_orchestrator.matched_vms_by_location([e["location"] for e in host_pbs])
     for e in host_pbs:
         e["vms"] = matched.get(e["location"], [])
+        e["by_cluster"] = diag_by_cluster(e["vms"])
+        e["place"] = diag_place(e["location"])
     host_locs = {e["location"] for e in host_pbs}
     vm_locations = restore_orchestrator.all_vm_backup_locations()
     for v in vm_locations:
         v["matched"] = v["location"] in host_locs
+        v["place"] = diag_place(v["location"])
     return {"host": host, "host_pbs": host_pbs, "vm_locations": vm_locations}
 
 

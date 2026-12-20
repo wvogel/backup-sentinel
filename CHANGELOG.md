@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.51.1] - 2026-12-20
+
+### Changed
+
+- **"Recognised backup places of the restore server" is laid out.** One box per storage with its name in the
+  border and the number of guests at the right, the place as "PBS | datastore | namespace", the guests as
+  chips under their cluster (named once instead of before every guest). Below it only the places no
+  storage of the restore server leads to; the known ones stand in the boxes.
+
 ## [v4.51.0] - 2026-12-20
 
 ### Changed

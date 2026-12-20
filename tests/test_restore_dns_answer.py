@@ -195,3 +195,16 @@ def test_the_hover_card_of_a_run_has_its_checks_per_address_and_its_notes():
     assert "boom &lt;b&gt;" in templates.env.get_template("_run_tip.html").render(card=failed)  # escaped
     assert restore_status_card({"status": "queued", "checks": None}) is None
     assert templates.env.get_template("_run_tip.html").render(card=None).strip() == ""
+
+
+def test_the_recognised_places_name_the_cluster_once_and_the_place_in_parts():
+    from app.web.routes_restore import diag_by_cluster, diag_place
+
+    assert diag_place("pbs:pbs-a/store-a/site/deeper") == ["pbs-a", "store-a", "site/deeper"]
+    assert diag_place("pbs:pbs-a/store-a") == ["pbs-a", "store-a"]
+    assert diag_by_cluster(["c1:vm-a", "c1:vm-b", "c2:vm-c", "bare"]) == [
+        ("c1", ["vm-a", "vm-b"]),
+        ("c2", ["vm-c"]),
+        ("", ["bare"]),
+    ]
+    assert diag_by_cluster([]) == []

@@ -92,25 +92,45 @@
   {% if host_pbs %}
   <details class="restore-diag">
     <summary>{{ t('restore.diag_title') }}</summary>
-    <ul class="restore-diag-list">
+    {#- One box per storage of the restore host: its name in the border, the number of guests on the border
+        at the right, the place as "PBS | datastore | namespace", then the guests by cluster (the cluster
+        named once). Columns balance themselves, so boxes of very different length leave no holes. -#}
+    <div class="rdiag-grid">
       {% for e in host_pbs %}
-      <li>
-        <strong>{{ e.storage }}</strong> → <code>{{ e.location }}</code>{% if not e.resolved %} <span class="warn-text">· {{ t('restore.diag_unresolved') }}</span>{% endif %}
-        {% if e.vms %}<div class="restore-diag-vms">{{ e.vms|join(', ') }}</div>
-        {% else %}<div class="restore-diag-vms muted">{{ t('restore.diag_no_vms') }}</div>{% endif %}
-      </li>
+      <fieldset class="rdiag-box{% if not e.resolved %} is-warn{% endif %}">
+        <legend>{{ e.storage }}</legend>
+        <span class="rdiag-count">{{ t('restore.diag_count_one') if e.vms|length == 1 else t('restore.diag_count', n=e.vms|length) }}</span>
+        <div class="rdiag-place">
+          {%- for part in (e.place or [e.location]) %}{% if not loop.first %}<span class="rdiag-sep">|</span>{% endif %}<span>{{ part }}</span>{% endfor -%}
+          {%- if not e.resolved %}<span class="rdiag-flag">{{ t('restore.diag_unresolved') }}</span>{% endif -%}
+        </div>
+        {% for cluster, vms in (e.by_cluster or []) %}
+        <div class="rdiag-cluster">
+          {% if cluster %}<span class="rdiag-cl">{{ cluster }}</span>{% endif %}
+          <span class="rdiag-vms">{% for vm in vms %}<span class="rdiag-vm">{{ vm }}</span>{% endfor %}</span>
+        </div>
+        {% else %}
+        <div class="rdiag-none muted">{{ t('restore.diag_no_vms') }}</div>
+        {% endfor %}
+      </fieldset>
       {% endfor %}
-    </ul>
-    {% if vm_locations %}
+    </div>
+    {#- Places guests have backups at that no storage of the restore host leads to. The places it does know
+        stand in the boxes above, so only the unknown ones are listed. -#}
+    {% set unknown = vm_locations|rejectattr('matched')|list if vm_locations else [] %}
+    {% if unknown %}
     <p class="eyebrow restore-diag-sub">{{ t('restore.diag_vm_locs') }}</p>
-    <ul class="restore-diag-list">
-      {% for v in vm_locations %}
-      <li class="{% if not v.matched %}muted{% endif %}">
-        {% if v.matched %}✓ {% endif %}<code>{{ v.location }}</code>
-        <span class="muted">· {{ t('restore.diag_vm_locs_count', n=v.vms) }} · {{ v.sample }}</span>
-      </li>
+    <div class="rdiag-locs">
+      {% for v in unknown %}
+      <div class="rdiag-loc">
+        <span class="rdiag-place">
+          {%- for part in (v.place or [v.location]) %}{% if not loop.first %}<span class="rdiag-sep">|</span>{% endif %}<span>{{ part }}</span>{% endfor -%}
+        </span>
+        <span class="rdiag-n">{{ t('restore.diag_count_one') if v.vms == 1 else t('restore.diag_count', n=v.vms) }}</span>
+        <span class="rdiag-sample">{{ t('restore.diag_sample', vm=v.sample) }}</span>
+      </div>
       {% endfor %}
-    </ul>
+    </div>
     {% endif %}
   </details>
   {% endif %}
