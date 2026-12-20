@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.47.3] - 2026-12-20
+
+### Fixed
+
+- **A restore test waited for the restore test that had just ended.** On a slow datastore the next test
+  from the same datastore was held as "slow and already busy" and skipped, because the ended test's read
+  task was still in the last observed state. The read task of a test that has ended no longer counts.
+
 ## [v4.47.2] - 2026-12-20
 
 ### Fixed

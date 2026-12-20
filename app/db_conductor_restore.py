@@ -24,6 +24,19 @@ def running_restore_sources() -> list[dict[str, Any]]:
         return [dict(row) for row in cur.fetchall()]
 
 
+def ended_restore_sources(at: Any) -> list[dict[str, Any]]:
+    """Runs that were running at `at` and have ended since: where they read from. The PBS task of such a run
+    is still in a state observed at `at`, though nothing reads any more."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT r.id, r.vm_id, v.vmid, v.guest_type, v.cluster_id, r.source_pbs, r.source_datastore,"
+            " r.source_namespace FROM restore_runs r JOIN vms v ON v.id = r.vm_id"
+            " WHERE r.status <> 'running' AND r.started_at <= %s AND r.finished_at >= %s ORDER BY r.id",
+            (at, at),
+        )
+        return [dict(row) for row in cur.fetchall()]
+
+
 def queued_restore_runs() -> list[dict[str, Any]]:
     """The queued runs in the queue's order (the same ORDER BY as db_restore.list_queued_runs)."""
     with connect() as conn, conn.cursor() as cur:

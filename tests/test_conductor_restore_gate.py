@@ -191,6 +191,30 @@ class GateTest(GateCase):
         answer = restore_gate.check(self.queued(), plan_for(), now=NOW)
         self.assertEqual((answer.hold, answer.reason), (True, "restore_wait_busy_slow"))
 
+    def test_the_read_task_of_a_restore_test_that_has_ended_does_not_hold_the_next_one(self):
+        # the tick saw the PBS read task of run A; A ended since; B from the same slow datastore starts
+        self.mode("active")
+        slow = [ds(DSK, slow=True, last_gc_end=RECENT_GC)]
+        reader = replace(task("restore", ds_key=DSK), ns="", group="vm/100")
+        self.tick(datastores=slow, tasks=[reader])
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO restore_runs (vm_id, trigger, status, result, started_at, finished_at, source_pbs,"
+                " source_datastore, source_namespace) VALUES (%s, 'scheduled', 'cancelled', 'cancelled', %s, %s,"
+                " 'pbs-a', %s, '')",
+                (self.vm[100], NOW - timedelta(minutes=5), NOW + timedelta(seconds=20), STORE),
+            )
+            conn.commit()
+        answer = restore_gate.check(self.queued(101), plan_for(101), now=NOW + timedelta(seconds=30))
+        self.assertEqual((answer.hold, answer.reason), (False, "restore_start"))
+
+    def test_a_read_task_nobody_of_ours_ended_still_holds_a_slow_datastore(self):
+        self.mode("active")
+        reader = replace(task("restore", ds_key=DSK), ns="", group="vm/100")
+        self.tick(datastores=[ds(DSK, slow=True, last_gc_end=RECENT_GC)], tasks=[reader])
+        answer = restore_gate.check(self.queued(101), plan_for(101), now=NOW)
+        self.assertEqual((answer.hold, answer.reason), (True, "restore_wait_busy_slow"))
+
     def test_a_backup_the_last_plan_started_holds_only_a_slow_datastore(self):
         # stage 3: Backup Sentinel's own backup started a moment ago (not yet observed running)
         self.mode("active")

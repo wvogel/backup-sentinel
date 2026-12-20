@@ -256,12 +256,18 @@ def _reason(want: RestoreWant, mode: str, now: datetime) -> str:
     obs, actions = last
     # Judged alone: the queue starts one run at a time, so another queued want (skipped before the gate, e.g.
     # by the disk check) must not take the slot; and the drain only asks when no restore run is active, so a
-    # restore run the tick still saw reading has ended.
+    # restore run the tick still saw reading has ended: neither its own task nor the read task the PBS showed
+    # for it keeps the next test from the same slow datastore waiting.
     observed = engine.real_state(obs.state)
+    ended = _ended_reads(observed.now)
     state = replace(
         observed,
         restore_queue=(),
-        tasks=tuple(t for t in observed.tasks if not t.upid.startswith(UPID_PREFIX)),
+        tasks=tuple(
+            t
+            for t in observed.tasks
+            if not t.upid.startswith(UPID_PREFIX) and not (t.kind == "restore" and (t.ds, t.ns, t.group) in ended)
+        ),
     )
     key = (want.group[0], want.group[1])
     store = next((d for d in state.datastores if d.key == key), None)
@@ -283,6 +289,26 @@ def _reason(want: RestoreWant, mode: str, now: datetime) -> str:
             if a.kind.startswith("start_") and (a.ds == key or a.src == key):
                 return "restore_wait_busy_slow"
     return verdict.reason
+
+
+def _ended_reads(at: datetime) -> set[tuple[tuple[str, str], str, str]]:
+    """(datastore, namespace, group) of the restore runs that read at `at` and have ended since."""
+    out: set[tuple[tuple[str, str], str, str]] = set()
+    try:
+        runs = db_conductor_restore.ended_restore_sources(at)
+        conns = db.list_pbs_connections() if runs else []
+    except Exception:
+        return out
+    for run in runs:
+        source = {
+            "pbs": run.get("source_pbs"),
+            "datastore": run.get("source_datastore"),
+            "namespace": run.get("source_namespace"),
+        }
+        group = source_key(source, int(run["vmid"]), str(run.get("guest_type") or "qemu"), conns)
+        if group is not None:
+            out.add(((group[0], group[1]), group[2], group[3]))
+    return out
 
 
 def _tick(last: Any) -> Any:
