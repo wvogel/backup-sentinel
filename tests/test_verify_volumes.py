@@ -130,8 +130,11 @@ class VerifyViewTest(unittest.TestCase):
         self.assertFalse(view["guessed"])
         self.assertEqual(view["percent"], 50)
         text = "\n".join(activity.verify_volume_lines(progress, now))
-        self.assertIn("2. von 2 in diesem Lauf", text)
-        self.assertIn("Diese Sicherung: fertig ≈", text)
+        lines = text.split("\n")
+        # the whole is the group's snapshots, as the ring: 1 of 2 through and half of the second
+        self.assertEqual(lines[0], "Gesamt: ⟦75 run⟧ ≈ 75 % · 1 von 2 Sicherungen geprüft")
+        self.assertIn("2. von 2", lines[1])
+        self.assertRegex(text, r"Diese Sicherung: ⟦50 run⟧ ≈ 50 % · ≈ .* · fertig ≈ ")
         self.assertNotIn("Erfahrungswert", text)
 
     def test_recent_rate_is_the_mean_of_the_last_points(self):

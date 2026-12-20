@@ -181,24 +181,33 @@ def verify_volume_lines(
         return []
     lines = []
     several = progress.get("unit") == "snapshots" and int(progress.get("total") or 0) > 1
+    about = any(x["state"] == "running" for x in view["volumes"])  # the running volume's part is estimated
+    whole: float | None = None
+    if several:
+        # A group's verify: the whole is the group's snapshots (what the ring shows), this snapshot's share
+        # counted in; the snapshot it is at has a line of its own below.
+        done, total = int(progress.get("done") or 0), int(progress["total"])
+        whole = min(99.9, (done + (view["percent"] or 0) / 100) * 100 / total)
+        lines.append(t("activity.vv_total_snapshots", pct=int(whole), done=done, total=total))
     if progress.get("snapshot_time"):
         at = datetime.fromtimestamp(int(progress["snapshot_time"]), UTC)
         said = at.astimezone(APP_TIMEZONE).strftime("%d.%m.%Y %H:%M")
-        if several:  # a group's verify: which of its snapshots this is
+        if several:
             said += " · " + t("activity.vv_snapshot_of", n=int(progress.get("done") or 0) + 1, total=progress["total"])
         lines.append(t("activity.vv_snapshot", when=said))
+    label = t("activity.vv_this" if several else "activity.vv_whole")
     if view["bytes_total"] and view["percent"] is None:  # no volume through, no estimate: no share is known
-        lines.append(t("activity.vv_total_unknown", total=format_size_coarse(view["bytes_total"])))
+        lines.append(f"{label}: " + t("activity.vv_total_unknown", total=format_size_coarse(view["bytes_total"])))
     elif view["bytes_total"]:
-        about = any(x["state"] == "running" for x in view["volumes"])  # the running volume's part is estimated
-        lines.append(
-            t(
-                "activity.vv_total_about" if about else "activity.vv_total",
-                pct=view["percent"],
-                done=format_size_coarse(view["bytes_done"]),
-                total=format_size_coarse(view["bytes_total"]),
-            )
+        said = t(
+            "activity.vv_total_about" if about else "activity.vv_total",
+            pct=view["percent"],
+            done=format_size_coarse(view["bytes_done"]),
+            total=format_size_coarse(view["bytes_total"]),
         )
+        if several and view["eta"] is not None:
+            said += " · " + t("activity.vv_this_done", when=_when(view["eta"], now))
+        lines.append(f"{label}: {said}")
     if view["rate"] and view["guessed"]:
         lines.append(t("activity.vv_rate_guess", rate=_rate(view["rate"])))
     elif view["rate"]:
@@ -207,11 +216,11 @@ def verify_volume_lines(
     if measured.get("read"):  # of the datastore's own disk: every reader on it, measured by the PBS
         lines.append(t("activity.vv_measured_read", rate=_rate(measured["read"])))
     lines.append(t("activity.vv_errors", count=view["errors"]) if view["errors"] else t("activity.vv_no_errors"))
-    if view["eta"] is not None:
-        key = "activity.vv_eta_guess" if view["guessed"] else "activity.vv_eta"
-        if several:  # only this snapshot's end: the others of the group follow
-            key = "activity.vv_eta_snapshot"
-        lines.append(t(key, when=_when(view["eta"], now)))
+    if several:  # the whole group's end, at the pace of the snapshots so far (PBS skips those verified lately)
+        if (end := verify_eta(started, whole, now)) is not None:
+            lines.append(t("activity.vv_eta", when=_when(end, now)))
+    elif view["eta"] is not None:
+        lines.append(t("activity.vv_eta_guess" if view["guessed"] else "activity.vv_eta", when=_when(view["eta"], now)))
     count = view["count"]
     lines.append(
         t("activity.vv_count", done=view["done"], total=count)

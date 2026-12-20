@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.53.5] - 2026-12-21
+
+### Fixed
+
+- **"Gesamt" of a group's verify is the whole group**, as the ring around the datastore: how many of its
+  snapshots are through, the share of the one being read counted in ("≈ 76 % · 27 von 36 Sicherungen
+  geprüft"), with the group's end. The snapshot being read has its own line with its share and end. Before,
+  "Gesamt" showed only that one snapshot and started again at 0 with every snapshot.
+
 ## [v4.53.4] - 2026-12-21
 
 ### Changed
