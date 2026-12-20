@@ -20,6 +20,12 @@ from a validated address, so a caller cannot make dnsmasq run anything.
   POST /probe             {"targets": [{"ip","ports"}], "require_icmp": bool}
                           -> {"<ip>": {"icmp": bool, "tcp": {"<port>": bool}}}
 
+  POST /seen              {"macs": ["<mac>", …]}
+                          -> {"<mac>": ["<ip>", …]}: the IPv4 addresses each of these
+                             network cards used on the sandbox leg, heard in its ARP
+                             packets, most recent first. The agent listens on the
+                             sandbox leg from its start; it sends nothing for this.
+
 The module is self-contained so it can be copied verbatim into the template.
 """
 
@@ -99,6 +105,68 @@ def _ping(ip: str, timeout: float = 2.0) -> bool:
         return r.returncode == 0
     except OSError, subprocess.SubprocessError:
         return False
+
+
+# --- Which address the restored guest uses, heard on the sandbox leg ---------------------------------
+# Every IPv4 host says its address in its ARP packets: when its network card comes up (probe and
+# announcement of its own address) and whenever it looks for its gateway or a neighbour. On the isolated
+# sandbox leg only the restored guest talks, so its address is known without a guest agent in it, without
+# DHCP and below any firewall in the guest.
+_seen: dict[str, dict[str, float]] = {}  # mac -> {ip: when last heard}
+_seen_lock = threading.Lock()
+_PACKET_OUTGOING = 4
+
+
+def arp_claim(frame: bytes) -> tuple[str, str] | None:
+    """(mac, ip) an ARP frame says about its sender, or None. A normal ARP packet names the sender's own
+    address; an ARP probe (sender 0.0.0.0, RFC 5227) names in its target the address the sender is about to
+    take. Link-local (169.254.x.x) and empty addresses say nothing."""
+    if len(frame) < 42 or frame[12:14] != b"\x08\x06" or frame[14:18] != b"\x00\x01\x08\x00":
+        return None
+    mac = ":".join(f"{b:02x}" for b in frame[22:28])
+    sender, target = frame[28:32], frame[38:42]
+    ip = target if sender == b"\x00\x00\x00\x00" else sender
+    if ip == b"\x00\x00\x00\x00" or ip[:2] == b"\xa9\xfe" or mac == "00:00:00:00:00:00":
+        return None
+    return mac, ".".join(str(b) for b in ip)
+
+
+def note_claim(mac: str, ip: str, when: float) -> None:
+    with _seen_lock:
+        _seen.setdefault(mac.lower(), {})[ip] = when
+        if len(_seen) > 256:  # the sandbox leg holds one guest; never grow without bound
+            _seen.pop(next(iter(_seen)))
+
+
+def seen_addresses(macs: list) -> dict[str, list[str]]:
+    """What the listener heard for these network cards: {mac: [ip, …]}, most recent first."""
+    out: dict[str, list[str]] = {}
+    with _seen_lock:
+        for mac in macs:
+            heard = _seen.get(str(mac).lower())
+            if heard:
+                out[str(mac).lower()] = sorted(heard, key=heard.get, reverse=True)
+    return out
+
+
+def _listen(iface: str = SBX_IFACE) -> None:
+    """Hear every ARP packet on the sandbox leg (never the management leg: that is the real network). Our
+    own packets are left out. Retries while the interface is not there yet; never ends."""
+    import time
+
+    while True:
+        try:
+            with socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(0x0806)) as sock:
+                sock.bind((iface, 0x0806))
+                while True:
+                    frame, addr = sock.recvfrom(128)
+                    if len(addr) > 2 and addr[2] == _PACKET_OUTGOING:
+                        continue
+                    claim = arp_claim(frame)
+                    if claim:
+                        note_claim(claim[0], claim[1], time.time())
+        except OSError:
+            time.sleep(2)
 
 
 def _tcp(ip: str, port: int, timeout: float = 2.0) -> bool:
@@ -328,6 +396,9 @@ class _Handler(BaseHTTPRequestHandler):
             elif self.path == "/probe":
                 b = self._body()
                 self._send(200, probe_targets(b.get("targets") or [], b.get("require_icmp", True)))
+            elif self.path == "/seen":
+                macs = self._body().get("macs")
+                self._send(200, seen_addresses(macs if isinstance(macs, list) else []))
             else:
                 self._send(404, {"error": "not found"})
         except Exception as exc:  # never crash the agent on a bad request
@@ -342,6 +413,7 @@ class _Handler(BaseHTTPRequestHandler):
 
 def serve(port: int = AGENT_PORT) -> None:
     # The helper VM exists for one test run; the agent has to answer on its management leg, token-protected.
+    threading.Thread(target=_listen, daemon=True).start()
     ThreadingHTTPServer(("0.0.0.0", port), _Handler).serve_forever()  # nosec B104
 
 

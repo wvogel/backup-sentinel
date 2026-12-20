@@ -4410,7 +4410,8 @@ fieldset.rhost-graph { height: 58px; width: 100%; }
 .pl-facts:empty { display: none; }
 .pl-agent.is-off,
 .pl-agent.is-silent { color: var(--warn); }
-.pl-agent.is-reported { color: var(--ok); }
+.pl-agent.is-reported,
+.pl-agent.is-wire { color: var(--ok); }
 .pl-bar {
   grid-area: bar;
   display: block;

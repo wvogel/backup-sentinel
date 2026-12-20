@@ -2161,6 +2161,50 @@ class RestoreServer:
         budget = 8.0 + 0.5 * len(targets)
         return self._agent_post(mgmt_ip, "/probe", {"targets": targets, "require_icmp": require_icmp}, timeout=budget)
 
+    # A guest's address heard on the wire comes without its network size. The helper then takes a
+    # neighbouring address as its own (restore_helper_agent._ensure_reachable); within a /30 around the
+    # guest's address that neighbour lies inside the guest's real subnet whatever its size, so the guest
+    # answers it directly.
+    WIRE_PREFIX = 30
+
+    def wire_nics(self, vmid: int, mgmt_ip: str) -> list[tuple[str, int]]:
+        """IPv4 addresses the restored VM's network cards used on the sandbox network, as the helper heard
+        them in the VM's ARP packets: ``[(ip, WIRE_PREFIX)]``, most recent first. Needs no guest agent in the
+        VM. [] when nothing was heard yet, the VM config is unreadable, or the helper is an older one without
+        the listener. ``self.wire_said`` says what was asked and heard."""
+        import ipaddress
+
+        from app.services.restore_ip_collect import macs_from_config
+
+        self.wire_said = None
+        try:
+            cfg = self.pve.get(f"/nodes/{self.node()}/qemu/{int(vmid)}/config", timeout=AGENT_QUERY_TIMEOUT)
+            macs = sorted(set(macs_from_config(cfg if isinstance(cfg, dict) else {}).values()))
+            if not macs:
+                self.wire_said = "VM config names no network card"
+                return []
+            heard = self._agent_post(mgmt_ip, "/seen", {"macs": macs}, timeout=AGENT_QUERY_TIMEOUT)
+        except Exception as exc:
+            logger.debug("wire addresses unreadable for %s: %s", vmid, exc)
+            self.wire_said = f"not readable: {str(exc)[:200]}"
+            return []
+        out: list[tuple[str, int]] = []
+        for mac in macs:
+            for ip in (heard.get(mac) if isinstance(heard, dict) else None) or []:
+                try:
+                    addr = ipaddress.ip_address(str(ip))
+                except ValueError:
+                    continue
+                if (
+                    addr.version == 4
+                    and not addr.is_loopback
+                    and not addr.is_link_local
+                    and (str(addr), self.WIRE_PREFIX) not in out
+                ):
+                    out.append((str(addr), self.WIRE_PREFIX))
+        self.wire_said = f"{', '.join(macs)}: " + (", ".join(ip for ip, _ in out) or "nothing heard yet")
+        return out
+
     def _agent_url(self, mgmt_ip: str, path: str) -> str:
         from app.services.restore_helper_agent import AGENT_PORT
 

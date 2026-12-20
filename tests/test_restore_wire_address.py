@@ -1,0 +1,90 @@
+"""The restored VM's address, heard by the helper in the VM's ARP packets — no guest agent needed."""
+
+import socket
+
+from app.services import restore_helper_agent as agent
+
+
+def _arp(sender_mac: str, sender_ip: str, target_ip: str, oper: int = 1) -> bytes:
+    mac = bytes.fromhex(sender_mac.replace(":", ""))
+    return (
+        b"\xff" * 6
+        + mac
+        + b"\x08\x06"  # ethernet: broadcast, from the sender, ARP
+        + b"\x00\x01\x08\x00\x06\x04"
+        + oper.to_bytes(2, "big")
+        + mac
+        + socket.inet_aton(sender_ip)
+        + b"\x00" * 6
+        + socket.inet_aton(target_ip)
+    )
+
+
+def test_an_arp_packet_names_its_senders_address():
+    assert agent.arp_claim(_arp("bc:24:11:aa:bb:cc", "10.0.5.37", "10.0.5.1")) == ("bc:24:11:aa:bb:cc", "10.0.5.37")
+    # an ARP probe (sender 0.0.0.0) names the address the card is about to take
+    assert agent.arp_claim(_arp("bc:24:11:aa:bb:cc", "0.0.0.0", "10.0.5.37")) == ("bc:24:11:aa:bb:cc", "10.0.5.37")
+    # link-local says nothing, nor does anything that is not IPv4 ARP over ethernet
+    assert agent.arp_claim(_arp("bc:24:11:aa:bb:cc", "169.254.3.4", "169.254.3.4")) is None
+    assert agent.arp_claim(_arp("bc:24:11:aa:bb:cc", "0.0.0.0", "0.0.0.0")) is None
+    assert agent.arp_claim(b"\x00" * 60) is None
+    assert agent.arp_claim(_arp("bc:24:11:aa:bb:cc", "10.0.5.37", "10.0.5.1")[:30]) is None
+
+
+def test_the_helper_answers_with_what_it_heard_for_the_asked_cards_most_recent_first():
+    agent._seen.clear()
+    agent.note_claim("BC:24:11:AA:BB:CC", "100.64.0.200", 10.0)
+    agent.note_claim("bc:24:11:aa:bb:cc", "10.0.5.37", 20.0)
+    agent.note_claim("bc:24:11:00:00:01", "10.0.5.99", 30.0)  # another card: not asked for
+    assert agent.seen_addresses(["bc:24:11:AA:BB:CC", "de:ad:be:ef:00:00"]) == {
+        "bc:24:11:aa:bb:cc": ["10.0.5.37", "100.64.0.200"]
+    }
+    agent._seen.clear()
+
+
+def test_the_server_asks_the_helper_for_the_vms_own_cards():
+    from app.services.restore_server import RestoreServer
+
+    asked = {}
+
+    class Pve:
+        def get(self, path, **kw):
+            assert path.endswith("/qemu/9000/config")
+            return {
+                "net0": "virtio=BC:24:11:AA:BB:CC,bridge=vmbr9,tag=3001",
+                "net1": "virtio=BC:24:11:00:00:02,bridge=vmbr9",
+            }
+
+    srv = RestoreServer.__new__(RestoreServer)
+    srv.pve = Pve()
+    srv.node = lambda: "r1"
+
+    def post(mgmt_ip, path, body, timeout=15.0):
+        asked.update(mgmt_ip=mgmt_ip, path=path, body=body)
+        return {"bc:24:11:aa:bb:cc": ["10.0.5.37", "169.254.1.1", "not an ip"]}
+
+    srv._agent_post = post
+    assert srv.wire_nics(9000, "172.16.0.11") == [("10.0.5.37", 30)]
+    assert asked == {
+        "mgmt_ip": "172.16.0.11",
+        "path": "/seen",
+        "body": {"macs": ["bc:24:11:00:00:02", "bc:24:11:aa:bb:cc"]},
+    }
+    assert "10.0.5.37" in srv.wire_said
+
+    # an older helper without the listener: nothing heard, nothing breaks
+    def refused(*a, **k):
+        raise RuntimeError("restore helper agent /seen returned HTTP 404")
+
+    srv._agent_post = refused
+    assert srv.wire_nics(9000, "172.16.0.11") == []
+    assert srv.wire_said.startswith("not readable")
+
+
+def test_within_a_slash_30_the_helpers_own_address_is_a_neighbour_inside_any_real_subnet():
+    import ipaddress
+
+    for ip in ("10.0.5.37", "10.0.5.0", "10.0.5.255", "192.168.1.130"):
+        net = ipaddress.ip_network(f"{ip}/30", strict=False)
+        host = next(h for h in net.hosts() if h != ipaddress.ip_address(ip))
+        assert host != ipaddress.ip_address(ip) and abs(int(host) - int(ipaddress.ip_address(ip))) <= 2

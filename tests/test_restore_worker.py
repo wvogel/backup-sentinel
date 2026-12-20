@@ -481,6 +481,46 @@ class WorkerTest(unittest.TestCase):
         self.assertEqual(res, "passed")
         self.assertEqual(probed["targets"][0]["ip"], "10.0.0.50")
 
+    def test_without_a_guest_agent_the_address_heard_on_the_sandbox_network_is_probed(self):
+        # The agent never answers. From the third round on the helper has heard the VM's own address in its
+        # ARP packets; the test probes it and passes without any agent.
+        from app.services.restore_worker import _probe_loop
+
+        state = {"asks": 0, "probed": []}
+
+        class Srv:
+            agent_said = "QEMU guest agent is not running"
+
+            def guest_agent_nics(self, vmid):
+                return []
+
+            def wire_nics(self, vmid, mgmt_ip):
+                state["asks"] += 1
+                return [("10.250.10.6", 30)] if state["asks"] >= 3 else []
+
+            def __getattr__(self, name):
+                return lambda *a, **k: None
+
+        clock = {"t": 0.0}
+
+        def probe_fn(s, hv, targets):
+            state["probed"].append((targets[0]["ip"], targets[0]["prefix"]))
+            return {targets[0]["ip"]: {"icmp": targets[0]["ip"] == "10.250.10.6", "ports": {"443": True}}}
+
+        plan = _plan(self.vm_id, primary_ip="10.9.0.200", probe_override=None, first_delay=0, interval=10, window=300)
+        res, checks = _probe_loop(
+            Srv(),
+            plan,
+            now=lambda: clock["t"],
+            sleep=lambda s: clock.__setitem__("t", clock["t"] + s),
+            probe_fn=probe_fn,
+            boot_at=0.0,
+        )
+        self.assertEqual(res, "passed")
+        self.assertEqual(state["probed"][0][0], "10.9.0.200")  # the fallback while nothing is heard
+        self.assertEqual(state["probed"][-1], ("10.250.10.6", 30))
+        self.assertIn("address heard on the sandbox network (ARP): 10.250.10.6 20 s after the start", checks["agent"])
+
     def test_probes_dhcp_ip_until_the_agent_reports_then_switches(self):
         # No override: while the guest agent has no IP we probe the DHCP-assigned
         # management-range IP (.200); as soon as the agent reports its own IP we

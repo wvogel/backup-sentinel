@@ -167,13 +167,14 @@ def _probe_loop(
     since_boot: dict[str, int] = dict(timed or {})
     untimed = boot_at != boot_at  # NaN
     agent: dict[str, Any] = {"asked": 0, "note": "", "state": ""}
+    wire: dict[str, Any] = {"ips": [], "note": ""}  # the address heard on the sandbox network (ARP)
 
     def stamped(found: dict[str, Any]) -> dict[str, Any]:
         out = dict(found)
         if since_boot:
             out[restore_probe.SINCE_BOOT] = dict(since_boot)
-        if agent["note"]:
-            out[restore_probe.AGENT_NOTE] = agent["note"]
+        if agent["note"] or wire["note"]:
+            out[restore_probe.AGENT_NOTE] = "; ".join(n for n in (agent["note"], wire["note"]) if n)
         if work["busy"]:
             out["busy"] = True
         # For the live card only (lists and words, so nothing takes them for a probe result): the guest's load
@@ -236,9 +237,24 @@ def _probe_loop(
                     )
             if nics:
                 discovered = nics  # keep probing these even if a later query times out
-            if discovered:
+            elif not discovered and plan.guest_type != "lxc" and callable(getattr(server, "wire_nics", None)):
+                # No guest agent (yet): the address the VM itself used on the sandbox network, heard by the
+                # helper in the VM's ARP packets. The agent's answer replaces it once there is one.
+                heard = [
+                    # our own DHCP's address keeps the sandbox network's size; any other comes without one
+                    (ip, plan.sandbox_prefix if ip == plan.primary_ip else prefix)
+                    for ip, prefix in server.wire_nics(plan.restore_vmid, plan.mgmt_ip) or []
+                ]
+                if heard and not wire["ips"]:
+                    wire["note"] = f"address heard on the sandbox network (ARP): {', '.join(ip for ip, _ in heard)}" + (
+                        "" if untimed else f" {restore_probe.fmt_since(now() - boot_at)} after the start"
+                    )
+                if heard:
+                    wire["ips"] = heard
+                    agent["state"] = "wire"
+            if discovered or wire["ips"]:
                 # Our DHCP's IP first (stable sort keeps the agent order otherwise).
-                ordered = sorted(discovered, key=lambda n: n[0] != plan.primary_ip)
+                ordered = sorted(discovered or wire["ips"], key=lambda n: n[0] != plan.primary_ip)
                 targets = [{"ip": ip, "ports": plan.tcp_ports, "prefix": pfx} for ip, pfx in ordered]
                 ips = [ip for ip, _ in ordered]
             else:

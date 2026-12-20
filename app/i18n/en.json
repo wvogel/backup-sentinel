@@ -704,6 +704,7 @@
   "restore.live_agent_off": "Guest agent not running yet",
   "restore.live_agent_silent": "Guest agent reports no address",
   "restore.live_agent_reported": "Guest agent reports an address",
+  "restore.live_agent_wire": "Address heard on the test network (ARP)",
   "restore.used_of": "{done} of {total}",
   "restore.read_label": "read",
   "restore.queue_idle": "Queue idle",

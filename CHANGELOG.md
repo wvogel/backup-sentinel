@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.42.0] - 2026-12-20
+
+### Added
+
+- **A restore test finds the VM's address without a guest agent.** The helper container listens to the ARP
+  packets on its sandbox leg and keeps, per network card of the restored VM, the address the VM itself uses:
+  every IPv4 host says it when its card comes up and whenever it looks for its gateway. While the guest agent
+  reports nothing, the test probes that address instead of only the DHCP fallback — so a VM with a fixed
+  address whose agent did not start (seen on freshly restored Windows guests) is tested without entering its
+  IP by hand. The agent's answer still takes precedence once there is one. The helper sends nothing for this
+  and never listens on the management leg. The running test shows "address heard on the test network (ARP)".
+  The helper template is rebuilt with the app image and uploaded on the next run.
+
 ## [v4.41.1] - 2026-12-20
 
 ### Fixed
