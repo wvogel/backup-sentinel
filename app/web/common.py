@@ -337,7 +337,19 @@ def restore_phase_timings(run: dict) -> list[dict]:
 templates.env.filters["datetime_local"] = datetime_local
 templates.env.filters["restore_status_tooltip"] = restore_status_tooltip
 templates.env.filters["restore_eta"] = restore_eta_text
+
+
+def restore_target_disks(run: dict) -> list[dict]:
+    """The run's disks for the disk bar, each with the storage it is restored TO (its own when the guest is
+    spread over several, else the run's target storage). The disk list comes from the production guest, whose
+    storages do not exist on the restore host; a run without a known target (queued) names no storage."""
+    per_disk = run.get("disk_targets") or {}
+    target = next(iter(run.get("target_storages") or []), "")
+    return [{**d, "storage": per_disk.get(d.get("dev")) or target} for d in run.get("disks") or []]
+
+
 templates.env.filters["disk_fills"] = restore_disk_fills
+templates.env.filters["target_disks"] = restore_target_disks
 templates.env.filters["restore_check_chips"] = restore_check_chips
 templates.env.filters["format_bytes"] = format_size
 templates.env.filters["size_coarse"] = format_size_coarse

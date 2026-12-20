@@ -138,7 +138,7 @@
           {%- if run.disk_bytes or run.disks %}
           <div class="running-col">
             {%- if run.disk_bytes %}<span class="muted run-size">{{ t('restore.size_label') }} {{ run.disk_bytes|size_coarse }}{% if run.disks and run.disks|length > 1 %} · {{ t('restore.disks_count', n=run.disks|length) }}{% endif %}</span>{% endif %}
-            {%- if run.disks %}{{ vol.bar(run.disks, run.disk_bytes, legend=True, fills=run|disk_fills) }}{% endif %}
+            {%- if run.disks %}{{ vol.bar(run|target_disks, run.disk_bytes, legend=True, fills=run|disk_fills) }}{% endif %}
           </div>
           {%- endif %}
           {#- Live during probing: the detected/DHCP IP and the checks already green. #}

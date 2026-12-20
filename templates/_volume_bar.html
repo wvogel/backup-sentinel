@@ -4,7 +4,7 @@
    target storage via the `vol-s0..5` classes (theme-aware, defined in CSS). #}
 
 {%- macro _disk_title(disks) -%}
-{%- for d in disks %}{{ d.dev }} {{ d.size_bytes|size_coarse }} ({{ d.storage }}){% if not loop.last %} · {% endif %}{% endfor -%}
+{%- for d in disks %}{{ d.dev }} {{ d.size_bytes|size_coarse }}{% if d.storage %} ({{ d.storage }}){% endif %}{% if not loop.last %} · {% endif %}{% endfor -%}
 {%- endmacro -%}
 
 {# Compact total for dense tables: "48 GB ·3", per-disk list on hover. #}
@@ -28,7 +28,7 @@
 {%- if legend %}
 {%- set seen = [] %}
 <div class="vol-legend">
-  {%- for d in disks if d.storage not in seen %}{% set _ = seen.append(d.storage) %}
+  {%- for d in disks if d.storage and d.storage not in seen %}{% set _ = seen.append(d.storage) %}
   <span><span class="vol-dot {{ d.storage|vol_seg_class }}"></span>{{ d.storage }}</span>
   {%- endfor %}
 </div>

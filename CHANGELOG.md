@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.45.1] - 2026-12-20
+
+### Changed
+
+- **The running restore's disk bar names the target storage.** It named the storage the disk lies on in
+  production, which does not exist on the restore host. Now each disk shows the storage it is restored to; a
+  guest spread over several storages shows each disk's own (recorded with the run).
+
 ## [v4.45.0] - 2026-12-20
 
 ### Added

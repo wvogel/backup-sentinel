@@ -390,7 +390,8 @@ def execute(
         source_datastore=plan.source.get("datastore"),
         source_namespace=plan.source.get("namespace"),
         snapshot_id=plan.snapshot_id,
-        target_storages=[plan.target_storage],
+        target_storages=list(dict.fromkeys([plan.target_storage, *(plan.disk_targets or {}).values()])),
+        disk_targets=plan.disk_targets or None,
     )
     result = "error"
     checks: dict[str, Any] = {}
