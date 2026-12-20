@@ -118,24 +118,29 @@ class VerifyViewTest(unittest.TestCase):
         none = activity.verify_volume_lines(progress | {"measured": {"read": None}}, NOW)
         self.assertFalse(any(line.startswith("Gemessen:") for line in none))
 
-    def test_a_groups_next_snapshot_takes_the_pace_measured_before(self):
-        """A group's verify at its second snapshot, the first volume still being read: the pace is the one
-        the task measured on the snapshot before - measured, not an estimate."""
-        log = [*LOG[:4], "x: percentage done: 50.00% (1/2 snapshots)", "2026-12-20T12:50:00+01:00: verify store-a:vm/100/2026-12-18T18:39:06Z", "2026-12-20T12:50:00+01:00:   check drive-scsi2.img.fidx"]  # fmt: skip
+    def test_a_groups_verify_counts_snapshots_and_says_what_was_read(self):
+        """A group's verify: the whole is its snapshots, as the ring. PBS reads a chunk once per task, so the
+        card guesses no share of the snapshot being read from its size; it lists what the ones through cost."""
+        log = [
+            *LOG[:4],
+            "x: percentage done: 50.00% (1/2 snapshots)",
+            "2026-12-20T12:50:00+01:00: verify store-a:vm/100/2026-12-18T18:39:06Z",
+            "2026-12-20T12:50:00+01:00:   check drive-scsi2.img.fidx",
+        ]
         progress = pbs.verify_volumes(log) | {"sizes": {"drive-scsi2.img.fidx": 2048 * MIB}}
-        progress |= {"unit": "snapshots", "done": 1, "total": 2}
-        self.assertEqual(progress["prior_rate"], 20.48 * MIB)
-        now = datetime(2026, 12, 20, 11, 50, 50, tzinfo=UTC)  # 50 s into the volume
-        view = activity.verify_volumes(progress, now)
-        self.assertFalse(view["guessed"])
-        self.assertEqual(view["percent"], 50)
-        text = "\n".join(activity.verify_volume_lines(progress, now))
-        lines = text.split("\n")
-        # the whole is the group's snapshots, as the ring: 1 of 2 through and half of the second
-        self.assertEqual(lines[0], "Gesamt: ⟦75 run⟧ ≈ 75 % · 1 von 2 Sicherungen geprüft")
-        self.assertIn("2. von 2", lines[1])
-        self.assertRegex(text, r"Diese Sicherung: ⟦50 run⟧ ≈ 50 % · ≈ .* · fertig ≈ ")
+        progress |= {"unit": "snapshots", "done": 1, "total": 2, "percent": 50.0}
+        self.assertEqual(len(progress["history"]), 1)
+        self.assertEqual(progress["history"][0]["read_bytes"], 1024 * MIB)
+        now = datetime(2026, 12, 20, 11, 50, 50, tzinfo=UTC)
+        lines = activity.verify_volume_lines(progress, now, datetime(2026, 12, 20, 8, 41, 48, tzinfo=UTC))
+        text = "\n".join(lines)
+        self.assertEqual(lines[0], "Gesamt: ⟦50 run⟧ 50 % · 1 von 2 Sicherungen geprüft")
+        self.assertIn("§ Sicherungen · 1 von 2 geprüft · gelesen wird nur Neues", lines)
+        self.assertIn("18.12.: ⟦? run⟧ 19:39 · wird geprüft · seit 12:50", lines)  # no share guessed from its size
+        self.assertRegex(text, r"17\.12\.: ⟦100 ok⟧ 19:39 · 1(,\d)? GB gelesen · ")
+        self.assertNotIn("von 2,", text)  # the snapshot's size is not shown as work to do
         self.assertNotIn("Erfahrungswert", text)
+        self.assertTrue(any(line.startswith("Fertig: ≈") for line in lines))
 
     def test_recent_rate_is_the_mean_of_the_last_points(self):
         rows = [{"time": i, "read_bytes": v} for i, v in enumerate([None, 10.0, 20.0, None, 30.0])]

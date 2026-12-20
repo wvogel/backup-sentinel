@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.53.6] - 2026-12-21
+
+### Fixed
+
+- **A group's verify no longer pretends that every snapshot is read in full.** PBS reads a chunk once per
+  task: only the first snapshot costs its size, each later one only what is new in it. The card now counts
+  the group's snapshots (as the ring), names the pace last read and the group's end, and lists the snapshot
+  being verified and the last five through with what was really read and how long it took. No share of a
+  snapshot is guessed from its size any more.
+
 ## [v4.53.5] - 2026-12-21
 
 ### Fixed

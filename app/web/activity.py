@@ -181,21 +181,14 @@ def verify_volume_lines(
         return []
     lines = []
     several = progress.get("unit") == "snapshots" and int(progress.get("total") or 0) > 1
-    about = any(x["state"] == "running" for x in view["volumes"])  # the running volume's part is estimated
-    whole: float | None = None
     if several:
-        # A group's verify: the whole is the group's snapshots (what the ring shows), this snapshot's share
-        # counted in; the snapshot it is at has a line of its own below.
-        done, total = int(progress.get("done") or 0), int(progress["total"])
-        whole = min(99.9, (done + (view["percent"] or 0) / 100) * 100 / total)
-        lines.append(t("activity.vv_total_snapshots", pct=int(whole), done=done, total=total))
+        return _group_lines(progress, now, started)
+    about = any(x["state"] == "running" for x in view["volumes"])  # the running volume's part is estimated
     if progress.get("snapshot_time"):
         at = datetime.fromtimestamp(int(progress["snapshot_time"]), UTC)
         said = at.astimezone(APP_TIMEZONE).strftime("%d.%m.%Y %H:%M")
-        if several:
-            said += " · " + t("activity.vv_snapshot_of", n=int(progress.get("done") or 0) + 1, total=progress["total"])
         lines.append(t("activity.vv_snapshot", when=said))
-    label = t("activity.vv_this" if several else "activity.vv_whole")
+    label = t("activity.vv_whole")
     if view["bytes_total"] and view["percent"] is None:  # no volume through, no estimate: no share is known
         lines.append(f"{label}: " + t("activity.vv_total_unknown", total=format_size_coarse(view["bytes_total"])))
     elif view["bytes_total"]:
@@ -205,8 +198,6 @@ def verify_volume_lines(
             done=format_size_coarse(view["bytes_done"]),
             total=format_size_coarse(view["bytes_total"]),
         )
-        if several and view["eta"] is not None:
-            said += " · " + t("activity.vv_this_done", when=_when(view["eta"], now))
         lines.append(f"{label}: {said}")
     if view["rate"] and view["guessed"]:
         lines.append(t("activity.vv_rate_guess", rate=_rate(view["rate"])))
@@ -216,10 +207,7 @@ def verify_volume_lines(
     if measured.get("read"):  # of the datastore's own disk: every reader on it, measured by the PBS
         lines.append(t("activity.vv_measured_read", rate=_rate(measured["read"])))
     lines.append(t("activity.vv_errors", count=view["errors"]) if view["errors"] else t("activity.vv_no_errors"))
-    if several:  # the whole group's end, at the pace of the snapshots so far (PBS skips those verified lately)
-        if (end := verify_eta(started, whole, now)) is not None:
-            lines.append(t("activity.vv_eta", when=_when(end, now)))
-    elif view["eta"] is not None:
+    if view["eta"] is not None:
         lines.append(t("activity.vv_eta_guess" if view["guessed"] else "activity.vv_eta", when=_when(view["eta"], now)))
     count = view["count"]
     lines.append(
@@ -243,6 +231,43 @@ def verify_volume_lines(
             lines.append(f"{_volume(v['name'])}: {meter} {said}{size}" + (f" · {since}" if since else ""))
         else:
             lines.append(f"{_volume(v['name'])}: ⟦0⟧ {size} · {t('activity.vv_open')}")
+    return lines
+
+
+_GROUP_ROWS = 5
+
+
+def _group_lines(progress: dict[str, Any], now: datetime, started: datetime | None) -> list[str]:
+    """A verify of a group with several snapshots. The whole is the group's snapshots, as the ring shows it.
+    PBS reads a chunk once per task: only the first snapshot is read in full, every later one costs what is
+    new in it - so a snapshot's size says nothing about how long it takes, and no share of it is guessed.
+    The rows are the snapshot being read and the last ones through, each with what was really read."""
+    done, total = int(progress.get("done") or 0), int(progress["total"])
+    history = list(progress.get("history") or [])
+    lines = [t("activity.vv_total_snapshots", pct=done * 100 // total, done=done, total=total)]
+    if history and history[-1]["seconds"] > 0:
+        lines.append(t("activity.vv_rate_read", rate=_rate(history[-1]["read_bytes"] / history[-1]["seconds"])))
+    errors = sum(int(h["errors"]) for h in history)
+    lines.append(t("activity.vv_errors", count=errors) if errors else t("activity.vv_no_errors"))
+    if (end := verify_eta(started, progress.get("percent"), now)) is not None:
+        lines.append(t("activity.vv_eta", when=_when(end, now)))
+    lines.append(t("activity.vv_snapshots", done=done, total=total))
+
+    def day(epoch: int) -> tuple[str, str]:
+        local = datetime.fromtimestamp(int(epoch), UTC).astimezone(APP_TIMEZONE)
+        return local.strftime("%d.%m."), local.strftime("%H:%M")
+
+    if progress.get("snapshot_time"):
+        date, clock = day(progress["snapshot_time"])
+        began = next((v.get("started") for v in progress.get("volumes") or [] if v.get("started")), None)
+        since = " · " + t("activity.vv_since", when=_when(began, now)) if began else ""
+        lines.append(f"{date}: ⟦? run⟧ {clock} · {t('activity.vv_reading')}{since}")
+    for h in reversed(history[-_GROUP_ROWS:]):
+        date, clock = day(h["snapshot_time"])
+        tail = t("activity.vv_read", size=format_size_coarse(h["read_bytes"]), took=format_duration(int(h["seconds"])))
+        if h["errors"]:
+            tail += " · " + t("activity.vv_errors_short", count=h["errors"])
+        lines.append(f"{date}: ⟦100 {'bad' if h['errors'] else 'ok'}⟧ {clock} · {tail}")
     return lines
 
 

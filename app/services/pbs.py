@@ -630,6 +630,26 @@ def verify_volumes(texts: list[str]) -> dict[str, Any]:
                 "errors": int(done.group(6)),
             }
     out: dict[str, Any] = {"snapshot": head.group(1), "snapshot_time": when, "volumes": volumes}
+    # A group's verify: the snapshots this log's end shows as through, oldest first, each with what the PBS
+    # read for it. It reads a chunk once per task, so a later snapshot costs only what is new in it.
+    history: list[dict[str, Any]] = []
+    for text in texts[:at]:
+        earlier_head = _VERIFY_SNAP_RE.search(text)
+        if earlier_head:
+            try:
+                taken = int(datetime.fromisoformat(earlier_head.group(2).replace("Z", "+00:00")).timestamp())
+            except ValueError:
+                continue
+            history.append({"snapshot_time": taken, "read_bytes": 0, "bytes": 0, "seconds": 0.0, "errors": 0})
+            continue
+        through = _VERIFY_DONE_RE.search(text)
+        if through and history:
+            history[-1]["read_bytes"] += int(float(through.group(1)) * _MIB)
+            history[-1]["bytes"] += int(float(through.group(2)) * _MIB)
+            history[-1]["seconds"] += float(through.group(3))
+            history[-1]["errors"] += int(through.group(6))
+    if history:
+        out["history"] = history
     # A verify of a group reads one snapshot after the other: the pace of the last volume of an earlier one
     # is the task's own measured pace while the current snapshot's first volume is still being read.
     for text in reversed(texts[:at]):
