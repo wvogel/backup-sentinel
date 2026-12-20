@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.42.1] - 2026-12-20
+
+### Fixed
+
+- The running test did not say where its address came from when the helper had heard it on the test network:
+  the live block left the line out. It now reads "address heard on the test network (ARP)".
+
 ## [v4.42.0] - 2026-12-20
 
 ### Added

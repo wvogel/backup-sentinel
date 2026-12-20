@@ -103,3 +103,19 @@ def test_a_check_that_answered_once_stays_green_in_the_live_block():
         {"label": "TCP 80", "ok": True, "since": "46 s"},
         {"label": "TCP 9000", "ok": False},
     ]
+
+
+def test_the_live_block_says_when_the_address_was_heard_on_the_test_network():
+    from datetime import UTC, datetime, timedelta
+
+    from app.web.common import restore_probe_live
+
+    now = datetime(2026, 12, 20, 12, 0, tzinfo=UTC)
+    run = {
+        "status": "running",
+        "phase": "probing",
+        "probe_started_at": now - timedelta(minutes=1),
+        "probe_ends_at": now + timedelta(minutes=4),
+        "checks": {"10.0.0.5": {"icmp": True, "arp": True, "ports": {}}, "agent_state": "wire"},
+    }
+    assert restore_probe_live(run, now)["agent"] == "wire"

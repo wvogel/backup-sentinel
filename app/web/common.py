@@ -169,7 +169,7 @@ def restore_probe_live(run: dict, now: datetime | None = None) -> dict | None:
         "cores": cores,
         "cpus": int(cpus) if cpus else None,
         "write_bps": rate,
-        "agent": state if state in ("off", "silent", "reported") else "",
+        "agent": state if state in ("off", "silent", "reported", "wire") else "",
         "ip": run.get("detected_ip") or "",
         "chips": _answered_once(checks),
     }
