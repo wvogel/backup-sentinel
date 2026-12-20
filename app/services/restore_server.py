@@ -1782,12 +1782,18 @@ class RestoreServer:
         bridges plus ``wg0`` etc. — addresses that exist only inside the guest and
         are never on the sandbox L2; probing each one sequentially pushed a probe
         pass past the helper call's timeout. If the config has no MACs (unreadable),
-        nothing is filtered."""
+        nothing is filtered.
+
+        ``self.agent_said`` says afterwards, in one line, what this query got: the error in the server's
+        words (agent not running, no answer in time), or every interface with its MAC and addresses and why
+        it was left out. The test's log carries the last one when no address was ever found."""
         import ipaddress
+        import time
 
         from app.services.restore_ip_collect import macs_from_config
 
         node = self.node()
+        asked = time.monotonic()
         # SHORT timeout: this runs every probe pass, and a booting guest agent
         # (a Docker host enumerates many interfaces) can be slow — a long wait here
         # would stall the 5s polling cadence. A timeout just yields "no IP yet" for
@@ -1796,7 +1802,10 @@ class RestoreServer:
             res = self.pve.get(f"/nodes/{node}/qemu/{vmid}/agent/network-get-interfaces", timeout=AGENT_QUERY_TIMEOUT)
         except Exception as exc:
             logger.debug("guest agent not ready for %s: %s", vmid, exc)
+            took = time.monotonic() - asked
+            self.agent_said = f"no answer after {took:.1f} s (limit {AGENT_QUERY_TIMEOUT:g} s): {str(exc)[:300]}"
             return []
+        took = time.monotonic() - asked
         try:
             cfg = self.pve.get(f"/nodes/{node}/qemu/{vmid}/config", timeout=AGENT_QUERY_TIMEOUT)
         except Exception as exc:
@@ -1805,8 +1814,20 @@ class RestoreServer:
         real_macs = set(macs_from_config(cfg).values()) if isinstance(cfg, dict) else set()
         ifaces = res.get("result") if isinstance(res, dict) else res
         nics: list[tuple[str, int]] = []
+        seen: list[str] = []
         for iface in ifaces or []:
-            if real_macs and (iface.get("hardware-address") or "").lower() not in real_macs:
+            if not isinstance(iface, dict):
+                continue
+            mac = (iface.get("hardware-address") or "").lower()
+            v4 = [
+                a.get("ip-address", "") for a in iface.get("ip-addresses") or [] if a.get("ip-address-type") == "ipv4"
+            ]
+            foreign = bool(real_macs) and mac not in real_macs
+            seen.append(
+                f"{iface.get('name') or '?'} {mac or 'no MAC'} {', '.join(v4) or 'no IPv4'}"
+                + (" (MAC not in the VM config, left out)" if foreign else "")
+            )
+            if foreign:
                 continue
             for a in iface.get("ip-addresses") or []:
                 ip = a.get("ip-address", "")
@@ -1819,6 +1840,11 @@ class RestoreServer:
                 if not addr.is_loopback and not addr.is_link_local:
                     prefix = a.get("prefix")
                     nics.append((ip, int(prefix) if prefix is not None else 24))
+        self.agent_said = (
+            f"answered in {took:.1f} s; VM config MACs: {', '.join(sorted(real_macs)) or 'unreadable'}; "
+            f"interfaces: {'; '.join(seen[:12]) or 'none'}"
+            + ("" if nics else " -> no usable IPv4 (loopback and 169.254.x.x do not count)")
+        )
         return nics
 
     def guest_agent_ips(self, vmid: int) -> list[str]:

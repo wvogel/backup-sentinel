@@ -144,7 +144,7 @@ body { width: 210mm; margin: 8mm auto; }
 {%- endmacro -%}
 
 {%- macro checks(p) -%}
-{%- for c in p.checks %}{% if not loop.first %} {% endif %}<span class="chk {{ 'ok' if c.ok else ('bad' if c.ok is sameas false else 'doc') }}">{% if c.ok is not none %}{{ '✓' if c.ok else '✗' }} {% endif %}{{ c.label }}</span>{% else %}–{% endfor -%}
+{%- for c in p.checks %}{% if not loop.first %} {% endif %}<span class="chk {{ 'ok' if c.ok else ('bad' if c.ok is sameas false else 'doc') }}">{% if c.ok is not none %}{{ '✓' if c.ok else '✗' }} {% endif %}{{ c.label }}{% if c.since %} {{ c.since }}{% endif %}</span>{% else %}–{% endfor -%}
 {%- endmacro -%}
 
 {%- macro pct(v) -%}{{ '–' if v is none else v ~ ' %' }}{%- endmacro -%}

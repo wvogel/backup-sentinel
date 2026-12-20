@@ -918,7 +918,7 @@
   "nis2.app_gaps": "Anhang · Lücken über RPO",
   "nis2.app_gaps_sub": "Alle Lücken im Zeitraum. Eine Lücke liegt vor, wenn zwischen zwei erfolgreichen Backups mehr als RPO + {tolerance} h liegen; gezählt wird dann die ganze Zeit über dem RPO.",
   "nis2.app_protocol": "Anhang · Restore-Testprotokoll",
-  "nis2.app_protocol_sub": "Jeder im Zeitraum abgeschlossene Restore-Test, automatisch oder dokumentiert, mit jeder einzelnen Prüfung.",
+  "nis2.app_protocol_sub": "Jeder im Zeitraum abgeschlossene Restore-Test, automatisch oder dokumentiert, mit jeder einzelnen Prüfung. Die Zeit hinter einer Prüfung: wann sie nach dem Start der VM zum ersten Mal antwortete (erfasst seit v4.37.0).",
   "nis2.app_calendar": "Anhang · Backup-Kalender",
   "nis2.app_calendar_sub": "Je VM und Tag: im RPO gesichert oder von einer Lücke betroffen. Leer: VM bestand an dem Tag (noch) nicht.",
   "nis2.cal_ok": "im RPO",

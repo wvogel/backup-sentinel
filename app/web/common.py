@@ -31,8 +31,8 @@ from app.services.human_format import (
     format_size,
     format_size_coarse,
 )
+from app.services.restore_probe import AGENT_NOTE, green_check_labels
 from app.services.restore_probe import check_chips as restore_check_chips
-from app.services.restore_probe import green_check_labels
 from app.services.theme_store import active_theme
 
 templates = Jinja2Templates(directory="templates")
@@ -89,6 +89,12 @@ def restore_status_tooltip(run: dict) -> str:
         for port, ok in (r.get("ports") or {}).items():
             parts.append(f":{port} {'✓' if ok else '✗'}")
         lines.append(f"{ip}: " + " · ".join(parts))
+    timed = [f"{ch['label']} {ch['since']}" for ch in restore_check_chips(checks) if ch.get("since")]
+    if timed:  # when each check first answered, counted from the VM's start
+        lines.append("⏱ " + " · ".join(timed))
+    said = checks.get(AGENT_NOTE)
+    if isinstance(said, str) and said:
+        lines.append(f"Agent: {said}")
     return (head + "\n" + "\n".join(lines)).strip() if lines else head
 
 

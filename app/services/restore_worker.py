@@ -81,8 +81,17 @@ def _probe_loop(
     run_id: int | None = None,
     should_cancel: Callable[[], bool] | None = None,
     on_first_green: Callable[[], None] | None = None,
+    boot_at: float | None = None,
+    timed: dict[str, int] | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """Poll until success or the window elapses. Returns (result, checks).
+
+    ``boot_at`` is the VM's start command on the ``now`` clock (default: this call). The checks carry, under
+    ``restore_probe.SINCE_BOOT``, how many seconds after it each check first answered, and under
+    ``restore_probe.AGENT_NOTE`` what the guest agent said: when it first reported an address, or its last
+    answer when it never did — a test judged on the fallback address alone must say why. ``timed`` are the
+    times a run already recorded before the app restarted (a resumed run keeps them). ``boot_at`` NaN: the VM
+    was not started for this test (a re-test of a held one), so nothing is timed.
 
     ``on_first_green`` is called once, right after the first pass in which any
     check (ICMP, ARP or a port) answered — the end of the guest's boot.
@@ -115,8 +124,21 @@ def _probe_loop(
             probe_started_at=opened,
             probe_ends_at=opened + timedelta(seconds=plan.first_delay + plan.window),
         )
+    boot_at = now() if boot_at is None else boot_at
     sleep(plan.first_delay)
     deadline = now() + plan.window
+    since_boot: dict[str, int] = dict(timed or {})
+    untimed = boot_at != boot_at  # NaN
+    agent = {"asked": 0, "note": ""}
+
+    def stamped(found: dict[str, Any]) -> dict[str, Any]:
+        out = dict(found)
+        if since_boot:
+            out[restore_probe.SINCE_BOOT] = dict(since_boot)
+        if agent["note"]:
+            out[restore_probe.AGENT_NOTE] = agent["note"]
+        return out
+
     checks: dict[str, Any] = {}
     result = "limited"
     discovered: list[tuple[str, int]] = []  # live agent IP(s), remembered once seen
@@ -135,6 +157,20 @@ def _probe_loop(
                 nics = server.lxc_nics(plan.restore_vmid) or []
             else:
                 nics = server.guest_agent_nics(plan.restore_vmid) or []
+                agent["asked"] += 1
+                if nics and not discovered:
+                    agent["note"] = (
+                        f"reported {', '.join(ip for ip, _ in nics)}"
+                        + ("" if untimed else f" {restore_probe.fmt_since(now() - boot_at)} after the start")
+                        + f" (query {agent['asked']})"
+                    )
+                elif not discovered:
+                    said = getattr(server, "agent_said", None)
+                    agent["note"] = (
+                        f"no address in {agent['asked']} queries"
+                        + ("" if untimed else f" up to {restore_probe.fmt_since(now() - boot_at)} after the start")
+                        + (f"; last answer: {said}" if isinstance(said, str) and said else "")
+                    )
             if nics:
                 discovered = nics  # keep probing these even if a later query times out
             if discovered:
@@ -160,6 +196,8 @@ def _probe_loop(
                 result = restore_probe.classify_multi(
                     checks, ips, require_icmp=plan.require_icmp, tcp_ports=plan.tcp_ports, had_ip=True
                 )
+                if not untimed:
+                    restore_probe.note_first_green(since_boot, checks, now() - boot_at)
                 if on_first_green and restore_probe.green_check_labels(checks):
                     on_first_green()
                     on_first_green = None
@@ -167,6 +205,7 @@ def _probe_loop(
             result, checks = "limited", {"note": "no target IP yet (no DHCP address, override, or guest agent)"}
         # Persist this pass's checks so the live card can list the ones already
         # green (and the detected IP above) while the window keeps probing.
+        checks = stamped(checks)
         if run_id is not None:
             db_restore.update_run(run_id, checks=checks)
         if result == "passed" or now() >= deadline:
@@ -288,6 +327,7 @@ def execute(
         # "booting" runs from the start command until the first check turns green;
         # from there on it is "probing" (no green at all: see the phase close below).
         _enter_phase("booting")
+        boot_at = now()
         server.start_lxc(plan.restore_vmid) if _is_lxc else server.start(plan.restore_vmid)
         _boot["started"] = True
         if plan.primary_ip:
@@ -301,9 +341,10 @@ def execute(
             run_id=run_id,
             should_cancel=should_cancel,
             on_first_green=lambda: _enter_phase("probing"),
+            boot_at=boot_at,
         )
         if result != "passed":
-            log_text = _failure_diag(server, plan)
+            log_text = _failure_diag(server, plan, checks.get(restore_probe.AGENT_NOTE))
     except RestoreCancelled as exc:
         logger.info("restore run %s cancelled: %s", run_id, exc)
         result = "cancelled"
@@ -429,13 +470,16 @@ def _error_log(server: Any, plan: RunPlan, error: str) -> str:
     return "\n\n".join(parts)
 
 
-def _failure_diag(server: Any, plan: RunPlan) -> str | None:
+def _failure_diag(server: Any, plan: RunPlan, agent_note: Any = None) -> str | None:
     """Best-effort network diagnosis for the run log when a test does not pass —
     the sandbox/guest path AND the helper's management leg, over host SSH while the
     helper still exists. So an 'agent unreachable' failure records WHY (agent down
     inside the helper / L2-ARP / IP-not-applied / port blocked), not a bare
     timeout. Never raises; returns None when nothing could be gathered."""
     parts: list[str] = []
+    if isinstance(agent_note, str) and agent_note:
+        # First: what the test went by. Without it a failure on the fallback address reads like a dead guest.
+        parts.append(f"Guest agent of the restored VM: {agent_note}")
     try:
         # A container has no guest agent; read its live IP(s) from the lxc config.
         nics = (server.lxc_nics if plan.guest_type == "lxc" else server.guest_agent_nics)(plan.restore_vmid)
@@ -461,7 +505,9 @@ def retest_held(run_id: int, server: Any, plan: RunPlan, *, probe_fn=None, now=t
     'passed' the caller offers to promote."""
     _scope_agent(server, run_id)
     probe_fn = probe_fn or (lambda s, ip, t: s.probe(ip, t, plan.require_icmp))
-    result, checks = _probe_loop(server, plan, now=now, sleep=sleep, probe_fn=probe_fn, run_id=run_id)
+    result, checks = _probe_loop(
+        server, plan, now=now, sleep=sleep, probe_fn=probe_fn, run_id=run_id, boot_at=float("nan")
+    )
     db_restore.update_run(run_id, checks=checks)
     return result
 
@@ -654,6 +700,8 @@ def resume_run(
             run_id=run_id,
             should_cancel=should_cancel,
             on_first_green=_first_green,
+            boot_at=_boot_at(run_id, now),
+            timed=((db_restore.get_run(run_id) or {}).get("checks") or {}).get(restore_probe.SINCE_BOOT),
         )
     except RestoreCancelled as exc:
         logger.info("restore run %s cancelled during resume: %s", run_id, exc)
@@ -682,6 +730,18 @@ def resume_run(
     # restart) — a resumed run shows where its time went like any other.
     timings = timings_from_marks(run.get("started_at"), run.get("phase_marks"), _utcnow())
     return _finalize(run_id, plan, result, checks, duration, server, phase_timings=timings)
+
+
+def _boot_at(run_id: int, now: Callable[[], float]) -> float:
+    """The VM's start command of a resumed run on the ``now`` clock: its last "booting" mark. NaN (nothing is
+    timed) when the run has none."""
+    for phase, at in reversed((db_restore.get_run(run_id) or {}).get("phase_marks") or []):
+        if phase == "booting":
+            try:
+                return now() - (_utcnow() - datetime.fromisoformat(at)).total_seconds()
+            except TypeError, ValueError:
+                break
+    return float("nan")
 
 
 def _last_mark(run_id: int) -> str | None:

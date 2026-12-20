@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.37.0] - 2026-12-20
+
+### Added
+
+- **When each check first answered.** A restore test records, for ICMP, ARP and every TCP port, how long after
+  the VM's start command the check first answered. The time stands behind each green check ("48 s", "1:36") in
+  a guest's restore tests, in the dashboard's recovery evidence, in the status tooltip and in the NIS2 report.
+  Recorded from this version on; earlier runs stored only the last result of each check.
+- **What the guest agent said.** Without a fixed probe IP the test learns the restored VM's address from its
+  guest agent and probes only the fallback address until then. A run now records when the agent first reported
+  an address, or, if it never did, how often it was asked and its last answer in the server's words: no answer
+  within the limit, or every interface with its MAC and addresses and why none counted (MAC not in the VM
+  config, only a self-assigned address). It stands in the status tooltip and leads the log of a test that did
+  not pass. Until now such a test showed the fallback address and nothing about the agent.
+
 ## [v4.36.0] - 2026-12-20
 
 ### Added

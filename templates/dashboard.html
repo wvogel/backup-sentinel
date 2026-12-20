@@ -177,7 +177,7 @@
       <td><span class="status-icon status-{{ restore.result }}">{{ _icon }}</span> {{ t('cluster.result_' ~ restore.result) }}</td>
       <td>
         {%- set _chips = restore.run_checks|restore_check_chips %}
-        {%- if _chips %}<span class="check-chips">{% for c in _chips %}<span class="check-chip {{ 'is-ok' if c.ok else 'is-bad' }}">{{ c.label }} {{ '✓' if c.ok else '✗' }}</span>{% endfor %}</span>
+        {%- if _chips %}<span class="check-chips">{% for c in _chips %}<span class="check-chip {{ 'is-ok' if c.ok else 'is-bad' }}">{{ c.label }} {{ '✓' if c.ok else '✗' }}{% if c.since %} {{ c.since }}{% endif %}</span>{% endfor %}</span>
         {%- else %}<span class="muted">{{ t('dashboard.evidence_manual') if not restore.run_started_at else '–' }}</span>{% endif -%}
       </td>
     </tr>

@@ -516,6 +516,76 @@ class WorkerTest(unittest.TestCase):
         self.assertEqual(state["probed"][0], "10.9.0.200")  # DHCP IP tried while waiting
         self.assertIn("10.250.10.6", state["probed"])  # switched to the agent IP
 
+    def test_each_check_carries_when_it_first_answered_after_the_start(self):
+        from app.services import restore_probe
+        from app.services.restore_worker import _probe_loop
+
+        clock = {"t": 100.0}
+
+        class Srv:
+            agent_said = "no answer after 3.0 s (limit 3 s): timed out"
+
+            def guest_agent_nics(self, vmid):
+                return [("10.250.10.6", 24)] if clock["t"] >= 140 else []
+
+            def __getattr__(self, name):
+                return lambda *a, **k: None
+
+        def probe_fn(s, hv, targets):
+            ip, t = targets[0]["ip"], clock["t"]
+            real = ip == "10.250.10.6"
+            return {ip: {"icmp": real and t >= 150, "arp": real, "ports": {"445": real and t >= 170}}}
+
+        plan = _plan(self.vm_id, primary_ip="100.64.0.200", probe_override=None, first_delay=10, interval=10,
+                     window=300, tcp_ports=[445])  # fmt: skip
+        res, checks = _probe_loop(
+            Srv(),
+            plan,
+            now=lambda: clock["t"],
+            sleep=lambda s: clock.__setitem__("t", clock["t"] + s),
+            probe_fn=probe_fn,
+            boot_at=90.0,  # the start command, 10 s before the loop
+        )
+        self.assertEqual(res, "passed")
+        self.assertEqual(checks[restore_probe.SINCE_BOOT], {"ARP": 50, "ICMP": 60, "TCP 445": 80})
+        self.assertEqual(checks[restore_probe.AGENT_NOTE], "reported 10.250.10.6 50 s after the start (query 4)")
+        chips = {c["label"]: c.get("since") for c in restore_probe.check_chips(checks)}
+        self.assertEqual(chips, {"ICMP": "1:00", "ARP": "50 s", "TCP 445": "1:20"})
+
+    def test_a_test_without_an_agent_address_says_what_the_agent_answered(self):
+        from app.services import restore_probe
+        from app.services.restore_worker import _probe_loop
+
+        clock = {"t": 0.0}
+
+        class Srv:
+            agent_said = "no answer after 3.0 s (limit 3 s): timed out"
+
+            def guest_agent_nics(self, vmid):
+                return []
+
+            def __getattr__(self, name):
+                return lambda *a, **k: None
+
+        def probe_fn(s, hv, targets):
+            return {targets[0]["ip"]: {"icmp": False, "arp": False, "ports": {}}}
+
+        plan = _plan(self.vm_id, primary_ip="100.64.0.200", probe_override=None, first_delay=0, interval=10, window=20)
+        res, checks = _probe_loop(
+            Srv(),
+            plan,
+            now=lambda: clock["t"],
+            sleep=lambda s: clock.__setitem__("t", clock["t"] + s),
+            probe_fn=probe_fn,
+        )
+        self.assertEqual(res, "failed")
+        self.assertNotIn(restore_probe.SINCE_BOOT, checks)
+        self.assertEqual(
+            checks[restore_probe.AGENT_NOTE],
+            "no address in 3 queries up to 20 s after the start; last answer: "
+            "no answer after 3.0 s (limit 3 s): timed out",
+        )
+
     def test_dhcp_ip_is_probed_first_when_the_agent_reports_it(self):
         # Our DHCP handed out .200 and the agent reports it next to the guest's other
         # real IP: .200 goes first, the other real IP is still probed after it.

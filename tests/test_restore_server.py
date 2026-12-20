@@ -1319,6 +1319,44 @@ def test_guest_agent_nics_reports_ip_and_prefix():
     assert srv.guest_agent_nics(9000) == [("10.71.202.20", 24)]
 
 
+def test_guest_agent_nics_says_what_the_agent_answered():
+    # A test that finds no address must be able to say why: no answer, a NIC whose MAC is not in the VM
+    # config, or only a self-assigned 169.254 address.
+    def down(path):
+        raise RuntimeError("QEMU guest agent is not running")
+
+    srv = _server({"/nodes": [{"node": "r1", "status": "online"}], "/nodes/r1/qemu/9000/agent": down})
+    assert srv.guest_agent_nics(9000) == []
+    assert srv.agent_said.startswith("no answer after ") and "(limit 3 s)" in srv.agent_said
+    assert srv.agent_said.endswith("QEMU guest agent is not running")
+
+    responses = {
+        "/nodes": [{"node": "r1", "status": "online"}],
+        "/nodes/r1/qemu/9000/agent/network-get-interfaces": {
+            "result": [
+                {
+                    "name": "Ethernet",
+                    "hardware-address": "BC:24:11:00:00:01",
+                    "ip-addresses": [{"ip-address": "169.254.7.9", "ip-address-type": "ipv4", "prefix": 16}],
+                },
+                {
+                    "name": "Team",
+                    "hardware-address": "02:00:00:00:00:09",
+                    "ip-addresses": [{"ip-address": "10.0.0.7", "ip-address-type": "ipv4", "prefix": 24}],
+                },
+            ]
+        },
+        "/nodes/r1/qemu/9000/config": {"net0": "virtio=BC:24:11:00:00:01,bridge=vmbr9,tag=900"},
+    }
+    srv = _server(responses)
+    assert srv.guest_agent_nics(9000) == []
+    said = srv.agent_said
+    assert "VM config MACs: bc:24:11:00:00:01" in said
+    assert "Ethernet bc:24:11:00:00:01 169.254.7.9" in said
+    assert "Team 02:00:00:00:00:09 10.0.0.7 (MAC not in the VM config, left out)" in said
+    assert said.endswith("-> no usable IPv4 (loopback and 169.254.x.x do not count)")
+
+
 def test_guest_agent_nics_only_real_nics_not_docker_or_wireguard():
     # A Docker host: ens18 is the VM's real NIC (its MAC is net0 in the config);
     # wg0, docker0 and the br-* bridges exist only inside the guest. Probing all of

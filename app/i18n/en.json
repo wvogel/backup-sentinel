@@ -918,7 +918,7 @@
   "nis2.app_gaps": "Appendix · Gaps beyond RPO",
   "nis2.app_gaps_sub": "All gaps in the period. A gap exists when more than RPO + {tolerance} h lie between two successful backups; then the whole time beyond the RPO counts.",
   "nis2.app_protocol": "Appendix · Restore test log",
-  "nis2.app_protocol_sub": "Every restore test finished in the period, automatic or documented, with each single check.",
+  "nis2.app_protocol_sub": "Every restore test finished in the period, automatic or documented, with each single check. The time after a check: when it first answered after the VM's start (recorded since v4.37.0).",
   "nis2.app_calendar": "Appendix · Backup calendar",
   "nis2.app_calendar_sub": "Per VM and day: protected within RPO or touched by a gap. Empty: the VM did not exist (yet) that day.",
   "nis2.cal_ok": "within RPO",

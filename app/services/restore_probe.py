@@ -146,12 +146,47 @@ def green_check_labels(checks: dict[str, Any]) -> list[str]:
     return labels
 
 
+# Key in a run's ``checks`` for when each check first answered: {chip label: seconds since the VM's start
+# command}. Keyed by the chip label ("ICMP", "ARP", "TCP 445"), so nothing that reads probe results (they
+# carry "icmp") takes it for one. Recorded from v4.37.0 on; older runs have none.
+SINCE_BOOT = "since_boot"
+# Key for what the guest agent of the restored VM said during the test (one line of text).
+AGENT_NOTE = "agent"
+
+
+def note_first_green(times: dict[str, int], checks: Any, seconds: float) -> None:
+    """Remember, for every check green in this pass and not yet timed, the seconds since the VM's start."""
+    for chip in check_chips(checks):
+        if chip["ok"] and chip["label"] not in times:
+            times[chip["label"]] = max(0, round(seconds))
+
+
+def fmt_since(seconds: Any) -> str:
+    """ "48 s" below a minute, "1:36" from there on — as the phase timings read."""
+    if not isinstance(seconds, (int, float)) or isinstance(seconds, bool):
+        return ""
+    s = round(seconds)
+    return f"{s} s" if s < 60 else f"{s // 60}:{s % 60:02d}"
+
+
 def check_chips(checks: Any) -> list[dict]:
     """What a run checked, one entry per check — ICMP, ARP, each TCP port — as
     ``{"label", "ok"}``; green if ANY probed IP passed it (the same union the
-    classifier uses). Empty for a manual test or a run without probe results."""
+    classifier uses). A green check whose first answer was timed also carries ``since``,
+    how long after the VM's start that was ("48 s", "1:36"). Empty for a manual test or a
+    run without probe results."""
     if not isinstance(checks, dict):
         return []
+    times = checks.get(SINCE_BOOT)
+    chips = _chips(checks)
+    for c in chips:
+        since = fmt_since(times.get(c["label"])) if c["ok"] and isinstance(times, dict) else ""
+        if since:
+            c["since"] = since
+    return chips
+
+
+def _chips(checks: dict[str, Any]) -> list[dict]:
     results = [r for r in checks.values() if isinstance(r, dict) and "icmp" in r]
     if not results:
         return []

@@ -85,3 +85,22 @@ def test_restore_check_chips_skips_unrequired_icmp_and_non_probe_results():
     ]
     assert restore_check_chips({"error": "boom"}) == []
     assert restore_check_chips(None) == []
+
+
+def test_restore_tooltip_and_chips_show_when_a_check_first_answered_and_what_the_agent_said():
+    from app.web.common import restore_check_chips, restore_status_tooltip
+
+    checks = {
+        "10.0.0.5": {"icmp": True, "arp": True, "ports": {"445": True, "3389": False}},
+        "since_boot": {"ICMP": 48, "ARP": 46, "TCP 445": 96, "TCP 3389": 70},
+        "agent": "reported 10.0.0.5 40 s after the start (query 3)",
+    }
+    assert restore_check_chips(checks) == [
+        {"label": "ICMP", "ok": True, "since": "48 s"},
+        {"label": "ARP", "ok": True, "since": "46 s"},
+        {"label": "TCP 445", "ok": True, "since": "1:36"},
+        {"label": "TCP 3389", "ok": False},  # answered once, not at the end: no time beside a red check
+    ]
+    tip = restore_status_tooltip({"result": "limited", "checks": checks})
+    assert "⏱ ICMP 48 s · ARP 46 s · TCP 445 1:36" in tip
+    assert "Agent: reported 10.0.0.5 40 s after the start (query 3)" in tip
