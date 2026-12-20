@@ -602,12 +602,13 @@ def _drain(config: dict[str, Any], server: RestoreServer) -> None:
             entries: list[dict[str, Any]] | None = restore_host_pbs_entries(view)
         except Exception:
             entries = None
+        memo: dict[Any, Any] = {}  # busy datastore -> the answer that holds every scheduled test reading it
         for run in queued:
             cand = _candidate_for_vm(run["vm_id"])
             if cand is None:
                 db_restore.record_run_result(run["id"], run["vm_id"], "error", duration_seconds=0, status="error")
                 continue  # dequeued (no longer queued), try the next
-            if restore_gate.held_without_plan(run["id"]) or _held_by_source(run, cand, entries):
+            if _held_by_source(run, cand, entries, memo) or restore_gate.held_without_plan(run["id"]):
                 continue  # waits for its busy source datastore: no need to ask the host for its backups
             try:
                 plan = build_plan(cand, view, config)
@@ -696,7 +697,9 @@ class _PassView:
         return once
 
 
-def _held_by_source(run: dict[str, Any], cand: dict[str, Any], entries: list[dict[str, Any]] | None) -> bool:
+def _held_by_source(
+    run: dict[str, Any], cand: dict[str, Any], entries: list[dict[str, Any]] | None, memo: dict[Any, Any] | None = None
+) -> bool:
     """True when the conductor holds this run, asked with its source datastore alone (from the host's PBS
     storages and the VM's backup locations, no question about its snapshots or the host's resources).
     Building a plan costs several host calls per run, and the source PBS answers slowly exactly while it is
@@ -716,7 +719,7 @@ def _held_by_source(run: dict[str, Any], cand: dict[str, Any], entries: list[dic
             "namespace": match["namespace"],
         }
         light = SimpleNamespace(source=source, guest_type=cand.get("guest_type") or "qemu")
-        return bool(restore_gate.check(run, light).hold)
+        return bool(restore_gate.check(run, light, memo=memo).hold)
     except Exception:
         return False
 

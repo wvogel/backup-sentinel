@@ -172,8 +172,37 @@ def _queued_row(run_id: int) -> Mapping[str, Any] | None:
     return None
 
 
-def check(run: Mapping[str, Any], plan: Any, *, now: datetime | None = None) -> GateAnswer:
-    """The gate's answer for a queued run about to start (see the module docstring). Never raises."""
+# Reasons that hold every scheduled test reading one datastore alike, whatever the guest: once one test of a
+# queue pass got such an answer, the others on that datastore take it over without being judged again.
+_STORE_WIDE = frozenset(
+    {
+        "restore_wait_unknown_datastore",
+        "restore_wait_global_stop",
+        "restore_wait_global_pause",
+        "restore_wait_pbs_maintenance",
+        "restore_wait_gc",
+        "restore_wait_gc_due",
+        "restore_wait_busy_slow",
+    }
+)
+
+
+def _shared(memo: dict | None, want: RestoreWant, mode: str, now: datetime) -> tuple[str, Holder | None] | None:
+    """The answer another test of this pass got for the same datastore, when it holds this one too."""
+    if memo is None or mode != "active" or not want.scheduled:
+        return None
+    known = memo.get((want.group[0], want.group[1]))
+    if known is None:
+        return None
+    if known[0] == "restore_wait_busy_slow" and now - want.queued_at >= planner.RESTORE_SLOW_MAX_WAIT:
+        return None  # waited long: it may start beside backups and pulls, so it is judged on its own
+    return known
+
+
+def check(run: Mapping[str, Any], plan: Any, *, now: datetime | None = None, memo: dict | None = None) -> GateAnswer:
+    """The gate's answer for a queued run about to start (see the module docstring). Never raises.
+    `memo` is one queue pass's memory (datastore -> answer that holds all its scheduled tests): many guests
+    hang on few datastores, so a busy one is judged once per pass."""
     now = now or datetime.now(UTC)
     run_id = int(run["id"])
     try:
@@ -205,7 +234,9 @@ def check(run: Mapping[str, Any], plan: Any, *, now: datetime | None = None) -> 
     )
     holder = None
     try:
-        reason, holder = _reason(want, mode, now)
+        reason, holder = _shared(memo, want, mode, now) or _reason(want, mode, now)
+        if memo is not None and mode == "active" and scheduled and reason in _STORE_WIDE:
+            memo.setdefault((group[0], group[1]), (reason, holder))
     except Exception:
         _log_once(
             _errors_logged, "after_mode", "Conductor: restore gate failed; restore tests from active datastores wait"

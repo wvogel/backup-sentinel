@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.52.7] - 2026-12-20
+
+### Changed
+
+- **A busy datastore is judged once per pass of the restore queue.** Many guests hang on few datastores:
+  once one waiting test learns that its datastore is busy (GC, verify on a slow one, maintenance, pause),
+  every other scheduled test reading it is passed over with the same answer. A test that has waited twelve
+  hours, a prune of the guest's own group and manual tests are still judged on their own.
+
 ## [v4.52.6] - 2026-12-20
 
 ### Fixed

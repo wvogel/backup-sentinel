@@ -109,6 +109,25 @@ class DrainGateTest(unittest.TestCase):
         self.assertEqual(asked, [("other-pbs", 101)])
         self.assertEqual(restore_gate.queue_note(held)["reason"], "restore_wait_gc")
 
+    def test_a_busy_datastore_is_judged_once_per_pass(self):
+        """Two tests read the datastore a GC holds: the second takes the first one's answer over."""
+        db.set_conductor_datastore(*DS_1, mode="active")
+        self.tick_gc_on_ds1()
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "UPDATE backup_events SET locations = %s WHERE vm_id = %s", (["pbs:pbs-a/ds1/prod"], self.ids[101])
+            )
+            conn.commit()
+        server = _TwoStoreServer(avail=10**6, size_by_vmid={100: 10, 101: 10})
+        first = db_restore.create_run(self.ids[100])
+        second = db_restore.create_run(self.ids[101])
+        with mock.patch.object(restore_gate, "_reason", wraps=restore_gate._reason) as judged:
+            self.drain(server)
+        self.assertEqual(self.ran, [])
+        self.assertEqual(judged.call_count, 1)
+        for run_id in (first, second):
+            self.assertEqual(restore_gate.queue_note(run_id)["reason"], "restore_wait_gc")
+
     def test_the_host_describes_itself_once_per_pass(self):
         """Two tests wait for room: the host's storages and its free resources are read once, not per test."""
         server = _TwoStoreServer(avail=100, size_by_vmid={100: 200, 101: 300})
