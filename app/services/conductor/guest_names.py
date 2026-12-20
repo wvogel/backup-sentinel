@@ -2,14 +2,22 @@
 
 A group on a PBS is a guest only by its place (PBS, datastore, namespace): two clusters sharing a datastore have
 their own vm/100 each, so the name never comes from the bare vmid. The place is taken from the last tick's
-observation (every guest's backup target and offsite copy); without a tick, or for a group no guest writes,
-the group stands alone."""
+observation (every guest's backup target and offsite copy). The places of the last tick are kept in the
+database (`remember`), so the names are there right after an app start, before the first tick; only for a
+group no guest writes the group stands alone."""
 
+import json
+import logging
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 from app import db
 from app.services.conductor.model import GroupKey
+
+logger = logging.getLogger(__name__)
+
+_KEY = "conductor.guest_places"
+_saved: str | None = None  # what `remember` wrote last, so an unchanged tick writes nothing
 
 
 def shown(name: str | None, group: str) -> str:
@@ -52,6 +60,29 @@ def _owners(state: Any) -> dict[GroupKey, tuple[int, int] | None]:
     return owners
 
 
+def remember(state: Any) -> None:
+    """Keep the places of this tick's guests for the time before the next app start's first tick. Written
+    only when they changed. Never raises."""
+    global _saved
+    try:
+        rows = sorted([*key, *owner] for key, owner in _owners(state).items() if owner is not None)
+        text = json.dumps(rows, separators=(",", ":"))
+        if text != _saved:
+            db.save_settings({_KEY: text})
+            _saved = text
+    except Exception:
+        logger.debug("The guests' backup places could not be kept", exc_info=True)
+
+
+def _remembered() -> dict[GroupKey, tuple[int, int] | None]:
+    """The places kept by the last tick before this app start (empty when none or unreadable)."""
+    try:
+        rows = json.loads(db.get_settings_dict(_KEY).get(_KEY) or "[]")
+        return {(str(h), str(s), str(ns), str(g)): (int(cid), int(vmid)) for h, s, ns, g, cid, vmid in rows}
+    except Exception:
+        return {}
+
+
 def by_place(state: Any = None) -> Callable[[Iterable[str]], str | None]:
     """A lookup (pbs_host, store, ns, group) -> the guest's name or None. `state`: an observed state; the
     last tick's when omitted. Each cluster's guests are read once, only when asked."""
@@ -59,7 +90,7 @@ def by_place(state: Any = None) -> Callable[[Iterable[str]], str | None]:
         from app.services.conductor import engine
 
         state = engine.last_state()  # stays while a tick observes
-    owners = _owners(state) if state is not None else {}
+    owners = _owners(state) if state is not None else _remembered()
     cache: dict[int, dict[int, str]] = {}
 
     def name(key: Iterable[str]) -> str | None:

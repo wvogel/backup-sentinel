@@ -43,6 +43,30 @@ class ByPlace(unittest.TestCase):
         self.assertEqual(name(OFF), "web-one")  # the offsite copy is the guest's too
         self.assertIsNone(name(("pbs-a.example.de", "store-a", "three", "vm/100")))  # nobody's: no guessed name
 
+    def test_the_places_are_kept_for_the_time_before_the_first_tick(self) -> None:
+        """Right after an app start there is no tick yet: the names come from what the last tick kept."""
+        kept: dict[str, str] = {}
+        with (
+            mock.patch.object(guest_names.db, "save_settings", side_effect=kept.update) as save,
+            mock.patch.object(guest_names.db, "get_settings_dict", side_effect=lambda prefix="": dict(kept)),
+            mock.patch.object(guest_names, "_saved", None),
+            mock.patch("app.services.conductor.engine.last_state", return_value=None),
+        ):
+            seen = state(guest(1, 100, A, OFF), guest(2, 100, B))
+            guest_names.remember(seen)
+            guest_names.remember(seen)  # unchanged: nothing written again
+            self.assertEqual(save.call_count, 1)
+            name = guest_names.by_place()
+            self.assertEqual((name(A), name(B), name(OFF)), ("web-one", "db-two", "web-one"))
+            self.assertIsNone(name(("pbs-a.example.de", "store-a", "three", "vm/100")))
+
+    def test_nothing_kept_and_no_tick_leaves_the_group_alone(self) -> None:
+        with (
+            mock.patch.object(guest_names.db, "get_settings_dict", side_effect=RuntimeError("no database")),
+            mock.patch("app.services.conductor.engine.last_state", return_value=None),
+        ):
+            self.assertIsNone(guest_names.by_place()(A))
+
     def test_a_group_two_guests_claim_has_no_name(self) -> None:
         name = guest_names.by_place(state(guest(1, 100, A, OFF), copies=(guest(2, 100, B, OFF),)))
         self.assertIsNone(name(OFF))

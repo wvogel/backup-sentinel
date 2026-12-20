@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.53.2] - 2026-12-20
+
+### Fixed
+
+- **A backup group stood without its guest's name for the first minutes after an app start** ("vm/100" in
+  the tooltip of a running verify). The names come from the places the last observation saw, and there is
+  none before the first one. Those places are now kept in the database and read until the first observation.
+
 ## [v4.53.1] - 2026-12-20
 
 ### Fixed

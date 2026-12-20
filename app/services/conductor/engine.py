@@ -28,7 +28,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta
 
 from app import db
-from app.services.conductor import dryrun, maintenance, observer
+from app.services.conductor import dryrun, guest_names, maintenance, observer
 from app.services.conductor.model import Action, GroupKey, State
 from app.services.conductor.planner import plan, pull_holds, pull_waits, verify_waits
 
@@ -207,6 +207,7 @@ def tick(now: datetime, act: Act | None = None) -> None:
                 state = real_state(obs.state)
                 real = plan(state)  # nothing virtual in it, no backup or sync of a cluster not active
                 _set_last((obs, real))
+                guest_names.remember(obs.state)  # the names are then known right after the next app start
                 active = {d.key for d in state.datastores if d.mode == "active"}
                 waits.update((k, why) for k, why in verify_waits(state).items() if k[:2] in active)
                 _set_pull_holds(pull_holds(state))
