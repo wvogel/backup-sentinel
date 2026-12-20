@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.53.4] - 2026-12-21
+
+### Changed
+
+- **A group's verify names the snapshot it is at** (its date, "2nd of 5 in this run") and, from its second
+  snapshot on, reckons with the pace it measured on the one before instead of an estimate from earlier runs;
+  the end it names is then this snapshot's.
+- The line with what the whole PBS receives over the network is gone again: it sums every task on the PBS
+  and says nothing about one verify. The datastore's own read rate stays where a PBS records one.
+
 ## [v4.53.3] - 2026-12-21
 
 ### Changed

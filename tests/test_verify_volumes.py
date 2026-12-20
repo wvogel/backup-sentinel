@@ -115,10 +115,24 @@ class VerifyViewTest(unittest.TestCase):
         progress = pbs.verify_volumes(LOG) | {"sizes": SIZES}
         disk = activity.verify_volume_lines(progress | {"measured": {"read": 90 * MIB, "netin": 5.0}}, NOW)
         self.assertTrue(any(line.startswith("Gemessen:") and "liest der Datastore" in line for line in disk))
-        net = activity.verify_volume_lines(progress | {"measured": {"read": None, "netin": 80 * MIB}}, NOW)
-        self.assertTrue(any(line.startswith("Gemessen:") and "empfängt der PBS" in line for line in net))
-        none = activity.verify_volume_lines(progress | {"measured": {"read": None, "netin": None}}, NOW)
+        none = activity.verify_volume_lines(progress | {"measured": {"read": None}}, NOW)
         self.assertFalse(any(line.startswith("Gemessen:") for line in none))
+
+    def test_a_groups_next_snapshot_takes_the_pace_measured_before(self):
+        """A group's verify at its second snapshot, the first volume still being read: the pace is the one
+        the task measured on the snapshot before - measured, not an estimate."""
+        log = [*LOG[:4], "x: percentage done: 50.00% (1/2 snapshots)", "2026-12-20T12:50:00+01:00: verify store-a:vm/100/2026-12-18T18:39:06Z", "2026-12-20T12:50:00+01:00:   check drive-scsi2.img.fidx"]  # fmt: skip
+        progress = pbs.verify_volumes(log) | {"sizes": {"drive-scsi2.img.fidx": 2048 * MIB}}
+        progress |= {"unit": "snapshots", "done": 1, "total": 2}
+        self.assertEqual(progress["prior_rate"], 20.48 * MIB)
+        now = datetime(2026, 12, 20, 11, 50, 50, tzinfo=UTC)  # 50 s into the volume
+        view = activity.verify_volumes(progress, now)
+        self.assertFalse(view["guessed"])
+        self.assertEqual(view["percent"], 50)
+        text = "\n".join(activity.verify_volume_lines(progress, now))
+        self.assertIn("2. von 2 in diesem Lauf", text)
+        self.assertIn("Diese Sicherung: fertig ≈", text)
+        self.assertNotIn("Erfahrungswert", text)
 
     def test_recent_rate_is_the_mean_of_the_last_points(self):
         rows = [{"time": i, "read_bytes": v} for i, v in enumerate([None, 10.0, 20.0, None, 30.0])]

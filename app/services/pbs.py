@@ -578,30 +578,22 @@ def _recent_rate(rows: Any, key: str, points: int = 5) -> float | None:
 def fetch_measured_io(
     conn: dict[str, Any], store: str, timeout: float = MAINTENANCE_TIMEOUT
 ) -> dict[str, float | None]:
-    """What the PBS itself measured in the last minutes (its load graphs, one point per minute):
-    {"read": bytes/s read from the datastore's disk, "write", "netin": bytes/s the whole PBS received}.
-    A value is None where the PBS records none (a datastore on a network share has no disk of its own to
-    measure). Two calls, no retries; a call that fails leaves its values None."""
-    out: dict[str, float | None] = {"read": None, "write": None, "netin": None}
-    query = {"cf": "AVERAGE", "timeframe": "hour"}
+    """What the PBS itself measured for this datastore in the last minutes (its load graph, one point per
+    minute): {"read": bytes/s read from the datastore's disk, "write"}. None where the PBS records none: a
+    datastore on a network share has no disk of its own to measure (seen live; the PBS's network graph is no
+    stand-in, it sums every task on the PBS). One call, no retries; a failure leaves the values None."""
+    out: dict[str, float | None] = {"read": None, "write": None}
     try:
         rows = _pbs_get_payload(
             conn,
             f"/api2/json/admin/datastore/{parse.quote(store, safe='')}/rrd",
-            query=query,
+            query={"cf": "AVERAGE", "timeframe": "hour"},
             retries=0,
             timeout=timeout,
         ).get("data")
         out["read"], out["write"] = _recent_rate(rows, "read_bytes"), _recent_rate(rows, "write_bytes")
     except Exception as exc:
         logger.debug("Load graph of datastore %s unavailable: %s", store, exc)
-    try:
-        rows = _pbs_get_payload(conn, "/api2/json/nodes/localhost/rrd", query=query, retries=0, timeout=timeout).get(
-            "data"
-        )
-        out["netin"] = _recent_rate(rows, "netin")
-    except Exception as exc:
-        logger.debug("Load graph of PBS %s unavailable: %s", conn.get("name"), exc)
     return out
 
 
@@ -637,7 +629,15 @@ def verify_volumes(texts: list[str]) -> dict[str, Any]:
                 "rate": float(done.group(5)) * _MIB,
                 "errors": int(done.group(6)),
             }
-    return {"snapshot": head.group(1), "snapshot_time": when, "volumes": volumes}
+    out: dict[str, Any] = {"snapshot": head.group(1), "snapshot_time": when, "volumes": volumes}
+    # A verify of a group reads one snapshot after the other: the pace of the last volume of an earlier one
+    # is the task's own measured pace while the current snapshot's first volume is still being read.
+    for text in reversed(texts[:at]):
+        earlier = _VERIFY_DONE_RE.search(text)
+        if earlier:
+            out |= {"prior_read_rate": float(earlier.group(4)) * _MIB, "prior_rate": float(earlier.group(5)) * _MIB}
+            break
+    return out
 
 
 _GC_PHASE_RE = re.compile(r"Start GC phase(\d)")

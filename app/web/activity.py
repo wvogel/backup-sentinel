@@ -117,6 +117,8 @@ def verify_volumes(
     rate = float(last["rate"]) if last and last.get("rate") else None
     read_rate = float(last["read_rate"]) if last and last.get("read_rate") else None
     guessed = False
+    if rate is None and progress.get("prior_rate"):  # measured on the snapshot this task read before
+        rate, read_rate = float(progress["prior_rate"]), float(progress.get("prior_read_rate") or 0) or None
     if rate is None and started is not None and guess_end is not None and guess_end > now and sizes:
         span = (guess_end - started).total_seconds()
         if span > 0 and all(v["name"] in sizes for v in logged):
@@ -178,6 +180,13 @@ def verify_volume_lines(
     if view is None:
         return []
     lines = []
+    several = progress.get("unit") == "snapshots" and int(progress.get("total") or 0) > 1
+    if progress.get("snapshot_time"):
+        at = datetime.fromtimestamp(int(progress["snapshot_time"]), UTC)
+        said = at.astimezone(APP_TIMEZONE).strftime("%d.%m.%Y %H:%M")
+        if several:  # a group's verify: which of its snapshots this is
+            said += " · " + t("activity.vv_snapshot_of", n=int(progress.get("done") or 0) + 1, total=progress["total"])
+        lines.append(t("activity.vv_snapshot", when=said))
     if view["bytes_total"] and view["percent"] is None:  # no volume through, no estimate: no share is known
         lines.append(t("activity.vv_total_unknown", total=format_size_coarse(view["bytes_total"])))
     elif view["bytes_total"]:
@@ -197,11 +206,11 @@ def verify_volume_lines(
     measured = progress.get("measured") or {}
     if measured.get("read"):  # of the datastore's own disk: every reader on it, measured by the PBS
         lines.append(t("activity.vv_measured_read", rate=_rate(measured["read"])))
-    elif measured.get("netin"):  # a network share: what the whole PBS receives right now
-        lines.append(t("activity.vv_measured_net", rate=_rate(measured["netin"])))
     lines.append(t("activity.vv_errors", count=view["errors"]) if view["errors"] else t("activity.vv_no_errors"))
     if view["eta"] is not None:
         key = "activity.vv_eta_guess" if view["guessed"] else "activity.vv_eta"
+        if several:  # only this snapshot's end: the others of the group follow
+            key = "activity.vv_eta_snapshot"
         lines.append(t(key, when=_when(view["eta"], now)))
     count = view["count"]
     lines.append(
