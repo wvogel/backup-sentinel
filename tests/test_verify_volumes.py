@@ -135,12 +135,37 @@ class VerifyViewTest(unittest.TestCase):
         lines = activity.verify_volume_lines(progress, now, datetime(2026, 12, 20, 8, 41, 48, tzinfo=UTC))
         text = "\n".join(lines)
         self.assertEqual(lines[0], "Gesamt: ⟦50 run⟧ 50 % · 1 von 2 Sicherungen geprüft")
-        self.assertIn("§ Sicherungen · 1 von 2 geprüft · gelesen wird nur Neues", lines)
-        self.assertIn("18.12.: ⟦? run⟧ 19:39 · wird geprüft · seit 12:50", lines)  # no share guessed from its size
-        self.assertRegex(text, r"17\.12\.: ⟦100 ok⟧ 19:39 · 1(,\d)? GB gelesen · ")
+        at = lines.index("§ Sicherungen · gelesen wird je nur Neues")
+        # in the order PBS takes them: the one through, then the one being read - no share guessed from its size
+        self.assertRegex(lines[at + 1], r"^17\.12\.: ⟦100 ok⟧ 19:39 · 1(,\d+)? GiB gelesen · ")
+        self.assertEqual(lines[at + 2], "18.12.: ⟦? run⟧ 19:39 · wird geprüft · seit 12:50")
+        self.assertEqual(len(lines), at + 3)  # nothing before the rows shown, nothing ahead
         self.assertNotIn("von 2,", text)  # the snapshot's size is not shown as work to do
         self.assertNotIn("Erfahrungswert", text)
         self.assertTrue(any(line.startswith("Fertig: ≈") for line in lines))
+
+    def test_a_long_group_says_how_many_are_before_and_ahead(self):
+        history = [{"snapshot_time": 1795000000 + 86400 * i, "read_bytes": MIB, "bytes": MIB, "seconds": 60.0, "errors": 0} for i in range(8)]  # fmt: skip
+        progress = {"unit": "snapshots", "done": 8, "total": 12, "percent": 66.6, "history": history}
+        progress |= {"snapshot_time": 1796000000, "volumes": [{"name": "drive-scsi0.img.fidx", "started": NOW}]}
+        lines = activity.verify_volume_lines(progress, NOW, NOW - timedelta(hours=1))
+        self.assertIn("davor: ⟦100 ok⟧ 3 Sicherungen geprüft", lines)
+        self.assertEqual(lines[-1], "danach: ⟦0⟧ 3 Sicherungen offen")
+        self.assertEqual(sum("gelesen ·" in line for line in lines), 5)
+
+    def test_a_running_volume_names_its_end_and_an_open_one_its_duration(self):
+        lines = activity.verify_volume_lines(pbs.verify_volumes(LOG) | {"sizes": SIZES}, NOW)
+        self.assertRegex(
+            next(x for x in lines if x.startswith("scsi1:")),
+            r"^scsi1: ⟦\d+ run⟧ ≈ \d+ % · [\d,]+ \w+ · bis ≈ \d\d:\d\d$",
+        )
+        self.assertRegex(next(x for x in lines if x.startswith("scsi0:")), r"· offen · ≈ \d+ s$|· offen · ≈ .*min$")
+
+    def test_the_snapshot_line_only_where_the_headline_lacks_it(self):
+        progress = pbs.verify_volumes(LOG) | {"sizes": SIZES}
+        self.assertFalse(any(x.startswith("Sicherung:") for x in activity.verify_volume_lines(progress, NOW)))
+        with_line = activity.verify_volume_lines(progress, NOW, snapshot_line=True)
+        self.assertEqual(with_line[0], "Sicherung: 17.12.2026 19:39")
 
     def test_recent_rate_is_the_mean_of_the_last_points(self):
         rows = [{"time": i, "read_bytes": v} for i, v in enumerate([None, 10.0, 20.0, None, 30.0])]

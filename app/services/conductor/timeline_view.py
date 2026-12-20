@@ -836,7 +836,9 @@ def _verify_live_lines(bar: Mapping[str, Any], tasks: list[dict[str, Any]]) -> l
     if task is None:
         return []
     # The estimate made at the start stands in for a pace while no volume is through.
-    return verify_volume_lines(task.get("progress") or {}, datetime.now(UTC), bar.get("start"), bar.get("expected_end"))
+    return verify_volume_lines(
+        task.get("progress") or {}, datetime.now(UTC), bar.get("start"), bar.get("expected_end"), snapshot_line=True
+    )
 
 
 def _real_place(bar: Mapping[str, Any], words: _Names) -> str:

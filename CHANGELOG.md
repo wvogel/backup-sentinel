@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.54.0] - 2026-12-21
+
+### Changed
+
+- **The running verify's card, tidied.** A snapshot's volumes: the one being read names when it will be
+  through, the ones ahead how long they will take at the pace measured; sizes and rates are exact and binary
+  (TiB, MiB/s) like the datastore's line above them and the PBS log. The snapshot's date stands only where
+  the line above does not name it. A group's snapshots stand in the order PBS takes them: how many were
+  through before, the last five with what was read, the one being verified, how many are still ahead.
+- **The ring around a datastore shows the share of a single snapshot's verify** (its volumes), not an empty
+  turning ring.
+
 ## [v4.53.6] - 2026-12-21
 
 ### Fixed

@@ -12,7 +12,7 @@ from typing import Any
 from app.i18n import t
 from app.services import pbs_activity
 from app.services.backup_status import format_duration
-from app.services.human_format import format_size_coarse
+from app.services.human_format import format_rate, format_size
 from app.web.common import APP_TIMEZONE, templates
 
 # Below this the share done says too little to extrapolate from.
@@ -168,11 +168,15 @@ def _volume(name: str) -> str:
 
 
 def _rate(value: float) -> str:
-    return f"{format_size_coarse(int(value))}/s"
+    return format_rate(int(value))
 
 
 def verify_volume_lines(
-    progress: dict[str, Any], now: datetime, started: datetime | None = None, guess_end: datetime | None = None
+    progress: dict[str, Any],
+    now: datetime,
+    started: datetime | None = None,
+    guess_end: datetime | None = None,
+    snapshot_line: bool = False,
 ) -> list[str]:
     """The lines of a running verify's volumes for a tooltip: the whole first, then one line per volume with
     a meter ("⟦42 run⟧", drawn as a bar by static/js/common.js) under a section line ("§ …"). Empty when the log names no volume."""
@@ -184,19 +188,19 @@ def verify_volume_lines(
     if several:
         return _group_lines(progress, now, started)
     about = any(x["state"] == "running" for x in view["volumes"])  # the running volume's part is estimated
-    if progress.get("snapshot_time"):
+    if snapshot_line and progress.get("snapshot_time"):  # where the line above does not name the snapshot
         at = datetime.fromtimestamp(int(progress["snapshot_time"]), UTC)
         said = at.astimezone(APP_TIMEZONE).strftime("%d.%m.%Y %H:%M")
         lines.append(t("activity.vv_snapshot", when=said))
     label = t("activity.vv_whole")
     if view["bytes_total"] and view["percent"] is None:  # no volume through, no estimate: no share is known
-        lines.append(f"{label}: " + t("activity.vv_total_unknown", total=format_size_coarse(view["bytes_total"])))
+        lines.append(f"{label}: " + t("activity.vv_total_unknown", total=format_size(view["bytes_total"])))
     elif view["bytes_total"]:
         said = t(
             "activity.vv_total_about" if about else "activity.vv_total",
             pct=view["percent"],
-            done=format_size_coarse(view["bytes_done"]),
-            total=format_size_coarse(view["bytes_total"]),
+            done=format_size(view["bytes_done"]),
+            total=format_size(view["bytes_total"]),
         )
         lines.append(f"{label}: {said}")
     if view["rate"] and view["guessed"]:
@@ -216,7 +220,7 @@ def verify_volume_lines(
         else t("activity.vv_count_open", done=view["done"])
     )
     for v in view["volumes"]:
-        size = format_size_coarse(int(v["bytes"])) if v.get("bytes") else "?"
+        size = format_size(int(v["bytes"])) if v.get("bytes") else "?"
         if v["state"] == "done":
             took = format_duration(int(v.get("seconds") or 0))
             tail = f"{size} · {took} · {_rate(v['rate'])}"
@@ -228,9 +232,16 @@ def verify_volume_lines(
             pct = v["percent"]
             said = f"≈ {pct} % · " if pct is not None else ""
             meter = f"⟦{pct} run⟧" if pct is not None else "⟦? run⟧"
-            lines.append(f"{_volume(v['name'])}: {meter} {said}{size}" + (f" · {since}" if since else ""))
+            tail = f" · {since}" if since else ""
+            if view["rate"] and v.get("bytes") and v.get("got") is not None and not view["guessed"]:
+                end = now + timedelta(seconds=(int(v["bytes"]) - int(v["got"])) / view["rate"])
+                tail = " · " + t("activity.vv_until", when=_when(end, now))  # its end says more than its start
+            lines.append(f"{_volume(v['name'])}: {meter} {said}{size}{tail}")
         else:
-            lines.append(f"{_volume(v['name'])}: ⟦0⟧ {size} · {t('activity.vv_open')}")
+            tail = t("activity.vv_open")
+            if view["rate"] and v.get("bytes") and not view["guessed"]:
+                tail += " · ≈ " + format_duration(int(int(v["bytes"]) / view["rate"]))
+            lines.append(f"{_volume(v['name'])}: ⟦0⟧ {size} · {tail}")
     return lines
 
 
@@ -241,7 +252,8 @@ def _group_lines(progress: dict[str, Any], now: datetime, started: datetime | No
     """A verify of a group with several snapshots. The whole is the group's snapshots, as the ring shows it.
     PBS reads a chunk once per task: only the first snapshot is read in full, every later one costs what is
     new in it - so a snapshot's size says nothing about how long it takes, and no share of it is guessed.
-    The rows are the snapshot being read and the last ones through, each with what was really read."""
+    The rows, in the order PBS takes them: the last ones through with what was really read, the snapshot
+    being read, and how many are still ahead."""
     done, total = int(progress.get("done") or 0), int(progress["total"])
     history = list(progress.get("history") or [])
     lines = [t("activity.vv_total_snapshots", pct=done * 100 // total, done=done, total=total)]
@@ -251,23 +263,28 @@ def _group_lines(progress: dict[str, Any], now: datetime, started: datetime | No
     lines.append(t("activity.vv_errors", count=errors) if errors else t("activity.vv_no_errors"))
     if (end := verify_eta(started, progress.get("percent"), now)) is not None:
         lines.append(t("activity.vv_eta", when=_when(end, now)))
-    lines.append(t("activity.vv_snapshots", done=done, total=total))
+    lines.append(t("activity.vv_snapshots"))
 
     def day(epoch: int) -> tuple[str, str]:
         local = datetime.fromtimestamp(int(epoch), UTC).astimezone(APP_TIMEZONE)
         return local.strftime("%d.%m."), local.strftime("%H:%M")
 
+    shown = history[-_GROUP_ROWS:]
+    if done > len(shown):  # the ones before: through, without a row each
+        lines.append(t("activity.vv_before", count=done - len(shown)))
+    for h in shown:
+        date, clock = day(h["snapshot_time"])
+        tail = t("activity.vv_read", size=format_size(h["read_bytes"]), took=format_duration(int(h["seconds"])))
+        if h["errors"]:
+            tail += " · " + t("activity.vv_errors_short", count=h["errors"])
+        lines.append(f"{date}: ⟦100 {'bad' if h['errors'] else 'ok'}⟧ {clock} · {tail}")
     if progress.get("snapshot_time"):
         date, clock = day(progress["snapshot_time"])
         began = next((v.get("started") for v in progress.get("volumes") or [] if v.get("started")), None)
         since = " · " + t("activity.vv_since", when=_when(began, now)) if began else ""
         lines.append(f"{date}: ⟦? run⟧ {clock} · {t('activity.vv_reading')}{since}")
-    for h in reversed(history[-_GROUP_ROWS:]):
-        date, clock = day(h["snapshot_time"])
-        tail = t("activity.vv_read", size=format_size_coarse(h["read_bytes"]), took=format_duration(int(h["seconds"])))
-        if h["errors"]:
-            tail += " · " + t("activity.vv_errors_short", count=h["errors"])
-        lines.append(f"{date}: ⟦100 {'bad' if h['errors'] else 'ok'}⟧ {clock} · {tail}")
+    if total > done + 1:
+        lines.append(t("activity.vv_ahead", count=total - done - 1))
     return lines
 
 
@@ -437,6 +454,12 @@ def view(pbs_id: int | None, now: datetime | None = None, cluster_id: int | None
         store = stores.setdefault(task["store"], {"kinds": {}, "lines": []})
         store["lines"] += task_lines(task, now, with_store=False, name=name, guess=guess)
         percent = _percent(task.get("progress") or {})
+        if percent is None and task["kind"] == "verify":  # one snapshot: the share of its volumes
+            try:
+                volumes = verify_volumes(task.get("progress") or {}, now, task.get("started"), guess(task))
+                percent = volumes["percent"] if volumes else None
+            except Exception:
+                percent = None
         if store["kinds"].get(task["kind"]) is None:
             store["kinds"][task["kind"]] = percent
     return {
