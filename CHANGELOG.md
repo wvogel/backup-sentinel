@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.53.0] - 2026-12-20
+
+### Added
+
+- **A running verify shows its volumes.** The tooltip of a verify of one snapshot (its bar in the Run tab,
+  the datastore, the PBS symbol) lists every volume with a meter: through (size, duration, pace), being
+  read (estimated share) or still ahead (size). Above them the whole snapshot's share, the pace (volume
+  size per second and what the PBS reads from the datastore for it), the count of bad chunks and the end
+  extrapolated from the volumes already through. The figures come from the task's log and the snapshot's
+  file list on the PBS; the estimate made before the start no longer stands beside them.
+- Tooltip texts can carry a meter (`⟦42 run⟧` at the start of a value) and a section line (`§ name · note`).
+
+### Fixed
+
+- **The running restore test's display moved sideways when "VM arbeitet" and "VM ruhig · Prüffenster" took
+  turns**, on the start page and the restore page. The words have a fixed width now.
+
 ## [v4.52.7] - 2026-12-20
 
 ### Changed

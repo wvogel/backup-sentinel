@@ -1,0 +1,94 @@
+"""A running verify of one snapshot, volume by volume: what its log says (pbs.verify_volumes), the sizes of
+the volumes still ahead, the share and the end by the pace of the volumes through, and the tooltip's lines
+with their meters."""
+
+import unittest
+from datetime import UTC, datetime, timedelta
+
+from app.services import pbs
+from app.web import activity
+
+LOG = [
+    "2026-12-20T09:41:48+01:00: verify store-a:vm/100/2026-12-17T18:39:06Z",
+    "2026-12-20T09:41:48+01:00:   check qemu-server.conf.blob",
+    "2026-12-20T09:41:48+01:00:   check drive-scsi2.img.fidx",
+    "2026-12-20T12:49:43+01:00:   verified 1024.00/2048.00 MiB in 100.00 seconds, speed 10.24/20.48 MiB/s (0 errors)",
+    "2026-12-20T12:49:43+01:00:   check drive-scsi1.img.fidx",
+]
+MIB = 1024 * 1024
+SIZES = {"drive-scsi2.img.fidx": 2048 * MIB, "drive-scsi1.img.fidx": 4096 * MIB, "drive-scsi0.img.fidx": 1024 * MIB}
+NOW = datetime(2026, 12, 20, 11, 51, 23, tzinfo=UTC)  # 100 s into scsi1
+
+
+class VerifyLogTest(unittest.TestCase):
+    def test_volumes_of_the_snapshot_the_log_is_at(self):
+        found = pbs.verify_volumes(LOG)
+        self.assertEqual(found["snapshot"], "vm/100/2026-12-17T18:39:06Z")
+        self.assertEqual([v["name"] for v in found["volumes"]], ["drive-scsi2.img.fidx", "drive-scsi1.img.fidx"])
+        done, running = found["volumes"]
+        self.assertEqual((done["bytes"], done["read_bytes"], done["errors"]), (2048 * MIB, 1024 * MIB, 0))
+        self.assertEqual(done["rate"], 20.48 * MIB)
+        self.assertNotIn("ended", running)
+
+    def test_a_later_snapshot_of_a_group_verify_starts_anew(self):
+        later = [*LOG, "x: verify store-a:vm/100/2026-12-18T18:39:06Z", "x:   check drive-scsi0.img.fidx"]
+        self.assertEqual([v["name"] for v in pbs.verify_volumes(later)["volumes"]], ["drive-scsi0.img.fidx"])
+
+    def test_a_log_without_a_snapshot_says_nothing(self):
+        self.assertEqual(pbs.verify_volumes(["verify group store-a:vm/100 (2 snapshots)"]), {})
+
+
+class VerifyViewTest(unittest.TestCase):
+    def view(self, sizes=SIZES):
+        return activity.verify_volumes(pbs.verify_volumes(LOG) | {"sizes": sizes}, NOW)
+
+    def test_states_share_and_end(self):
+        view = self.view()
+        self.assertEqual([(v["name"], v["state"]) for v in view["volumes"]], [
+            ("drive-scsi2.img.fidx", "done"),
+            ("drive-scsi1.img.fidx", "running"),
+            ("drive-scsi0.img.fidx", "open"),
+        ])  # fmt: skip
+        self.assertEqual((view["done"], view["count"], view["errors"]), (1, 3, 0))
+        got = int(100 * 20.48 * MIB)  # 100 s at the pace of the volume through
+        self.assertEqual(view["bytes_done"], 2048 * MIB + got)
+        self.assertEqual(view["percent"], (2048 * MIB + got) * 100 // (7168 * MIB))
+        left = (7168 * MIB - view["bytes_done"]) / (20.48 * MIB)
+        self.assertEqual(view["eta"], NOW + timedelta(seconds=left))
+
+    def test_the_running_volume_never_shows_as_through(self):
+        late = activity.verify_volumes(pbs.verify_volumes(LOG) | {"sizes": SIZES}, NOW + timedelta(days=3))
+        self.assertEqual(late["volumes"][1]["percent"], 98)  # cut off, capped below its size
+
+    def test_without_sizes_there_is_no_total_and_no_end(self):
+        view = self.view(sizes={})
+        self.assertIsNone(view["bytes_total"])
+        self.assertIsNone(view["eta"])
+        self.assertIsNone(view["count"])
+
+    def test_no_volume_no_view(self):
+        self.assertIsNone(activity.verify_volumes({"percent": 40.0}, NOW))
+
+    def test_lines_carry_a_meter_per_volume(self):
+        lines = activity.verify_volume_lines(pbs.verify_volumes(LOG) | {"sizes": SIZES}, NOW)
+        text = "\n".join(lines)
+        self.assertIn("⟦100 ok⟧", text)
+        self.assertIn(" run⟧", text)
+        self.assertIn("scsi0: ⟦0⟧", text)
+        self.assertEqual(sum(line.startswith(("scsi2:", "scsi1:", "scsi0:")) for line in lines), 3)
+        self.assertIn("§ Volumes · 1 von 3 geprüft", lines)
+        self.assertLess(
+            lines.index("§ Volumes · 1 von 3 geprüft"), next(i for i, x in enumerate(lines) if x.startswith("scsi2:"))
+        )
+        for line in lines:  # a section line, else a "label: value" pair the tooltip lays out in two columns
+            self.assertRegex(line, r"^(§ |[^:·]{1,32}: \S)")
+
+    def test_errors_are_said(self):
+        bad = [line.replace("(0 errors)", "(3 errors)") for line in LOG]
+        lines = activity.verify_volume_lines(pbs.verify_volumes(bad) | {"sizes": SIZES}, NOW)
+        self.assertTrue(any("⟦100 bad⟧" in line for line in lines))
+        self.assertTrue(any("✗ 3" in line for line in lines))
+
+
+if __name__ == "__main__":
+    unittest.main()

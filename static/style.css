@@ -2837,7 +2837,44 @@ details[open] > .encryption-alert-summary::before {
 .tooltip-float .tip-grid { display: grid; grid-template-columns: minmax(0, max-content) 1fr; gap: 2px 14px; }
 .tooltip-float .tip-k { color: #94a3b8; }
 .tooltip-float .tip-v { color: #f8fafc; font-weight: 500; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.tooltip-float .tip-dot { margin: 0 0.45em; color: #64748b; }
+.tooltip-float .tip-section {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  margin-top: 7px;
+  padding-top: 7px;
+  border-top: 1px solid rgb(255 255 255 / 0.1);
+}
+.tip-section-name { font-size: 0.72rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--tip-accent); }
+.tip-section-note { font-size: 0.8rem; color: #cbd5e1; }
+/* A meter in a value: a volume's share, the whole task's share. */
+.tip-v.has-meter { display: flex; align-items: center; flex-wrap: wrap; gap: 0 2px; }
+.tip-meter {
+  flex: none;
+  width: 92px;
+  height: 8px;
+  margin-right: 8px;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 0.1);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.08);
+  overflow: hidden;
+}
+.tip-meter > i { display: block; height: 100%; border-radius: inherit; background: #64748b; }
+.tip-meter[data-state="ok"] > i { background: linear-gradient(90deg, #22c55e, #4ade80); }
+.tip-meter[data-state="bad"] > i { background: linear-gradient(90deg, #ef4444, #f87171); }
+.tip-meter[data-state="run"] > i {
+  background: repeating-linear-gradient(115deg, #38bdf8 0 8px, #7dd3fc 8px 16px);
+  background-size: 200% 100%;
+  animation: tip-meter-run 1.2s linear infinite;
+}
+@keyframes tip-meter-run {
+  to { background-position: -32px 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tip-meter[data-state="run"] > i { animation: none; }
+}
+.tip-dot { margin: 0 0.45em; color: #64748b; }
 .tooltip-float .tip-line { grid-column: 1 / -1; overflow-wrap: anywhere; }
 .tooltip-float .tip-url { font-family: var(--font-mono, ui-monospace, monospace); font-size: 0.95em; color: #94a3b8; overflow-wrap: anywhere; }
 .tooltip-float .tip-item { display: flex; gap: 0.5em; }
@@ -4578,7 +4615,9 @@ fieldset.rhost-graph { height: 58px; width: 100%; }
 }
 .probe-live[hidden] { display: none; }
 .pl-head { grid-area: head; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 14px; }
-.pl-state { display: inline-flex; align-items: center; gap: 7px; font-size: 0.88rem; }
+/* A fixed width: "VM arbeitet" and "VM ruhig · Prüffenster" take turns, and what stands beside them must
+   not move with the words. */
+.pl-state { display: inline-flex; align-items: center; gap: 7px; font-size: 0.88rem; min-width: 22ch; }
 .pl-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); flex: none; }
 .probe-live.is-busy .pl-dot {
   background: var(--warn);

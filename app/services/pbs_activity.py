@@ -20,6 +20,7 @@ from typing import Any
 
 from app.services import topology_store
 from app.services.pbs import (
+    fetch_group_snapshots,
     fetch_running_maintenance,
     fetch_running_sync_jobs,
     gc_sweep_seconds,
@@ -173,6 +174,37 @@ def relevant_stores(conn: dict[str, Any]) -> set[str]:
     }
 
 
+# The archive sizes of the snapshot a verify is at, read once per (task, snapshot): they do not change.
+_verify_files: dict[tuple[str, str], dict[str, int]] = {}
+
+
+def _verify_sizes(conn: dict[str, Any], task: dict[str, Any], progress: dict[str, Any]) -> dict[str, int]:
+    """{archive: bytes} of the snapshot this verify reads right now, so the archives still ahead have a size
+    (the log names one only once it is through). Empty where the task's place cannot be told."""
+    snapshot = str(progress.get("snapshot") or "")
+    key = (task["upid"], snapshot)
+    if key in _verify_files:
+        return _verify_files[key]
+    parts = [p for p in str(task.get("target") or "").split("/") if p]
+    at = next((i for i, p in enumerate(parts[:-1]) if p in ("vm", "ct", "host")), None)
+    logged = snapshot.split("/")
+    if len(logged) < 3:
+        return {}
+    group = "/".join(logged[-3:-1])
+    before = parts[:at] if at is not None else parts
+    marked = len(before) % 2 == 0 and all(before[i] == "ns" for i in range(0, len(before), 2))
+    ns = "/".join(before[1::2] if marked else before) if before else "/".join(logged[:-3])
+    sizes: dict[str, int] = {}
+    for snap in fetch_group_snapshots(conn, task["store"], ns, group):
+        if snap["backup_time"] == progress.get("snapshot_time"):
+            sizes = dict(snap.get("archive_sizes") or {})
+    with _lock:
+        if len(_verify_files) > 200:
+            _verify_files.clear()
+        _verify_files[key] = sizes
+    return sizes
+
+
 def _look(conn: dict[str, Any]) -> None:
     try:
         found = fetch_running_maintenance(conn)
@@ -188,6 +220,11 @@ def _look(conn: dict[str, Any]) -> None:
     for task in found[:_MAX_TASKS]:
         try:
             progress = maintenance_progress(conn, task["upid"], task["kind"])
+            if task["kind"] == "verify" and progress.get("snapshot"):
+                try:
+                    progress["sizes"] = _verify_sizes(conn, task, progress)
+                except Exception as exc:  # the volumes ahead then stay without a size
+                    logger.debug("Archive sizes of %s unavailable: %s", task["upid"], exc)
         except Exception as exc:  # the task still shows as running, without figures
             logger.debug("Progress of %s unavailable: %s", task["upid"], exc)
             progress = {}

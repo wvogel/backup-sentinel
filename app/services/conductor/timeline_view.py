@@ -572,11 +572,14 @@ def _real_tip(
         lines.append(t("conductor.rt_range_running", start=_clock(start, tz, True)))
         if bar.get("live"):
             lines.append(bar["live"])
+        lines += bar.get("live_lines") or []
         if kind == "sync" and bar.get("upid") and (state := pbs_activity.pull(bar["upid"])) is not None:
             lines += pull_live_lines(state, tz, now)
         if (guess := bar.get("expected_end")) is not None:  # an estimate, drawn dotted after the bar
             late = now is not None and guess <= now
-            if bar.get("by_log"):  # the pace of the task's own log, not earlier runs
+            if bar.get("live_lines"):
+                pass  # the volumes' lines carry their own end
+            elif bar.get("by_log"):  # the pace of the task's own log, not earlier runs
                 lines.append(t("activity.eta", when=_clock(guess, tz, True)))
             else:
                 lines.append(t("conductor.rt_guess_late" if late else "conductor.rt_guess", end=_clock(guess, tz, True)))  # fmt: skip
@@ -790,8 +793,11 @@ def _with_live_gc(real: Iterable[Mapping[str, Any]], lane_by_id: Mapping[str, Ma
                 bar = {**bar, "live": gc_live_line(task.get("progress") or {})}
                 if (eta := pbs_activity.gc_eta(task)) is not None:
                     bar |= {"expected_end": eta, "by_log": True}
-            elif bar["kind"] == "verify" and (eta := _verify_log_eta(bar, tasks)) is not None:
-                bar = {**bar, "expected_end": eta, "by_log": True}
+            elif bar["kind"] == "verify":
+                if lines := _verify_live_lines(bar, tasks):
+                    bar = {**bar, "live_lines": lines}
+                if (eta := _verify_log_eta(bar, tasks)) is not None:
+                    bar = {**bar, "expected_end": eta, "by_log": True}
         out.append(bar)
     return out
 
@@ -799,16 +805,35 @@ def _with_live_gc(real: Iterable[Mapping[str, Any]], lane_by_id: Mapping[str, Ma
 def _verify_log_eta(bar: Mapping[str, Any], tasks: list[dict[str, Any]]) -> datetime | None:
     """A running verify's end by the share its log reports (PBS logs one only for a verify of several groups
     or snapshots): the task of this bar by its UPID, else by its group in the task's target."""
-    from app.web.activity import verify_eta
+    from app.web.activity import verify_eta, verify_volumes
 
+    task = _verify_task(bar, tasks)
+    if task is None:
+        return None
+    progress, now = task.get("progress") or {}, datetime.now(UTC)
+    if (eta := verify_eta(task.get("started"), progress.get("percent"), now)) is not None:
+        return eta
+    view = verify_volumes(progress, now)  # one snapshot: by the pace of the volumes already through
+    return view["eta"] if view else None
+
+
+def _verify_task(bar: Mapping[str, Any], tasks: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The running task of this bar: by its UPID, else by its group in the task's target."""
     for task in tasks:
         mine = bar.get("upid") and task.get("upid") == bar["upid"]
         if not mine and bar.get("group"):
             mine = f"/{bar['group']}" in f"/{task.get('target') or ''}"
         if mine:
-            progress = task.get("progress") or {}
-            return verify_eta(task.get("started"), progress.get("percent"), datetime.now(UTC))
+            return task
     return None
+
+
+def _verify_live_lines(bar: Mapping[str, Any], tasks: list[dict[str, Any]]) -> list[str]:
+    """What a running verify's log says about its volumes right now (`activity.verify_volume_lines`)."""
+    from app.web.activity import verify_volume_lines
+
+    task = _verify_task(bar, tasks)
+    return verify_volume_lines(task.get("progress") or {}, datetime.now(UTC)) if task else []
 
 
 def _real_place(bar: Mapping[str, Any], words: _Names) -> str:

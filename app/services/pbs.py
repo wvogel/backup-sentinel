@@ -556,6 +556,50 @@ _VERIFY_PERCENT_RE = re.compile(
     r"percentage done:\s*([\d.]+)%\s*\((\d+)/(\d+) (groups|snapshots)(?:, (\d+)/(\d+) snapshots in group #\d+)?\)"
 )
 _VERIFY_GROUP_RE = re.compile(r"^verify group [^:\s]+:(\S+) \(\d+ snapshots?\)")
+# One snapshot's verify in the log: its header, one "check" per archive and, for an index, what was read.
+_VERIFY_SNAP_RE = re.compile(r"(?:^|: )verify [^:\s]+:(\S+/(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ))\s*$")
+_VERIFY_CHECK_RE = re.compile(r"(?:^|: )\s*check (\S+)\s*$")
+_VERIFY_DONE_RE = re.compile(
+    r"verified ([\d.]+)/([\d.]+) MiB in ([\d.]+) seconds, speed ([\d.]+)/([\d.]+) MiB/s \((\d+) errors?\)"
+)
+_MIB = 1024 * 1024
+
+
+def verify_volumes(texts: list[str]) -> dict[str, Any]:
+    """The snapshot a verify log is at and its archives so far, from the log's end:
+    {"snapshot": "vm/100/2026-…Z", "snapshot_time" (epoch), "volumes": [{"name", "started", and once it is
+    through "ended", "read_bytes" (as stored), "bytes" (the archive's size), "seconds", "read_rate", "rate"
+    (bytes/s), "errors"}]}. The last volume without "ended" is the one being read. Blobs (the guest's
+    configuration) are checked in no time and left out. Empty when the log shows no snapshot."""
+    at = next((i for i in range(len(texts) - 1, -1, -1) if _VERIFY_SNAP_RE.search(texts[i])), None)
+    if at is None:
+        return {}
+    head = _VERIFY_SNAP_RE.search(texts[at])
+    try:
+        when = int(datetime.fromisoformat(head.group(2).replace("Z", "+00:00")).timestamp())
+    except ValueError:
+        return {}
+    volumes: list[dict[str, Any]] = []
+    for text in texts[at + 1 :]:
+        check = _VERIFY_CHECK_RE.search(text)
+        if check:
+            if not check.group(1).endswith(".blob"):
+                volumes.append({"name": check.group(1), "started": _log_time(text)})
+            continue
+        done = _VERIFY_DONE_RE.search(text)
+        if done and volumes and "ended" not in volumes[-1]:
+            volumes[-1] |= {
+                "ended": _log_time(text),
+                "read_bytes": int(float(done.group(1)) * _MIB),
+                "bytes": int(float(done.group(2)) * _MIB),
+                "seconds": float(done.group(3)),
+                "read_rate": float(done.group(4)) * _MIB,
+                "rate": float(done.group(5)) * _MIB,
+                "errors": int(done.group(6)),
+            }
+    return {"snapshot": head.group(1), "snapshot_time": when, "volumes": volumes}
+
+
 _GC_PHASE_RE = re.compile(r"Start GC phase(\d)")
 _GC_MARKED_RE = re.compile(r"marked (\d+)% \((\d+) of (\d+) index files\)")
 _GC_PROCESSED_RE = re.compile(r"processed (\d+)% \((\d+) chunks\)")
@@ -622,7 +666,8 @@ def maintenance_progress(conn: dict[str, Any], upid: str, kind: str) -> dict[str
 
     verify: {"percent", "done", "total", "unit" ("groups"/"snapshots"), "group"}
             from "percentage done: 42.00% (5/12 groups)" – a share of the
-            groups, not of the data – and the last "verify group store:vm/104".
+            groups, not of the data – and the last "verify group store:vm/104";
+            plus the snapshot it is at and that one's archives (`verify_volumes`).
     gc:     {"phase", "percent", "done", "total"} from "marked 18% (2160 of
             12000 index files)" in phase 1, {"phase", "percent", "chunks"}
             from "processed 40% (1200000 chunks)" while sweeping. Each phase
@@ -649,7 +694,7 @@ def maintenance_progress(conn: dict[str, Any], upid: str, kind: str) -> dict[str
             if match:
                 state["group"] = match.group(1)
                 break
-        return state
+        return state | verify_volumes(texts)
     for text in reversed(texts):
         phase = _GC_PHASE_RE.search(text)
         if phase:  # a phase that has not logged a percentage yet
@@ -1250,6 +1295,11 @@ def fetch_group_snapshots(
                 "backup_time": int(snap["backup-time"]),
                 "verify_state": str(verification.get("state") or "") or None,
                 "verify_upid": str(verification.get("upid") or "") or None,
+                "archive_sizes": {
+                    str(f["filename"]): int(f.get("size") or 0)
+                    for f in snap.get("files") or []
+                    if isinstance(f, dict) and str(f.get("filename") or "").endswith((".fidx", ".didx"))
+                },
             }
         )
     return out

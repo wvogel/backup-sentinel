@@ -167,7 +167,7 @@ class PbsReaderTests(unittest.TestCase):
         )  # fmt: skip
         self.fake.finish(upid)
         rows = pbs.fetch_group_snapshots(self.CONN, "nas-a", "berlin", "vm/100")
-        self.assertEqual(rows, [{"backup_time": at, "verify_state": "ok", "verify_upid": upid}])
+        self.assertEqual(rows, [{"backup_time": at, "verify_state": "ok", "verify_upid": upid, "archive_sizes": {}}])
 
 
 if os.environ.get("BSENTINEL_DB_TESTS") != "1":

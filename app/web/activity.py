@@ -12,6 +12,7 @@ from typing import Any
 from app.i18n import t
 from app.services import pbs_activity
 from app.services.backup_status import format_duration
+from app.services.human_format import format_size_coarse
 from app.web.common import APP_TIMEZONE, templates
 
 # Below this the share done says too little to extrapolate from.
@@ -95,6 +96,113 @@ def verify_eta(started: datetime | None, percent: float | None, now: datetime) -
     return started + timedelta(seconds=elapsed * 100 / percent)
 
 
+def verify_volumes(progress: dict[str, Any], now: datetime) -> dict[str, Any] | None:
+    """The snapshot a running verify reads, volume by volume (what its log says, `pbs.verify_volumes`, with
+    the archive sizes PBS lists for the snapshot): {"volumes": [{"name", "state" ("done"/"running"/"open"),
+    "bytes", "percent", "seconds", "rate", "read_rate", "errors", "started"}], "done", "count", "bytes_done",
+    "bytes_total" (None while a size is unknown), "percent", "rate" (bytes/s of the archives, the last one
+    through), "read_rate" (as read from the datastore), "errors", "eta"}. None when the log names no volume.
+    The running volume's share is its time times the pace of the last one through: an estimate, never 100."""
+    logged = list(progress.get("volumes") or [])
+    if not logged:
+        return None
+    sizes = {str(k): int(v) for k, v in (progress.get("sizes") or {}).items() if v}
+    through = [v for v in logged if v.get("ended") is not None]
+    last = through[-1] if through else None
+    rate = float(last["rate"]) if last and last.get("rate") else None
+    read_rate = float(last["read_rate"]) if last and last.get("read_rate") else None
+    volumes: list[dict[str, Any]] = []
+    for v in logged:
+        size = v.get("bytes") or sizes.get(v["name"])
+        if v.get("ended") is not None:
+            volumes.append({**v, "state": "done", "bytes": size, "percent": 100})
+            continue
+        got = None
+        if size and rate and v.get("started") is not None:
+            got = min(int(size * 0.99), int(max(0.0, (now - v["started"]).total_seconds()) * rate))
+        volumes.append(
+            {"name": v["name"], "state": "running", "bytes": size, "started": v.get("started"), "got": got}
+            | {"percent": int(got * 100 / size) if got is not None and size else None}
+        )
+    seen = {v["name"] for v in logged}
+    for name in sorted(set(sizes) - seen, reverse=True):  # PBS reads them in falling order of their names
+        volumes.append({"name": name, "state": "open", "bytes": sizes[name], "percent": 0})
+    known = bool(sizes) and all(v.get("bytes") for v in volumes)
+    total = sum(int(v["bytes"]) for v in volumes) if known else None
+    done_bytes = sum(int(v.get("bytes") or 0) for v in volumes if v["state"] == "done")
+    done_bytes += sum(int(v.get("got") or 0) for v in volumes if v["state"] == "running")
+    eta = None
+    if total and rate and done_bytes < total:
+        eta = now + timedelta(seconds=(total - done_bytes) / rate)
+    return {
+        "volumes": volumes,
+        "done": len(through),
+        "count": len(volumes) if sizes else None,
+        "bytes_done": done_bytes,
+        "bytes_total": total,
+        "percent": int(done_bytes * 100 / total) if total else None,
+        "rate": rate,
+        "read_rate": read_rate,
+        "errors": sum(int(v.get("errors") or 0) for v in through),
+        "eta": eta,
+    }
+
+
+def _volume(name: str) -> str:
+    """ "drive-scsi0.img.fidx" as "scsi0"; a container's "root.pxar.didx" as "root"."""
+    short = name.removesuffix(".fidx").removesuffix(".didx").removesuffix(".img").removesuffix(".pxar")
+    return short.removeprefix("drive-") or name
+
+
+def _rate(value: float) -> str:
+    return f"{format_size_coarse(int(value))}/s"
+
+
+def verify_volume_lines(progress: dict[str, Any], now: datetime) -> list[str]:
+    """The lines of a running verify's volumes for a tooltip: the whole first, then one line per volume with
+    a meter ("⟦42 run⟧", drawn as a bar by static/js/common.js) under a section line ("§ …"). Empty when the log names no volume."""
+    view = verify_volumes(progress, now)
+    if view is None:
+        return []
+    lines = []
+    if view["bytes_total"]:
+        lines.append(
+            t(
+                "activity.vv_total",
+                pct=view["percent"],
+                done=format_size_coarse(view["bytes_done"]),
+                total=format_size_coarse(view["bytes_total"]),
+            )
+        )
+    if view["rate"]:
+        lines.append(t("activity.vv_rate", rate=_rate(view["rate"]), read=_rate(view["read_rate"] or 0)))
+    lines.append(t("activity.vv_errors", count=view["errors"]) if view["errors"] else t("activity.vv_no_errors"))
+    if view["eta"] is not None:
+        lines.append(t("activity.vv_eta", when=_when(view["eta"], now)))
+    count = view["count"]
+    lines.append(
+        t("activity.vv_count", done=view["done"], total=count)
+        if count
+        else t("activity.vv_count_open", done=view["done"])
+    )
+    for v in view["volumes"]:
+        size = format_size_coarse(int(v["bytes"])) if v.get("bytes") else "?"
+        if v["state"] == "done":
+            took = format_duration(int(v.get("seconds") or 0))
+            tail = f"{size} · {took} · {_rate(v['rate'])}"
+            if v.get("errors"):
+                tail += " · " + t("activity.vv_errors_short", count=v["errors"])
+            lines.append(f"{_volume(v['name'])}: ⟦100 {'bad' if v.get('errors') else 'ok'}⟧ {tail}")
+        elif v["state"] == "running":
+            since = t("activity.vv_since", when=_when(v["started"], now)) if v.get("started") else ""
+            pct = v["percent"]
+            said = f"≈ {pct} % · " if pct is not None else ""
+            lines.append(f"{_volume(v['name'])}: ⟦{pct if pct is not None else 0} run⟧ {said}{size}" + (f" · {since}" if since else ""))  # fmt: skip
+        else:
+            lines.append(f"{_volume(v['name'])}: ⟦0⟧ {size} · {t('activity.vv_open')}")
+    return lines
+
+
 def _percent(progress: dict[str, Any]) -> int | None:
     """Whole and cut off, not rounded: 100 only when it is done."""
     return int(progress["percent"]) if progress.get("percent") is not None else None
@@ -153,7 +261,10 @@ def task_lines(
             details.append(t(key, pct=percent, done=progress["done"], total=progress["total"]))
         if progress.get("group"):
             details.append(t("activity.current", group=_guest_path(progress["group"], task["store"], name)))
+        volumes = verify_volume_lines(progress, now)
         eta = verify_eta(started, progress.get("percent"), now)
+        if volumes:
+            return [head, *volumes]
         if eta:
             details.append(t("activity.eta", when=_when(eta, now)))
         elif guess is not None and (end := guess(task)) is not None:  # no pace in the log yet: by size

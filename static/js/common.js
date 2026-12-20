@@ -552,8 +552,22 @@ window.copyText = copyText;
     node.append(text.slice(0, at), el(cls, m[2]), text.slice(at + m[2].length));
   }
   // A value: its " · " parts set apart, a status word in its colour.
+  // A value may open with a meter, "⟦42 run⟧": a bar filled to that share, in the colour of its state
+  // (ok, run, bad; none = not begun).
+  const METER = /^⟦(\d{1,3})(?: (ok|run|bad))?⟧\s*/;
   function value(text) {
     const node = el("tip-v");
+    const meter = text.match(METER);
+    if (meter) {
+      const bar = el("tip-meter");
+      const fill = document.createElement("i");
+      bar.dataset.state = meter[2] || "open";
+      fill.style.width = Math.min(100, Number(meter[1])) + "%";
+      bar.append(fill);
+      node.classList.add("has-meter");
+      node.append(bar);
+      text = text.slice(meter[0].length);
+    }
     text.split(" · ").forEach((part, index) => {
       if (index) node.append(el("tip-dot", "·"));
       coloured(node, part);
@@ -647,6 +661,14 @@ window.copyText = copyText;
       lines.length > 1 && target.closest("a[href], button") && last.length <= 40 && !pairOf(last) && !BULLET.test(last) && !/[.:!]$/.test(last);
     const body = el("tip-grid");
     lines.slice(0, hinted ? -1 : undefined).forEach((line) => {
+      if (line.startsWith("§ ")) {
+        // A section inside the content: what the rows below are, and how far ("§ Volumes · 3 of 6").
+        const [name, ...rest] = line.slice(2).split(" · ");
+        const section = el("tip-line tip-section");
+        section.append(el("tip-section-name", name));
+        if (rest.length) section.append(el("tip-section-note", rest.join(" · ")));
+        return body.append(section);
+      }
       const item = line.match(BULLET);
       const pair = !item && pairOf(line, limit);
       if (pair) return body.append(el("tip-k", pair[1].trim()), value(pair[2]));

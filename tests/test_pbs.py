@@ -400,7 +400,17 @@ class MaintenanceTasksTests(unittest.TestCase):
         )
         self.assertEqual(
             state,
-            {"finished": False, "percent": 41.67, "done": 5, "total": 12, "unit": "groups", "group": "vm/104"},
+            {
+                "finished": False,
+                "percent": 41.67,
+                "done": 5,
+                "total": 12,
+                "unit": "groups",
+                "group": "vm/104",
+                "snapshot": "vm/104/2026-10-16T20:00:01Z",  # the snapshot it is at; no volume checked yet
+                "snapshot_time": 1792180801,
+                "volumes": [],
+            },
         )
 
     def test_verify_progress_within_a_group_and_of_a_single_group(self) -> None:
