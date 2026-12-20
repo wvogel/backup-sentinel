@@ -1958,14 +1958,14 @@ button.log-dialog-btn svg { width: 18px; height: 18px; }
 /* Cancel button on the running card sits at the far right. */
 .running-cancel { margin-left: auto; flex: none; }
 /* /restore: the running test's clocks stand above the cancel button, in a place that keeps its size. */
-.running-side { margin-left: auto; flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+.running-side { margin-left: auto; flex: none; display: flex; align-items: center; gap: 14px; }
 .running-side .running-cancel { margin-left: 0; }
 .run-clocks {
   display: flex;
-  flex-direction: column;
-  align-items: flex-end;
+  gap: 12px;
+  align-items: baseline;
   justify-content: flex-end;
-  min-height: 2.7em;
+  min-width: 9.5em;
   font-size: 0.88rem;
   line-height: 1.35;
 }
@@ -4370,16 +4370,26 @@ fieldset.rhost-graph { height: 58px; width: 100%; }
 /* /restore: the details sit in columns under the title instead of one tall
    stack — progress | size and disks | probing. The probing column only takes
    room while it shows something. */
-.running-restores .running-info { flex: 1 1 auto; min-width: 0; gap: 6px; }
-.running-cols {
+.running-restores .running-info { flex: 1 1 auto; min-width: 0; gap: 10px; }
+.running-restores .running-card { align-items: flex-start; }
+/* Head: guest and phase, at the right the clocks beside the cancel button. */
+.running-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; min-height: 34px; }
+/* Body, as on the dashboard: the copy in a row (progress at a fixed width, so its changing numbers move
+   nothing | size and disks across the rest), below it the guest's live block across the card. */
+.running-cols { display: flex; flex-direction: column; gap: 14px; }
+.running-col { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.running-col-copy {
   display: grid;
-  grid-auto-flow: column;
-  grid-auto-columns: minmax(0, 1fr);
-  gap: 4px 32px;
+  grid-template-columns: 220px minmax(0, 1fr);
+  gap: 2px 28px;
   align-items: start;
 }
-.running-col { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.running-col .vol-bar { margin-top: 4px; }
+.running-col-copy > .js-run-progress { grid-area: 1 / 1; }
+.running-col-copy > .run-eta { grid-area: 2 / 1; }
+.running-col-copy > .run-size { grid-area: 1 / 2; }
+.running-col-copy > .vol-bar { grid-area: 2 / 2; margin-top: 2px; max-width: none; width: 100%; }
+.running-col-copy > .vol-legend { grid-area: 3 / 2; }
+.running-col-probe { container-type: inline-size; border-top: 1px solid var(--line); padding-top: 14px; }
 .running-col-probe:not(:has(> :not([hidden]):not(:empty))) { display: none; }
 /* A finished run's duration hints (dotted underline) that hovering it shows the
    per-phase breakdown — where the time actually went. */
@@ -4434,16 +4444,20 @@ fieldset.rhost-graph { height: 58px; width: 100%; }
   border-radius: 6px;
   overflow: hidden;
 }
-/* /restore: while the test runs its block takes the room beside progress and size, the screen at its right. */
-.running-cols:has(> .running-col-probe > .probe-live:not([hidden])) {
-  grid-auto-flow: row;
-  grid-template-columns: max-content max-content minmax(0, 1fr);
-}
-.running-col-probe > .probe-live:has(> .pl-screen:not([hidden])) {
-  grid-template-columns: auto minmax(0, 1fr) 220px;
-  grid-template-areas: "head head screen" "load side screen" "bar bar screen";
-}
 .probe-live:has(> .pl-screen:not([hidden])) { grid-template-areas: "head head" "load side" "bar bar" "screen screen"; }
+/* /restore: the screen stands at the right of the live block where that is wide enough, else below it. */
+@container (min-width: 520px) {
+  .running-col-probe > .probe-live { grid-template-columns: auto auto minmax(0, 1fr); grid-template-areas: "head load side" "bar bar bar"; gap: 14px 28px; }
+  .running-col-probe > .probe-live:has(> .pl-screen:not([hidden])) {
+    grid-template-columns: auto auto minmax(0, 1fr) 240px;
+    grid-template-areas: "head load side screen" "bar bar bar screen";
+  }
+  .running-col-probe > .probe-live .pl-state { font-size: 1rem; }
+  .running-col-probe > .probe-live .pl-load { flex-direction: row; gap: 10px; }
+  .running-col-probe > .probe-live .store-ring.pl-cpu { width: 72px; height: 72px; }
+  .running-col-probe > .probe-live .pl-cpu .ring-center strong { font-size: 0.86rem; }
+  .running-col-probe > .probe-live .pl-bar { align-self: end; }
+}
 .restore-server-card > .probe-live:has(> .pl-screen:not([hidden])) {
   grid-template-columns: auto auto minmax(0, 1fr) 260px;
   grid-template-areas: "head load side screen" "bar bar bar screen";
@@ -4627,7 +4641,8 @@ fieldset.rhost-graph { height: 58px; width: 100%; }
   animation: queue-spin 1.6s linear infinite;
 }
 @media (max-width: 760px) {
-  .running-cols { grid-auto-flow: row; }
+  .running-col-copy { grid-template-columns: minmax(0, 1fr); }
+  .running-col-copy > * { grid-area: auto !important; }
   .restore-server-card { grid-template-columns: minmax(0, 1fr); gap: 16px; }
   .restore-server-card > .cluster-row-stats,
   .restore-server-card > .running-card,

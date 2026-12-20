@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.48.0] - 2026-12-20
+
+### Added
+
+- **Restore server: how many chunks a VM restore loads at once, and on how many threads.** Two optional
+  settings pass `PBS_RESTORE_FETCH_CONCURRENCY` and `PBS_RESTORE_MAX_THREADS` to the restore (empty: the
+  host's default, 16 / 4). Needs libproxmox-backup-qemu0 1.5.2 (PVE 8) or 2.0.1 (PVE 9) or later; the
+  restore's task log names the values in effect. Containers have no such setting.
+- **The last screen picture of a restore test is linked at the VM too**, in the list of its restore tests on
+  the cluster page (as on the restore page, for admins).
+
+### Changed
+
+- **The running restore's card on the restore page is laid out anew**, like the one on the dashboard: guest
+  and phase in a head row with the clocks beside the cancel button; below it progress, size and disks; then
+  the guest's live block across the card (state, CPU, checks, the screen at its right). On a narrow window
+  the screen picture lay over the checks.
+
 ## [v4.47.3] - 2026-12-20
 
 ### Fixed

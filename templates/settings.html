@@ -395,6 +395,11 @@
         <label><span>{{ t('restore.f_vmid_from') }}</span><input name="restore_vmid_from" type="number" value="{{ rc.restore_vmid_from if rc else 9000 }}"></label>
         <label><span>{{ t('restore.f_vmid_to') }}</span><input name="restore_vmid_to" type="number" value="{{ rc.restore_vmid_to if rc else 9100 }}"></label>
       </fieldset>
+      <fieldset class="settings-cluster-card restore-net-fieldset">
+        <legend>{{ t('restore.grp_speed') }} <span class="help-dot" data-tooltip="{{ t('restore.speed_hint') }}">?</span></legend>
+        <label><span>{{ t('restore.f_fetch_concurrency') }}</span><input name="restore_fetch_concurrency" type="number" min="1" max="256" placeholder="16" value="{{ rc.restore_fetch_concurrency if rc and rc.restore_fetch_concurrency else '' }}"></label>
+        <label><span>{{ t('restore.f_restore_threads') }}</span><input name="restore_threads" type="number" min="1" max="64" placeholder="4" value="{{ rc.restore_threads if rc and rc.restore_threads else '' }}"></label>
+      </fieldset>
     </div>
     <div class="restore-save-row">
       <button type="submit" class="button-primary">{{ t('restore.save') }}</button>

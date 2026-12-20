@@ -11,7 +11,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Red
 from pydantic import ValidationError as PydanticValidationError
 from starlette import status
 
-from app import db
+from app import db, db_restore
 from app.config import BACKUP_DAY_OFFSET_HOURS, DEFAULT_TIMEZONE
 from app.i18n import get_language, t
 from app.models import RestoreTestCreate
@@ -267,7 +267,9 @@ def vm_restore_tests(request: Request, cluster_slug: str, vm_id: int) -> HTMLRes
     cluster = db.get_cluster_by_slug(cluster_slug)
     if not cluster or not db.get_vm_for_cluster(cluster["id"], vm_id):
         raise HTTPException(status_code=404, detail="VM not found")
-    context = {"entries": db.vm_restore_history(vm_id)}
+    # The last screen picture a test kept is linked at its run, as on /restore (admins only).
+    admin = getattr(request.state, "role", "admin") == "admin"
+    context = {"entries": db.vm_restore_history(vm_id), "screens": db_restore.screen_stamps() if admin else {}}
     return templates.TemplateResponse(request, "_vm_restore_tests.html", common_context(request) | context)
 
 

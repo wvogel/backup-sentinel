@@ -56,6 +56,8 @@ def save_restore_server(
     sandbox_vlan_to: int = Form(default=999),
     restore_vmid_from: int = Form(default=9000),
     restore_vmid_to: int = Form(default=9100),
+    restore_fetch_concurrency: str = Form(default=""),
+    restore_threads: str = Form(default=""),
     mgmt_iface: str = Form(...),
     mgmt_vlan: str = Form(default=""),
     mgmt_gateway: str = Form(default=""),
@@ -85,6 +87,8 @@ def save_restore_server(
         "sandbox_vlan_to": sandbox_vlan_to,
         "restore_vmid_from": restore_vmid_from,
         "restore_vmid_to": restore_vmid_to,
+        "restore_fetch_concurrency": int(restore_fetch_concurrency) if restore_fetch_concurrency.strip() else None,
+        "restore_threads": int(restore_threads) if restore_threads.strip() else None,
         "mgmt_iface": mgmt_iface,
         "mgmt_vlan": int(mgmt_vlan) if mgmt_vlan.strip() else None,
         # The management leg talks outward (the app reaches the helper across

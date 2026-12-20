@@ -135,6 +135,11 @@ class RestoreServerPayload(BaseModel):
     sandbox_vlan_from: int = Field(default=900, ge=1, le=4094)
     sandbox_vlan_to: int = Field(default=999, ge=1, le=4094)
 
+    # How a VM restore loads its chunks from the PBS (pbs-restore reads PBS_RESTORE_FETCH_CONCURRENCY and
+    # PBS_RESTORE_MAX_THREADS; libproxmox-backup-qemu0 >= 1.5.2 / 2.0.1). None: the host's own default (16 / 4).
+    restore_fetch_concurrency: int | None = Field(default=None, ge=1, le=256)
+    restore_threads: int | None = Field(default=None, ge=1, le=64)
+
     mgmt_iface: str = Field(min_length=1, max_length=15)
     mgmt_vlan: int | None = Field(default=None, ge=1, le=4094)
     # The sandbox never routes outside, so gateway is unused and the mask is

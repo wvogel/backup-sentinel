@@ -239,6 +239,26 @@ def _with_vlan(ip: str, vlans: dict[str, int]) -> str:
     return f"{ip} (VLAN {vlans[ip]})" if ip in vlans else ip
 
 
+def restore_env(config: Any) -> str:
+    """The environment a VM restore is started with ("" or "env A=1 B=2 "): how many chunks pbs-restore
+    loads from the PBS at once and on how many threads it decodes them. The restore task is forked from the
+    ``pvesh`` call, so it inherits these; its log then says "fetching up to N chunks in parallel" and "using
+    up to N threads". A host whose pbs-restore does not know them ignores them. Containers (pxar restore)
+    have no such setting."""
+    pairs = []
+    for name, key in (
+        ("PBS_RESTORE_FETCH_CONCURRENCY", "restore_fetch_concurrency"),
+        ("PBS_RESTORE_MAX_THREADS", "restore_threads"),
+    ):
+        try:
+            value = int(config.get(key) or 0)
+        except TypeError, ValueError:
+            value = 0
+        if value > 0:
+            pairs.append(f"{name}={value}")
+    return f"env {' '.join(pairs)} " if pairs else ""
+
+
 def all_vlans_but(tag: int) -> str:
     """Every VLAN except the port's own (``tag``, which stays its untagged one) as a PVE ``trunks`` value:
     the sandbox ports of the restored guest and of the helper carry whatever VLAN the guest tags itself, so
@@ -1443,7 +1463,7 @@ class RestoreServer:
                 f"-restore 1 -force 1"
             )
         else:
-            create = (
+            create = restore_env(self.config) + (
                 f"pvesh create /nodes/{shlex.quote(node)}/qemu "
                 f"-vmid {vmid} -archive {shlex.quote(archive)} -storage {shlex.quote(storage)} -live-restore 0"
             )

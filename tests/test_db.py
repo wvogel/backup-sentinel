@@ -630,6 +630,11 @@ class VmHistoryTests(DbTestCase):
         self.assertIn("abgebrochen", html)
         self.assertIn("0:05", html)
         self.assertIn("erfolgreich", html)
+        self.assertNotIn("screen.png", html)  # no picture kept: no link
+        from app import db_restore
+
+        db_restore.save_screen(cancelled, b"\x89PNG", 12)
+        self.assertIn(f'href="/restore/runs/{cancelled}/screen.png"', client.get(url).text)
         self.assertEqual(client.get("/clusters/test/vms/999999/restore-tests").status_code, 404)
 
 

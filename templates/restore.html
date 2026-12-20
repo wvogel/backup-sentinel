@@ -124,35 +124,34 @@
     <div class="running-card" data-run-id="{{ run.id }}">
       <div class="store-ring ring-ok running-ring" data-css-pct="{{ rp }}"><div class="ring-center"><strong class="js-run-pct">{{ rp }}%</strong></div></div>
       <div class="running-info">
-        <strong>{% if run.vm_name %}<span class="muted">{{ run.cluster_name }}:</span>{{ run.vm_name }}{% else %}{{ 'VM ' ~ (run.vmid_src or run.vm_id) }}{% endif %}</strong>
-        {#- Side by side, not stacked: progress | size and disks | probing (only while probing). #}
+        {#- Head: who and in which phase; at the right the test's clocks (their width changes every second)
+            beside the cancel button. #}
+        <div class="running-head">
+          <strong>{% if run.vm_name %}<span class="muted">{{ run.cluster_name }}:</span>{{ run.vm_name }}{% else %}{{ 'VM ' ~ (run.vmid_src or run.vm_id) }}{% endif %}</strong>
+          <span class="muted js-run-phase">{{ t('restore.phase_' ~ run.phase) if run.phase else t('restore.phase_restoring') }}</span>
+          <div class="running-side">
+            <div class="run-clocks js-run-clocks">{{ pc.probe_clocks(run|probe_live) }}</div>
+            <form action="/restore/runs/{{ run.id }}/cancel" method="post" class="inline-form running-cancel js-confirm-form" data-confirm-title="{{ t('restore.cancel_confirm_title') }}" data-confirm-body="{{ t('restore.cancel_confirm') }}" data-confirm-ok="{{ t('restore.cancel_run') }}">
+        <button type="submit" class="button-secondary" title="{{ t('restore.cancel_run') }}">⏹ {{ t('restore.cancel_run') }}</button>
+      </form>
+          </div>
+        </div>
+        {#- Below: the copy (progress, size, disks) at a fixed width | the guest's live block with its screen. #}
         <div class="running-cols">
-          <div class="running-col">
-            <span class="muted js-run-phase">{{ t('restore.phase_' ~ run.phase) if run.phase else t('restore.phase_restoring') }}</span>
+          <div class="running-col running-col-copy">
             <span class="muted js-run-progress">
               {%- if run|restore_used %}{{ run|restore_used }}{% elif run.bytes_done %}{{ run.bytes_done|size_coarse }} {{ t('restore.read_label') }}{% endif %}
               {%- if run.throughput_bps %} · {{ run.throughput_bps|size_coarse }}/s{% endif %}</span>
             {%- set _eta = run|restore_eta %}
             <span class="run-eta js-run-eta"{% if not _eta %} hidden{% endif %}>{{ _eta }}</span>
-          </div>
-          {%- if run.disk_bytes or run.disks %}
-          <div class="running-col">
             {%- if run.disk_bytes %}<span class="muted run-size">{{ t('restore.size_label') }} {{ run.disk_bytes|size_coarse }}{% if run.disks and run.disks|length > 1 %} · {{ t('restore.disks_count', n=run.disks|length) }}{% endif %}</span>{% endif %}
             {%- if run.disks %}{{ vol.bar(run|target_disks, run.disk_bytes, legend=True, fills=run|disk_fills) }}{% endif %}
           </div>
-          {%- endif %}
           {#- Live during probing: the detected/DHCP IP and the checks already green. #}
           <div class="running-col running-col-probe">
             {{ pc.probe_live(run, clocks=False) }}
           </div>
         </div>
-      </div>
-      {#- At the right: the test's clocks (their width changes every second) above the cancel button. #}
-      <div class="running-side">
-      <div class="run-clocks js-run-clocks">{{ pc.probe_clocks(run|probe_live) }}</div>
-      <form action="/restore/runs/{{ run.id }}/cancel" method="post" class="inline-form running-cancel js-confirm-form" data-confirm-title="{{ t('restore.cancel_confirm_title') }}" data-confirm-body="{{ t('restore.cancel_confirm') }}" data-confirm-ok="{{ t('restore.cancel_run') }}">
-        <button type="submit" class="button-secondary" title="{{ t('restore.cancel_run') }}">⏹ {{ t('restore.cancel_run') }}</button>
-      </form>
       </div>
     </div>
     {% endfor %}

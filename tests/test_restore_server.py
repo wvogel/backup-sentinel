@@ -568,6 +568,14 @@ def test_start_restore_task_discovers_running_upid_not_a_finished_one():
     got = srv._start_restore_task(9000, "store:backup/vm/100/x", "zfs", "r1", sleep=lambda s: None)
     assert got == running
     assert any("pvesh create /nodes/r1/qemu" in c and "nohup" in c for c in srv.ssh.commands)
+    assert not any("PBS_RESTORE" in c for c in srv.ssh.commands)  # nothing set: the host's own default
+    srv.config = {**srv.config, "restore_fetch_concurrency": 32, "restore_threads": 8}
+    srv.ssh.commands.clear()
+    srv._start_restore_task(9000, "store:backup/vm/100/x", "zfs", "r1", sleep=lambda s: None)
+    assert any(
+        "nohup env PBS_RESTORE_FETCH_CONCURRENCY=32 PBS_RESTORE_MAX_THREADS=8 pvesh create /nodes/r1/qemu" in c
+        for c in srv.ssh.commands
+    )
 
 
 def test_restore_total_bytes_sizes_container_from_rootdir():
