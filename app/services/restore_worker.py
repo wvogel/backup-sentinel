@@ -434,12 +434,7 @@ def execute(
         _enter_phase("preflight")
         backup_config = server.preflight_check(plan.source, plan.snapshot_id)
         profile = restore_estimate.remember(run_id, plan.source, plan.snapshot_id)  # which stretches hold data
-        # A backup whose EFI disk has the other firmware format than its config names: the test guest gets a
-        # new EFI disk before its start (restore_server._replace_unfit_efi) and the run says so.
-        efi = (profile.get("efidisk0") if isinstance(profile, dict) else None) or {}
-        server.efi_unfit = efi_mismatch(
-            backup_config if isinstance(backup_config, str) else "", efi.get("size") if isinstance(efi, dict) else None
-        )
+        _note_unfit_efi(server, backup_config, profile)
         # Bring the helper up FIRST and fail fast (≤60s) if it can't be reached.
         # A restore is expensive (minutes, many GB), so don't pay for it when the
         # cheap helper — which must serve the guest's DHCP and answer probes —
@@ -713,6 +708,27 @@ def reconcile_on_startup() -> None:
 _PRE_RESTORE_PHASES = (None, "setup", "preflight", "helper")
 
 
+def _note_unfit_efi(server: Any, backup_config: Any, profile: Any) -> None:
+    """Tell the server when the backup's EFI disk has the other firmware format than its config names: the
+    test guest then gets a new EFI disk before its start (restore_server._replace_unfit_efi) and the run
+    says so."""
+    efi = (profile.get("efidisk0") if isinstance(profile, dict) else None) or {}
+    server.efi_unfit = efi_mismatch(
+        backup_config if isinstance(backup_config, str) else "", efi.get("size") if isinstance(efi, dict) else None
+    )
+
+
+def _reread_backup_config(run_id: int, plan: RunPlan, server: Any) -> None:
+    """A resumed run's server is a new object and knows nothing of the backup's config, on which the guest's
+    CPU model and EFI disk are judged before its start: read it again. Never raises — a guest that cannot
+    be judged starts as it was restored."""
+    try:
+        backup_config = server.preflight_check(plan.source, plan.snapshot_id)
+        _note_unfit_efi(server, backup_config, (db_restore.get_run(run_id) or {}).get("data_profile"))
+    except Exception as exc:
+        logger.info("resume: backup config of run %s not read again: %s", run_id, str(exc)[:200])
+
+
 def resume_run(
     run_id: int,
     plan: RunPlan,
@@ -825,6 +841,8 @@ def resume_run(
             )
         if not running:
             db_restore.mark_phase(run_id, "network")
+            if not _is_lxc:
+                _reread_backup_config(run_id, plan, server)
             server.rewrite_config_for_sandbox(
                 plan.restore_vmid, plan.vlan_tag, plan.guest_type, plan.guest_vlan, name=plan.label
             )

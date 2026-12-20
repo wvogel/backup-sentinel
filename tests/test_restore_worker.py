@@ -947,6 +947,32 @@ class WorkerTest(unittest.TestCase):
         )
         self.assertGreaterEqual(db_restore.get_run(run_id)["duration_seconds"], 20 * 60)
 
+    def test_a_resumed_run_reads_the_backup_config_again_before_the_guest_starts(self):
+        # the app restarted during the copy: the new server object must judge CPU model and EFI disk too
+        run_id = self._run()
+        db_restore.update_run(
+            run_id, status="running", restore_vmid=9000, helper_vmid=9001, data_profile={"efidisk0": {"size": 131072}}
+        )
+        srv = FakeServer()
+        asked = []
+
+        def config_of(source, snapshot_id):
+            asked.append(snapshot_id)
+            return "bios: ovmf\nefidisk0: store:vm-100-disk-0,efitype=4m,size=528K\n"
+
+        srv.preflight_check = config_of
+        resume_run(
+            run_id,
+            _plan(self.vm_id),
+            srv,
+            "UPID:restore:abcd",
+            now=lambda: 0.0,
+            sleep=lambda s: None,
+            probe_fn=lambda s, hv, t: {"10.0.0.50": {"icmp": True, "ports": {"443": True}}},
+        )
+        self.assertEqual(len(asked), 1)
+        self.assertIn("EFI disk in the backup has the 2m format", srv.efi_unfit)
+
     def test_resume_rebuilds_only_a_missing_helper(self):
         run_id = self._run()
         db_restore.update_run(run_id, status="running", restore_vmid=9000, helper_vmid=9001)

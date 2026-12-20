@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.50.1] - 2026-12-20
+
+### Fixed
+
+- **A restore test that an app restart interrupted during the copy started its guest unjudged.** The run
+  resumed after the restart knew nothing of the backup's config any more, so a custom CPU model stayed
+  `kvm64` and an unfit EFI disk stayed in place. The resumed run reads the backup's config again before
+  the guest's start.
+
 ## [v4.50.0] - 2026-12-20
 
 ### Changed
