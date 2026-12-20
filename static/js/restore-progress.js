@@ -201,10 +201,7 @@
             live.appendChild(shot);
             shot.hidden = !r.screen || !r.probe_html;
             const img = shot.querySelector("img");
-            if (r.screen && img && img.getAttribute("src") !== r.screen) {
-              img.src = r.screen;
-              shot.href = r.screen;
-            }
+            if (r.screen && img && img.getAttribute("src") !== r.screen) img.src = r.screen;
           }
           stampLive(live);
         }
@@ -269,6 +266,17 @@
     }
   }
   for (const live of document.querySelectorAll(".js-probe-live")) live.dataset.at = Date.now();
+  // The VM's screen opens in a tab of its own; on the overview the click must not follow the box's link.
+  const openShot = (ev) => {
+    const shot = ev.target.closest && ev.target.closest(".js-probe-screen");
+    if (!shot || (ev.type === "keydown" && ev.key !== "Enter")) return;
+    const img = shot.querySelector("img");
+    ev.preventDefault();
+    ev.stopPropagation();
+    if (img && img.getAttribute("src")) window.open(img.getAttribute("src"), "_blank", "noopener");
+  };
+  document.addEventListener("click", openShot, true);
+  document.addEventListener("keydown", openShot, true);
   setInterval(() => document.querySelectorAll(".js-probe-live").forEach(tickLive), 1000);
 
   // Show the last-known curves immediately, before the first poll lands, so a

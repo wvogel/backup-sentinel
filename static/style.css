@@ -4408,7 +4408,16 @@ fieldset.rhost-graph { height: 58px; width: 100%; }
 .pl-side { grid-area: side; display: flex; flex-direction: column; gap: 5px; min-width: 0; }
 .pl-facts { display: flex; flex-wrap: wrap; gap: 2px 12px; }
 .pl-facts:empty { display: none; }
-.pl-screen { grid-area: screen; display: block; max-width: 320px; line-height: 0; }
+.pl-screen { grid-area: screen; display: block; max-width: 320px; line-height: 0; cursor: zoom-in; }
+/* /restore: while the test runs its block takes the room beside progress and size, the screen at its right. */
+.running-cols:has(> .running-col-probe > .probe-live:not([hidden])) {
+  grid-auto-flow: row;
+  grid-template-columns: max-content max-content minmax(0, 1fr);
+}
+.running-col-probe > .probe-live:has(> .pl-screen:not([hidden])) {
+  grid-template-columns: auto minmax(0, 1fr) 220px;
+  grid-template-areas: "head head screen" "load side screen" "bar bar screen";
+}
 .probe-live:has(> .pl-screen:not([hidden])) { grid-template-areas: "head head" "load side" "bar bar" "screen screen"; }
 .restore-server-card > .probe-live:has(> .pl-screen:not([hidden])) {
   grid-template-columns: auto auto minmax(0, 1fr) 260px;

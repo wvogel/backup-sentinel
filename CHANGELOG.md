@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.43.1] - 2026-12-20
+
+### Fixed
+
+- **Overview: the running test's block was torn apart until the first refresh.** The VM's screen was a link
+  inside the link that wraps the whole box; a browser splits such a page, so the block lost its layout and
+  the box its spacing. The picture is no link element any more; a click still opens it.
+- **Restore page: the running test's block has room.** While the test runs it takes the width beside progress
+  and size, with the VM's screen at its right instead of below in a narrow column.
+
 ## [v4.43.0] - 2026-12-20
 
 ### Added
