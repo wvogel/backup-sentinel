@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.34.1] - 2026-12-20
+
+### Fixed
+
+- **No second GC right after the first.** A garbage collection (or verify) Backup Sentinel started keeps its slot
+  for up to five minutes after it ended, until its result is recorded. Those five minutes started at the first
+  tick the task was not listed as running, also at a tick in which its PBS did not answer at all; after one such
+  tick in the middle of a long GC nothing held the slot at its end, and the same minute started the next GC, which
+  could free nothing. Now only a tick that read the PBS counts, and a task seen running again starts anew.
+
 ## [v4.34.0] - 2026-12-20
 
 ### Added

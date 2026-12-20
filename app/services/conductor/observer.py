@@ -1240,7 +1240,9 @@ def _unsettled_own(
 
     Bounded: the FULL occupancy (the node and a backup slot of its target; the verify/GC slot) lasts at most
     UNSETTLED_HOLD from the first tick it was found so, a backup's only while its node was read this tick and no
-    PBS writer of its group is counted already (never twice). A settle that fails longer (status unreadable, a
+    PBS writer of its group is counted already (never twice). For a verify/GC only a tick that read its PBS counts
+    as finding it so, and one seen running again starts anew: a tick without an answer in the middle of a task
+    must not use the hold up before the task ends. A settle that fails longer (status unreadable, a
     start without UPID) must not hold a node or a datastore: after that a backup occupies only its guest (the
     returned groups; the planner starts no backup of it), a verify/GC nothing (the executor's live guards).
     Returns the occupying tasks and those groups."""
@@ -1257,16 +1259,23 @@ def _unsettled_own(
     out: list[Task] = []
     groups: set[GroupKey] = set()
     for row in own_rows:
-        if row["ended_at"] is not None or (row["upid"] or "") in seen:
+        if row["ended_at"] is not None:
+            continue
+        if (row["upid"] or "") in seen:  # running (again): a read that left it out once was no end
+            _unsettled_since.pop(row["id"], None)
             continue
         if row["kind"] not in ("verify", "gc", "backup"):
             continue
         if row["kind"] == "backup" and row.get("cluster_id") is None:
             continue
+        if row["kind"] in ("verify", "gc") and row["pbs_host"] not in readable:
+            # Its PBS was not read this tick: nothing is known of the task, and the five minutes do not start
+            # (seen live, v4.33.0: one such tick in the middle of a GC, and nothing held the slot at its end).
+            continue
         fresh = now - _unsettled_since.setdefault(row["id"], now) <= UNSETTLED_HOLD
         ds = (row["pbs_host"], row["store"])
         if row["kind"] in ("verify", "gc"):
-            if fresh and row["pbs_host"] in readable:
+            if fresh:
                 out.append(
                     Task(
                         kind=row["kind"],
