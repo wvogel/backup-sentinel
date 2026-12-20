@@ -275,7 +275,9 @@ def delete_run(run_id: int) -> bool:
 # A finished run that did not pass (failed, error, cancelled, limited) is superseded once the same guest passed
 # a test later in the same calendar month (app time zone): it says nothing the green run does not, and may be
 # deleted (single, all, or by itself with each green run).
-_SUPERSEDED_SQL = """
+# Each statement is one literal (the condition stands in both): nothing is put together at run time.
+_SUPERSEDED_IDS_SQL = """
+    SELECT r.id FROM restore_runs r WHERE
     r.status NOT IN ('queued', 'running', 'held') AND r.result IS DISTINCT FROM 'passed'
     AND EXISTS (
         SELECT 1 FROM restore_runs p
@@ -285,7 +287,20 @@ _SUPERSEDED_SQL = """
               = date_trunc('month', COALESCE(r.finished_at, r.started_at, r.queued_at) AT TIME ZONE %(tz)s)
     )
 """
-_SUPERSEDED_IDS_SQL = "SELECT r.id FROM restore_runs r WHERE " + _SUPERSEDED_SQL  # constants only
+_SUPERSEDED_DELETE_SQL = """
+    DELETE FROM restore_runs r WHERE
+    r.status NOT IN ('queued', 'running', 'held') AND r.result IS DISTINCT FROM 'passed'
+    AND EXISTS (
+        SELECT 1 FROM restore_runs p
+        WHERE p.vm_id = r.vm_id AND p.result = 'passed' AND p.status = 'passed' AND p.finished_at IS NOT NULL
+          AND p.finished_at > COALESCE(r.finished_at, r.started_at, r.queued_at)
+          AND date_trunc('month', p.finished_at AT TIME ZONE %(tz)s)
+              = date_trunc('month', COALESCE(r.finished_at, r.started_at, r.queued_at) AT TIME ZONE %(tz)s)
+    )
+    AND (%(run_id)s::bigint IS NULL OR r.id = %(run_id)s::bigint)
+    AND (%(vm_id)s::bigint IS NULL OR r.vm_id = %(vm_id)s::bigint)
+    RETURNING r.id, r.vm_id, r.result, r.finished_at, r.restore_test_id
+"""
 _AUTO_DISCARD_KEY = "restore_server.auto_discard_superseded"
 
 
@@ -303,23 +318,12 @@ def superseded_run_ids() -> set[int]:
 
 
 def discard_superseded(*, run_id: int | None = None, vm_id: int | None = None) -> list[dict[str, Any]]:
-    """Delete superseded runs (see `_SUPERSEDED_SQL`): one (``run_id``), a guest's (``vm_id``) or all. The
+    """Delete superseded runs (see `_SUPERSEDED_IDS_SQL`): one (``run_id``), a guest's (``vm_id``) or all. The
     test record a partly passed run wrote goes with it. A run that is not superseded is never touched.
     Returns what was deleted: ``[{"id", "vm_id", "result", "finished_at"}]``."""
-    where, params = [_SUPERSEDED_SQL], {"tz": _tz()}
-    if run_id is not None:
-        where.append("r.id = %(run_id)s")
-        params["run_id"] = run_id
-    if vm_id is not None:
-        where.append("r.vm_id = %(vm_id)s")
-        params["vm_id"] = vm_id
+    params = {"tz": _tz(), "run_id": run_id, "vm_id": vm_id}
     with connect() as conn, conn.cursor() as cur:
-        # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
-        cur.execute(
-            f"DELETE FROM restore_runs r WHERE {' AND '.join(where)} "  # nosec B608
-            "RETURNING r.id, r.vm_id, r.result, r.finished_at, r.restore_test_id",
-            params,
-        )
+        cur.execute(_SUPERSEDED_DELETE_SQL, params)
         gone = list(cur.fetchall())
         tests = [g["restore_test_id"] for g in gone if g.get("restore_test_id")]
         if tests:

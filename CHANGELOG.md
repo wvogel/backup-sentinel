@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.40.1] - 2026-12-20
+
+v4.40.0 was not built or deployed either: static analysis still traced the query to two joined constants. Both
+statements of the superseded-runs deletion are single literals now. v4.40.1 carries v4.39.0 and v4.40.0.
+
 ## [v4.40.0] - 2026-12-20
 
 v4.39.0 was tagged but never built or deployed: its pipeline stopped at a static-analysis finding (a query put
