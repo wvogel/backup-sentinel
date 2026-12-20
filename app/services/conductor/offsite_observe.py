@@ -57,7 +57,7 @@ def _slot_task(t: Task, slots: Iterable[Mapping[str, Any]]) -> Mapping[str, Any]
     return None
 
 
-def _pullable_since(state: State, offsite: GroupKey, since: datetime) -> bool:
+def pullable_since(state: State, offsite: GroupKey, since: datetime) -> bool:
     """A source snapshot of the group became pullable after `since`: finished, encrypted and verified, and either
     taken or verified after it (a snapshot a pull passed over as unverified counts once its verify ended)."""
     for g in state.guests:
@@ -104,7 +104,7 @@ def apply(
             # A pull whose log names no volume copied nothing ("no new data to pull"): its seconds are no
             # estimate, and it stands for the cycle only while nothing became pullable after it (below).
             empty = row.get("pull_fetched") == []
-            if empty and _pullable_since(state, key, row["ended_at"]):
+            if empty and pullable_since(state, key, row["ended_at"]):
                 continue
             if key not in last_sync or row["ended_at"] > last_sync[key]:
                 last_sync[key] = row["ended_at"]

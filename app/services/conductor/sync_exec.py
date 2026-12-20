@@ -45,7 +45,7 @@ from typing import Any
 
 from app import db
 from app.services.api_client import APIError
-from app.services.conductor import dryrun, estimates, executor, observer, offsite_ids, pbs_write
+from app.services.conductor import dryrun, estimates, executor, observer, offsite_ids, offsite_observe, pbs_write
 from app.services.conductor.model import Action, GroupKey, State
 from app.services.conductor.settings import LINE_MBIT, MARK
 from app.services.pbs import fetch_group_owner, fetch_sync_job_configs
@@ -354,11 +354,20 @@ def _backed_off(run: Any, action: Action, rows: list[dict[str, Any]] | None = No
 def _open_or_pulled(run: Any, action: Action, rows: list[dict[str, Any]]) -> str | None:
     """Read after this tick's settle (the plan saw the state before it): an own pull of the group still open
     (not settled, or of unknown outcome) -> already_running; one that ended OK since the route's cycle start ->
-    offsite_pulled_this_cycle. Never two pulls of one group per cycle, also when the plan came too early."""
+    offsite_pulled_this_cycle. Never two pulls of one group per cycle, also when the plan came too early. A pull
+    that copied nothing (its log read: no volume) stands for the cycle as the observation counts it
+    (offsite_observe (c)): not once a source snapshot became pullable after it - until v4.35.0 this guard still
+    refused the pull the plan then owed."""
     if any(r["ended_at"] is None for r in rows):
         return executor.ALREADY_RUNNING
     route = next((r for r in run.obs.state.routes if r.id == action.route_id), None)
-    if route is not None and any(r["ok"] and r["ended_at"] >= route.cycle_start for r in rows):
+    key = (*action.ds, action.ns, action.group)
+    if route is not None and any(
+        r["ok"]
+        and r["ended_at"] >= route.cycle_start
+        and not (r.get("pull_fetched") == [] and offsite_observe.pullable_since(run.obs.state, key, r["ended_at"]))
+        for r in rows
+    ):
         return PULLED_THIS_CYCLE
     return None
 

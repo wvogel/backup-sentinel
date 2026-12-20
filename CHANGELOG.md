@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.35.1] - 2026-12-20
+
+### Fixed
+
+- **The pull owed after an empty one really starts.** Since v4.35.0 the plan owes a pull again when the last one
+  copied nothing and a source snapshot became pullable after it. The executor's own guard against a second pull
+  in one cycle did not know that rule and refused the start every minute ("already pulled in this cycle"). It
+  now counts an empty pull as the observation does.
+
 ## [v4.35.0] - 2026-12-20
 
 ### Added

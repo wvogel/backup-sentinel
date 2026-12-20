@@ -518,3 +518,23 @@ def test_the_night_summary_counts_backups_only_never_pulls(w) -> None:
     assert db.list_own_backups(since, w.cid) == [] and db.list_backup_decisions(w.cid, since) == []
     detail = timeline_view.load_night_detail(w.cid, {"mode": "active"}, NOW + timedelta(minutes=1))
     assert detail["counts"]["due"] == 0 and detail["open"] == [] and detail["failed"] == []
+
+
+def test_a_pull_that_copied_nothing_is_pulled_again_once_a_snapshot_is_pullable(w2) -> None:
+    # Seen live (v4.35.0): the plan owed the pull again, and the executor's own guard still refused it as
+    # "pulled this cycle" - both must count an empty pull alike.
+    w = w2
+    w.tick(NOW)
+    first = syncs(w)
+    for row in first:
+        w.dst.finish(row["upid"])
+    w.tick(NOW + timedelta(minutes=1))
+    w.tick(NOW + timedelta(minutes=2))
+    assert len(w.runs()) == 2  # both pulled, the cycle is done
+    db.note_pull_fetched(first[0]["id"], [])  # its log: "no new data to pull"
+    w.tick(NOW + timedelta(minutes=3))
+    assert len(w.runs()) == 2  # nothing became pullable since: it stands for the cycle
+    vmid = first[0]["grp"].split("/")[1]
+    w.src.add_snapshot("nas-a", "vm", vmid, NOW + timedelta(minutes=5), verified="ok", encrypted=True)
+    w.tick(NOW + timedelta(minutes=10))
+    assert len(w.runs()) == 3 and syncs(w)[-1]["grp"] == first[0]["grp"]
