@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.52.3] - 2026-12-20
+
+### Fixed
+
+- **A datastore's tooltip was laid out three ways, depending on the length of its name.** A first line that
+  names a place before its value is now always the headline, with the value as the first line below.
+
 ## [v4.52.2] - 2026-12-20
 
 ### Changed

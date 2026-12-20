@@ -567,6 +567,14 @@ window.copyText = copyText;
       if (parts.filter((part) => pairOf(part)).length > 1) lines = parts;
     }
     const limit = lines.length === 1 ? 48 : 90;
+    // A first line that names a place or a long subject before its value ("Datastore pbs-a | store-a: 4 TiB
+    // of 8 TiB used") is the headline with the value as the first line below, whatever the name's length:
+    // the same tooltip must not be laid out three ways for three names.
+    const subject = lines.length > 1 && !ADDRESS.test(lines[0]) && lines[0].match(/^([^:]{3,80}):\s+(\S.*)$/);
+    if (subject && (subject[1].includes(" | ") || subject[1].length > 24 || /( \| | → )/.test(subject[2]))) {
+      lines = [subject[1], subject[2], ...lines.slice(1)];
+      head = true;
+    }
     const many = lines.length > 1;
     const first = lines[0];
     const headed = many && (head || (first.length <= 70 && !pairOf(first) && !BULLET.test(first) && !ADDRESS.test(first)));
