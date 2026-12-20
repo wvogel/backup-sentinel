@@ -262,6 +262,33 @@ def has_queued_runs() -> bool:
         return cur.fetchone() is not None
 
 
+def save_screen(run_id: int, png: bytes, since_boot: int | None = None) -> None:
+    """Keep the restored VM's screen for this run: the latest picture replaces the one before."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO restore_run_screens (run_id, png, since_boot) VALUES (%s, %s, %s)
+            ON CONFLICT (run_id) DO UPDATE SET png = EXCLUDED.png, since_boot = EXCLUDED.since_boot, taken_at = now()
+            """,
+            (run_id, png, since_boot),
+        )
+        conn.commit()
+
+
+def get_screen(run_id: int) -> bytes | None:
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute("SELECT png FROM restore_run_screens WHERE run_id = %s", (run_id,))
+        row = cur.fetchone()
+        return bytes(row["png"]) if row else None
+
+
+def screen_stamps() -> dict[int, dict[str, Any]]:
+    """``{run_id: {"t": epoch seconds, "since_boot": seconds or None}}`` for every run with a screen picture."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute("SELECT run_id, EXTRACT(EPOCH FROM taken_at)::bigint AS t, since_boot FROM restore_run_screens")
+        return {r["run_id"]: {"t": r["t"], "since_boot": r["since_boot"]} for r in cur.fetchall()}
+
+
 def delete_run(run_id: int) -> bool:
     """Remove a queued run from the queue. Only 'queued' runs may be deleted —
     running/held runs own a live environment and must be reaped, not dropped."""
@@ -278,7 +305,8 @@ def delete_run(run_id: int) -> bool:
 # Each statement is one literal (the condition stands in both): nothing is put together at run time.
 _SUPERSEDED_IDS_SQL = """
     SELECT r.id FROM restore_runs r WHERE
-    r.status NOT IN ('queued', 'running', 'held') AND r.result IS DISTINCT FROM 'passed'
+    r.status NOT IN ('queued', 'running', 'held')
+    AND (r.result IS NOT DISTINCT FROM 'passed') = %(passed)s::boolean
     AND EXISTS (
         SELECT 1 FROM restore_runs p
         WHERE p.vm_id = r.vm_id AND p.result = 'passed' AND p.status = 'passed' AND p.finished_at IS NOT NULL
@@ -289,7 +317,8 @@ _SUPERSEDED_IDS_SQL = """
 """
 _SUPERSEDED_DELETE_SQL = """
     DELETE FROM restore_runs r WHERE
-    r.status NOT IN ('queued', 'running', 'held') AND r.result IS DISTINCT FROM 'passed'
+    r.status NOT IN ('queued', 'running', 'held')
+    AND (r.result IS DISTINCT FROM 'passed' OR %(passed)s::boolean)
     AND EXISTS (
         SELECT 1 FROM restore_runs p
         WHERE p.vm_id = r.vm_id AND p.result = 'passed' AND p.status = 'passed' AND p.finished_at IS NOT NULL
@@ -313,15 +342,26 @@ def _tz() -> str:
 def superseded_run_ids() -> set[int]:
     """Ids of the runs a later green run of the same guest in the same month has superseded."""
     with connect() as conn, conn.cursor() as cur:
-        cur.execute(_SUPERSEDED_IDS_SQL, {"tz": _tz()})
+        cur.execute(_SUPERSEDED_IDS_SQL, {"tz": _tz(), "passed": False})
         return {row["id"] for row in cur.fetchall()}
 
 
-def discard_superseded(*, run_id: int | None = None, vm_id: int | None = None) -> list[dict[str, Any]]:
+def repeated_passed_run_ids() -> set[int]:
+    """Ids of the green runs that a later green run of the same guest in the same month repeated. They are
+    deleted by hand only, one at a time (`discard_superseded(run_id=…, passed_too=True)`)."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(_SUPERSEDED_IDS_SQL, {"tz": _tz(), "passed": True})
+        return {row["id"] for row in cur.fetchall()}
+
+
+def discard_superseded(
+    *, run_id: int | None = None, vm_id: int | None = None, passed_too: bool = False
+) -> list[dict[str, Any]]:
     """Delete superseded runs (see `_SUPERSEDED_IDS_SQL`): one (``run_id``), a guest's (``vm_id``) or all. The
-    test record a partly passed run wrote goes with it. A run that is not superseded is never touched.
+    test record a run wrote goes with it. A run that is not superseded is never touched. A green run goes
+    only with ``passed_too``, and only as the one run named: never with "all" and never automatically.
     Returns what was deleted: ``[{"id", "vm_id", "result", "finished_at"}]``."""
-    params = {"tz": _tz(), "run_id": run_id, "vm_id": vm_id}
+    params = {"tz": _tz(), "run_id": run_id, "vm_id": vm_id, "passed": bool(passed_too and run_id is not None)}
     with connect() as conn, conn.cursor() as cur:
         cur.execute(_SUPERSEDED_DELETE_SQL, params)
         gone = list(cur.fetchall())

@@ -98,6 +98,23 @@ def _busy(server: Any, plan: RunPlan) -> tuple[bool, str, list[float] | None]:
     )
 
 
+SCREEN_EVERY_S = 10.0  # the restored VM's screen is taken this often while its test runs
+
+
+def _screenshot(server: Any, plan: RunPlan, run_id: int, since_boot: float | None) -> None:
+    """Keep the VM's screen as it is now with the run (`RestoreServer.screen_png`). An extra: whatever goes
+    wrong here never touches the test."""
+    take = getattr(server, "screen_png", None)
+    if not callable(take):
+        return
+    try:
+        png = take(plan.restore_vmid)
+        if isinstance(png, bytes) and png:
+            db_restore.save_screen(run_id, png, None if since_boot is None else int(since_boot))
+    except Exception as exc:
+        logger.debug("screen picture of run %s not kept: %s", run_id, exc)
+
+
 def _probe_loop(
     server: Any,
     plan: RunPlan,
@@ -201,10 +218,14 @@ def _probe_loop(
     seen: dict[str, Any] = {}
     if timed is not None and run_id is not None:
         restore_probe.merge_rounds(seen, (db_restore.get_run(run_id) or {}).get("checks"))
+    next_shot = now()
     while True:
         pass_start = now()
         if should_cancel and should_cancel():
             raise RestoreCancelled("restore cancelled by operator")
+        if run_id is not None and plan.guest_type != "lxc" and pass_start >= next_shot:
+            next_shot = pass_start + SCREEN_EVERY_S
+            _screenshot(server, plan, run_id, None if untimed else pass_start - boot_at)
         if plan.probe_override:
             targets = [{"ip": plan.primary_ip, "ports": plan.tcp_ports, "prefix": plan.sandbox_prefix}]
             ips = [plan.primary_ip] if plan.primary_ip else []

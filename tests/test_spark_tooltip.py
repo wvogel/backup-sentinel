@@ -46,7 +46,7 @@ class RestoreStatusTooltipTests(unittest.TestCase):
         }
         tip = restore_status_tooltip(run)
         lines = tip.split("\n")
-        assert lines[0] == "limited"
+        assert lines[0] == "eingeschränkt"
         assert "10.70.101.50: ICMP ✓ · :80 ✓ · :443 ✗" in lines
         assert "10.70.203.10: ICMP ✓ · :80 ✓ · :443 ✓" in lines
 
@@ -54,7 +54,7 @@ class RestoreStatusTooltipTests(unittest.TestCase):
         from app.web.common import restore_status_tooltip
 
         tip = restore_status_tooltip({"result": "error", "checks": {"error": "boom"}})
-        assert tip == "error\nboom"
+        assert tip == "Fehler (Infrastruktur)\nboom"
 
     def test_no_checks_is_just_the_word(self):
         from app.web.common import restore_status_tooltip
@@ -101,6 +101,7 @@ def test_restore_tooltip_and_chips_show_when_a_check_first_answered_and_what_the
         {"label": "TCP 445", "ok": True, "since": "1:36"},
         {"label": "TCP 3389", "ok": False},  # answered once, not at the end: no time beside a red check
     ]
+    set_language("de")
     tip = restore_status_tooltip({"result": "limited", "checks": checks})
     assert "⏱ ICMP 48 s · ARP 46 s · TCP 445 1:36" in tip
-    assert "Agent: reported 10.0.0.5 40 s after the start (query 3)" in tip
+    assert "Gast-Agent: meldete 10.0.0.5 40 s nach dem Start (Abfrage 3)" in tip

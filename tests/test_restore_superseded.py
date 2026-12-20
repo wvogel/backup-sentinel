@@ -98,6 +98,18 @@ class SupersededRunsTestCase(unittest.TestCase):
         self.assertEqual(self._left(), {other, green, green2})
         db_restore.set_auto_discard_superseded(False)
 
+    def test_a_green_run_repeated_later_in_the_month_goes_by_hand_only(self) -> None:
+        """Listed apart, deleted as the one run named, never with "all" and never automatically."""
+        first = self._run(self.a, "passed", 3)
+        last = self._run(self.a, "passed", 9)
+        self.assertEqual(db_restore.superseded_run_ids(), set())
+        self.assertEqual(db_restore.repeated_passed_run_ids(), {first})
+        self.assertEqual(db_restore.discard_superseded(), [])  # "all" leaves it
+        self.assertEqual(db_restore.discard_superseded(vm_id=self.a, passed_too=True), [])  # only a named run
+        self.assertEqual(db_restore.discard_superseded(run_id=last, passed_too=True), [])  # the latest stays
+        self.assertEqual([g["id"] for g in db_restore.discard_superseded(run_id=first, passed_too=True)], [first])
+        self.assertEqual(self._left(), {last})
+
 
 class SupersededRoutesAreAdminOnly(unittest.TestCase):
     def test_deleting_runs_and_the_automatic_switch_need_admin(self) -> None:

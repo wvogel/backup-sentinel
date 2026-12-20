@@ -294,7 +294,7 @@ class ConductorAppendixTest(unittest.TestCase):
         self.assertEqual(r["conductor"]["datastores"][0]["rows"][0]["kind"], "gc")
         html = nis2_render.render_html(r)
         appendix = _appendix(html)
-        self.assertIn("Ablauf: was Backup Sentinel selbst ausgeführt hat", appendix)
+        self.assertIn("Ablauf: was Backup Sentinel ausgeführt hat", appendix)
         self.assertIn("pbs-frankfurt · nas-x1-volume1", appendix)
         self.assertIn("Garbage Collection", appendix)
         self.assertIn("100 %", appendix)
@@ -306,7 +306,7 @@ class ConductorAppendixTest(unittest.TestCase):
         r = build_with(None)
         self.assertIsNone(r["conductor"])
         html = nis2_render.render_html(r)
-        self.assertNotIn("Ablauf: was Backup Sentinel selbst ausgeführt hat", html)
+        self.assertNotIn("Ablauf: was Backup Sentinel ausgeführt hat", html)
         self.assertEqual(html.count('class="appendix'), 4)
 
     def test_rendered_appendix_lists_every_row_without_ellipsis(self):

@@ -68,7 +68,8 @@ _ADMIN_READS = re.compile(
     r"^(/clusters/[^/]+/conductor/readiness-fragment|/conductor/datastore/activate-preview"
     r"|/clusters/[^/]+/conductor/task-log/\d+"  # an own task's whole log, read live from PBS / PVE
     r"|/clusters/[^/]+/conductor/activate-preview"  # stage 3: a cluster's takeover preview asks PVE and PBS
-    r"|/conductor/route/\d+/activate-preview)$"  # stage 4: offsite
+    r"|/conductor/route/\d+/activate-preview"  # stage 4: offsite
+    r"|/restore/runs/\d+/screen\.png)$"  # a restored VM's screen can show what the guest shows
 )
 
 

@@ -30,5 +30,8 @@
 {%- endmacro -%}
 {%- macro probe_live(run) -%}
 {%- set pl = run|probe_live %}
-<div class="probe-live js-probe-live{{ ' is-busy' if pl and pl.busy }}" data-run-id="{{ run.id }}"{% if not pl %} hidden{% endif %}>{{ probe_live_body(pl) }}</div>
+<div class="probe-live js-probe-live{{ ' is-busy' if pl and pl.busy }}" data-run-id="{{ run.id }}"{% if not pl %} hidden{% endif %}>{{ probe_live_body(pl) }}
+{#- The VM's screen, for admins: filled and renewed by the poll (restore-progress.js), which keeps this
+    element when it swaps the body. -#}
+{%- if role == 'admin' %}<a class="pl-screen js-probe-screen" target="_blank" rel="noopener" data-tooltip="{{ t('restore.live_screen') }}" hidden><img alt="{{ t('restore.live_screen') }}"></a>{% endif %}</div>
 {%- endmacro -%}

@@ -1779,6 +1779,27 @@ class RestoreServer:
             return []
         return lxc_config_nics(cfg) if isinstance(cfg, dict) else []
 
+    def screen_png(self, vmid: int) -> bytes | None:
+        """The VM's screen right now, as a PNG; None when there is none to be had. QEMU's monitor writes the
+        console into a file on the host (as root over SSH: a token may not use the monitor), which is read
+        over the same connection and removed. Never raises: the picture is an extra of the running test."""
+        import base64
+        import gzip
+
+        from app.services.restore_screen import ppm_to_png
+
+        path = f"/tmp/bsentinel-screen-{int(vmid)}.ppm"  # nosec B108 - fixed name per test vmid on the scratch host
+        try:
+            self.pve_root.post(f"/nodes/{self.node()}/qemu/{int(vmid)}/monitor", {"command": f"screendump {path}"})
+            packed = self.ssh.run(f"gzip -1c {path} 2>/dev/null | base64 -w0; rm -f {path}").strip()
+            png = ppm_to_png(gzip.decompress(base64.b64decode(packed))) if packed else None
+        except Exception as exc:
+            png, packed = None, f"{type(exc).__name__}: {exc}"
+        if png is None and not getattr(self, "_screen_warned", False):
+            self._screen_warned = True  # once per server object, so a host without it does not fill the log
+            logger.warning("no screen picture of VM %s: %s", vmid, (packed or "the host wrote no file")[:200])
+        return png
+
     def guest_agent_nics(self, vmid: int) -> list[tuple[str, int]]:
         """Non-loopback IPv4 (address, prefix) the QEMU guest agent reports for the
         VM, or [] if the agent isn't up yet or absent. Used to discover the live IP

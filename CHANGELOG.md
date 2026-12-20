@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.43.0] - 2026-12-20
+
+### Added
+
+- **The running restore test shows the VM's screen.** Every 10 seconds while the restored VM boots and is
+  probed, its console is taken as a picture (QEMU monitor on the restore host, fetched over the existing SSH
+  connection) and shown on the running test's card, on the overview and on the restore page. The last picture
+  stays with the run and opens from the list, so a test that did not pass shows what the VM was doing
+  (installing updates, a login screen, a stop error). Admins only; containers have no screen.
+
+- **A passed run can be deleted by hand** when the same VM passed again later in the same month (✕ on the
+  run, admins, audited). "Delete all" and the automatic deletion leave passed runs alone.
+
+- The status tooltip of a restore run is translated: the result word and the notes on the guest agent, the
+  address heard and the VM's work were shown in English whatever the language. Old runs read the same; what
+  the host or the guest said stays in the original.
+
+### Changed
+
+- Reports: the heading reads "what Backup Sentinel ran" instead of "… ran itself" (German: without "selbst").
+
 ## [v4.42.2] - 2026-12-20
 
 ### Fixed

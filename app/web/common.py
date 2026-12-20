@@ -80,7 +80,14 @@ def restore_status_tooltip(run: dict) -> str:
     'limited' run shows exactly what worked and what didn't, across every probed
     IP of a multi-homed guest — not just a bucket word. Rendered multi-line
     (the tooltip CSS uses white-space: pre-line)."""
+    from app.i18n import t
+    from app.services.restore_notes import localize
+
     head = (run.get("result") or run.get("status") or "").strip()
+    if head in ("passed", "limited", "failed"):
+        head = t(f"cluster.result_{head}")
+    elif head in ("error", "cancelled", "held"):
+        head = t(f"restore.result_{head}")
     checks = run.get("checks")
     if not isinstance(checks, dict):
         return head
@@ -102,10 +109,10 @@ def restore_status_tooltip(run: dict) -> str:
         lines.append("⏱ " + " · ".join(timed))
     said = checks.get(AGENT_NOTE)
     if isinstance(said, str) and said:
-        lines.append(f"Agent: {said}")
+        lines.append(f"{t('restore.note_agent')}: {localize(said, t)}")
     worked = checks.get(ACTIVITY_NOTE)
     if isinstance(worked, str) and worked:
-        lines.append(f"VM: {worked}")
+        lines.append(f"VM: {localize(worked, t)}")
     return (head + "\n" + "\n".join(lines)).strip() if lines else head
 
 

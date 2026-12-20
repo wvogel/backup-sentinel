@@ -4408,6 +4408,15 @@ fieldset.rhost-graph { height: 58px; width: 100%; }
 .pl-side { grid-area: side; display: flex; flex-direction: column; gap: 5px; min-width: 0; }
 .pl-facts { display: flex; flex-wrap: wrap; gap: 2px 12px; }
 .pl-facts:empty { display: none; }
+.pl-screen { grid-area: screen; display: block; max-width: 320px; line-height: 0; }
+.probe-live:has(> .pl-screen:not([hidden])) { grid-template-areas: "head head" "load side" "bar bar" "screen screen"; }
+.restore-server-card > .probe-live:has(> .pl-screen:not([hidden])) {
+  grid-template-columns: auto auto minmax(0, 1fr) 260px;
+  grid-template-areas: "head load side screen" "bar bar bar screen";
+}
+.pl-screen[hidden] { display: none; }
+.pl-screen img { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 6px; background: #000; }
+.pl-screen:hover img { border-color: var(--accent); }
 .pl-agent.is-off,
 .pl-agent.is-silent { color: var(--warn); }
 .pl-agent.is-reported,

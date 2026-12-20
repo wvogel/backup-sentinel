@@ -293,7 +293,7 @@ class ConductorSectionTests(unittest.TestCase):
         self.assertIn("pbs-frankfurt · nas-x1-volume1", text)
         self.assertIn("1× GC", text)
         self.assertIn("1× GC · 3× Prune · 1 fehlgeschlagen · 2× zurückgehalten", text)  # in kind order
-        self.assertIn("Was Backup Sentinel selbst ausgeführt hat (1):", text)
+        self.assertIn("Was Backup Sentinel ausgeführt hat (1):", text)
         self.assertIn("pbs-frankfurt · nas-x1-volume1", html)
         self.assertNotIn("refused", text + html)
 
@@ -303,7 +303,7 @@ class ConductorSectionTests(unittest.TestCase):
             section, datastores=[dict(section["datastores"][0], label=f"pbs-x · store-{i:02}") for i in range(20)]
         )
         _subject, text, html, _pngs = self.email(many)
-        self.assertIn("Was Backup Sentinel selbst ausgeführt hat", html)
+        self.assertIn("Was Backup Sentinel ausgeführt hat", html)
         self.assertNotIn("weekly.", html + text)
         for i in range(20):
             self.assertIn(f"store-{i:02}", text)
@@ -312,7 +312,7 @@ class ConductorSectionTests(unittest.TestCase):
     def test_weekly_report_without_activity_has_no_conductor_section(self):
         _subject, text, _html, _pngs = self.email(None)
         self.assertNotIn("Backup Sentinel selbst", text)
-        self.assertNotIn("Backup Sentinel ran itself", text)
+        self.assertNotIn("What Backup Sentinel ran", text)
 
     def test_a_failure_to_read_leaves_the_mail_as_it_was(self):
         from app.services import conductor_report

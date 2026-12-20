@@ -301,6 +301,17 @@ def init_db() -> None:
             # Which stretches of each disk hold data, read from the snapshot's index before the restore
             # ({"scsi0": {"size", "data", "marks": […], "zero"}}): progress and finish time count the data.
             cur.execute("ALTER TABLE restore_runs ADD COLUMN IF NOT EXISTS data_profile JSONB")
+            # The restored VM's screen during its test: the latest picture per run, gone with the run.
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS restore_run_screens (
+                    run_id BIGINT PRIMARY KEY REFERENCES restore_runs(id) ON DELETE CASCADE,
+                    png BYTEA NOT NULL,
+                    taken_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    since_boot INTEGER
+                )
+                """
+            )
             # Wall-clock start of each pipeline phase ([[phase, timestamp], …]),
             # written as the run enters it — so a run resumed after an app restart
             # still knows where its time went and can record phase_timings.

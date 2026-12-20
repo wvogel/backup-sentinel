@@ -193,7 +193,19 @@
         if (live) {
           live.hidden = !r.probe_html;
           live.classList.toggle("is-busy", !!r.probe_busy);
+          // The VM's screen sits in the block and outlives the swap: a new address with every new picture,
+          // and the old picture stays until the new one has loaded.
+          const shot = live.querySelector(".js-probe-screen");
           live.innerHTML = r.probe_html || "";
+          if (shot) {
+            live.appendChild(shot);
+            shot.hidden = !r.screen || !r.probe_html;
+            const img = shot.querySelector("img");
+            if (r.screen && img && img.getAttribute("src") !== r.screen) {
+              img.src = r.screen;
+              shot.href = r.screen;
+            }
+          }
           stampLive(live);
         }
         // Live ETA (only while restoring; "" otherwise → hide). Shown permanently

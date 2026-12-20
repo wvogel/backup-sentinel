@@ -8,7 +8,7 @@ import threading
 import time
 from urllib.parse import urlencode
 
-from fastapi import APIRouter, Form, Request
+from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette import status
 
@@ -439,6 +439,8 @@ def restore_runs(request: Request) -> HTMLResponse:
         "configured": config is not None,
         "queue_paused": restore_config.queue_paused(),
         "superseded": db_restore.superseded_run_ids(),
+        "repeated": db_restore.repeated_passed_run_ids(),
+        "screens": db_restore.screen_stamps() if getattr(request.state, "role", "admin") == "admin" else {},
         "auto_discard": db_restore.auto_discard_superseded(),
         "is_admin": getattr(request.state, "role", "admin") == "admin",
         "action_error": request.query_params.get("error"),
@@ -517,6 +519,8 @@ def restore_progress(request: Request) -> JSONResponse:
     from app.web.common import restore_disk_fills, restore_eta_text, restore_probe_live, restore_used_text
 
     out = []
+    admin = getattr(getattr(request, "state", None), "role", "admin") == "admin"
+    shots = db_restore.screen_stamps() if admin else {}
     for r in db_restore.list_runs(limit=20, status="running"):
         phase = r.get("phase") or "restoring"
         name = f"{r['cluster_name']}:{r['vm_name']}" if r.get("vm_name") else f"VM {r.get('vmid_src') or r['vm_id']}"
@@ -537,6 +541,8 @@ def restore_progress(request: Request) -> JSONResponse:
                 # What the guest is doing right now, as the card's block (same template as the page).
                 "probe_html": _probe_live_html(request, live) if live else "",
                 "probe_busy": bool(live and live["busy"]),
+                # The VM's screen (admins only); the stamp changes the address with every new picture.
+                "screen": f"/restore/runs/{r['id']}/screen.png?t={shots[r['id']]['t']}" if r["id"] in shots else "",
                 # Per-disk fill of the disk bar (disk key → 0–100), or None.
                 "disks": restore_disk_fills(r),
             }
@@ -642,6 +648,15 @@ def delete_run(request: Request, run_id: int) -> RedirectResponse:
     return RedirectResponse("/restore", status_code=status.HTTP_303_SEE_OTHER)
 
 
+@router.get("/restore/runs/{run_id}/screen.png")
+def run_screen(run_id: int) -> Response:
+    """The restored VM's screen as last taken during this run's test (admins only, see auth._ADMIN_READS)."""
+    png = db_restore.get_screen(run_id)
+    if png is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
+    return Response(png, media_type="image/png", headers={"Cache-Control": "private, no-store"})
+
+
 def _discarded(request: Request, gone: list[dict]) -> RedirectResponse:
     if gone:
         from app.web.common import settings_actor
@@ -657,9 +672,9 @@ def _discarded(request: Request, gone: list[dict]) -> RedirectResponse:
 
 @router.post("/restore/runs/{run_id}/discard")
 def discard_run(request: Request, run_id: int) -> RedirectResponse:
-    """Delete one finished run that a later green run of the same guest in the same month superseded
-    (admin, audited). Any other run is left alone."""
-    return _discarded(request, db_restore.discard_superseded(run_id=run_id))
+    """Delete one finished run that a later green run of the same guest in the same month superseded, or,
+    by hand only, one green run that such a later run repeated (admin, audited). Any other run is left alone."""
+    return _discarded(request, db_restore.discard_superseded(run_id=run_id, passed_too=True))
 
 
 @router.post("/restore/superseded/discard")
