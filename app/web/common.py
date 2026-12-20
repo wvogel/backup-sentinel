@@ -159,7 +159,10 @@ def restore_status_card(run: dict) -> dict | None:
             {"label": label, "ok": ok, "since": fmt_since(times.get(key)) if ok else ""} for label, key, ok in found
         ]
         card["rows"].append({"ip": ip, "chips": chips, "alive": any(ch["ok"] for ch in chips)})
-    card["rows"].sort(key=lambda row: not row["alive"])  # the address that answered first
+    # An address nothing answered on (the fallback beside the guest's real one) says nothing once another
+    # answered; with no answer at all the rows stay: they are what was tried.
+    if any(row["alive"] for row in card["rows"]):
+        card["rows"] = [row for row in card["rows"] if row["alive"]]
     for key, label, warn in (
         (AGENT_NOTE, t("restore.note_agent"), False),
         (DNS_NOTE, "DNS", False),

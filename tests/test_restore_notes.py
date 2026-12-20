@@ -19,17 +19,28 @@ AGENT = (
 )
 
 
-def test_the_agent_note_reads_german_and_keeps_what_the_host_said():
+TIMEOUT = "no address in 2 queries; last answer: no answer after 8.0 s (limit 8 s): PVE-Restore API request timed out"
+
+
+def test_the_agent_note_reads_german_and_says_a_stopped_agent_in_words():
     assert localize(AGENT, _de) == (
-        "keine Adresse in 8 Abfragen bis 48 s nach dem Start; letzte Antwort: keine Antwort nach 3,0 s (Grenze 8 s): "
-        'PVE-Restore API returned HTTP 500: {"message":"QEMU guest agent is not running"}; '
+        "keine Adresse in 8 Abfragen bis 48 s nach dem Start; der Gast-Agent läuft in der VM nicht; "
         "Adresse im Testnetz gehört (ARP): 10.0.0.13 23 s nach dem Start"
+    )
+    assert localize(AGENT, _en) == (
+        "no address in 8 queries up to 48 s after the start; the guest agent is not running in the VM; "
+        "address heard on the sandbox network (ARP): 10.0.0.13 23 s after the start"
+    )
+    # Any other answer of the host stays as it was said.
+    assert localize(TIMEOUT, _de) == (
+        "keine Adresse in 2 Abfragen; letzte Antwort: keine Antwort nach 8,0 s (Grenze 8 s): "
+        "PVE-Restore API request timed out"
     )
 
 
 def test_english_stays_as_written():
     for note in (
-        AGENT,
+        TIMEOUT,
         "reported 10.0.0.20, 10.0.1.20 7:59 after the start (query 93)",
         "working until 1:07:59 after the start (last 2.1 CPU cores, 0.5 MiB/s written); then quiet (0.0 CPU cores, 0.0 MiB/s written)",
         "never seen working (0.1 CPU cores, 0.0 MiB/s written)",

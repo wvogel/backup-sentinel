@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.52.2] - 2026-12-20
+
+### Changed
+
+- **The result card of a restore test leaves out an address nothing answered on** when another address
+  answered (the fallback beside the guest's real one). With no answer at all the rows stay.
+- **A guest agent that is not running is said in words** ("der Gast-Agent läuft in der VM nicht") instead of
+  the host's API error.
+
 ## [v4.52.1] - 2026-12-20
 
 ### Fixed

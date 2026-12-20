@@ -177,13 +177,27 @@ def test_the_hover_card_of_a_run_has_its_checks_per_address_and_its_notes():
         },
     }
     card = restore_status_card(run)
-    assert [row["ip"] for row in card["rows"]] == ["10.0.8.14", "100.64.0.200"]  # the address that answered first
+    assert [row["ip"] for row in card["rows"]] == ["10.0.8.14"]  # the silent fallback address is left out
     assert card["rows"][0]["chips"] == [
         {"label": "ICMP", "ok": True, "since": "21 s"},
         {"label": "ARP", "ok": True, "since": "21 s"},
         {"label": ":445", "ok": True, "since": "1:38"},
     ]
-    assert not card["rows"][1]["alive"] and all(not ch["since"] for ch in card["rows"][1]["chips"])
+    silent = {"result": "failed", "checks": {"100.64.0.200": {"icmp": False, "arp": False, "ports": {}}}}
+    dead = restore_status_card(silent)["rows"]  # nothing answered at all: what was tried stays
+    assert [row["ip"] for row in dead] == ["100.64.0.200"] and not dead[0]["alive"]
+    down = (
+        "no address in 31 queries up to 2:49 after the start; last answer: no answer after 3.0 s (limit 8 s): "
+        "PVE-Restore API returned HTTP 500 for /nodes/n/qemu/9000/agent/network-get-interfaces: "
+        '{"data":null,"message":"QEMU guest agent is not running\\n"}; '
+        "address heard on the sandbox network (ARP): 10.0.8.14 28 s after the start"
+    )
+    lines = restore_status_card({"result": "passed", "checks": {"agent": down}})["notes"][0]["lines"]
+    assert lines == [
+        "keine Adresse in 31 Abfragen bis 2:49 nach dem Start",
+        "der Gast-Agent läuft in der VM nicht",
+        "Adresse im Testnetz gehört (ARP): 10.0.8.14 28 s nach dem Start",
+    ]
     assert [(n["label"], n["warn"], len(n["lines"])) for n in card["notes"]] == [
         ("Gast-Agent", False, 2),
         ("CPU", True, 1),

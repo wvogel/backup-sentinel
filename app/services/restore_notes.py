@@ -2,7 +2,8 @@
 
 The worker writes them once, in English, into the run (`checks["agent"]`, `checks["activity"]`); runs keep
 them for good. The page puts them into words when it shows them, so old runs read the same as new ones. What
-the host or the guest said (an API error, interface names) stays as it was said."""
+the host or the guest said (an API error, interface names) stays as it was said, except the host's refusal
+when the guest agent is not running: that is put into words."""
 
 from __future__ import annotations
 
@@ -19,6 +20,16 @@ _PHRASES: tuple[tuple[re.Pattern[str], str], ...] = tuple(
         (r"reported (?P<ips>[0-9a-f.:, ]+?) \(query (?P<n>\d+)\)", "restore.note_reported"),
         (rf"no address in (?P<n>\d+) queries up to {_T} after the start", "restore.note_no_address_at"),
         (r"no address in (?P<n>\d+) queries", "restore.note_no_address"),
+        # The host's refusal when the agent is not running in the guest, in words (not the API's wording).
+        (
+            r"; last answer: (?:no answer after [\d.]+ s \(limit [\d.]+ s\): )?[^;]*?QEMU guest agent is not running"
+            r"[^;]*",
+            "restore.note_agent_down_last",
+        ),
+        (
+            r"(?:no answer after [\d.]+ s \(limit [\d.]+ s\): )?[^;]*?QEMU guest agent is not running[^;]*",
+            "restore.note_agent_down",
+        ),
         (r"; last answer: ", "restore.note_last_answer"),
         (r"no answer after (?P<took>\d+\.\d) s \(limit (?P<limit>[\d.]+) s\)", "restore.note_no_answer"),
         (r"answered in (?P<took>\d+\.\d) s", "restore.note_answered"),

@@ -716,6 +716,8 @@
   "restore.note_no_address_at": "no address in {n} queries up to {t} after the start",
   "restore.note_no_address": "no address in {n} queries",
   "restore.note_last_answer": "; last answer: ",
+  "restore.note_agent_down_last": "; the guest agent is not running in the VM",
+  "restore.note_agent_down": "the guest agent is not running in the VM",
   "restore.note_no_answer": "no answer after {took} s (limit {limit} s)",
   "restore.note_answered": "answered in {took} s",
   "restore.note_macs": "VM config MACs: ",
