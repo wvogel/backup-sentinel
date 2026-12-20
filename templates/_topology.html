@@ -70,11 +70,11 @@
           <div class="topo-store-chips">
             {#- The chips on their own line below the name and its gear. #}
             {%- for e in ds.primary %}
-            <span class="topo-tag" data-tooltip="{{ t('topology.primary_tooltip', storage=e.storage_id, ns=e.to_ns or '/') }}">PVE{% if e.vms is not none %} · {{ t('topology.vms_one' if e.vms == 1 else 'topology.vms_other', count=e.vms) }}{% endif %}</span>
+            <span class="topo-tag" data-tooltip-title="PVE-Backup" data-tooltip="{{ t('topology.primary_tooltip', storage=e.storage_id, ns=e.to_ns or '/') }}">PVE{% if e.vms is not none %} · {{ t('topology.vms_one' if e.vms == 1 else 'topology.vms_other', count=e.vms) }}{% endif %}</span>
             {%- endfor %}
             {%- if ds.synced_vms or ds.stale_vms %}
             {%- set stale_tip %}{{ t('topology.stale_tooltip') }}{% for s in ds.stale_vms %}&#10; • {{ t('cluster.copy_line', server=(s.name ~ ' (' ~ s.vmid ~ ')') if s.name else s.vmid, date=s.latest|datetime_local('%d.%m.%Y')) }}{% endfor %}{% endset %}
-            <span class="topo-tag topo-tag-sync" data-tooltip="{% if ds.synced_vms %}{{ t('topology.synced_tooltip', count=ds.synced_vms) }}{% endif %}{% if ds.synced_vms and ds.stale_vms %}&#10;{% endif %}{% if ds.stale_vms %}{{ stale_tip }}{% endif %}">Sync
+            <span class="topo-tag topo-tag-sync" data-tooltip-title="Sync" data-tooltip="{% if ds.synced_vms %}{{ t('topology.synced_tooltip', count=ds.synced_vms) }}{% endif %}{% if ds.synced_vms and ds.stale_vms %}&#10;{% endif %}{% if ds.stale_vms %}{{ stale_tip }}{% endif %}">Sync
               {%- if ds.synced_vms %} · {{ t('topology.vms_one' if ds.synced_vms == 1 else 'topology.vms_other', count=ds.synced_vms) }}{% endif %}
               {%- if ds.stale_vms %} · <span class="topo-stale">{{ t('topology.stale_short', count=ds.stale_vms|length) }}</span>{% endif -%}
             </span>
@@ -87,7 +87,7 @@
           {%- endif %}
           {%- for e in ds.incoming %}
           <div class="topo-sync topo-state-{{ e.state }}"{% if e.state == 'running' %} data-sync-key="{{ e.pbs_id }}:{{ e.job_id }}"{% endif %}
-               data-tooltip="{% if e.not_sentinel %}{{ t('topology.not_pulled_' ~ ('dry_run' if e.not_sentinel == 'dry_run' else 'off')) }}&#10;{% endif %}{% if e.sentinel %}{{ t('topology.route_tooltip', source=e.source_server ~ ' | ' ~ e.source_store ~ (' | ' ~ e.from_ns if e.from_ns else ''), target=group.server ~ ' | ' ~ ds.store ~ (' | ' ~ e.to_ns if e.to_ns else '')) }}{% else %}{{ t('topology.sync_tooltip', job=e.job_id, source=e.source_server ~ ' | ' ~ e.source_store ~ (' | ' ~ e.from_ns if e.from_ns else ''), target=group.server ~ ' | ' ~ ds.store ~ (' | ' ~ e.to_ns if e.to_ns else '')) }}&#10;{{ t('topology.schedule', schedule=e.schedule or '–') }}{% endif %}&#10;{% if e.running_since %}{{ t('topology.running_since', when=e.running_since|datetime_local) }}{% else %}{{ t('topology.last_run', when=e.last_run_at|datetime_local if e.last_run_at else t('common.never'), state=e.last_run_state or '–') }}{% endif %}{% if e.next_run_at %}&#10;{{ t('topology.next_run', when=e.next_run_at|datetime_local) }}{% endif %}">
+               data-tooltip-title="{{ 'Route' if e.sentinel else 'Sync-Job ' ~ e.job_id }}" data-tooltip="{% if e.not_sentinel %}{{ t('topology.not_pulled_' ~ ('dry_run' if e.not_sentinel == 'dry_run' else 'off')) }}&#10;{% endif %}{% if e.sentinel %}{{ t('topology.route_tooltip', source=e.source_server ~ ' | ' ~ e.source_store ~ (' | ' ~ e.from_ns if e.from_ns else ''), target=group.server ~ ' | ' ~ ds.store ~ (' | ' ~ e.to_ns if e.to_ns else '')) }}{% else %}{{ t('topology.sync_tooltip', job=e.job_id, source=e.source_server ~ ' | ' ~ e.source_store ~ (' | ' ~ e.from_ns if e.from_ns else ''), target=group.server ~ ' | ' ~ ds.store ~ (' | ' ~ e.to_ns if e.to_ns else '')) }}&#10;{{ t('topology.schedule', schedule=e.schedule or '–') }}{% endif %}&#10;{% if e.running_since %}{{ t('topology.running_since', when=e.running_since|datetime_local) }}{% else %}{{ t('topology.last_run', when=e.last_run_at|datetime_local if e.last_run_at else t('common.never'), state=e.last_run_state or '–') }}{% endif %}{% if e.next_run_at %}&#10;{{ t('topology.next_run', when=e.next_run_at|datetime_local) }}{% endif %}">
             {%- if e.state == 'running' %}
             {#- Its progress in its own line (live via static/js/topology.js);
                 icon and time show again once it has finished. #}

@@ -4596,7 +4596,9 @@ fieldset.rhost-graph { height: 58px; width: 100%; }
 .store-ring.pl-cpu::before { inset: 7px; }
 .pl-cpu .ring-center strong { font-size: 0.74rem; white-space: nowrap; }
 .pl-cpu .ring-center span { font-size: 0.6rem; }
-.pl-write { font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* A fixed width: the rate changes from "4 KB/s" to "540 KB/s" between two polls, and the checks beside it
+   must not move with it. */
+.pl-write { display: inline-block; min-width: 11ch; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .pl-side { grid-area: side; display: flex; flex-direction: column; gap: 5px; min-width: 0; }
 .pl-facts { display: flex; flex-wrap: wrap; gap: 2px 12px; }
 .pl-facts:empty { display: none; }

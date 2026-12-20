@@ -55,7 +55,7 @@
     {%- if gc %}
     {#- "GC jetzt": the request makes the GC due at once, nothing else; the button sits on the border at right. #}
     <fieldset class="dash-section conductor-takeover conductor-gc">
-      <legend>{{ t('conductor.gc_box') }} <span class="help-dot" tabindex="0" role="img" aria-label="{{ t('conductor.gc_now_help') }}" data-tooltip="{{ t('conductor.gc_now_help') }}">?</span>
+      <legend>{{ t('conductor.gc_box') }} <span class="help-dot" tabindex="0" role="img" aria-label="{{ t('conductor.gc_now_help') }}" data-tooltip-title="{{ t('conductor.gc_box') }}" data-tooltip="{{ t('conductor.gc_now_help') }}">?</span>
         {%- if not gc.running and not gc.asked %}
         <span class="dash-section-actions">
           <form action="/conductor/datastore/gc-now" method="post">

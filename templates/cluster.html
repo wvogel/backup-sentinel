@@ -242,7 +242,7 @@
             {%- set ha_state = t(ha_key) if t(ha_key) != ha_key else (row.ha.state or '?') %}
             {%- set ha_lines = [t('cluster.ha_state', state=ha_state)] %}
             {%- if row.ha.placement %}{% set _ = ha_lines.append(t('cluster.ha_' ~ row.ha.placement, nodes=row.ha.nodes|join(', '))) %}{% else %}{% set _ = ha_lines.append(t('cluster.ha_any')) %}{% endif %}
-            <span class="kind-tag ha-tag{% if row.ha.placement in ['only', 'never'] %} is-restricted{% endif %}" data-tooltip="{{ ha_lines|join('\n') }}">HA</span>
+            <span class="kind-tag ha-tag{% if row.ha.placement in ['only', 'never'] %} is-restricted{% endif %}" data-tooltip-title="{{ t('cluster.ha_title') }}" data-tooltip="{{ ha_lines|join('\n') }}">HA</span>
             {%- endif %}
             {%- if row.vm_gone %} <span class="badge unknown vm-gone-badge">{{ t('cluster.vm_gone') }}</span>{% endif %}</span>
             {{ off.tag(osync) }}</td>
@@ -380,7 +380,7 @@
                   <label class="field field-check"><span>{{ t('restore.require_icmp') }}</span><input type="checkbox" name="probe_require_icmp" value="1" {% if row.probe_require_icmp %}checked{% endif %}></label>
                   <label class="field field-check"><span>{{ t('restore.hold_on_failure') }}</span><input type="checkbox" name="hold_on_failure" value="1" {% if row.hold_on_failure %}checked{% endif %} data-confirm-hold></label>
                   <label class="field"><span>{{ t('restore.primary_ip') }}</span><input name="probe_primary_ip" value="{{ row.probe_primary_ip or '' }}" placeholder="10.0.0.5/24" pattern="^$|^\d{1,3}(\.\d{1,3}){3}(/\d{1,2})?$" title="{{ t('restore.primary_ip_hint') }}"></label>
-                  <label class="field"><span>{{ t('restore.probe_vlan') }}</span><input name="probe_vlan" type="number" min="1" max="4094" value="{{ row.probe_vlan if row.probe_vlan is not none else '' }}" placeholder="–" title="{{ t('restore.probe_vlan_hint') }}"></label>
+                  <label class="field"><span>{{ t('restore.probe_vlan') }}</span><input name="probe_vlan" type="number" min="1" max="4094" value="{{ row.probe_vlan if row.probe_vlan is not none else '' }}" placeholder="–" data-tooltip-title="{{ t('restore.probe_vlan') }}" title="{{ t('restore.probe_vlan_hint') }}"></label>
                   <label class="field field-timeout"><span>{{ t('restore.probe_timeout') }}</span><input name="probe_timeout_minutes" type="number" min="1" max="1440" value="{{ (row.probe_window_seconds // 60) if row.probe_window_seconds else '' }}" placeholder="5" title="{{ t('restore.probe_timeout_hint') }}"></label>
                   <div class="field-action-row">
                     <button type="submit" formaction="/restore/vm/{{ row.id }}/test" formnovalidate class="button-secondary restore-test-start js-confirm-submit js-ajax-submit" data-confirm-text="{{ t('restore.test_confirm') }}" data-success-text="restore.test_queued" data-run-state="run-state-{{ row.id }}">

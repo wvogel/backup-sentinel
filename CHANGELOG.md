@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.52.5] - 2026-12-20
+
+### Fixed
+
+- **The checks of a running restore test moved sideways whenever the guest's write rate changed its length**
+  ("4 KB/s", "540 KB/s"), on the restore page and the start page. The rate has a fixed width now.
+- **Four tooltip headlines** name their subject: the VLAN field, "Hochverfügbar (HA)", "Garbage Collection"
+  (without the button's words) and, in the diagram, "PVE-Backup", "Sync" and the route or sync job.
+
 ## [v4.52.4] - 2026-12-20
 
 ### Changed
