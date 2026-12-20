@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.41.1] - 2026-12-20
+
+### Fixed
+
+- The running restore read "48 GB read · 40 GB in use": Proxmox's read figure counts the position on the disk,
+  empty stretches included, so it stood above the data there is. Where the snapshot index is known the line
+  now reads the data restored of the data in use ("38 GB of 40 GB").
+
 ## [v4.41.0] - 2026-12-20
 
 ### Changed

@@ -130,8 +130,12 @@ def test_the_finish_time_counts_from_the_start_of_the_copy():
     assert "13:40" in restore_eta_text(run | {"phase_marks": None}, now)  # no mark: from the run's start
 
 
-def test_the_progress_line_tells_how_much_of_the_disks_is_in_use():
+def test_the_progress_line_tells_the_data_restored_of_the_data_in_use():
     from app.web.common import restore_used_text
 
-    assert restore_used_text({"data_profile": {"scsi0": {"data": 62 * 1024**3}, "scsi1": {"data": 0}}}).startswith("62")
+    profile = {"scsi0": {"data": 40 * 1024**3}, "scsi1": {"data": 0}}
+    copying = restore_used_text({"data_profile": profile, "phase": "restoring", "percent": 96})
+    assert copying.startswith("38") and "40" in copying  # 96 % of 40 GB, not the 48 GB position on the disk
+    done = restore_used_text({"data_profile": profile, "phase": "booting", "percent": 99})
+    assert done.count("40") == 2
     assert restore_used_text({"data_profile": None}) == ""

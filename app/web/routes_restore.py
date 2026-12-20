@@ -521,8 +521,7 @@ def restore_progress(request: Request) -> JSONResponse:
         phase = r.get("phase") or "restoring"
         name = f"{r['cluster_name']}:{r['vm_name']}" if r.get("vm_name") else f"VM {r.get('vmid_src') or r['vm_id']}"
         progress = f"{format_size_coarse(r['bytes_done'])} {t('restore.read_label')}" if r.get("bytes_done") else ""
-        if used := restore_used_text(r):
-            progress = f"{progress} · {used}".strip(" ·")
+        progress = restore_used_text(r) or progress
         if r.get("throughput_bps"):
             progress = f"{progress} · {format_size_coarse(r['throughput_bps'])}/s".strip(" ·")
         live = restore_probe_live(r)

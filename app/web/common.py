@@ -213,14 +213,20 @@ def restore_eta_text(run: dict, now: datetime | None = None) -> str:
 
 
 def restore_used_text(run: dict) -> str:
-    """ "62 GB belegt": how much of the disks holds data, where the snapshot's index told (else "")."""
+    """ "38 GB von 40 GB": the data restored so far of the data the disks hold, where the snapshot's index told
+    which stretches hold data (else ""). Proxmox's own "read" figure counts the position on the disk, empty
+    stretches included — next to the data in use it read as more than there is."""
     profile = run.get("data_profile")
     used = (
         sum(int(d.get("data") or 0) for d in profile.values() if isinstance(d, dict))
         if isinstance(profile, dict)
         else 0
     )
-    return f"{format_size_coarse(used)} {t('restore.used_label')}" if used > 0 else ""
+    if used <= 0:
+        return ""
+    copying = (run.get("phase") or "restoring") == "restoring"
+    done = used * min(100, max(0, int(run.get("percent") or 0))) // 100 if copying else used
+    return t("restore.used_of", done=format_size_coarse(done), total=format_size_coarse(used))
 
 
 templates.env.filters["restore_used"] = restore_used_text
