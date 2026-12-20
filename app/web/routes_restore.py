@@ -781,7 +781,6 @@ def update_vm_restore_policy(
     probe_timeout_minutes: str = Form(default=""),
     probe_tcp_ports: str = Form(default=""),
     probe_require_icmp: str = Form(default=""),
-    probe_dns_answer: str = Form(default=""),
     hold_on_failure: str = Form(default=""),
     restore_retry_days: int = Form(default=7),
     redirect: str = Form(default="/restore"),
@@ -796,8 +795,8 @@ def update_vm_restore_policy(
             INSERT INTO vm_policies
                 (vm_id, owner_name, criticality, rpo_hours, auto_restore_enabled, restore_cadence,
                  probe_primary_ip, probe_vlan, probe_window_seconds, probe_tcp_ports,
-                 probe_require_icmp, probe_dns_answer, hold_on_failure, restore_retry_days)
-            VALUES (%s, 'unassigned', 'medium', 24, %s, %s, NULLIF(%s, ''), %s, %s, %s, %s, %s, %s, %s)
+                 probe_require_icmp, hold_on_failure, restore_retry_days)
+            VALUES (%s, 'unassigned', 'medium', 24, %s, %s, NULLIF(%s, ''), %s, %s, %s, %s, %s, %s)
             ON CONFLICT (vm_id) DO UPDATE SET
                 auto_restore_enabled = EXCLUDED.auto_restore_enabled,
                 restore_cadence = EXCLUDED.restore_cadence,
@@ -806,7 +805,6 @@ def update_vm_restore_policy(
                 probe_window_seconds = EXCLUDED.probe_window_seconds,
                 probe_tcp_ports = EXCLUDED.probe_tcp_ports,
                 probe_require_icmp = EXCLUDED.probe_require_icmp,
-                probe_dns_answer = EXCLUDED.probe_dns_answer,
                 hold_on_failure = EXCLUDED.hold_on_failure,
                 restore_retry_days = EXCLUDED.restore_retry_days
             """,
@@ -819,7 +817,6 @@ def update_vm_restore_policy(
                 window_seconds,
                 ports,
                 bool(probe_require_icmp),
-                bool(probe_dns_answer),
                 bool(hold_on_failure),
                 restore_retry_days,
             ),

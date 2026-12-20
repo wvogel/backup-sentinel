@@ -723,8 +723,6 @@
   "restore.note_last_load": "(zuletzt {cores} CPU-Kerne, {mib} MiB/s geschrieben)",
   "restore.note_then_quiet": "; danach ruhig ({cores} CPU-Kerne, {mib} MiB/s geschrieben)",
   "restore.note_never_working": "nie arbeitend gesehen ({cores} CPU-Kerne, {mib} MiB/s geschrieben)",
-  "restore.dns_answer": "DNS-Absage",
-  "restore.dns_answer_hint": "Im Testnetz beantwortet der Helfer die Namensanfragen dieser VM sofort mit „gibt es nicht“ und ihre Zeitanfragen (NTP) mit seiner Uhrzeit, statt dass sie in ihren Timeout laufen (z. B. eine Firewall, die beim Start VPN-Gegenstellen auflöst und ihre Uhr stellt). Der Helfer gibt sich dafür als Gateway der VM aus; nach draußen geht weiterhin nichts.",
   "restore.note_dns_answered": "{n} Namensanfragen mit „gibt es nicht“ beantwortet",
   "restore.note_ntp_answered": "{n} Zeitanfragen beantwortet",
   "restore.live_screen": "Bildschirm der VM (alle 5 s)",

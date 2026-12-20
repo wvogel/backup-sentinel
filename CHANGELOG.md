@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.46.0] - 2026-12-20
+
+### Changed
+
+- **DNS refusal and time answer are on for every restore test; the switch per VM is gone.** On the isolated
+  test network no VM ever reaches a name or time server, so there is nothing to choose. The run's tooltip
+  still counts the answered name lookups and time requests.
+
 ## [v4.45.3] - 2026-12-20
 
 ### Fixed

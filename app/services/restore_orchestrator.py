@@ -441,7 +441,6 @@ def build_plan(candidate: dict[str, Any], server: RestoreServer, config: dict[st
         probe_override=candidate.get("probe_primary_ip") or None,
         label=label,
         require_icmp=candidate.get("probe_require_icmp", True),
-        dns_answer=bool(candidate.get("probe_dns_answer")),
         tcp_ports=ports,
         hold_on_failure=candidate.get("hold_on_failure", False),
         retry_days=candidate.get("restore_retry_days", 7),
@@ -685,7 +684,7 @@ def _candidate_for_vm(vm_id: int) -> dict[str, Any] | None:
             SELECT v.id AS vm_id, v.vmid, v.node_name, v.guest_type, v.name AS vm_name,
                    c.name AS cluster_name,
                    p.hold_on_failure, p.probe_primary_ip, p.probe_vlan, p.probe_tcp_ports, p.probe_require_icmp,
-                   p.probe_dns_answer, p.restore_retry_days, p.probe_window_seconds, p.probe_first_delay_seconds,
+                   p.restore_retry_days, p.probe_window_seconds, p.probe_first_delay_seconds,
                    p.probe_interval_seconds
             FROM vms v LEFT JOIN clusters c ON c.id = v.cluster_id
                  LEFT JOIN vm_policies p ON p.vm_id = v.id WHERE v.id = %s
@@ -919,7 +918,6 @@ def plan_from_run(run: dict[str, Any], config: dict[str, Any]) -> RunPlan:
         probe_override=cand.get("probe_primary_ip") or None,
         label=sandbox_name(cand.get("cluster_name") or "", cand.get("vm_name") or ""),
         require_icmp=cand.get("probe_require_icmp", True),
-        dns_answer=bool(cand.get("probe_dns_answer")),
         tcp_ports=ports,
         hold_on_failure=cand.get("hold_on_failure", False),
         retry_days=cand.get("restore_retry_days", 7),

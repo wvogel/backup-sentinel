@@ -227,7 +227,8 @@ def init_db() -> None:
             cur.execute("ALTER TABLE vm_policies ADD COLUMN IF NOT EXISTS probe_window_seconds INTEGER")
             cur.execute("ALTER TABLE vm_policies ADD COLUMN IF NOT EXISTS probe_first_delay_seconds INTEGER")
             cur.execute(
-                "ALTER TABLE vm_policies ADD COLUMN IF NOT EXISTS probe_dns_answer BOOLEAN NOT NULL DEFAULT FALSE"
+                # v4.44.0-v4.45.3 had a per-guest switch for the helper's DNS/NTP answers; they are always on now
+                "ALTER TABLE vm_policies DROP COLUMN IF EXISTS probe_dns_answer"
             )
             cur.execute("ALTER TABLE vm_policies ADD COLUMN IF NOT EXISTS probe_interval_seconds INTEGER")
             cur.execute("ALTER TABLE vm_policies ADD COLUMN IF NOT EXISTS stall_backstop_factor REAL")

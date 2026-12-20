@@ -1,4 +1,4 @@
-"""The helper's quick "no such name" for a guest's name lookups on the sandbox leg (per-guest switch)."""
+"""The helper's quick "no such name" for a guest's name lookups on the sandbox leg (on for every test)."""
 
 from app.i18n import tl
 from app.services import restore_helper_agent as agent

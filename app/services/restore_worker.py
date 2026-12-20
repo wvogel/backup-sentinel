@@ -41,7 +41,6 @@ class RunPlan:
     probe_override: str | None = None  # operator-set probe IP (CIDR); when set, the prober uses exactly it (stur)
     label: str = ""  # cluster+VM name for the restore VM and helper, so vmids 9000/9001 are identifiable
     require_icmp: bool = True
-    dns_answer: bool = False  # the helper answers the guest's name lookups with "no such name" (per-guest switch)
     tcp_ports: list[int] = field(default_factory=list)
     hold_on_failure: bool = False
     retry_days: int = 7
@@ -117,10 +116,11 @@ def _screenshot(server: Any, plan: RunPlan, run_id: int, since_boot: float | Non
 
 
 def _answer_dns(server: Any, plan: RunPlan) -> dict[str, int] | None:
-    """Per-guest switch: have the helper answer the guest's name lookups (`RestoreServer.answer_dns`). An
+    """Have the helper answer the guest's name lookups and time requests (`RestoreServer.answer_dns`): on the
+    isolated test network no guest ever reaches a name or time server, so this is on for every test. An
     extra: a helper that cannot leaves the test as it is."""
     ask = getattr(server, "answer_dns", None)
-    if not plan.dns_answer or not callable(ask):
+    if not callable(ask):
         return None
     try:
         said = ask(plan.mgmt_ip)
