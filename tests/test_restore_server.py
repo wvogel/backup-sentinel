@@ -1327,7 +1327,7 @@ def test_guest_agent_nics_says_what_the_agent_answered():
 
     srv = _server({"/nodes": [{"node": "r1", "status": "online"}], "/nodes/r1/qemu/9000/agent": down})
     assert srv.guest_agent_nics(9000) == []
-    assert srv.agent_said.startswith("no answer after ") and "(limit 3 s)" in srv.agent_said
+    assert srv.agent_said.startswith("no answer after ") and "(limit 8 s)" in srv.agent_said
     assert srv.agent_said.endswith("QEMU guest agent is not running")
 
     responses = {

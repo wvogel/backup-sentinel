@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.41.0] - 2026-12-20
+
+### Changed
+
+- **A restore test passes once every check has answered, in whichever round.** Until now all checks had to
+  answer in the same probe round. A loaded guest answered one port in time (2 seconds per connection) and
+  missed another, round after round with changing ports, and the test went on although every service had
+  answered. The rounds are judged together now: a check that answered once stays answered, with the time of
+  its first answer. A service that fails again afterwards is not noticed.
+- The running test's chips no longer jump between green and waiting from round to round.
+- The query for the guest agent's address waits up to 8 seconds instead of 3. Proxmox needs about 3 seconds to
+  report that the agent is not running; the query was cut off just before and only read "timed out", so "agent
+  not running" and "agent busy" could not be told apart. While the agent does not answer, a probe round can
+  take 8 seconds instead of 5.
+
 ## [v4.40.1] - 2026-12-20
 
 v4.40.0 was not built or deployed either: static analysis still traced the query to two joined constants. Both

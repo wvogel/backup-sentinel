@@ -195,6 +195,11 @@ def _probe_loop(
     checks: dict[str, Any] = {}
     result = "limited"
     discovered: list[tuple[str, int]] = []  # live agent IP(s), remembered once seen
+    # What the rounds so far found, per IP: a check that answered once stays answered. A resumed run starts
+    # from what it had stored.
+    seen: dict[str, Any] = {}
+    if timed is not None and run_id is not None:
+        restore_probe.merge_rounds(seen, (db_restore.get_run(run_id) or {}).get("checks"))
     while True:
         pass_start = now()
         if should_cancel and should_cancel():
@@ -251,6 +256,10 @@ def _probe_loop(
                 logger.info("restore probe pass failed, retrying: %s", exc)
                 result, checks = "limited", {"note": f"probe pass failed: {exc}"}
             else:
+                # Passed once every check has answered, in whichever round: judged on all rounds together.
+                checks = {
+                    ip: dict(r, ports=dict(r["ports"])) for ip, r in restore_probe.merge_rounds(seen, checks).items()
+                }
                 result = restore_probe.classify_multi(
                     checks, ips, require_icmp=plan.require_icmp, tcp_ports=plan.tcp_ports, had_ip=True
                 )

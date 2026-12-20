@@ -78,3 +78,28 @@ def test_the_live_block_says_what_the_guest_is_doing_and_which_checks_are_still_
     quiet = restore_probe_live(run | {"checks": {}}, now)
     assert (quiet["busy"], quiet["cpu_pct"], quiet["agent"], quiet["chips"]) == (False, None, "", [])
     assert restore_probe_live(run | {"phase": "restoring"}, now) is None
+
+
+def test_a_check_that_answered_once_stays_green_in_the_live_block():
+    from datetime import UTC, datetime, timedelta
+
+    from app.web.common import restore_probe_live
+
+    now = datetime(2026, 12, 20, 12, 0, tzinfo=UTC)
+    run = {
+        "status": "running",
+        "phase": "probing",
+        "probe_started_at": now - timedelta(minutes=7),
+        "probe_ends_at": now + timedelta(minutes=3),
+        # the last round missed port 80, which answered 46 s after the start; port 9000 never did
+        "checks": {
+            "10.0.0.5": {"icmp": True, "arp": None, "ports": {"80": False, "9000": False}},
+            "since_boot": {"ICMP": 40, "TCP 80": 46},
+        },
+    }
+    assert restore_probe_live(run, now)["chips"] == [
+        {"label": "ICMP", "ok": True, "since": "40 s"},
+        {"label": "ARP", "ok": False},
+        {"label": "TCP 80", "ok": True, "since": "46 s"},
+        {"label": "TCP 9000", "ok": False},
+    ]

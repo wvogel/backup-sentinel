@@ -121,6 +121,22 @@ def classify_multi(
     return "limited" if reachable_anything else "failed"
 
 
+def merge_rounds(seen: dict[str, Any], found: Any) -> dict[str, Any]:
+    """Fold one probe round into what the rounds so far found, per IP: a check that answered once stays
+    answered (ICMP, ARP, each port). ``seen`` is updated and returned. A restore test proves that every service
+    came up after the restore; two services need not answer in the very same round for that (a loaded guest
+    answers one connect in time and misses the next)."""
+    for ip, result in (found or {}).items() if isinstance(found, dict) else ():
+        if not (isinstance(result, dict) and "icmp" in result):
+            continue
+        kept = seen.setdefault(ip, {"icmp": result.get("icmp"), "arp": result.get("arp"), "ports": {}})
+        for key in ("icmp", "arp"):
+            kept[key] = True if kept.get(key) or result.get(key) else result.get(key)
+        for port, is_open in (result.get("ports") or {}).items():
+            kept["ports"][str(port)] = bool(kept["ports"].get(str(port)) or is_open)
+    return seen
+
+
 def green_check_labels(checks: dict[str, Any]) -> list[str]:
     """Short labels for the checks already green across any probed IP, for the
     live restore card while a run is still probing. Liveness first (ICMP, then

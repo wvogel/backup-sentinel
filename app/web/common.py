@@ -31,7 +31,15 @@ from app.services.human_format import (
     format_size,
     format_size_coarse,
 )
-from app.services.restore_probe import ACTIVITY_NOTE, AGENT_NOTE, AGENT_STATE, LOAD_NOW, green_check_labels
+from app.services.restore_probe import (
+    ACTIVITY_NOTE,
+    AGENT_NOTE,
+    AGENT_STATE,
+    LOAD_NOW,
+    SINCE_BOOT,
+    fmt_since,
+    green_check_labels,
+)
 from app.services.restore_probe import check_chips as restore_check_chips
 from app.services.theme_store import active_theme
 
@@ -107,6 +115,18 @@ def _clock(seconds: float) -> str:
     return f"{h}:{rest // 60:02d}:{rest % 60:02d}" if h else f"{rest // 60}:{rest % 60:02d}"
 
 
+def _answered_once(checks: object) -> list[dict]:
+    """The live block's chips: a check that has answered once stays green with the time of that first answer,
+    also when a later round misses it (the rounds repeat until all answer together; a chip jumping between
+    green and waiting from round to round says nothing). The finished run's chips show its last round."""
+    chips = restore_check_chips(checks)
+    times = checks.get(SINCE_BOOT) if isinstance(checks, dict) else None
+    for chip in chips:
+        if not chip["ok"] and isinstance(times, dict) and times.get(chip["label"]) is not None:
+            chip["ok"], chip["since"] = True, fmt_since(times[chip["label"]])
+    return chips
+
+
 def restore_probe_live(run: dict, now: datetime | None = None) -> dict | None:
     """What a restored guest is doing right now, for the running test's card (None outside booting/probing):
 
@@ -151,7 +171,7 @@ def restore_probe_live(run: dict, now: datetime | None = None) -> dict | None:
         "write_bps": rate,
         "agent": state if state in ("off", "silent", "reported") else "",
         "ip": run.get("detected_ip") or "",
-        "chips": restore_check_chips(checks),
+        "chips": _answered_once(checks),
     }
 
 

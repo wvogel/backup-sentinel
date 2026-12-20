@@ -33,6 +33,11 @@ HELPER_IMAGE_NAME = "restore-helper.tar.gz"  # the app-built helper CT template
 # Short timeout for the per-pass guest-agent / config reads during probing, so a
 # slow (booting) guest agent can never stall the 5s probe cadence.
 AGENT_QUERY_TIMEOUT = 3.0
+# The guest agent's address query waits longer: Proxmox itself needs about 3 s to find that the agent is not
+# running and say so, and a query cut off at 3 s only ever read "timed out" — which told an agent that is
+# not running from one that is busy no longer. While the agent does not answer, a probe round may take this
+# long instead of 5 s; once it answers, nothing changes.
+AGENT_ASK_TIMEOUT = 8.0
 
 # Nominal sustained throughput per disk class (bytes/s), the denominator for the
 # Disk-I/O ring's read/write arcs. These are rough tier figures, not measured —
@@ -1798,16 +1803,15 @@ class RestoreServer:
 
         node = self.node()
         asked = time.monotonic()
-        # SHORT timeout: this runs every probe pass, and a booting guest agent
-        # (a Docker host enumerates many interfaces) can be slow — a long wait here
-        # would stall the 5s polling cadence. A timeout just yields "no IP yet" for
-        # this pass; the caller keeps the last-known IP and retries next pass.
+        # A bounded wait (AGENT_ASK_TIMEOUT): this runs every probe pass. A timeout just
+        # yields "no IP yet" for this pass; the caller keeps the last-known IP and
+        # retries next pass.
         try:
-            res = self.pve.get(f"/nodes/{node}/qemu/{vmid}/agent/network-get-interfaces", timeout=AGENT_QUERY_TIMEOUT)
+            res = self.pve.get(f"/nodes/{node}/qemu/{vmid}/agent/network-get-interfaces", timeout=AGENT_ASK_TIMEOUT)
         except Exception as exc:
             logger.debug("guest agent not ready for %s: %s", vmid, exc)
             took = time.monotonic() - asked
-            self.agent_said = f"no answer after {took:.1f} s (limit {AGENT_QUERY_TIMEOUT:g} s): {str(exc)[:300]}"
+            self.agent_said = f"no answer after {took:.1f} s (limit {AGENT_ASK_TIMEOUT:g} s): {str(exc)[:300]}"
             return []
         took = time.monotonic() - asked
         try:
