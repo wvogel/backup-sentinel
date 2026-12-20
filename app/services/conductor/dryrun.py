@@ -905,6 +905,8 @@ def timeline(
                 "expected_end": expected.get(own.get("upid")) if ended is None else None,
                 "detail": own["detail"],
                 "excerpt": own.get("log_excerpt"),
+                "gc_removed": own.get("gc_removed_bytes"),  # what an ended GC freed (None: not read)
+                "gc_pending": own.get("gc_pending_bytes"),
                 "task_id": own["id"],
                 "upid": own.get("upid") or "",  # a running pull: what its log says now (`pbs_activity.pull`)
                 "cluster_id": own.get("cluster_id"),  # an own backup's cluster (its count is the cluster's)
@@ -1036,6 +1038,8 @@ def timeline(
                     "ok": task["ok"],
                     "detail": task["detail"],
                     "excerpt": task.get("log_excerpt"),
+                    "gc_removed": task.get("gc_removed_bytes"),
+                    "gc_pending": task.get("gc_pending_bytes"),
                 }
                 if task
                 else None,

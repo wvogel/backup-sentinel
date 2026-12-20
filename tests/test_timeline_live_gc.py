@@ -124,3 +124,17 @@ def test_a_running_pull_tells_its_disks_from_the_last_look() -> None:
             assert not any("scsi" in line for line in timeline_view._real_tip(pull, TZ, now=NOW).split("\n"))
     finally:
         set_language(DEFAULT_LANGUAGE)
+
+
+def test_a_finished_gc_says_what_it_freed() -> None:
+    set_language("en")
+    try:
+        done = {**bar(), "end": NOW, "ok": True, "gc_removed": int(1.5 * 1024**3), "gc_pending": 2 * 1024**3}
+        lines = timeline_view._real_tip(done, TZ, now=NOW).split("\n")
+        assert "Freed: 1.5 GiB" in lines
+        assert "Not removable yet (PBS's 24-hour grace): 2 GiB" in lines
+        assert timeline_view.gc_freed(done)["short"] == "1.5 GiB · 2 GiB after 24 h"
+        assert timeline_view.gc_freed({"gc_removed": 0, "gc_pending": 0}) == {"short": "0 B", "lines": ["Freed: 0 B"]}
+        assert timeline_view.gc_freed({"gc_removed": None}) is None  # not read: nothing is claimed
+    finally:
+        set_language(DEFAULT_LANGUAGE)

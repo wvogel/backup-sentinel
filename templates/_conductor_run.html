@@ -232,7 +232,7 @@
         <tr{% if row.id != '' %} data-decision="{{ row.id }}"{% endif %} data-mode="{{ row.mode }}" data-kind="{{ row.kind }}" data-page="{{ loop.index0 // per + 1 }}"{% if loop.index0 >= per %} hidden{% endif %}>
           <td class="rt-state is-{{ row.key }}">{{ state_icon(row.key, row.tip, row.tip) }}<span class="sr-only">{{ row.label }}</span></td>
           <td class="rt-when">{{ row.when }}</td>
-          <td>{{ kind_icon(row.kind, row.what) }}{% if row.foreign %} <span class="rt-foreign" aria-hidden="true">{{ t('conductor.rt_foreign_mark') }}</span><span class="sr-only">{{ t('conductor.rt_foreign_tip') }}</span>{% endif %}{% if row.guest %} {{ row.guest }}{% endif %}{% if row.group %} <span class="muted">{{ row.group }}</span>{% endif %}</td>
+          <td>{{ kind_icon(row.kind, row.what) }}{% if row.foreign %} <span class="rt-foreign" aria-hidden="true">{{ t('conductor.rt_foreign_mark') }}</span><span class="sr-only">{{ t('conductor.rt_foreign_tip') }}</span>{% endif %}{% if row.guest %} {{ row.guest }}{% endif %}{% if row.group %} <span class="muted">{{ row.group }}</span>{% endif %}{% if row.freed %} <span class="muted rt-freed" data-tooltip="{{ row.freed.lines | join('\n') }}">({{ row.freed.short }})</span>{% endif %}</td>
           <td class="rt-where">{{ row.where | join(' → ') }}</td>
           <td class="rt-says is-{{ row.key }}">
             {%- if row.log %}{{ log_details(row.log, row.text or t('conductor.rt_log_summary'), 'rt-log-' ~ row.uid) }}

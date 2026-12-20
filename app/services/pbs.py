@@ -690,6 +690,42 @@ def gc_sweep_seconds(conn: dict[str, Any], upid: str) -> int | None:
     return int((ended - began).total_seconds())
 
 
+_GC_REMOVED_RE = re.compile(r"Removed garbage: ([\d.]+) (B|KiB|MiB|GiB|TiB|PiB)\b")
+_GC_PENDING_RE = re.compile(r"Pending removals: ([\d.]+) (B|KiB|MiB|GiB|TiB|PiB)\b")
+_GC_RESULT_TAIL = 60  # the summary is the end of the log
+
+
+def gc_log_result(texts: Iterable[str]) -> tuple[int, int] | None:
+    """(bytes removed, bytes pending) as a finished GC's log sums them up ("Removed garbage: 12.5 GiB",
+    "Pending removals: 3.1 GiB (in 2000 chunks)"), in the precision the log has; None when it names no removal.
+    PBS logs the pending line only when something is pending: without it nothing is."""
+    removed = pending = None
+    for text in texts:
+        if m := _GC_REMOVED_RE.search(text):
+            removed = int(float(m.group(1)) * _BINARY[m.group(2)])
+        elif m := _GC_PENDING_RE.search(text):
+            pending = int(float(m.group(1)) * _BINARY[m.group(2)])
+    return None if removed is None else (removed, pending or 0)
+
+
+def fetch_gc_result(
+    conn: dict[str, Any], store: str, upid: str, timeout: float = MAINTENANCE_TIMEOUT
+) -> tuple[int, int] | None:
+    """(bytes removed, bytes pending) of the ended GC `upid`: PBS's exact counts when the datastore's GC status
+    is still that run's (`GET /admin/datastore/{store}/gc`), else what the task's log says; None when neither
+    tells. Read-only, no retries; a failed read raises."""
+    data = _pbs_get_payload(
+        conn, f"/api2/json/admin/datastore/{parse.quote(store, safe='')}/gc", retries=0, timeout=timeout
+    ).get("data")
+    if isinstance(data, dict) and data.get("upid") == upid:
+        try:
+            return max(0, int(data["removed-bytes"])), max(0, int(data.get("pending-bytes") or 0))
+        except KeyError, TypeError, ValueError:
+            pass
+    texts, _finished = _task_log_tail(conn, upid, _GC_RESULT_TAIL, timeout=timeout)
+    return gc_log_result(texts)
+
+
 def last_run_seconds(conn: dict[str, Any], worker_type: str, worker_id: str) -> int | None:
     """How long the last finished run of this task took (same type and id:
     the same datastore's GC, the same verification job), or None."""

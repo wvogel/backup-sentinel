@@ -634,6 +634,27 @@ class SettleTests(ExecutorTestCase):
         self.act([])
         self.assertEqual(self.own()[-1]["ok"], True)
 
+    def test_what_an_ended_gc_freed_is_kept_once(self) -> None:
+        self.act([GC])
+        upid = self.fake.tasks[-1]["upid"]
+        self.fake.finish(upid, log=[
+            "2026-11-29T12:00:01+01:00: Pending removals: 2 GiB (in 900 chunks)",
+            "2026-11-29T12:00:01+01:00: Removed garbage: 12.5 GiB",
+        ])  # fmt: skip
+        self.act([])
+        (gc,) = self.own()
+        self.assertEqual(
+            (gc["ok"], gc["gc_removed_bytes"], gc["gc_pending_bytes"]), (True, int(12.5 * 1024**3), 2 * 1024**3)
+        )
+        self.assertEqual(db.gcs_without_result(NOW - timedelta(days=1), 5), [])
+        # one whose log tells nothing is asked once in this process, not every tick
+        other = db.record_own_task(pbs_host=HOST, store=STORE, kind="gc", upid=upid + "x",
+                                   started_at=NOW - timedelta(hours=1), ended_at=NOW, ok=True,
+                                   pbs_connection_id=self.conn_id)  # fmt: skip
+        self.act([])
+        self.assertEqual(executor._gc_result_unreadable, {other})
+        self.assertIsNone(self.own()[-1]["gc_removed_bytes"])
+
     def test_what_an_ended_pull_fetched_is_kept_from_its_log_once(self) -> None:
         # A pull that ran before this was kept (or whose log was unreadable then) is read at a later tick; the
         # running one finds it with what it left at the target.

@@ -89,6 +89,7 @@ from app.services.conductor.planner import (
     pull_waits,
 )
 from app.services.pbs import (
+    fetch_gc_result,
     fetch_group_snapshots,
     fetch_pull_fetched,
     fetch_running_tasks,
@@ -194,6 +195,7 @@ def reset() -> None:
     _note_tried.clear()
     _note_held.clear()
     _fetched_unreadable.clear()
+    _gc_result_unreadable.clear()
     from app.services.conductor import job_tidy, sync_exec  # both import this module
 
     sync_exec.reset_idle()
@@ -302,6 +304,10 @@ def settle(obs: Observation, now: datetime, conns: list[Mapping[str, Any]] | Non
         keep_pull_fetched(by_id, now)
     except Exception:
         logger.exception("Conductor: reading what ended pulls fetched failed")
+    try:
+        keep_gc_results(by_id, now)
+    except Exception:
+        logger.exception("Conductor: reading what ended GCs freed failed")
 
 
 PULL_FETCHED_DAYS = 14  # as long as the destination's GC waits for an interrupted pull (planner)
@@ -391,6 +397,31 @@ def _adopt_or_wait(
         db.finish_own_task(row["id"], ended_at=now, ok=False, detail=f"{UNKNOWN}; no task of it seen")
         logger.warning("Conductor: own %s of unknown outcome on %s: no task seen; closed as failed", row["kind"],
                        _label(row["pbs_host"], row["store"]))  # fmt: skip
+
+
+GC_RESULT_DAYS = 35  # as far back as the timeline reaches
+GC_RESULT_PER_TICK = 3
+_gc_result_unreadable: set[int] = set()  # ended GCs whose result could not be read in this process: not asked again
+
+
+def keep_gc_results(by_id: Mapping[int, Mapping[str, Any]], now: datetime) -> None:
+    """Keep what the ended own GCs freed (`pbs.fetch_gc_result`: bytes removed and bytes still pending): a few
+    per tick, the newest first - the one that just ended, and once those of the days before, as far as PBS
+    still tells. Read-only; one that cannot be read is left out for this process."""
+    rows = db.gcs_without_result(now - timedelta(days=GC_RESULT_DAYS), GC_RESULT_PER_TICK + len(_gc_result_unreadable))
+    for row in [r for r in rows if r["id"] not in _gc_result_unreadable][:GC_RESULT_PER_TICK]:
+        conn = by_id.get(row["pbs_connection_id"])
+        result = None
+        if conn is not None:
+            try:
+                result = fetch_gc_result(dict(conn), row["store"], row["upid"], timeout=task_log.SHORT_TIMEOUT)
+            except Exception as exc:
+                logger.info("Conductor: result of the ended GC %s unreadable (%s); what it freed stays unknown",
+                            row["upid"], exc)  # fmt: skip
+        if result is None:
+            _gc_result_unreadable.add(row["id"])
+            continue
+        db.note_gc_result(row["id"], *result)
 
 
 def _settle_one(

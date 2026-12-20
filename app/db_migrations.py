@@ -740,6 +740,16 @@ MIGRATIONS: list[tuple[int, str, list[str]]] = [
         # The request is open for 24 hours and until a GC ended successfully after it. Additive.
         ["ALTER TABLE conductor_datastore ADD COLUMN IF NOT EXISTS gc_requested_at TIMESTAMPTZ"],
     ),
+    (
+        56,
+        "Conductor: what a garbage collection freed",
+        # Of an ended own GC, as PBS counted it: the bytes it removed and the bytes it could not remove yet
+        # (chunks unused but touched within PBS's 24-hour grace). NULL = not read (yet). Additive.
+        [
+            "ALTER TABLE conductor_tasks ADD COLUMN IF NOT EXISTS gc_removed_bytes BIGINT",
+            "ALTER TABLE conductor_tasks ADD COLUMN IF NOT EXISTS gc_pending_bytes BIGINT",
+        ],
+    ),
 ]
 
 

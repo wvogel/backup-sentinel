@@ -757,6 +757,28 @@ def note_pull_fetched(task_id: int, fetched: list[dict[str, Any]]) -> None:
         conn.commit()
 
 
+def note_gc_result(task_id: int, removed: int, pending: int) -> None:
+    """What an ended own GC freed, as PBS counted it: bytes removed and bytes pending (`pbs.fetch_gc_result`)."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "UPDATE conductor_tasks SET gc_removed_bytes = %s, gc_pending_bytes = %s WHERE id = %s",
+            (int(removed), int(pending), task_id),
+        )
+        conn.commit()
+
+
+def gcs_without_result(since: datetime, limit: int) -> list[dict[str, Any]]:
+    """Own GCs that ended successfully, started at or after `since`, whose result was not read: the newest first."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT id, upid, pbs_host, store, pbs_connection_id FROM conductor_tasks WHERE kind = 'gc'"
+            " AND upid IS NOT NULL AND upid <> '' AND ended_at IS NOT NULL AND ok IS TRUE"
+            " AND gc_removed_bytes IS NULL AND started_at >= %s ORDER BY id DESC LIMIT %s",
+            (since, limit),
+        )
+        return [dict(row) for row in cur.fetchall()]
+
+
 def pulls_without_fetched(since: datetime, limit: int) -> list[dict[str, Any]]:
     """Ended own pulls of one group started at or after `since` whose log was not read for what they fetched:
     the newest first."""
@@ -816,7 +838,8 @@ def list_own_tasks(since: datetime) -> list[dict[str, Any]]:
 
 _OWN_TASK_COLUMNS = (
     "id, pbs_host, store, ns, grp, kind, upid, started_at, ended_at, ok, detail, snapshot_time, cluster_id, log_excerpt,"
-    " src_host, src_store, src_ns, route_id"  # a running pull's end: its source snapshot's disks, its route's windows
+    " src_host, src_store, src_ns, route_id,"  # a running pull's end: its source snapshot's disks, its route's windows
+    " gc_removed_bytes, gc_pending_bytes"  # what an ended GC freed
 )
 
 

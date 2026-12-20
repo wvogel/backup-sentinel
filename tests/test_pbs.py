@@ -466,6 +466,35 @@ class MaintenanceTasksTests(unittest.TestCase):
         self.assertEqual(marking["phase_started"], datetime(2026, 12, 5, 9, 52, 55, tzinfo=UTC))
         self.assertEqual(marking["at"], datetime(2026, 12, 5, 9, 57, 46, tzinfo=UTC))
 
+    def test_what_a_gc_freed_is_read_from_its_log(self) -> None:
+        self.assertEqual(
+            pbs.gc_log_result(
+                [
+                    "2026-12-05T16:28:17+01:00: Pending removals: 3.5 GiB (in 2112 chunks)",
+                    "2026-12-05T16:28:17+01:00: Removed garbage: 12.5 GiB",
+                    "2026-12-05T16:28:17+01:00: Removed chunks: 6124",
+                ]
+            ),
+            (int(12.5 * 1024**3), int(3.5 * 1024**3)),
+        )
+        # nothing pending: PBS writes no line for it
+        self.assertEqual(pbs.gc_log_result(["x: Removed garbage: 0 B", "x: Removed chunks: 0"]), (0, 0))
+        self.assertIsNone(pbs.gc_log_result(["x: Start GC phase2 (sweep unused chunks)"]))  # no summary: unknown
+
+    def test_what_a_gc_freed_is_the_status_exact_count_while_it_is_still_that_runs(self) -> None:
+        log = [{"n": 1, "t": "x: Removed garbage: 1 GiB"}]
+        status = {"upid": "UPID:this", "removed-bytes": 1234567, "pending-bytes": 89, "disk-bytes": 5}
+
+        def fake(conn, path, **kwargs):
+            if path.endswith("/gc"):
+                return {"data": status}
+            return {"total": 1, "active": False, "data": log}
+
+        with mock.patch.object(pbs, "_pbs_get_payload", side_effect=fake):
+            self.assertEqual(pbs.fetch_gc_result(CONN, "store-a", "UPID:this"), (1234567, 89))
+            # a later GC's status says nothing of this run: its own log does
+            self.assertEqual(pbs.fetch_gc_result(CONN, "store-a", "UPID:older"), (1024**3, 0))
+
     def test_the_sweep_of_a_finished_gc_runs_from_phase_2_to_its_last_line(self) -> None:
         lines = [
             "2026-12-05T10:52:55+01:00: Start GC phase1 (mark used chunks)",

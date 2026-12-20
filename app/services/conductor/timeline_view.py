@@ -382,6 +382,22 @@ def _outcome_text(outcome: str, detail: str, why: bool = False) -> str:
     return t(f"conductor.rt_exec_{outcome}")
 
 
+def gc_freed(src: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """What an ended own GC freed, as PBS counted it: {"short": for the table ("12,5 GiB · 3,1 GiB nach 24 h"; the
+    pending part only when something is pending), "lines": for a hover}. None when it was not read."""
+    removed = (src or {}).get("gc_removed")
+    if removed is None:
+        return None
+    pending = int((src or {}).get("gc_pending") or 0)
+    lines = [t("conductor.rt_gc_freed", size=format_size(removed))]
+    if pending > 0:
+        lines.append(t("conductor.rt_gc_pending", size=format_size(pending)))
+        short = t("conductor.rt_gc_short_pending", removed=format_size(removed), pending=format_size(pending))
+    else:
+        short = format_size(removed)
+    return {"short": short, "lines": lines}
+
+
 def log_block(task_id: int | None, excerpt: str | None) -> dict[str, Any] | None:
     """The stored log excerpt of an own task for the table: its lines (a left-out stretch as one translated marker
     line, `skip`) and the first line that says why (`reason`, "" when none does). None without an excerpt. The
@@ -469,6 +485,9 @@ def _active_decision(
         lines.append(_clock(d["decided_at"], tz, True))
     if where:
         lines.append(" → ".join(where))
+    freed = gc_freed(task) if kind == "gc" and not held else None
+    if freed:
+        lines += freed["lines"]
     lines.append(f"{state}: {reason_line}" if held and reason_line else state)
     note = ""
     if d.get("snapshot_time") is not None:
@@ -494,6 +513,7 @@ def _active_decision(
         "host": d["host"],
         "store": d["store"],
         "log": log,
+        "freed": freed,
         "task_id": (task or {}).get("id"),
         "detail": str(detail),
     }
@@ -550,6 +570,8 @@ def _real_tip(
             )
     if place:
         lines.append(place)
+    if kind == "gc" and end is not None and (freed := gc_freed(bar)):
+        lines += freed["lines"]
     if kind == "backup" and bar.get("node"):  # a datastore's lane has a line per node: say which
         lines.append(t("conductor.rt_node", node=bar["node"]))
     if bar.get("ours"):
@@ -1153,6 +1175,7 @@ def _real_jobs(
                 if result in ("ok", "failed", "running")
                 else _outcome_text(result, str(r.get("detail") or ""), why=True),
                 "failed": result == "failed",
+                "freed": gc_freed(r) if kind == "gc" and result == "ok" else None,
                 "at": r["start"],
                 "task_id": r.get("task_id"),
                 "detail": str(r.get("detail") or ""),
@@ -1267,7 +1290,7 @@ def _rows(
                 "uid": f"d{d['id']}", "id": d["id"], "mode": d["mode"], "at": d["decided_at"], "when": d["when"],
                 "kind": d["kind"], "what": d["what"], "guest": d["guest"], "group": d["group"],
                 "where": d["where"], "foreign": False, "key": key, "text": text, "tip": tip,
-                "label": d["state"], "log": d.get("log") if key in LOUD else None,
+                "label": d["state"], "log": d.get("log") if key in LOUD else None, "freed": d.get("freed"),
             }
         )  # fmt: skip
     for n, j in enumerate(jobs):
@@ -1281,7 +1304,7 @@ def _rows(
                 "uid": f"j{n}", "id": "", "mode": "real", "at": j["at"], "when": j["when"],
                 "kind": j["kind"], "what": j["what"], "guest": j["guest"], "group": j["group"],
                 "where": [PATH.join(j["where"])], "foreign": j["foreign"], "key": key, "text": text, "tip": tip,
-                "label": j["result"], "log": j["log"] if key in LOUD else None,
+                "label": j["result"], "log": j["log"] if key in LOUD else None, "freed": j.get("freed"),
             }
         )  # fmt: skip
     newest = lambda r: (-r["at"].timestamp(), r["uid"])  # noqa: E731

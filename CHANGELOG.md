@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.34.0] - 2026-12-20
+
+### Added
+
+- **What a GC freed.** An ended garbage collection started by Backup Sentinel shows in the table of the tab *Run*,
+  in brackets, the space it freed as PBS counted it and, where there is any, what becomes free only after PBS's
+  24-hour grace (chunks unused but not removable yet; a later GC takes them). The hover of the GC's bar in the
+  timeline says the same. The numbers are read once when the GC ends: the exact counts of the datastore's GC status
+  while it is still that run's, else the summary at the end of the task log. GCs of the last 35 days are filled in
+  as far as PBS still tells; where it does not, nothing is shown (migration 56, `conductor_tasks.gc_removed_bytes`
+  and `gc_pending_bytes`).
+
 ## [v4.33.0] - 2026-12-17
 
 ### Added
