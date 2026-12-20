@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.45.0] - 2026-12-20
+
+### Added
+
+- **The DNS refusal switch also answers time requests.** A VM that sets its clock at boot waits for a time
+  server nobody plays on the isolated test network. With the switch on, the helper answers NTP requests that
+  reach it with its own time, in the asked server's name. This helps where the VM has its time server entered
+  as an address; a server entered by name is refused like every other name. The run's tooltip counts the
+  answered time requests.
+
+### Fixed
+
+- The translated tooltip changed a word inside a quoted API path ("network-get-interfaces").
+
 ## [v4.44.0] - 2026-12-20
 
 ### Added

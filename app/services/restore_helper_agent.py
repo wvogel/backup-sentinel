@@ -20,7 +20,7 @@ from a validated address, so a caller cannot make dnsmasq run anything.
   POST /probe             {"targets": [{"ip","ports"}], "require_icmp": bool}
                           -> {"<ip>": {"icmp": bool, "tcp": {"<port>": bool}}}
 
-  POST /answer            {"dns": true|false}   -> {"dns": bool, "arp_answers": n, "dns_answers": n}
+  POST /answer            {"dns": true|false}   -> {"dns": bool, "arp_answers": n, "dns_answers": n, "ntp_answers": n}
   POST /seen              {"macs": ["<mac>", …]}
                           -> {"<mac>": ["<ip>", …]}: the IPv4 addresses each of these
                              network cards used on the sandbox leg, heard in its ARP
@@ -157,7 +157,7 @@ def seen_addresses(macs: list) -> dict[str, list[str]]:
 # in for whatever the guest takes for its gateway or name server: it answers the guest's ARP question for
 # that address with its own card, and answers every DNS query that then arrives with "no such name". Nothing
 # else is answered or passed on; there is still no way out of the sandbox.
-_answer = {"dns": False, "arp_answers": 0, "dns_answers": 0}
+_answer = {"dns": False, "arp_answers": 0, "dns_answers": 0, "ntp_answers": 0}
 
 
 def answer_state(dns: object = None) -> dict:
@@ -197,11 +197,11 @@ def _ip_checksum(header: bytes) -> int:
     return ~total & 0xFFFF
 
 
-def dns_refusal(frame: bytes, own_mac: bytes, own_ips=()) -> bytes | None:
-    """The answer "no such name" (NXDOMAIN) to a DNS query the guest sent to our card for some other
-    address, as a whole Ethernet frame in that address's name; None for anything else (not to our card, not
-    IPv4/UDP to port 53, a fragment, not a query, or meant for one of our own addresses)."""
-    if len(frame) < 54 or frame[0:6] != own_mac or frame[12:14] != b"\x08\x00" or frame[14] >> 4 != 4:
+def _udp_asked(frame: bytes, own_mac: bytes, own_ips, port: int, least: int):
+    """``(src, dst, start of the UDP header)`` of a UDP packet to ``port`` that the guest sent to our card for
+    some other address; None for anything else (not to our card, not IPv4/UDP to that port, a fragment,
+    shorter than ``least`` bytes of content, or meant for one of our own addresses)."""
+    if len(frame) < 42 + least or frame[0:6] != own_mac or frame[12:14] != b"\x08\x00" or frame[14] >> 4 != 4:
         return None
     ihl = (frame[14] & 0x0F) * 4
     if ihl < 20 or frame[23] != 17 or int.from_bytes(frame[20:22], "big") & 0x3FFF:
@@ -210,8 +210,28 @@ def dns_refusal(frame: bytes, own_mac: bytes, own_ips=()) -> bytes | None:
     if ".".join(str(b) for b in dst) in own_ips:
         return None
     udp = 14 + ihl
-    if len(frame) < udp + 8 + 12 or frame[udp + 2 : udp + 4] != b"\x00\x35":
+    if len(frame) < udp + 8 + least or frame[udp + 2 : udp + 4] != port.to_bytes(2, "big"):
         return None
+    return src, dst, udp
+
+
+def _udp_reply(frame: bytes, own_mac: bytes, src: bytes, dst: bytes, udp: int, answer: bytes) -> bytes:
+    """``answer`` as a whole Ethernet frame back to the asker, in the asked address's name."""
+    udp_out = frame[udp + 2 : udp + 4] + frame[udp : udp + 2] + (8 + len(answer)).to_bytes(2, "big") + b"\x00\x00"
+    udp_out += answer
+    head = b"\x45\x00" + (20 + len(udp_out)).to_bytes(2, "big") + b"\x00\x00\x40\x00\x40\x11\x00\x00" + dst + src
+    head = head[:10] + _ip_checksum(head).to_bytes(2, "big") + head[12:]
+    return frame[6:12] + own_mac + b"\x08\x00" + head + udp_out
+
+
+def dns_refusal(frame: bytes, own_mac: bytes, own_ips=()) -> bytes | None:
+    """The answer "no such name" (NXDOMAIN) to a DNS query the guest sent to our card for some other
+    address, as a whole Ethernet frame in that address's name; None for anything else (not to our card, not
+    IPv4/UDP to port 53, a fragment, not a query, or meant for one of our own addresses)."""
+    asked_of = _udp_asked(frame, own_mac, own_ips, 53, 12)
+    if not asked_of:
+        return None
+    src, dst, udp = asked_of
     query = frame[udp + 8 : udp + int.from_bytes(frame[udp + 4 : udp + 6], "big")]
     if len(query) < 12 or query[2] & 0x80:
         return None
@@ -222,10 +242,30 @@ def dns_refusal(frame: bytes, own_mac: bytes, own_ips=()) -> bytes | None:
         asked = query[12 : end + 5]
     flags = bytes([0x80 | (query[2] & 0x79), 0x80 | 3])  # answer; opcode and RD as asked; recursion; NXDOMAIN
     answer = query[0:2] + flags + (b"\x00\x01" if asked else b"\x00\x00") + b"\x00" * 6 + asked
-    udp_out = b"\x00\x35" + frame[udp : udp + 2] + (8 + len(answer)).to_bytes(2, "big") + b"\x00\x00" + answer
-    head = b"\x45\x00" + (20 + len(udp_out)).to_bytes(2, "big") + b"\x00\x00\x40\x00\x40\x11\x00\x00" + dst + src
-    head = head[:10] + _ip_checksum(head).to_bytes(2, "big") + head[12:]
-    return frame[6:12] + own_mac + b"\x08\x00" + head + udp_out
+    return _udp_reply(frame, own_mac, src, dst, udp, answer)
+
+
+_NTP_EPOCH = 2208988800  # seconds from 1900 (NTP) to 1970 (Unix)
+
+
+def ntp_answer(frame: bytes, own_mac: bytes, own_ips=(), now: float = 0.0) -> bytes | None:
+    """A time server's answer, with our clock (``now``, Unix seconds), to a time request (NTP, client mode)
+    the guest sent to our card for some other address, as a whole Ethernet frame in that address's name;
+    None for anything else. A guest that waits at boot for its clock gets it at once."""
+    asked_of = _udp_asked(frame, own_mac, own_ips, 123, 48)
+    if not asked_of:
+        return None
+    src, dst, udp = asked_of
+    ask = frame[udp + 8 : udp + 56]
+    version = (ask[0] >> 3) & 7
+    if ask[0] & 7 != 3 or not 1 <= version <= 4:
+        return None
+    stamp = int((now + _NTP_EPOCH) * 2**32).to_bytes(8, "big")
+    # no leap warning, the asker's version, server; stratum 2; the asker's poll; precision 2^-20 s;
+    # root delay 0, root dispersion ~15 ms; reference: a local clock; origin: the asker's transmit time
+    answer = bytes([(version << 3) | 4, 2, ask[2], 0xEC]) + b"\x00" * 4 + b"\x00\x00\x04\x00" + b"\x7f\x7f\x01\x00"
+    answer += stamp + ask[40:48] + stamp + stamp
+    return _udp_reply(frame, own_mac, src, dst, udp, answer)
 
 
 def _own_mac(iface: str) -> bytes:
@@ -272,8 +312,9 @@ def _listen(iface: str = SBX_IFACE) -> None:
 
 
 def _answer_dns(iface: str = SBX_IFACE) -> None:
-    """While the answering is on: say "no such name" to every DNS query that reaches our card on the sandbox
-    leg for an address that is not ours. Never ends; idle while it is off."""
+    """While the answering is on: say "no such name" to every DNS query, and tell every time request (NTP)
+    our time, that reaches our card on the sandbox leg for an address that is not ours. Never ends; idle while
+    it is off."""
     import time
 
     while True:
@@ -284,10 +325,13 @@ def _answer_dns(iface: str = SBX_IFACE) -> None:
                     frame, addr = sock.recvfrom(2048)
                     if not _answer["dns"] or (len(addr) > 2 and addr[2] == _PACKET_OUTGOING):
                         continue
-                    reply = dns_refusal(frame, _own_mac(iface), _own_ips(iface))
-                    if reply:
-                        sock.send(reply)
-                        _answer["dns_answers"] += 1
+                    mac, ours = _own_mac(iface), _own_ips(iface)
+                    for build, count in ((dns_refusal, "dns_answers"), (ntp_answer, "ntp_answers")):
+                        reply = build(frame, mac, ours, time.time()) if build is ntp_answer else build(frame, mac, ours)
+                        if reply:
+                            sock.send(reply)
+                            _answer[count] += 1
+                            break
         except OSError:
             time.sleep(2)
 

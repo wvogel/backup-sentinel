@@ -79,6 +79,38 @@ def test_anything_else_is_left_alone():
     assert agent.dns_refusal(_query()[:40], OWN) is None
 
 
+def _time_request(mode=3, version=4, dport=123, dst=(192, 0, 2, 7)):
+    ntp = bytes([(version << 3) | mode, 0, 6, 0]) + bytes(36) + b"\xaa\xbb\xcc\xdd\x01\x02\x03\x04"
+    udp = (50123).to_bytes(2, "big") + dport.to_bytes(2, "big") + (8 + len(ntp)).to_bytes(2, "big") + b"\x00\x00" + ntp
+    ip = b"\x45\x00" + (20 + len(udp)).to_bytes(2, "big") + b"\x00\x01\x00\x00\x40\x11\x00\x00"
+    return OWN + GUEST + b"\x08\x00" + ip + bytes([10, 9, 0, 5]) + bytes(dst) + udp
+
+
+def test_a_time_request_is_answered_with_our_time_in_the_asked_servers_name():
+    reply = agent.ntp_answer(_time_request(), OWN, (), now=1_800_000_000.5)
+    assert reply[0:6] == GUEST and reply[6:12] == OWN
+    ip = reply[14:34]
+    assert ip[12:16] == bytes([192, 0, 2, 7]) and ip[16:20] == bytes([10, 9, 0, 5])
+    assert agent._ip_checksum(ip) == 0
+    assert reply[34:36] == (123).to_bytes(2, "big") and reply[36:38] == (50123).to_bytes(2, "big")
+    ntp = reply[42:]
+    assert len(ntp) == 48
+    assert ntp[0] == (4 << 3) | 4 and ntp[1] == 2 and ntp[2] == 6  # server, version as asked; stratum 2; poll kept
+    assert ntp[24:32] == b"\xaa\xbb\xcc\xdd\x01\x02\x03\x04"  # origin: the asker's own transmit time
+    seconds = int.from_bytes(ntp[40:44], "big")
+    assert seconds == 1_800_000_000 + 2_208_988_800 and ntp[44] == 0x80  # our clock, half a second
+    assert ntp[32:40] == ntp[40:48]
+
+
+def test_only_a_clients_time_request_is_answered():
+    assert agent.ntp_answer(_time_request(mode=4), OWN, (), 1.0) is None  # a server's answer
+    assert agent.ntp_answer(_time_request(mode=1), OWN, (), 1.0) is None  # a peer
+    assert agent.ntp_answer(_time_request(dport=124), OWN, (), 1.0) is None
+    assert agent.ntp_answer(_time_request(), OWN, {"192.0.2.7"}, 1.0) is None  # meant for one of our addresses
+    assert agent.ntp_answer(_time_request()[:60], OWN, (), 1.0) is None  # cut short
+    assert agent.dns_refusal(_time_request(), OWN) is None
+
+
 def test_off_unless_switched_on():
     assert agent.answer_state()["dns"] is False
     try:
@@ -92,3 +124,16 @@ def test_the_note_reads_in_the_readers_language():
     note = "12 name lookups answered with no such name"
     assert localize(note, lambda k, **kw: tl("en", k, **kw)) == note
     assert localize(note, lambda k, **kw: tl("de", k, **kw)) == "12 Namensanfragen mit „gibt es nicht“ beantwortet"
+
+
+def test_the_note_counts_time_requests_too():
+    note = "3 name lookups answered with no such name, 4 time requests answered"
+    assert localize(note, lambda k, **kw: tl("en", k, **kw)) == note
+    said = localize(note, lambda k, **kw: tl("de", k, **kw))
+    assert said == "3 Namensanfragen mit „gibt es nicht“ beantwortet, 4 Zeitanfragen beantwortet"
+
+
+def test_a_quoted_api_path_keeps_its_words():
+    note = "last answer: HTTP 500 for /qemu/9000/agent/network-get-interfaces: not running; interfaces: none"
+    said = localize(note, lambda k, **kw: tl("de", k, **kw))
+    assert "network-get-interfaces:" in said and "; interfaces: " not in said

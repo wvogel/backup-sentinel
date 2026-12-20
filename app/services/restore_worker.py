@@ -244,6 +244,8 @@ def _probe_loop(
         answered = _answer_dns(server, plan)  # also switches it on again after a resume
         if answered is not None:
             dns["said"] = f"{answered.get('dns_answers', 0)} name lookups answered with no such name"
+            if answered.get("ntp_answers"):
+                dns["said"] += f", {answered['ntp_answers']} time requests answered"
         if run_id is not None and plan.guest_type != "lxc" and pass_start >= next_shot:
             next_shot = pass_start + SCREEN_EVERY_S
             _screenshot(server, plan, run_id, None if untimed else pass_start - boot_at)

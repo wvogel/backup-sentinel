@@ -23,7 +23,7 @@ _PHRASES: tuple[tuple[re.Pattern[str], str], ...] = tuple(
         (r"no answer after (?P<took>\d+\.\d) s \(limit (?P<limit>[\d.]+) s\)", "restore.note_no_answer"),
         (r"answered in (?P<took>\d+\.\d) s", "restore.note_answered"),
         (r"VM config MACs: ", "restore.note_macs"),
-        (r"interfaces: ", "restore.note_interfaces"),
+        (r"(?<=; )interfaces: ", "restore.note_interfaces"),
         (r" -> no usable IPv4 \(loopback and 169\.254\.x\.x do not count\)", "restore.note_no_ipv4"),
         (
             rf"address heard on the sandbox network \(ARP\): (?P<ips>[0-9.:, ]+?) {_T} after the start",
@@ -31,6 +31,7 @@ _PHRASES: tuple[tuple[re.Pattern[str], str], ...] = tuple(
         ),
         (r"address heard on the sandbox network \(ARP\): (?P<ips>[0-9.:, ]+)", "restore.note_heard"),
         (r"(?P<n>\d+) name lookups answered with no such name", "restore.note_dns_answered"),
+        (r"(?P<n>\d+) time requests answered", "restore.note_ntp_answered"),
         (rf"working until {_T} after the start", "restore.note_working_until"),
         (rf"\(last {_LOAD}\)", "restore.note_last_load"),
         (rf"; then quiet \({_LOAD}\)", "restore.note_then_quiet"),
