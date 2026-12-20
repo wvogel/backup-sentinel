@@ -152,6 +152,8 @@ def green_check_labels(checks: dict[str, Any]) -> list[str]:
 SINCE_BOOT = "since_boot"
 # Key for what the guest agent of the restored VM said during the test (one line of text).
 AGENT_NOTE = "agent"
+# Key for what the host measured of the guest's work while the test waited (one line of text).
+ACTIVITY_NOTE = "activity"
 
 
 def note_first_green(times: dict[str, int], checks: Any, seconds: float) -> None:

@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.38.0] - 2026-12-20
+
+### Changed
+
+- **A restore test waits for a guest that is working.** The probe window (5 minutes unless set per VM) is now
+  the wait for a guest in which nothing happens. While the guest is measurably working — the restore host
+  reports at least half a CPU core in use or 1 MiB/s written — the window starts anew with every pass; 30
+  minutes after the start command the test ends whatever the guest does. Seen live: Windows guests that
+  finished installing updates on the first boot of the restored copy answered nothing for longer than the
+  window and failed on the fallback address. The running test's card says *VM still working*, and the status
+  tooltip of a run says until when the guest worked and with which figures.
+
 ## [v4.37.0] - 2026-12-20
 
 ### Added

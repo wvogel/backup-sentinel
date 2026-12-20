@@ -211,6 +211,7 @@
         if (cd) {
           cd.dataset.remaining = r.countdown ? r.countdown.remaining : "";
           cd.dataset.total = r.countdown ? r.countdown.total : "";
+          cd.dataset.busy = r.countdown && r.countdown.busy ? "1" : "";
           cd.dataset.at = Date.now();
           renderCountdown(cd);
         }
@@ -267,7 +268,7 @@
     const m = Math.floor((left % 3600) / 60);
     const s = String(left % 60).padStart(2, "0");
     const time = h ? `${h}:${String(m).padStart(2, "0")}:${s}` : `${m}:${s}`;
-    cd.querySelector(".js-run-countdown-text").textContent = (cd.dataset.label || "{time}").replace("{time}", time);
+    cd.querySelector(".js-run-countdown-text").textContent = ((cd.dataset.busy && cd.dataset.labelBusy) || cd.dataset.label || "{time}").replace("{time}", time);
     cd.querySelector(".js-run-countdown-fill").style.width = Math.min(100, (100 * (total - left)) / total) + "%";
     cd.hidden = false;
   }

@@ -31,7 +31,7 @@ from app.services.human_format import (
     format_size,
     format_size_coarse,
 )
-from app.services.restore_probe import AGENT_NOTE, green_check_labels
+from app.services.restore_probe import ACTIVITY_NOTE, AGENT_NOTE, green_check_labels
 from app.services.restore_probe import check_chips as restore_check_chips
 from app.services.theme_store import active_theme
 
@@ -95,6 +95,9 @@ def restore_status_tooltip(run: dict) -> str:
     said = checks.get(AGENT_NOTE)
     if isinstance(said, str) and said:
         lines.append(f"Agent: {said}")
+    worked = checks.get(ACTIVITY_NOTE)
+    if isinstance(worked, str) and worked:
+        lines.append(f"VM: {worked}")
     return (head + "\n" + "\n".join(lines)).strip() if lines else head
 
 
@@ -146,7 +149,7 @@ def restore_disk_fills(run: dict) -> dict[str, int] | None:
 
 def restore_probe_countdown(run: dict, now: datetime | None = None) -> dict | None:
     """Live countdown of the reachability window while a run boots/probes:
-    ``{"remaining", "total", "text", "pct"}`` (pct = share already elapsed), or
+    ``{"remaining", "total", "text", "pct", "busy"}`` (pct = share already elapsed), or
     None when no window is open. ``text`` is m:ss (h:mm:ss from an hour)."""
     if run.get("status") != "running" or run.get("phase") not in ("booting", "probing"):
         return None
@@ -164,6 +167,8 @@ def restore_probe_countdown(run: dict, now: datetime | None = None) -> dict | No
         "total": int(total),
         "text": text,
         "pct": round(min(100.0, max(0.0, 100 * (1 - remaining / total))), 1),
+        # the guest is measurably working: the test waits on, to the hard end at most
+        "busy": isinstance(run.get("checks"), dict) and run["checks"].get("busy") is True,
     }
 
 

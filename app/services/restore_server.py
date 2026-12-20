@@ -1892,6 +1892,35 @@ class RestoreServer:
             return False
         return isinstance(st, dict) and st.get("status") == "running"
 
+    def guest_activity(self, vmid: int, guest_type: str = "qemu") -> dict[str, float] | None:
+        """How hard the guest works right now, seen from the host: ``{"cores", "write_bps"}`` — CPU cores in
+        use, and bytes per second written to its disks since the previous call (0 on the first). None when
+        the host gave no figures. A guest that installs updates or is still starting up shows here long
+        before anything in it answers; the test waits on such a guest (`restore_worker._probe_loop`)."""
+        import time
+
+        kind = "lxc" if guest_type == "lxc" else "qemu"
+        try:
+            path = f"/nodes/{self.node()}/{kind}/{int(vmid)}/status/current"
+            st = self.pve.get(path, timeout=AGENT_QUERY_TIMEOUT)
+        except Exception as exc:
+            logger.debug("guest activity unreadable for %s: %s", vmid, exc)
+            return None
+        if not isinstance(st, dict):
+            return None
+        try:
+            cores = float(st.get("cpu") or 0.0) * float(st.get("cpus") or 1)
+            written = float(st.get("diskwrite") or 0)
+        except TypeError, ValueError:
+            return None
+        at = time.monotonic()
+        prev = getattr(self, "_activity_prev", None)
+        self._activity_prev = (int(vmid), at, written)
+        rate = 0.0
+        if prev and prev[0] == int(vmid) and at > prev[1] and written >= prev[2]:
+            rate = (written - prev[2]) / (at - prev[1])
+        return {"cores": cores, "write_bps": rate}
+
     def unlock(self, vmid: int, *, is_lxc: bool = False) -> None:
         """Clear a guest's config ``lock`` over root SSH (``qm``/``pct unlock``).
         A cancelled/aborted ``qmrestore`` leaves the target VM locked ('create'),

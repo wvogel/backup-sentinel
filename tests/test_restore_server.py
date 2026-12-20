@@ -1714,3 +1714,25 @@ def test_list_target_storages_passes_the_timeout_and_falls_back_to_the_config():
     assert [t["storage"] for t in result["targets"]] == ["fast"]
     assert result["pbs"] == 1
     assert [c for c in pve.calls if "storage" in c[0]] == [("/nodes/r1/storage", 5), ("/storage", 5)]
+
+
+def test_guest_activity_is_cores_in_use_and_the_write_rate_since_the_last_look(monkeypatch):
+    import time
+
+    state = {"written": 1000 * 1048576}
+    responses = {
+        "/nodes": [{"node": "r1", "status": "online"}],
+        "/nodes/r1/qemu/9000/status/current": lambda path: {
+            "status": "running",
+            "cpu": 0.25,
+            "cpus": 8,
+            "diskwrite": state["written"],
+        },
+    }
+    srv = _server(responses)
+    clock = {"t": 50.0}
+    monkeypatch.setattr(time, "monotonic", lambda: clock["t"])
+    assert srv.guest_activity(9000) == {"cores": 2.0, "write_bps": 0.0}  # first look: no rate yet
+    clock["t"], state["written"] = 55.0, 1050 * 1048576
+    assert srv.guest_activity(9000) == {"cores": 2.0, "write_bps": 10 * 1048576}
+    assert _server({"/nodes": [{"node": "r1", "status": "online"}]}).guest_activity(9000) is None

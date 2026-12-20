@@ -20,7 +20,7 @@ def _run(**over):
 
 def test_counts_down_and_fills_the_bar():
     cd = restore_probe_countdown(_run(), now=START + timedelta(minutes=2, seconds=30))
-    assert cd == {"remaining": 450, "total": 600, "text": "7:30", "pct": 25.0}
+    assert cd == {"remaining": 450, "total": 600, "text": "7:30", "pct": 25.0, "busy": False}
 
 
 def test_also_runs_while_booting():

@@ -586,6 +586,65 @@ class WorkerTest(unittest.TestCase):
             "no answer after 3.0 s (limit 3 s): timed out",
         )
 
+    def _updating_guest(self, busy_until, up_at, *, window=300):
+        """A guest that works until `busy_until` and answers from `up_at` (None: never): (result, seconds, checks)."""
+        from app.services.restore_worker import _probe_loop
+
+        clock = {"t": 0.0}
+
+        class Srv:
+            def guest_agent_nics(self, vmid):
+                return [("10.250.10.6", 24)] if up_at is not None and clock["t"] >= up_at else []
+
+            def guest_activity(self, vmid, guest_type="qemu"):
+                working = clock["t"] < busy_until
+                return {"cores": 1.2 if working else 0.02, "write_bps": 9e6 if working else 2e4}
+
+            def __getattr__(self, name):
+                return lambda *a, **k: None
+
+        def probe_fn(s, hv, targets):
+            up = targets[0]["ip"] == "10.250.10.6"
+            return {targets[0]["ip"]: {"icmp": up, "arp": up, "ports": {"443": up}}}
+
+        plan = _plan(self.vm_id, primary_ip="100.64.0.200", probe_override=None, first_delay=0, interval=10,
+                     window=window)  # fmt: skip
+        res, checks = _probe_loop(
+            Srv(),
+            plan,
+            now=lambda: clock["t"],
+            sleep=lambda s: clock.__setitem__("t", clock["t"] + s),
+            probe_fn=probe_fn,
+        )
+        return res, clock["t"], checks
+
+    def test_a_guest_that_is_working_is_waited_for_past_the_window(self):
+        # Seen live: a Windows guest finishing its updates on the first boot answered nothing for longer than
+        # the window of 5 minutes, and its test failed on the fallback address.
+        res, waited, checks = self._updating_guest(busy_until=900, up_at=960)
+        self.assertEqual((res, waited), ("passed", 960.0))
+        self.assertNotIn("busy", checks)
+        self.assertEqual(
+            checks["activity"],
+            "working until 14:50 after the start (last 1.2 CPU cores, 8.6 MiB/s written); "
+            "then quiet (0.0 CPU cores, 0.0 MiB/s written)",
+        )
+
+    def test_once_the_guest_is_quiet_the_window_is_all_it_gets(self):
+        res, waited, checks = self._updating_guest(busy_until=600, up_at=None)
+        self.assertEqual((res, waited), ("failed", 890.0))  # last seen working at 590, plus the window
+        res, waited, checks = self._updating_guest(busy_until=0, up_at=None)
+        self.assertEqual((res, waited), ("failed", 300.0))
+        self.assertEqual(checks["activity"], "never seen working (0.0 CPU cores, 0.0 MiB/s written)")
+
+    def test_thirty_minutes_after_the_start_the_test_ends_whatever_the_guest_does(self):
+        res, waited, checks = self._updating_guest(busy_until=10**6, up_at=None)
+        self.assertEqual((res, waited), ("failed", 1800.0))
+        self.assertNotIn("busy", checks)
+        # a window of its own beyond that is kept
+        res, waited, _ = self._updating_guest(busy_until=0, up_at=None, window=2400)
+        self.assertEqual((res, waited), ("failed", 2400.0))
+
     def test_dhcp_ip_is_probed_first_when_the_agent_reports_it(self):
         # Our DHCP handed out .200 and the agent reports it next to the guest's other
         # real IP: .200 goes first, the other real IP is still probed after it.

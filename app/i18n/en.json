@@ -689,6 +689,7 @@
   "restore.phase_booting": "Booting",
   "restore.phase_probing": "Checking reachability",
   "restore.probe_countdown": "Probe window: {time} left",
+  "restore.probe_busy": "VM still working · {time} at most",
   "restore.read_label": "read",
   "restore.queue_idle": "Queue idle",
   "restore.queue_waiting": "Restore tests waiting",

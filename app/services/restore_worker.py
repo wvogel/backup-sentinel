@@ -71,6 +71,31 @@ def owned_vmids() -> set[int]:
     return out
 
 
+# How long a test may last from the VM's start command, whatever the guest does (a longer window of its own
+# is kept). And what counts as "the guest is working": at least half a CPU core in use, or a megabyte per
+# second written. Estimates until real runs say otherwise — every run records what it measured.
+PROBE_HARD_CAP_S = 30 * 60
+BUSY_CORES = 0.5
+BUSY_WRITE_BPS = 1024 * 1024
+
+
+def _busy(server: Any, plan: RunPlan) -> tuple[bool, str]:
+    """Whether the guest is measurably working, and the figures as text ("" when the host gave none)."""
+    read = getattr(server, "guest_activity", None)
+    try:
+        seen = read(plan.restore_vmid, plan.guest_type) if callable(read) else None
+    except Exception as exc:
+        logger.debug("guest activity failed: %s", exc)
+        seen = None
+    if not isinstance(seen, dict):
+        return False, ""
+    cores, rate = float(seen.get("cores") or 0.0), float(seen.get("write_bps") or 0.0)
+    return (
+        cores >= BUSY_CORES or rate >= BUSY_WRITE_BPS,
+        f"{cores:.1f} CPU cores, {rate / 1048576:.1f} MiB/s written",
+    )
+
+
 def _probe_loop(
     server: Any,
     plan: RunPlan,
@@ -92,6 +117,13 @@ def _probe_loop(
     answer when it never did — a test judged on the fallback address alone must say why. ``timed`` are the
     times a run already recorded before the app restarted (a resumed run keeps them). ``boot_at`` NaN: the VM
     was not started for this test (a re-test of a held one), so nothing is timed.
+
+    **How long it waits.** The window (``plan.window``, 5 minutes unless set) is the wait for a guest in which
+    nothing happens. While the guest is measurably working (`_busy`: CPU or disk writes, seen from the host) the
+    window starts anew with every pass — a Windows guest that finishes installing updates on its first boot
+    answers nothing for many minutes and is busy all the while. PROBE_HARD_CAP_S after the start the test ends
+    whatever the guest does. ``checks["busy"]`` says for the live card whether the guest is working right now,
+    ``checks["activity"]`` what was measured.
 
     ``on_first_green`` is called once, right after the first pass in which any
     check (ICMP, ARP or a port) answered — the end of the guest's boot.
@@ -127,6 +159,9 @@ def _probe_loop(
     boot_at = now() if boot_at is None else boot_at
     sleep(plan.first_delay)
     deadline = now() + plan.window
+    started = now() - plan.first_delay if boot_at != boot_at else boot_at
+    hard = max(started + PROBE_HARD_CAP_S, deadline)
+    work = {"busy": False, "last": None, "peak": "", "quiet": ""}
     since_boot: dict[str, int] = dict(timed or {})
     untimed = boot_at != boot_at  # NaN
     agent = {"asked": 0, "note": ""}
@@ -137,6 +172,15 @@ def _probe_loop(
             out[restore_probe.SINCE_BOOT] = dict(since_boot)
         if agent["note"]:
             out[restore_probe.AGENT_NOTE] = agent["note"]
+        if work["busy"]:
+            out["busy"] = True
+        if work["last"] is not None:
+            out[restore_probe.ACTIVITY_NOTE] = (
+                f"working until {restore_probe.fmt_since(work['last'] - started)} after the start"
+                f" (last {work['peak']})" + (f"; then quiet ({work['quiet']})" if work["quiet"] else "")
+            )
+        elif work["quiet"]:
+            out[restore_probe.ACTIVITY_NOTE] = f"never seen working ({work['quiet']})"
         return out
 
     checks: dict[str, Any] = {}
@@ -205,6 +249,19 @@ def _probe_loop(
             result, checks = "limited", {"note": "no target IP yet (no DHCP address, override, or guest agent)"}
         # Persist this pass's checks so the live card can list the ones already
         # green (and the detected IP above) while the window keeps probing.
+        if result != "passed":
+            busy, figures = _busy(server, plan)
+            work["busy"] = busy and now() < hard
+            if busy:
+                work["last"], work["peak"], work["quiet"] = now(), figures, ""
+                deadline = min(now() + plan.window, hard)
+            elif figures:
+                work["quiet"] = figures
+            if run_id is not None:  # the live card counts to the hard end while it works, else to the window's
+                until = hard if work["busy"] else deadline
+                db_restore.update_run(run_id, probe_ends_at=_utcnow() + timedelta(seconds=max(0.0, until - now())))
+        else:
+            work["busy"] = False
         checks = stamped(checks)
         if run_id is not None:
             db_restore.update_run(run_id, checks=checks)
