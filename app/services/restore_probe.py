@@ -170,6 +170,7 @@ SINCE_BOOT = "since_boot"
 AGENT_NOTE = "agent"
 # Key for what the host measured of the guest's work while the test waited (one line of text).
 ACTIVITY_NOTE = "activity"
+DNS_NOTE = "dns"  # a string: how many of the guest's name lookups the helper answered (per-guest switch)
 # Keys for the live card of a running test: the guest's load right now and the agent's state.
 LOAD_NOW = "load"
 AGENT_STATE = "agent_state"

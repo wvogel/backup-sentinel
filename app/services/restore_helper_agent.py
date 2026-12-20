@@ -20,6 +20,7 @@ from a validated address, so a caller cannot make dnsmasq run anything.
   POST /probe             {"targets": [{"ip","ports"}], "require_icmp": bool}
                           -> {"<ip>": {"icmp": bool, "tcp": {"<port>": bool}}}
 
+  POST /answer            {"dns": true|false}   -> {"dns": bool, "arp_answers": n, "dns_answers": n}
   POST /seen              {"macs": ["<mac>", …]}
                           -> {"<mac>": ["<ip>", …]}: the IPv4 addresses each of these
                              network cards used on the sandbox leg, heard in its ARP
@@ -34,6 +35,7 @@ from __future__ import annotations
 import hmac
 import json
 import os
+import re
 import socket
 import subprocess
 import threading
@@ -149,6 +151,101 @@ def seen_addresses(macs: list) -> dict[str, list[str]]:
     return out
 
 
+# --- A quick "no" for the guest's name lookups (off unless the run asks for it) ------------------------
+# On the isolated sandbox leg nobody answers the guest: every name it looks up at boot runs into its
+# timeout (a firewall resolving its VPN peers waits minutes). When the run asks for it, the helper stands
+# in for whatever the guest takes for its gateway or name server: it answers the guest's ARP question for
+# that address with its own card, and answers every DNS query that then arrives with "no such name". Nothing
+# else is answered or passed on; there is still no way out of the sandbox.
+_answer = {"dns": False, "arp_answers": 0, "dns_answers": 0}
+
+
+def answer_state(dns: object = None) -> dict:
+    """Switch the answering on or off (``dns`` true/false; None leaves it) and say how much was answered."""
+    with _seen_lock:
+        if dns is not None:
+            _answer["dns"] = bool(dns)
+        return dict(_answer)
+
+
+def _claimed(ip: str) -> bool:
+    with _seen_lock:
+        return any(ip in heard for heard in _seen.values())
+
+
+def arp_answer(frame: bytes, own_mac: bytes, claimed) -> bytes | None:
+    """The ARP reply "that address is at my card" for a guest's ARP request, or None when it must stay
+    unanswered: an ARP probe or an announcement (the guest asks whether ITS address is free: an answer would
+    be an address conflict), a link-local address, an address some card on the leg has said is its own, or
+    our own question."""
+    if len(frame) < 42 or frame[12:14] != b"\x08\x06" or frame[14:22] != b"\x00\x01\x08\x00\x06\x04\x00\x01":
+        return None
+    asker_mac, asker_ip, wanted = frame[22:28], frame[28:32], frame[38:42]
+    if asker_ip == b"\x00\x00\x00\x00" or asker_ip == wanted or asker_mac == own_mac:
+        return None
+    if wanted[:2] == b"\xa9\xfe" or wanted == b"\x00\x00\x00\x00" or wanted[0] >= 224:
+        return None
+    if claimed(".".join(str(b) for b in wanted)):
+        return None
+    return asker_mac + own_mac + b"\x08\x06\x00\x01\x08\x00\x06\x04\x00\x02" + own_mac + wanted + asker_mac + asker_ip
+
+
+def _ip_checksum(header: bytes) -> int:
+    total = sum(int.from_bytes(header[i : i + 2], "big") for i in range(0, len(header), 2))
+    while total >> 16:
+        total = (total & 0xFFFF) + (total >> 16)
+    return ~total & 0xFFFF
+
+
+def dns_refusal(frame: bytes, own_mac: bytes, own_ips=()) -> bytes | None:
+    """The answer "no such name" (NXDOMAIN) to a DNS query the guest sent to our card for some other
+    address, as a whole Ethernet frame in that address's name; None for anything else (not to our card, not
+    IPv4/UDP to port 53, a fragment, not a query, or meant for one of our own addresses)."""
+    if len(frame) < 54 or frame[0:6] != own_mac or frame[12:14] != b"\x08\x00" or frame[14] >> 4 != 4:
+        return None
+    ihl = (frame[14] & 0x0F) * 4
+    if ihl < 20 or frame[23] != 17 or int.from_bytes(frame[20:22], "big") & 0x3FFF:
+        return None
+    src, dst = frame[26:30], frame[30:34]
+    if ".".join(str(b) for b in dst) in own_ips:
+        return None
+    udp = 14 + ihl
+    if len(frame) < udp + 8 + 12 or frame[udp + 2 : udp + 4] != b"\x00\x35":
+        return None
+    query = frame[udp + 8 : udp + int.from_bytes(frame[udp + 4 : udp + 6], "big")]
+    if len(query) < 12 or query[2] & 0x80:
+        return None
+    end, asked = 12, b""
+    while end < len(query) and query[end] and query[end] < 64:  # the first question's name, label by label
+        end += 1 + query[end]
+    if int.from_bytes(query[4:6], "big") and end + 5 <= len(query) and query[end] == 0:
+        asked = query[12 : end + 5]
+    flags = bytes([0x80 | (query[2] & 0x79), 0x80 | 3])  # answer; opcode and RD as asked; recursion; NXDOMAIN
+    answer = query[0:2] + flags + (b"\x00\x01" if asked else b"\x00\x00") + b"\x00" * 6 + asked
+    udp_out = b"\x00\x35" + frame[udp : udp + 2] + (8 + len(answer)).to_bytes(2, "big") + b"\x00\x00" + answer
+    head = b"\x45\x00" + (20 + len(udp_out)).to_bytes(2, "big") + b"\x00\x00\x40\x00\x40\x11\x00\x00" + dst + src
+    head = head[:10] + _ip_checksum(head).to_bytes(2, "big") + head[12:]
+    return frame[6:12] + own_mac + b"\x08\x00" + head + udp_out
+
+
+def _own_mac(iface: str) -> bytes:
+    with open(f"/sys/class/net/{iface}/address") as fh:
+        return bytes.fromhex(fh.read().strip().replace(":", ""))
+
+
+_own_ips_cache: dict = {"at": 0.0, "ips": frozenset()}
+
+
+def _own_ips(iface: str) -> frozenset:
+    """Our own IPv4 addresses on the leg (read again every few seconds: the probe adds some)."""
+    import time
+
+    if time.time() - _own_ips_cache["at"] > 5:
+        out = subprocess.run(["ip", "-4", "-o", "addr", "show", "dev", iface], capture_output=True, text=True).stdout
+        _own_ips_cache.update(at=time.time(), ips=frozenset(re.findall(r"inet (\d+\.\d+\.\d+\.\d+)", out)))
+    return _own_ips_cache["ips"]
+
+
 def _listen(iface: str = SBX_IFACE) -> None:
     """Hear every ARP packet on the sandbox leg (never the management leg: that is the real network). Our
     own packets are left out. Retries while the interface is not there yet; never ends."""
@@ -165,6 +262,32 @@ def _listen(iface: str = SBX_IFACE) -> None:
                     claim = arp_claim(frame)
                     if claim:
                         note_claim(claim[0], claim[1], time.time())
+                    if _answer["dns"]:
+                        reply = arp_answer(frame, _own_mac(iface), _claimed)
+                        if reply:
+                            sock.send(reply)
+                            _answer["arp_answers"] += 1
+        except OSError:
+            time.sleep(2)
+
+
+def _answer_dns(iface: str = SBX_IFACE) -> None:
+    """While the answering is on: say "no such name" to every DNS query that reaches our card on the sandbox
+    leg for an address that is not ours. Never ends; idle while it is off."""
+    import time
+
+    while True:
+        try:
+            with socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(0x0800)) as sock:
+                sock.bind((iface, 0x0800))
+                while True:
+                    frame, addr = sock.recvfrom(2048)
+                    if not _answer["dns"] or (len(addr) > 2 and addr[2] == _PACKET_OUTGOING):
+                        continue
+                    reply = dns_refusal(frame, _own_mac(iface), _own_ips(iface))
+                    if reply:
+                        sock.send(reply)
+                        _answer["dns_answers"] += 1
         except OSError:
             time.sleep(2)
 
@@ -396,6 +519,8 @@ class _Handler(BaseHTTPRequestHandler):
             elif self.path == "/probe":
                 b = self._body()
                 self._send(200, probe_targets(b.get("targets") or [], b.get("require_icmp", True)))
+            elif self.path == "/answer":
+                self._send(200, answer_state(self._body().get("dns")))
             elif self.path == "/seen":
                 macs = self._body().get("macs")
                 self._send(200, seen_addresses(macs if isinstance(macs, list) else []))
@@ -414,6 +539,7 @@ class _Handler(BaseHTTPRequestHandler):
 def serve(port: int = AGENT_PORT) -> None:
     # The helper VM exists for one test run; the agent has to answer on its management leg, token-protected.
     threading.Thread(target=_listen, daemon=True).start()
+    threading.Thread(target=_answer_dns, daemon=True).start()
     ThreadingHTTPServer(("0.0.0.0", port), _Handler).serve_forever()  # nosec B104
 
 

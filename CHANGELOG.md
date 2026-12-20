@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.44.0] - 2026-12-20
+
+### Added
+
+- **DNS refusal for a restore test (switch per VM, off by default).** On the isolated test network a VM's name
+  lookups run into their timeout; a firewall resolving its VPN peers at boot waits minutes. With the switch on,
+  the helper container stands in for the VM's gateway on the test network (it answers the VM's ARP question
+  with its own card) and answers every DNS query that then arrives at once with "no such name". Nothing else
+  is answered and nothing leaves the sandbox; questions about the VM's own address stay unanswered, so there
+  is no address conflict. The run's tooltip says how many lookups were answered.
+
 ## [v4.43.1] - 2026-12-20
 
 ### Fixed

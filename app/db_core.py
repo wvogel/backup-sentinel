@@ -226,6 +226,9 @@ def init_db() -> None:
             cur.execute("ALTER TABLE vm_policies ADD COLUMN IF NOT EXISTS next_run_at TIMESTAMPTZ")
             cur.execute("ALTER TABLE vm_policies ADD COLUMN IF NOT EXISTS probe_window_seconds INTEGER")
             cur.execute("ALTER TABLE vm_policies ADD COLUMN IF NOT EXISTS probe_first_delay_seconds INTEGER")
+            cur.execute(
+                "ALTER TABLE vm_policies ADD COLUMN IF NOT EXISTS probe_dns_answer BOOLEAN NOT NULL DEFAULT FALSE"
+            )
             cur.execute("ALTER TABLE vm_policies ADD COLUMN IF NOT EXISTS probe_interval_seconds INTEGER")
             cur.execute("ALTER TABLE vm_policies ADD COLUMN IF NOT EXISTS stall_backstop_factor REAL")
             cur.execute(

@@ -35,6 +35,7 @@ from app.services.restore_probe import (
     ACTIVITY_NOTE,
     AGENT_NOTE,
     AGENT_STATE,
+    DNS_NOTE,
     LOAD_NOW,
     SINCE_BOOT,
     fmt_since,
@@ -110,6 +111,9 @@ def restore_status_tooltip(run: dict) -> str:
     said = checks.get(AGENT_NOTE)
     if isinstance(said, str) and said:
         lines.append(f"{t('restore.note_agent')}: {localize(said, t)}")
+    lookups = checks.get(DNS_NOTE)
+    if isinstance(lookups, str) and lookups:
+        lines.append(f"DNS: {localize(lookups, t)}")
     worked = checks.get(ACTIVITY_NOTE)
     if isinstance(worked, str) and worked:
         lines.append(f"VM: {localize(worked, t)}")

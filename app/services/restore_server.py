@@ -2206,6 +2206,19 @@ class RestoreServer:
     # answers it directly.
     WIRE_PREFIX = 30
 
+    def answer_dns(self, mgmt_ip: str) -> dict[str, int] | None:
+        """Have the helper answer the guest's name lookups on the sandbox network with "no such name" (see
+        the helper agent), and say how much it has answered: ``{"arp_answers", "dns_answers"}``. Switching it
+        on again changes nothing. None when the helper cannot (an older one, not reachable)."""
+        try:
+            said = self._agent_post(mgmt_ip, "/answer", {"dns": True}, timeout=AGENT_QUERY_TIMEOUT)
+        except Exception as exc:
+            logger.debug("helper does not answer DNS: %s", exc)
+            return None
+        if not isinstance(said, dict) or not said.get("dns"):
+            return None
+        return {k: int(said.get(k) or 0) for k in ("arp_answers", "dns_answers")}
+
     def wire_nics(self, vmid: int, mgmt_ip: str) -> list[tuple[str, int]]:
         """IPv4 addresses the restored VM's network cards used on the sandbox network, as the helper heard
         them in the VM's ARP packets: ``[(ip, WIRE_PREFIX)]``, most recent first. Needs no guest agent in the

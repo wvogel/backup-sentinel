@@ -30,6 +30,7 @@ _PHRASES: tuple[tuple[re.Pattern[str], str], ...] = tuple(
             "restore.note_heard_at",
         ),
         (r"address heard on the sandbox network \(ARP\): (?P<ips>[0-9.:, ]+)", "restore.note_heard"),
+        (r"(?P<n>\d+) name lookups answered with no such name", "restore.note_dns_answered"),
         (rf"working until {_T} after the start", "restore.note_working_until"),
         (rf"\(last {_LOAD}\)", "restore.note_last_load"),
         (rf"; then quiet \({_LOAD}\)", "restore.note_then_quiet"),

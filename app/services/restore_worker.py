@@ -41,6 +41,7 @@ class RunPlan:
     probe_override: str | None = None  # operator-set probe IP (CIDR); when set, the prober uses exactly it (stur)
     label: str = ""  # cluster+VM name for the restore VM and helper, so vmids 9000/9001 are identifiable
     require_icmp: bool = True
+    dns_answer: bool = False  # the helper answers the guest's name lookups with "no such name" (per-guest switch)
     tcp_ports: list[int] = field(default_factory=list)
     hold_on_failure: bool = False
     retry_days: int = 7
@@ -115,6 +116,20 @@ def _screenshot(server: Any, plan: RunPlan, run_id: int, since_boot: float | Non
         logger.debug("screen picture of run %s not kept: %s", run_id, exc)
 
 
+def _answer_dns(server: Any, plan: RunPlan) -> dict[str, int] | None:
+    """Per-guest switch: have the helper answer the guest's name lookups (`RestoreServer.answer_dns`). An
+    extra: a helper that cannot leaves the test as it is."""
+    ask = getattr(server, "answer_dns", None)
+    if not plan.dns_answer or not callable(ask):
+        return None
+    try:
+        said = ask(plan.mgmt_ip)
+    except Exception as exc:
+        logger.debug("sandbox DNS answers not switched on: %s", exc)
+        return None
+    return said if isinstance(said, dict) else None
+
+
 def _probe_loop(
     server: Any,
     plan: RunPlan,
@@ -185,6 +200,7 @@ def _probe_loop(
     untimed = boot_at != boot_at  # NaN
     agent: dict[str, Any] = {"asked": 0, "note": "", "state": ""}
     wire: dict[str, Any] = {"ips": [], "note": ""}  # the address heard on the sandbox network (ARP)
+    dns: dict[str, Any] = {"said": ""}  # what the helper answered of the guest's name lookups
 
     def stamped(found: dict[str, Any]) -> dict[str, Any]:
         out = dict(found)
@@ -192,6 +208,8 @@ def _probe_loop(
             out[restore_probe.SINCE_BOOT] = dict(since_boot)
         if agent["note"] or wire["note"]:
             out[restore_probe.AGENT_NOTE] = "; ".join(n for n in (agent["note"], wire["note"]) if n)
+        if dns["said"]:
+            out[restore_probe.DNS_NOTE] = dns["said"]
         if work["busy"]:
             out["busy"] = True
         # For the live card only (lists and words, so nothing takes them for a probe result): the guest's load
@@ -223,6 +241,9 @@ def _probe_loop(
         pass_start = now()
         if should_cancel and should_cancel():
             raise RestoreCancelled("restore cancelled by operator")
+        answered = _answer_dns(server, plan)  # also switches it on again after a resume
+        if answered is not None:
+            dns["said"] = f"{answered.get('dns_answers', 0)} name lookups answered with no such name"
         if run_id is not None and plan.guest_type != "lxc" and pass_start >= next_shot:
             next_shot = pass_start + SCREEN_EVERY_S
             _screenshot(server, plan, run_id, None if untimed else pass_start - boot_at)
@@ -445,6 +466,7 @@ def execute(
         # "booting" runs from the start command until the first check turns green;
         # from there on it is "probing" (no green at all: see the phase close below).
         _enter_phase("booting")
+        _answer_dns(server, plan)  # before the guest boots: its first lookups come within seconds
         boot_at = now()
         server.start_lxc(plan.restore_vmid) if _is_lxc else server.start(plan.restore_vmid)
         _boot["started"] = True

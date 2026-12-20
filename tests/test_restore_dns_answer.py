@@ -1,0 +1,94 @@
+"""The helper's quick "no such name" for a guest's name lookups on the sandbox leg (per-guest switch)."""
+
+from app.i18n import tl
+from app.services import restore_helper_agent as agent
+from app.services.restore_notes import localize
+
+OWN = bytes.fromhex("020000000001")
+GUEST = bytes.fromhex("0a0b0c0d0e0f")
+
+
+def _arp(sender_ip, target_ip, op=1, mac=GUEST):
+    return (
+        b"\xff" * 6 + mac + b"\x08\x06\x00\x01\x08\x00\x06\x04\x00" + bytes([op]) + mac + bytes(sender_ip) + bytes(6)
+    ) + bytes(target_ip)
+
+
+def _never(ip):
+    return False
+
+
+def test_the_guests_question_for_its_gateway_is_answered_with_our_card():
+    reply = agent.arp_answer(_arp([10, 9, 0, 5], [10, 9, 0, 1]), OWN, _never)
+    assert reply[0:6] == GUEST and reply[6:12] == OWN  # to the guest, from us
+    assert reply[20:22] == b"\x00\x02"  # an ARP reply
+    assert reply[22:28] == OWN and reply[28:32] == bytes([10, 9, 0, 1])  # "10.9.0.1 is at our card"
+    assert reply[32:38] == GUEST and reply[38:42] == bytes([10, 9, 0, 5])
+
+
+def test_questions_about_the_guests_own_address_stay_unanswered():
+    # an answer would be an address conflict: the guest would not take its address
+    assert agent.arp_answer(_arp([0, 0, 0, 0], [10, 9, 0, 5]), OWN, _never) is None  # ARP probe
+    assert agent.arp_answer(_arp([10, 9, 0, 5], [10, 9, 0, 5]), OWN, _never) is None  # announcement
+    assert agent.arp_answer(_arp([10, 9, 0, 5], [10, 9, 0, 6]), OWN, lambda ip: ip == "10.9.0.6") is None  # claimed
+    assert agent.arp_answer(_arp([10, 9, 0, 5], [169, 254, 1, 1]), OWN, _never) is None
+    assert agent.arp_answer(_arp([10, 9, 0, 5], [10, 9, 0, 1], op=2), OWN, _never) is None  # a reply, not a question
+    assert agent.arp_answer(_arp([10, 9, 0, 254], [10, 9, 0, 1], mac=OWN), OWN, _never) is None  # our own question
+
+
+QUESTION = b"\x03vpn\x07example\x03org\x00\x00\x01\x00\x01"
+
+
+def _query(dst_mac=OWN, dport=53, flags=b"\x01\x00", frag=b"\x00\x00", proto=17):
+    dns = b"\x12\x34" + flags + b"\x00\x01" + b"\x00" * 6 + QUESTION
+    udp = (40000).to_bytes(2, "big") + dport.to_bytes(2, "big") + (8 + len(dns)).to_bytes(2, "big") + b"\x00\x00" + dns
+    ip = (
+        b"\x45\x00"
+        + (20 + len(udp)).to_bytes(2, "big")
+        + b"\x00\x01"
+        + frag
+        + bytes([64, proto])
+        + b"\x00\x00"
+        + bytes([10, 9, 0, 5])
+        + bytes([9, 9, 9, 9])
+    )
+    return dst_mac + GUEST + b"\x08\x00" + ip + udp
+
+
+def test_a_name_lookup_is_answered_no_such_name_in_the_asked_servers_name():
+    reply = agent.dns_refusal(_query(), OWN)
+    assert reply[0:6] == GUEST and reply[6:12] == OWN
+    ip = reply[14:34]
+    assert ip[12:16] == bytes([9, 9, 9, 9]) and ip[16:20] == bytes([10, 9, 0, 5])  # from the asked server
+    assert agent._ip_checksum(ip) == 0  # a correct header sums to zero
+    assert reply[34:36] == b"\x00\x35" and reply[36:38] == (40000).to_bytes(2, "big")
+    dns = reply[42:]
+    assert dns[0:2] == b"\x12\x34"
+    assert dns[2] & 0x80 and dns[2] & 0x01  # an answer; recursion desired as asked
+    assert dns[3] & 0x0F == 3  # NXDOMAIN
+    assert dns[4:6] == b"\x00\x01" and dns[12:] == QUESTION
+
+
+def test_anything_else_is_left_alone():
+    assert agent.dns_refusal(_query(dst_mac=b"\xff" * 6), OWN) is None  # not to our card
+    assert agent.dns_refusal(_query(dport=123), OWN) is None  # not DNS
+    assert agent.dns_refusal(_query(proto=6), OWN) is None  # TCP
+    assert agent.dns_refusal(_query(frag=b"\x20\x00"), OWN) is None  # a fragment
+    assert agent.dns_refusal(_query(flags=b"\x81\x80"), OWN) is None  # an answer, not a query
+    assert agent.dns_refusal(_query(), OWN, own_ips={"9.9.9.9"}) is None  # meant for one of our own addresses
+    assert agent.dns_refusal(_query()[:40], OWN) is None
+
+
+def test_off_unless_switched_on():
+    assert agent.answer_state()["dns"] is False
+    try:
+        assert agent.answer_state(True)["dns"] is True
+        assert agent.answer_state()["dns"] is True  # asking again leaves it
+    finally:
+        agent.answer_state(False)
+
+
+def test_the_note_reads_in_the_readers_language():
+    note = "12 name lookups answered with no such name"
+    assert localize(note, lambda k, **kw: tl("en", k, **kw)) == note
+    assert localize(note, lambda k, **kw: tl("de", k, **kw)) == "12 Namensanfragen mit „gibt es nicht“ beantwortet"

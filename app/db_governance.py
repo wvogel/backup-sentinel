@@ -109,6 +109,7 @@ def vm_governance_rows(cluster_id: int | None = None) -> list[dict[str, Any]]:
             COALESCE(p.auto_restore_enabled, FALSE) AS auto_restore_enabled,
             COALESCE(p.restore_cadence, 'half_year') AS restore_cadence,
             COALESCE(p.probe_require_icmp, TRUE) AS probe_require_icmp,
+            COALESCE(p.probe_dns_answer, FALSE) AS probe_dns_answer,
             COALESCE(p.hold_on_failure, FALSE) AS hold_on_failure,
             COALESCE(p.restore_retry_days, 7) AS restore_retry_days,
             p.probe_primary_ip,
