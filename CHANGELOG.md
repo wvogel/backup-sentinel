@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.53.3] - 2026-12-21
+
+### Changed
+
+- A running verify's card marks estimated amounts with "≈" (the share and what is through while a volume
+  is still being read), and says what the PBS itself measures right now: the read rate of the datastore's
+  disk from its load graph, or, for a datastore without one, what the whole PBS receives over the network.
+
 ## [v4.53.2] - 2026-12-20
 
 ### Fixed

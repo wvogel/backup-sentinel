@@ -106,6 +106,26 @@ class VerifyViewTest(unittest.TestCase):
         late = activity.verify_volumes(progress, end + timedelta(seconds=1), started, end)  # the estimate is over
         self.assertIsNone(late["percent"])
 
+    def test_an_estimated_amount_is_marked(self):
+        lines = activity.verify_volume_lines(pbs.verify_volumes(LOG) | {"sizes": SIZES}, NOW)
+        total = next(line for line in lines if line.startswith("Gesamt:"))
+        self.assertRegex(total, r"≈ \d+ % · ≈ ")
+
+    def test_what_the_pbs_measures_is_shown(self):
+        progress = pbs.verify_volumes(LOG) | {"sizes": SIZES}
+        disk = activity.verify_volume_lines(progress | {"measured": {"read": 90 * MIB, "netin": 5.0}}, NOW)
+        self.assertTrue(any(line.startswith("Gemessen:") and "liest der Datastore" in line for line in disk))
+        net = activity.verify_volume_lines(progress | {"measured": {"read": None, "netin": 80 * MIB}}, NOW)
+        self.assertTrue(any(line.startswith("Gemessen:") and "empfängt der PBS" in line for line in net))
+        none = activity.verify_volume_lines(progress | {"measured": {"read": None, "netin": None}}, NOW)
+        self.assertFalse(any(line.startswith("Gemessen:") for line in none))
+
+    def test_recent_rate_is_the_mean_of_the_last_points(self):
+        rows = [{"time": i, "read_bytes": v} for i, v in enumerate([None, 10.0, 20.0, None, 30.0])]
+        self.assertEqual(pbs._recent_rate(rows, "read_bytes", points=2), 25.0)
+        self.assertIsNone(pbs._recent_rate([{"time": 1}], "read_bytes"))
+        self.assertIsNone(pbs._recent_rate(None, "read_bytes"))
+
     def test_errors_are_said(self):
         bad = [line.replace("(0 errors)", "(3 errors)") for line in LOG]
         lines = activity.verify_volume_lines(pbs.verify_volumes(bad) | {"sizes": SIZES}, NOW)

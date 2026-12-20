@@ -21,6 +21,7 @@ from typing import Any
 from app.services import topology_store
 from app.services.pbs import (
     fetch_group_snapshots,
+    fetch_measured_io,
     fetch_running_maintenance,
     fetch_running_sync_jobs,
     gc_sweep_seconds,
@@ -225,6 +226,10 @@ def _look(conn: dict[str, Any]) -> None:
                     progress["sizes"] = _verify_sizes(conn, task, progress)
                 except Exception as exc:  # the volumes ahead then stay without a size
                     logger.debug("Archive sizes of %s unavailable: %s", task["upid"], exc)
+                try:  # what the PBS measures right now: the only figure while a volume is being read
+                    progress["measured"] = fetch_measured_io(conn, task["store"])
+                except Exception as exc:
+                    logger.debug("Load graphs for %s unavailable: %s", task["upid"], exc)
         except Exception as exc:  # the task still shows as running, without figures
             logger.debug("Progress of %s unavailable: %s", task["upid"], exc)
             progress = {}

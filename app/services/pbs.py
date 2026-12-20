@@ -565,6 +565,46 @@ _VERIFY_DONE_RE = re.compile(
 _MIB = 1024 * 1024
 
 
+def _recent_rate(rows: Any, key: str, points: int = 5) -> float | None:
+    """The mean of the last `points` values PBS recorded under `key` (per second), None when it recorded none."""
+    values = (
+        [float(r[key]) for r in rows if isinstance(r, dict) and r.get(key) is not None]
+        if isinstance(rows, list)
+        else []
+    )
+    return sum(values[-points:]) / len(values[-points:]) if values else None
+
+
+def fetch_measured_io(
+    conn: dict[str, Any], store: str, timeout: float = MAINTENANCE_TIMEOUT
+) -> dict[str, float | None]:
+    """What the PBS itself measured in the last minutes (its load graphs, one point per minute):
+    {"read": bytes/s read from the datastore's disk, "write", "netin": bytes/s the whole PBS received}.
+    A value is None where the PBS records none (a datastore on a network share has no disk of its own to
+    measure). Two calls, no retries; a call that fails leaves its values None."""
+    out: dict[str, float | None] = {"read": None, "write": None, "netin": None}
+    query = {"cf": "AVERAGE", "timeframe": "hour"}
+    try:
+        rows = _pbs_get_payload(
+            conn,
+            f"/api2/json/admin/datastore/{parse.quote(store, safe='')}/rrd",
+            query=query,
+            retries=0,
+            timeout=timeout,
+        ).get("data")
+        out["read"], out["write"] = _recent_rate(rows, "read_bytes"), _recent_rate(rows, "write_bytes")
+    except Exception as exc:
+        logger.debug("Load graph of datastore %s unavailable: %s", store, exc)
+    try:
+        rows = _pbs_get_payload(conn, "/api2/json/nodes/localhost/rrd", query=query, retries=0, timeout=timeout).get(
+            "data"
+        )
+        out["netin"] = _recent_rate(rows, "netin")
+    except Exception as exc:
+        logger.debug("Load graph of PBS %s unavailable: %s", conn.get("name"), exc)
+    return out
+
+
 def verify_volumes(texts: list[str]) -> dict[str, Any]:
     """The snapshot a verify log is at and its archives so far, from the log's end:
     {"snapshot": "vm/100/2026-…Z", "snapshot_time" (epoch), "volumes": [{"name", "started", and once it is

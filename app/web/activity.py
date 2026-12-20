@@ -181,9 +181,10 @@ def verify_volume_lines(
     if view["bytes_total"] and view["percent"] is None:  # no volume through, no estimate: no share is known
         lines.append(t("activity.vv_total_unknown", total=format_size_coarse(view["bytes_total"])))
     elif view["bytes_total"]:
+        about = any(x["state"] == "running" for x in view["volumes"])  # the running volume's part is estimated
         lines.append(
             t(
-                "activity.vv_total",
+                "activity.vv_total_about" if about else "activity.vv_total",
                 pct=view["percent"],
                 done=format_size_coarse(view["bytes_done"]),
                 total=format_size_coarse(view["bytes_total"]),
@@ -193,6 +194,11 @@ def verify_volume_lines(
         lines.append(t("activity.vv_rate_guess", rate=_rate(view["rate"])))
     elif view["rate"]:
         lines.append(t("activity.vv_rate", rate=_rate(view["rate"]), read=_rate(view["read_rate"] or 0)))
+    measured = progress.get("measured") or {}
+    if measured.get("read"):  # of the datastore's own disk: every reader on it, measured by the PBS
+        lines.append(t("activity.vv_measured_read", rate=_rate(measured["read"])))
+    elif measured.get("netin"):  # a network share: what the whole PBS receives right now
+        lines.append(t("activity.vv_measured_net", rate=_rate(measured["netin"])))
     lines.append(t("activity.vv_errors", count=view["errors"]) if view["errors"] else t("activity.vv_no_errors"))
     if view["eta"] is not None:
         key = "activity.vv_eta_guess" if view["guessed"] else "activity.vv_eta"
