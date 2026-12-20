@@ -271,6 +271,73 @@ def delete_run(run_id: int) -> bool:
     return deleted
 
 
+# A finished run that did not pass (failed, error, cancelled, limited) is superseded once the same guest passed
+# a test later in the same calendar month (app time zone): it says nothing the green run does not, and may be
+# deleted (single, all, or by itself with each green run).
+_SUPERSEDED_SQL = """
+    r.status NOT IN ('queued', 'running', 'held') AND r.result IS DISTINCT FROM 'passed'
+    AND EXISTS (
+        SELECT 1 FROM restore_runs p
+        WHERE p.vm_id = r.vm_id AND p.result = 'passed' AND p.status = 'passed' AND p.finished_at IS NOT NULL
+          AND p.finished_at > COALESCE(r.finished_at, r.started_at, r.queued_at)
+          AND date_trunc('month', p.finished_at AT TIME ZONE %(tz)s)
+              = date_trunc('month', COALESCE(r.finished_at, r.started_at, r.queued_at) AT TIME ZONE %(tz)s)
+    )
+"""
+_AUTO_DISCARD_KEY = "restore_server.auto_discard_superseded"
+
+
+def _tz() -> str:
+    from app.config import DEFAULT_TIMEZONE
+
+    return DEFAULT_TIMEZONE
+
+
+def superseded_run_ids() -> set[int]:
+    """Ids of the runs a later green run of the same guest in the same month has superseded."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(f"SELECT r.id FROM restore_runs r WHERE {_SUPERSEDED_SQL}", {"tz": _tz()})  # nosec B608
+        return {row["id"] for row in cur.fetchall()}
+
+
+def discard_superseded(*, run_id: int | None = None, vm_id: int | None = None) -> list[dict[str, Any]]:
+    """Delete superseded runs (see `_SUPERSEDED_SQL`): one (``run_id``), a guest's (``vm_id``) or all. The
+    test record a partly passed run wrote goes with it. A run that is not superseded is never touched.
+    Returns what was deleted: ``[{"id", "vm_id", "result", "finished_at"}]``."""
+    where, params = [_SUPERSEDED_SQL], {"tz": _tz()}
+    if run_id is not None:
+        where.append("r.id = %(run_id)s")
+        params["run_id"] = run_id
+    if vm_id is not None:
+        where.append("r.vm_id = %(vm_id)s")
+        params["vm_id"] = vm_id
+    with connect() as conn, conn.cursor() as cur:
+        # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
+        cur.execute(
+            f"DELETE FROM restore_runs r WHERE {' AND '.join(where)} "  # nosec B608
+            "RETURNING r.id, r.vm_id, r.result, r.finished_at, r.restore_test_id",
+            params,
+        )
+        gone = list(cur.fetchall())
+        tests = [g["restore_test_id"] for g in gone if g.get("restore_test_id")]
+        if tests:
+            cur.execute("DELETE FROM restore_tests WHERE id = ANY(%s)", (tests,))
+        conn.commit()
+    return [{k: g[k] for k in ("id", "vm_id", "result", "finished_at")} for g in gone]
+
+
+def auto_discard_superseded() -> bool:
+    from app.db_settings import get_settings_dict
+
+    return get_settings_dict(_AUTO_DISCARD_KEY).get(_AUTO_DISCARD_KEY) == "1"
+
+
+def set_auto_discard_superseded(on: bool) -> None:
+    from app.db_settings import save_settings
+
+    save_settings({_AUTO_DISCARD_KEY: "1" if on else "0"})
+
+
 def request_cancel(run_id: int) -> bool:
     """Flag a running run for cancellation. The worker's long loops poll this and
     abort with a clean teardown. Only a 'running' run can be cancelled."""
@@ -559,7 +626,26 @@ def record_run_result(
         # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
         cur.execute(f"UPDATE restore_runs SET {', '.join(sets)} WHERE id = %s", params)  # nosec B608
         conn.commit()
+    if result == "passed" and (status or result) == "passed":
+        _auto_discard(vm_id)
     return test_id
+
+
+def _auto_discard(vm_id: int) -> None:
+    """With the setting on, a green run takes the guest's superseded runs of the month with it. Never raises."""
+    try:
+        if not auto_discard_superseded():
+            return
+        gone = discard_superseded(vm_id=vm_id)
+        if gone:
+            from app.db_settings import append_audit_event
+
+            ids = ", ".join(str(g["id"]) for g in gone)
+            append_audit_event("Backup Sentinel", "restore_test.superseded_deleted", f"vm {vm_id}", f"runs {ids}")
+    except Exception:
+        import logging
+
+        logging.getLogger(__name__).warning("auto discard of superseded runs failed for vm %s", vm_id, exc_info=True)
 
 
 def set_vm_next_run(vm_id: int, when: datetime | None) -> None:

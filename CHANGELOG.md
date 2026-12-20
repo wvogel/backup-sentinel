@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.39.0] - 2026-12-20
+
+### Added
+
+- **What the restored VM is doing, live.** While a restored guest boots and is probed, the running test shows:
+  *VM working* (the test waits, 30 minutes from the start at most) or *VM quiet · probe window* with the time
+  left, the time since the start, the CPU load as a ring and the write rate, where the guest agent stands (not
+  running yet, reports no address, reports an address), and every check — green with the time of its first
+  answer, dashed the ones still waited for. On the dashboard it is a row of its own across the restore box, on
+  `/restore` part of the running test's card. It replaces the countdown and the list of green checks.
+- **Deleting superseded runs.** A run that did not fully pass (failed, error, cancelled, limited) is superseded
+  once the same guest passed a fully green test later in the same calendar month. An admin deletes such runs on
+  `/restore`: one with ✕ in its row, all with *✕ n* in the heading, or automatically (*✕ auto*): then every
+  fully green test takes the guest's superseded runs of the month with it. A partly passed run's test record
+  goes with it; every deletion is in the audit log.
+
 ## [v4.38.0] - 2026-12-20
 
 ### Changed

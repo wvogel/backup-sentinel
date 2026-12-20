@@ -5,7 +5,7 @@
 {% import "_sync_dots.html" as dots with context %}
 {% import "_storage_icons.html" as sicons with context %}
 {% import "_volume_bar.html" as vol with context %}
-{% import "_probe_countdown.html" as pc with context %}
+{% import "_probe_live.html" as pc with context %}
 {% import "_conducted_marks.html" as conducted_marks with context %}
 {#- The operator's switch, only while a datastore is conducted or a switch holds: "Weiter" is one click from here. -#}
 {% if switch %}{% from "_conductor_switch.html" import line as switch_line with context %}{{ switch_line(switch, '/') }}{% endif %}
@@ -59,12 +59,12 @@
         {%- if run.bytes_done %}{{ run.bytes_done|size_coarse }} {{ t('restore.read_label') }}{% endif %}
         {%- if run.throughput_bps %} · {{ run.throughput_bps|size_coarse }}/s{% endif %}</span>
       {%- set _eta = run|restore_eta %}
-      {{ pc.probe_countdown(run) }}
       <span class="run-eta js-run-eta"{% if not _eta %} hidden{% endif %}>{{ _eta }}</span>
       {%- if run.disk_bytes %}<span class="muted run-size">{{ t('restore.size_label') }} {{ run.disk_bytes|size_coarse }}</span>{% endif %}
       {%- if run.disks %}{{ vol.bar(run.disks, run.disk_bytes, fills=run|disk_fills) }}{% endif %}
     </div>
   </div>
+  {{ pc.probe_live(run) }}
   {% elif rp %}
   {%- set qcls = 'paused' if rp.paused else ('running' if rp.state == 'running' else ('waiting' if rp.state == 'queued' else 'idle')) %}
   <div class="rss-queue store-ring-card">

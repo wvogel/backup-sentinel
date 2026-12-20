@@ -41,3 +41,40 @@ def test_none_outside_the_window():
     assert restore_probe_countdown(_run(phase="restoring"), now=START) is None
     assert restore_probe_countdown(_run(status="passed"), now=START) is None
     assert restore_probe_countdown(_run(probe_ends_at=None), now=START) is None
+
+
+def test_the_live_block_says_what_the_guest_is_doing_and_which_checks_are_still_waited_for():
+    from datetime import UTC, datetime, timedelta
+
+    from app.web.common import restore_probe_live
+
+    now = datetime(2026, 12, 20, 12, 0, tzinfo=UTC)
+    run = {
+        "status": "running",
+        "phase": "booting",
+        "phase_marks": [["restoring", "2026-12-20T11:30:00+00:00"], ["booting", "2026-12-20T11:52:48+00:00"]],
+        "probe_started_at": now - timedelta(minutes=7),
+        "probe_ends_at": now + timedelta(minutes=21),
+        "detected_ip": "100.64.0.200",
+        "checks": {
+            "100.64.0.200": {"icmp": False, "arp": True, "ports": {"445": False}},
+            "since_boot": {"ARP": 46},
+            "busy": True,
+            "load": [3.96, 4.0, 9437184],
+            "agent_state": "off",
+        },
+    }
+    live = restore_probe_live(run, now)
+    assert (live["elapsed"], live["elapsed_text"]) == (432, "7:12")
+    assert (live["busy"], live["left"], live["left_text"], live["pct"]) == (True, 1260, "21:00", 25.0)
+    assert (live["cpu_pct"], live["cpus"], live["write_bps"]) == (99, 4, 9437184)  # truncated, never rounded up
+    assert (live["agent"], live["ip"]) == ("off", "100.64.0.200")
+    assert live["chips"] == [
+        {"label": "ICMP", "ok": False},
+        {"label": "ARP", "ok": True, "since": "46 s"},
+        {"label": "TCP 445", "ok": False},
+    ]
+    # a quiet guest without figures yet, and nothing outside booting/probing
+    quiet = restore_probe_live(run | {"checks": {}}, now)
+    assert (quiet["busy"], quiet["cpu_pct"], quiet["agent"], quiet["chips"]) == (False, None, "", [])
+    assert restore_probe_live(run | {"phase": "restoring"}, now) is None

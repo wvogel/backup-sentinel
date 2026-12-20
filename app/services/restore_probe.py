@@ -154,6 +154,9 @@ SINCE_BOOT = "since_boot"
 AGENT_NOTE = "agent"
 # Key for what the host measured of the guest's work while the test waited (one line of text).
 ACTIVITY_NOTE = "activity"
+# Keys for the live card of a running test: the guest's load right now and the agent's state.
+LOAD_NOW = "load"
+AGENT_STATE = "agent_state"
 
 
 def note_first_green(times: dict[str, int], checks: Any, seconds: float) -> None:

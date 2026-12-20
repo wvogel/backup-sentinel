@@ -3,7 +3,7 @@
 {% block content %}
 {% import "_storage_icons.html" as sicons with context %}
 {% import "_volume_bar.html" as vol with context %}
-{% import "_probe_countdown.html" as pc with context %}
+{% import "_probe_live.html" as pc with context %}
 
 {% if action_error %}
 <p class="critical-text restore-action-error">
@@ -143,9 +143,7 @@
           {%- endif %}
           {#- Live during probing: the detected/DHCP IP and the checks already green. #}
           <div class="running-col running-col-probe">
-            <span class="muted js-run-ip" data-ip-label="{{ t('restore.run_ip') }}"{% if not run.detected_ip %} hidden{% endif %}>{{ t('restore.run_ip') }} {{ run.detected_ip }}</span>
-            <span class="run-checks js-run-checks">{% for c in run.checks|green_checks %}<span class="check-chip">✓ {{ c }}</span>{% endfor %}</span>
-            {{ pc.probe_countdown(run) }}
+            {{ pc.probe_live(run) }}
           </div>
         </div>
       </div>
@@ -197,7 +195,12 @@
 <span class="th-h">{{ label }}{% if filt[key] %}<span class="th-val">: {{ filt[key] }}</span>{% endif %}<details class="col-filter{{ ' active' if filt[key] }}"><summary aria-label="Filter"><svg viewBox="0 0 24 24" width="11" height="11" fill="currentColor"><path d="M3 5h18l-7 8v5l-4 2v-7z"/></svg></summary><div class="col-filter-menu"><a class="{{ 'sel' if not filt[key] else '' }}" href="{{ runs_filter_href(filt, key, '', runs_per) }}">{{ t('restore.filter_all') }}</a>{% for opt in options %}{% set val = opt if opt is string else opt[0] %}{% set disp = opt if opt is string else opt[1] %}<a class="{{ 'sel' if filt[key] == val else '' }}" href="{{ runs_filter_href(filt, key, val, runs_per) }}">{{ disp }}</a>{% endfor %}</div></details></span>
 {%- endmacro %}
 <fieldset class="dash-section">
-  <legend>{{ t('restore.runs_title') }}{% if runs_has_filter %}<span class="dash-section-actions"><a class="button button-secondary" href="/restore">{{ t('restore.filter_reset') }}</a></span>{% endif %}</legend>
+  <legend>{{ t('restore.runs_title') }}{% if runs_has_filter or is_admin %}<span class="dash-section-actions">
+    {%- if runs_has_filter %}<a class="button button-secondary" href="/restore">{{ t('restore.filter_reset') }}</a>{% endif %}
+    {%- if is_admin %}
+    {%- if superseded %}<form action="/restore/superseded/discard" method="post" class="inline-form js-confirm-form" data-confirm-title="{{ t('restore.discard_all_title') }}" data-confirm-body="{{ t('restore.discard_all_body', n=superseded|length) }}" data-confirm-ok="{{ t('restore.discard_all_ok') }}"><button type="submit" class="button button-secondary" data-tooltip="{{ t('restore.discard_all_tip') }}">✕ {{ superseded|length }}</button></form>{% endif %}
+    <form action="/restore/superseded/auto" method="post" class="inline-form"><input type="hidden" name="on" value="{{ '0' if auto_discard else '1' }}"><button type="submit" class="button button-secondary{{ ' is-on' if auto_discard }}" aria-pressed="{{ 'true' if auto_discard else 'false' }}" data-tooltip="{{ t('restore.discard_auto_tip') }}">{{ '☑' if auto_discard else '☐' }} ✕ auto</button></form>
+    {%- endif %}</span>{% endif %}</legend>
   {% if not runs and not runs_has_filter %}
   <p class="muted">{{ t('restore.no_runs') }}</p>
   {% else %}
@@ -242,7 +245,7 @@
         <td class="col-right">{{ vol.total(run.disk_bytes, run.disks) }}</td>
         {%- set _pt = run|restore_phase_timings -%}
         <td{% if _pt %} data-tooltip="{% for p in _pt %}{{ t('restore.phase_' ~ p.phase) }} {{ p.text }}{% if p.rate_text %} · {{ p.rate_text }}{% endif %}{% if not loop.last %}&#10;{% endif %}{% endfor %}"{% endif %}>{% if run.duration_seconds %}<span{% if _pt %} class="phase-timings-cue"{% endif %}>{{ run.duration_seconds // 3600 }}:{{ '%02d'|format((run.duration_seconds % 3600) // 60) }}</span>{% else %}–{% endif %}</td>
-        <td class="run-actions">{% if run.status == 'queued' %}<form action="/restore/runs/{{ run.id }}/delete" method="post" class="inline-form"><button type="submit" class="icon-button" title="{{ t('restore.delete_run') }}" aria-label="{{ t('restore.delete_run') }}">✕</button></form>{% elif run.status == 'running' %}<form action="/restore/runs/{{ run.id }}/cancel" method="post" class="inline-form js-confirm-form" data-confirm-title="{{ t('restore.cancel_confirm_title') }}" data-confirm-body="{{ t('restore.cancel_confirm') }}" data-confirm-ok="{{ t('restore.cancel_run') }}"><button type="submit" class="icon-button icon-cancel" title="{{ t('restore.cancel_run') }}" aria-label="{{ t('restore.cancel_run') }}">⏹</button></form>{% elif run.status not in ('held',) and run.result in ('failed', 'error', 'limited', 'cancelled') %}<form action="/restore/vm/{{ run.vm_id }}/test" method="post" class="inline-form"><button type="submit" class="icon-button icon-retry" title="{{ t('restore.retry_test') }}" aria-label="{{ t('restore.retry_test') }}">↻</button></form>{% endif %}</td>
+        <td class="run-actions">{% if run.status == 'queued' %}<form action="/restore/runs/{{ run.id }}/delete" method="post" class="inline-form"><button type="submit" class="icon-button" title="{{ t('restore.delete_run') }}" aria-label="{{ t('restore.delete_run') }}">✕</button></form>{% elif run.status == 'running' %}<form action="/restore/runs/{{ run.id }}/cancel" method="post" class="inline-form js-confirm-form" data-confirm-title="{{ t('restore.cancel_confirm_title') }}" data-confirm-body="{{ t('restore.cancel_confirm') }}" data-confirm-ok="{{ t('restore.cancel_run') }}"><button type="submit" class="icon-button icon-cancel" title="{{ t('restore.cancel_run') }}" aria-label="{{ t('restore.cancel_run') }}">⏹</button></form>{% elif run.status not in ('held',) and run.result in ('failed', 'error', 'limited', 'cancelled') %}<form action="/restore/vm/{{ run.vm_id }}/test" method="post" class="inline-form"><button type="submit" class="icon-button icon-retry" title="{{ t('restore.retry_test') }}" aria-label="{{ t('restore.retry_test') }}">↻</button></form>{% endif %}{% if is_admin and run.id in superseded %}<form action="/restore/runs/{{ run.id }}/discard" method="post" class="inline-form"><button type="submit" class="icon-button" data-tooltip="{{ t('restore.discard_run') }}" aria-label="{{ t('restore.discard_run') }}">✕</button></form>{% endif %}</td>
       </tr>
       {% if run.log %}
       <tr class="run-log-row"><td class="grip-cell"></td><td colspan="8"><details><summary>{{ t('restore.show_log') }}</summary><pre class="run-log">{{ run.log }}</pre></details></td></tr>

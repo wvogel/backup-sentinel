@@ -1732,7 +1732,7 @@ def test_guest_activity_is_cores_in_use_and_the_write_rate_since_the_last_look(m
     srv = _server(responses)
     clock = {"t": 50.0}
     monkeypatch.setattr(time, "monotonic", lambda: clock["t"])
-    assert srv.guest_activity(9000) == {"cores": 2.0, "write_bps": 0.0}  # first look: no rate yet
+    assert srv.guest_activity(9000) == {"cores": 2.0, "cpus": 8.0, "write_bps": 0.0}  # first look: no rate yet
     clock["t"], state["written"] = 55.0, 1050 * 1048576
-    assert srv.guest_activity(9000) == {"cores": 2.0, "write_bps": 10 * 1048576}
+    assert srv.guest_activity(9000) == {"cores": 2.0, "cpus": 8.0, "write_bps": 10 * 1048576}
     assert _server({"/nodes": [{"node": "r1", "status": "online"}]}).guest_activity(9000) is None

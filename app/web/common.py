@@ -31,7 +31,7 @@ from app.services.human_format import (
     format_size,
     format_size_coarse,
 )
-from app.services.restore_probe import ACTIVITY_NOTE, AGENT_NOTE, green_check_labels
+from app.services.restore_probe import ACTIVITY_NOTE, AGENT_NOTE, AGENT_STATE, LOAD_NOW, green_check_labels
 from app.services.restore_probe import check_chips as restore_check_chips
 from app.services.theme_store import active_theme
 
@@ -99,6 +99,60 @@ def restore_status_tooltip(run: dict) -> str:
     if isinstance(worked, str) and worked:
         lines.append(f"VM: {worked}")
     return (head + "\n" + "\n".join(lines)).strip() if lines else head
+
+
+def _clock(seconds: float) -> str:
+    s = max(0, int(seconds))
+    h, rest = divmod(s, 3600)
+    return f"{h}:{rest // 60:02d}:{rest % 60:02d}" if h else f"{rest // 60}:{rest % 60:02d}"
+
+
+def restore_probe_live(run: dict, now: datetime | None = None) -> dict | None:
+    """What a restored guest is doing right now, for the running test's card (None outside booting/probing):
+
+    - ``elapsed`` — seconds since the VM's start command (None when unknown), ``elapsed_text``
+    - ``busy`` — the guest is measurably working, the test waits on; ``left``/``left_text`` — seconds to the
+      end the test counts to (the hard end while busy, else the probe window's), ``pct`` — share of that time used
+    - ``cpu_pct`` (whole, truncated), ``cores``, ``cpus``, ``write_bps`` — the load the host measured (None: no figures yet)
+    - ``agent`` — "off" (not running yet), "silent", "reported" or "" (not asked: fixed probe IP, container)
+    - ``ip`` — the address being probed
+    - ``chips`` — every check as ``{"label", "ok", "since"}``: green ones with the time they first answered,
+      the others still waited for
+    """
+    if run.get("status") != "running" or run.get("phase") not in ("booting", "probing"):
+        return None
+    at = now or datetime.now(UTC)
+    checks = run.get("checks") if isinstance(run.get("checks"), dict) else {}
+    elapsed = None
+    for phase, stamp in reversed(run.get("phase_marks") or []):
+        if phase == "booting":
+            try:
+                elapsed = max(0, int((at - datetime.fromisoformat(stamp)).total_seconds()))
+            except TypeError, ValueError:
+                pass
+            break
+    cd = restore_probe_countdown(run, at) or {}
+    load = checks.get(LOAD_NOW)
+    cores = cpus = rate = cpu_pct = None
+    if isinstance(load, list) and len(load) == 3 and all(isinstance(x, (int, float)) for x in load):
+        cores, cpus, rate = load
+        cpu_pct = min(100, int(100 * cores / cpus)) if cpus else None
+    state = checks.get(AGENT_STATE)
+    return {
+        "elapsed": elapsed,
+        "elapsed_text": _clock(elapsed) if elapsed is not None else "",
+        "busy": checks.get("busy") is True,
+        "left": cd.get("remaining"),
+        "left_text": cd.get("text", ""),
+        "pct": cd.get("pct", 0),
+        "cpu_pct": cpu_pct,
+        "cores": cores,
+        "cpus": int(cpus) if cpus else None,
+        "write_bps": rate,
+        "agent": state if state in ("off", "silent", "reported") else "",
+        "ip": run.get("detected_ip") or "",
+        "chips": restore_check_chips(checks),
+    }
 
 
 def restore_eta_text(run: dict, now: datetime | None = None) -> str:
@@ -229,6 +283,7 @@ templates.env.filters["bitrate"] = format_bitrate
 templates.env.filters["green_checks"] = green_check_labels
 templates.env.filters["restore_phase_timings"] = restore_phase_timings
 templates.env.filters["probe_countdown"] = restore_probe_countdown
+templates.env.filters["probe_live"] = restore_probe_live
 templates.env.filters["spark_tooltip"] = spark_tooltip
 templates.env.filters["format_number"] = format_count
 

@@ -1,0 +1,34 @@
+{%- macro probe_live_body(pl) -%}
+{#- What the restored guest is doing right now: working (the test waits on) or quiet (the probe window runs),
+    its load, the guest agent, and every check: green with the time it first answered, the others waited for.
+    Re-rendered by the poll (restore-progress.js swaps this body); the clocks tick locally in between. -#}
+{%- if pl %}
+<div class="pl-head">
+  <span class="pl-state"><span class="pl-dot" aria-hidden="true"></span><strong>{{ t('restore.live_busy') if pl.busy else t('restore.live_quiet') }}</strong></span>
+  {%- if pl.elapsed is not none %}<span class="pl-clock pl-elapsed" data-tooltip="{{ t('restore.live_since_start') }}"><span class="pl-clock-sym">▶</span> <span data-tick="up" data-secs="{{ pl.elapsed }}">{{ pl.elapsed_text }}</span></span>{% endif %}
+  {%- if pl.left is not none %}<span class="pl-clock pl-left" data-tooltip="{{ t('restore.live_left_busy') if pl.busy else t('restore.live_left_quiet') }}"><span class="pl-clock-sym">{{ '≤' if pl.busy else '⏳' }}</span> <span data-tick="down" data-secs="{{ pl.left }}">{{ pl.left_text }}</span></span>{% endif %}
+</div>
+{%- if pl.cpu_pct is not none %}
+<div class="pl-load">
+  <div class="store-ring pl-cpu {{ 'ring-warn' if pl.cpu_pct >= 90 else 'ring-ok' }}" data-css-pct="{{ pl.cpu_pct }}" data-tooltip="{{ t('restore.live_cpu_tip', cores='%.1f'|format(pl.cores)|replace('.', ','), cpus=pl.cpus) }}"><div class="ring-center"><strong>{{ pl.cpu_pct }} %</strong><span>CPU</span></div></div>
+  <span class="pl-write" data-tooltip="{{ t('restore.live_write_tip') }}"><span class="pl-clock-sym">↓</span> {{ pl.write_bps|size_coarse }}/s</span>
+</div>
+{%- endif %}
+<div class="pl-side">
+  <div class="pl-facts">
+    {%- if pl.agent %}<span class="pl-agent is-{{ pl.agent }}">{{ t('restore.live_agent_' ~ pl.agent) }}</span>{% endif %}
+    {%- if pl.ip %}<span class="muted">{{ t('restore.run_ip') }} {{ pl.ip }}</span>{% endif %}
+  </div>
+  {%- if pl.chips %}
+  <div class="check-chips pl-chips">
+    {%- for c in pl.chips %}<span class="check-chip {{ 'is-ok' if c.ok else 'is-wait' }}">{{ c.label }} {{ '✓' if c.ok else '…' }}{% if c.since %} {{ c.since }}{% endif %}</span>{% endfor %}
+  </div>
+  {%- endif %}
+</div>
+<div class="pl-bar" aria-hidden="true"><span data-css-width="{{ pl.pct }}"></span></div>
+{%- endif %}
+{%- endmacro -%}
+{%- macro probe_live(run) -%}
+{%- set pl = run|probe_live %}
+<div class="probe-live js-probe-live{{ ' is-busy' if pl and pl.busy }}" data-run-id="{{ run.id }}"{% if not pl %} hidden{% endif %}>{{ probe_live_body(pl) }}</div>
+{%- endmacro -%}

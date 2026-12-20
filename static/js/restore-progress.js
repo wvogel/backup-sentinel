@@ -187,33 +187,14 @@
         if (phase) phase.textContent = r.phase;
         const prog = card.querySelector(".js-run-progress");
         if (prog) prog.textContent = r.progress;
-        // Live: the detected/DHCP IP and the checks already green this pass.
-        const ip = card.querySelector(".js-run-ip");
-        if (ip) {
-          if (r.detected_ip) {
-            ip.textContent = (ip.dataset.ipLabel || "IP") + " " + r.detected_ip;
-            ip.hidden = false;
-          } else {
-            ip.hidden = true;
-          }
-        }
-        const checks = card.querySelector(".js-run-checks");
-        if (checks) {
-          checks.replaceChildren();
-          for (const c of r.checks_green || []) {
-            const chip = document.createElement("span");
-            chip.className = "check-chip";
-            chip.textContent = "✓ " + c;
-            checks.appendChild(chip);
-          }
-        }
-        const cd = card.querySelector(".js-run-countdown");
-        if (cd) {
-          cd.dataset.remaining = r.countdown ? r.countdown.remaining : "";
-          cd.dataset.total = r.countdown ? r.countdown.total : "";
-          cd.dataset.busy = r.countdown && r.countdown.busy ? "1" : "";
-          cd.dataset.at = Date.now();
-          renderCountdown(cd);
+        // What the guest is doing right now (working or quiet, load, agent, checks): rendered by the
+        // server, swapped in whole; the clocks tick locally until the next poll.
+        const live = document.querySelector(`.js-probe-live[data-run-id="${r.id}"]`);
+        if (live) {
+          live.hidden = !r.probe_html;
+          live.classList.toggle("is-busy", !!r.probe_busy);
+          live.innerHTML = r.probe_html || "";
+          stampLive(live);
         }
         // Live ETA (only while restoring; "" otherwise → hide). Shown permanently
         // by the ring while present.
@@ -254,26 +235,29 @@
     }
   }
 
-  // Reachability countdown: the poll sets the seconds left (data-remaining, as
-  // of data-at); this counts down locally every second between polls.
-  function renderCountdown(cd) {
-    const total = Number(cd.dataset.total);
-    if (cd.dataset.remaining === "" || !(total > 0)) {
-      cd.hidden = true;
-      return;
-    }
-    const since = (Date.now() - Number(cd.dataset.at || Date.now())) / 1000;
-    const left = Math.max(0, Math.round(Number(cd.dataset.remaining) - since));
-    const h = Math.floor(left / 3600);
-    const m = Math.floor((left % 3600) / 60);
-    const s = String(left % 60).padStart(2, "0");
-    const time = h ? `${h}:${String(m).padStart(2, "0")}:${s}` : `${m}:${s}`;
-    cd.querySelector(".js-run-countdown-text").textContent = ((cd.dataset.busy && cd.dataset.labelBusy) || cd.dataset.label || "{time}").replace("{time}", time);
-    cd.querySelector(".js-run-countdown-fill").style.width = Math.min(100, (100 * (total - left)) / total) + "%";
-    cd.hidden = false;
+  // The live block's clocks: data-tick="up|down" with data-secs as of the poll (data-at); widths come as
+  // data-css-width (no inline styles in the markup).
+  function stampLive(live) {
+    live.dataset.at = Date.now();
+    for (const el of live.querySelectorAll("[data-css-width]")) el.style.width = el.dataset.cssWidth + "%";
+    for (const el of live.querySelectorAll("[data-css-pct]")) el.style.setProperty("--pct", el.dataset.cssPct);
   }
-  for (const cd of document.querySelectorAll(".js-run-countdown")) cd.dataset.at = Date.now();
-  setInterval(() => document.querySelectorAll(".js-run-countdown").forEach(renderCountdown), 1000);
+  function clock(secs) {
+    const v = Math.max(0, Math.round(secs));
+    const h = Math.floor(v / 3600);
+    const m = Math.floor((v % 3600) / 60);
+    const s = String(v % 60).padStart(2, "0");
+    return h ? `${h}:${String(m).padStart(2, "0")}:${s}` : `${m}:${s}`;
+  }
+  function tickLive(live) {
+    const since = (Date.now() - Number(live.dataset.at || Date.now())) / 1000;
+    for (const el of live.querySelectorAll("[data-tick]")) {
+      const base = Number(el.dataset.secs);
+      el.textContent = clock(el.dataset.tick === "up" ? base + since : base - since);
+    }
+  }
+  for (const live of document.querySelectorAll(".js-probe-live")) live.dataset.at = Date.now();
+  setInterval(() => document.querySelectorAll(".js-probe-live").forEach(tickLive), 1000);
 
   // Show the last-known curves immediately, before the first poll lands, so a
   // reload or page change doesn't flash empty graphs.

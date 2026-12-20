@@ -1893,8 +1893,8 @@ class RestoreServer:
         return isinstance(st, dict) and st.get("status") == "running"
 
     def guest_activity(self, vmid: int, guest_type: str = "qemu") -> dict[str, float] | None:
-        """How hard the guest works right now, seen from the host: ``{"cores", "write_bps"}`` — CPU cores in
-        use, and bytes per second written to its disks since the previous call (0 on the first). None when
+        """How hard the guest works right now, seen from the host: ``{"cores", "cpus", "write_bps"}`` — CPU
+        cores in use, of how many, and bytes per second written to its disks since the previous call (0 on the first). None when
         the host gave no figures. A guest that installs updates or is still starting up shows here long
         before anything in it answers; the test waits on such a guest (`restore_worker._probe_loop`)."""
         import time
@@ -1909,7 +1909,8 @@ class RestoreServer:
         if not isinstance(st, dict):
             return None
         try:
-            cores = float(st.get("cpu") or 0.0) * float(st.get("cpus") or 1)
+            cpus = float(st.get("cpus") or 1)
+            cores = float(st.get("cpu") or 0.0) * cpus
             written = float(st.get("diskwrite") or 0)
         except TypeError, ValueError:
             return None
@@ -1919,7 +1920,7 @@ class RestoreServer:
         rate = 0.0
         if prev and prev[0] == int(vmid) and at > prev[1] and written >= prev[2]:
             rate = (written - prev[2]) / (at - prev[1])
-        return {"cores": cores, "write_bps": rate}
+        return {"cores": cores, "cpus": cpus, "write_bps": rate}
 
     def unlock(self, vmid: int, *, is_lxc: bool = False) -> None:
         """Clear a guest's config ``lock`` over root SSH (``qm``/``pct unlock``).

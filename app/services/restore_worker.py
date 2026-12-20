@@ -79,8 +79,9 @@ BUSY_CORES = 0.5
 BUSY_WRITE_BPS = 1024 * 1024
 
 
-def _busy(server: Any, plan: RunPlan) -> tuple[bool, str]:
-    """Whether the guest is measurably working, and the figures as text ("" when the host gave none)."""
+def _busy(server: Any, plan: RunPlan) -> tuple[bool, str, list[float] | None]:
+    """Whether the guest is measurably working, the figures as text ("" when the host gave none), and as
+    numbers for the live card: [cores in use, cores it has, bytes written per second]."""
     read = getattr(server, "guest_activity", None)
     try:
         seen = read(plan.restore_vmid, plan.guest_type) if callable(read) else None
@@ -88,11 +89,12 @@ def _busy(server: Any, plan: RunPlan) -> tuple[bool, str]:
         logger.debug("guest activity failed: %s", exc)
         seen = None
     if not isinstance(seen, dict):
-        return False, ""
+        return False, "", None
     cores, rate = float(seen.get("cores") or 0.0), float(seen.get("write_bps") or 0.0)
     return (
         cores >= BUSY_CORES or rate >= BUSY_WRITE_BPS,
         f"{cores:.1f} CPU cores, {rate / 1048576:.1f} MiB/s written",
+        [round(cores, 2), float(seen.get("cpus") or 0.0), round(rate)],
     )
 
 
@@ -161,10 +163,10 @@ def _probe_loop(
     deadline = now() + plan.window
     started = now() - plan.first_delay if boot_at != boot_at else boot_at
     hard = max(started + PROBE_HARD_CAP_S, deadline)
-    work = {"busy": False, "last": None, "peak": "", "quiet": ""}
+    work: dict[str, Any] = {"busy": False, "last": None, "peak": "", "quiet": "", "load": None}
     since_boot: dict[str, int] = dict(timed or {})
     untimed = boot_at != boot_at  # NaN
-    agent = {"asked": 0, "note": ""}
+    agent: dict[str, Any] = {"asked": 0, "note": "", "state": ""}
 
     def stamped(found: dict[str, Any]) -> dict[str, Any]:
         out = dict(found)
@@ -174,6 +176,13 @@ def _probe_loop(
             out[restore_probe.AGENT_NOTE] = agent["note"]
         if work["busy"]:
             out["busy"] = True
+        # For the live card only (lists and words, so nothing takes them for a probe result): the guest's load
+        # right now, and where the agent stands — "off" (not running yet), "silent" (asked, no usable answer),
+        # "reported".
+        if work["load"]:
+            out[restore_probe.LOAD_NOW] = work["load"]
+        if agent["state"]:
+            out[restore_probe.AGENT_STATE] = agent["state"]
         if work["last"] is not None:
             out[restore_probe.ACTIVITY_NOTE] = (
                 f"working until {restore_probe.fmt_since(work['last'] - started)} after the start"
@@ -202,6 +211,11 @@ def _probe_loop(
             else:
                 nics = server.guest_agent_nics(plan.restore_vmid) or []
                 agent["asked"] += 1
+                if nics or discovered:
+                    agent["state"] = "reported"
+                else:
+                    said_now = getattr(server, "agent_said", None)
+                    agent["state"] = "off" if isinstance(said_now, str) and "not running" in said_now else "silent"
                 if nics and not discovered:
                     agent["note"] = (
                         f"reported {', '.join(ip for ip, _ in nics)}"
@@ -250,7 +264,7 @@ def _probe_loop(
         # Persist this pass's checks so the live card can list the ones already
         # green (and the detected IP above) while the window keeps probing.
         if result != "passed":
-            busy, figures = _busy(server, plan)
+            busy, figures, work["load"] = _busy(server, plan)
             work["busy"] = busy and now() < hard
             if busy:
                 work["last"], work["peak"], work["quiet"] = now(), figures, ""
@@ -261,7 +275,7 @@ def _probe_loop(
                 until = hard if work["busy"] else deadline
                 db_restore.update_run(run_id, probe_ends_at=_utcnow() + timedelta(seconds=max(0.0, until - now())))
         else:
-            work["busy"] = False
+            work["busy"], work["load"], agent["state"] = False, None, ""
         checks = stamped(checks)
         if run_id is not None:
             db_restore.update_run(run_id, checks=checks)

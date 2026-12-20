@@ -438,6 +438,9 @@ def restore_runs(request: Request) -> HTMLResponse:
         "host_loading": host_loading,
         "configured": config is not None,
         "queue_paused": restore_config.queue_paused(),
+        "superseded": db_restore.superseded_run_ids(),
+        "auto_discard": db_restore.auto_discard_superseded(),
+        "is_admin": getattr(request.state, "role", "admin") == "admin",
         "action_error": request.query_params.get("error"),
         "manual_saved": _manual_saved(request),
         "guest_groups": db.guests_by_cluster() if getattr(request.state, "role", "admin") != "viewer" else [],
@@ -499,6 +502,11 @@ def add_manual_restore_tests(
     return RedirectResponse(f"/restore?manual={count}", status_code=status.HTTP_303_SEE_OTHER)
 
 
+def _probe_live_html(request: Request, live: dict) -> str:
+    """The running test's live block as HTML, from the template the pages render it with."""
+    return templates.get_template("_probe_live_body.html").render(common_context(request) | {"pl": live}).strip()
+
+
 @router.get("/restore/progress.json")
 def restore_progress(request: Request) -> JSONResponse:
     """Live state of running restores, for the progress card's auto-refresh —
@@ -506,8 +514,7 @@ def restore_progress(request: Request) -> JSONResponse:
     can run for minutes, so the card updates without a manual reload."""
     from app.i18n import t
     from app.services.human_format import format_size_coarse
-    from app.services.restore_probe import green_check_labels
-    from app.web.common import restore_disk_fills, restore_eta_text, restore_probe_countdown
+    from app.web.common import restore_disk_fills, restore_eta_text, restore_probe_live
 
     out = []
     for r in db_restore.list_runs(limit=20, status="running"):
@@ -516,6 +523,7 @@ def restore_progress(request: Request) -> JSONResponse:
         progress = f"{format_size_coarse(r['bytes_done'])} {t('restore.read_label')}" if r.get("bytes_done") else ""
         if r.get("throughput_bps"):
             progress = f"{progress} · {format_size_coarse(r['throughput_bps'])}/s".strip(" ·")
+        live = restore_probe_live(r)
         out.append(
             {
                 "id": r["id"],
@@ -525,12 +533,9 @@ def restore_progress(request: Request) -> JSONResponse:
                 "progress": progress,
                 # Live remaining-time estimate (only while restoring); "" otherwise.
                 "eta": restore_eta_text(r),
-                # The detected/DHCP IP and the checks already green, so the card
-                # shows forward motion through the (possibly long) probe window.
-                "detected_ip": r.get("detected_ip") or "",
-                "checks_green": green_check_labels(r.get("checks") or {}),
-                # Reachability window: seconds left / total, or None outside it.
-                "countdown": restore_probe_countdown(r),
+                # What the guest is doing right now, as the card's block (same template as the page).
+                "probe_html": _probe_live_html(request, live) if live else "",
+                "probe_busy": bool(live and live["busy"]),
                 # Per-disk fill of the disk bar (disk key → 0–100), or None.
                 "disks": restore_disk_fills(r),
             }
@@ -633,6 +638,42 @@ def manual_test(request: Request, vm_id: int, ajax: str = Form(default="")) -> R
 def delete_run(request: Request, run_id: int) -> RedirectResponse:
     """Remove a queued (planned) run from the queue."""
     db_restore.delete_run(run_id)
+    return RedirectResponse("/restore", status_code=status.HTTP_303_SEE_OTHER)
+
+
+def _discarded(request: Request, gone: list[dict]) -> RedirectResponse:
+    if gone:
+        from app.web.common import settings_actor
+
+        db.append_audit_event(
+            settings_actor(request),
+            "restore_test.superseded_deleted",
+            f"{len(gone)} runs",
+            "runs " + ", ".join(f"{g['id']} (vm {g['vm_id']}, {g['result']})" for g in gone)[:1800],
+        )
+    return RedirectResponse("/restore", status_code=status.HTTP_303_SEE_OTHER)
+
+
+@router.post("/restore/runs/{run_id}/discard")
+def discard_run(request: Request, run_id: int) -> RedirectResponse:
+    """Delete one finished run that a later green run of the same guest in the same month superseded
+    (admin, audited). Any other run is left alone."""
+    return _discarded(request, db_restore.discard_superseded(run_id=run_id))
+
+
+@router.post("/restore/superseded/discard")
+def discard_all_superseded(request: Request) -> RedirectResponse:
+    """Delete every superseded run (admin, audited)."""
+    return _discarded(request, db_restore.discard_superseded())
+
+
+@router.post("/restore/superseded/auto")
+def auto_discard(request: Request, on: str = Form(default="1")) -> RedirectResponse:
+    """Whether each green run deletes the guest's superseded runs of the month by itself (admin, audited)."""
+    from app.web.common import settings_actor
+
+    db_restore.set_auto_discard_superseded(on == "1")
+    db.append_audit_event(settings_actor(request), "restore_test.superseded_auto", "", "on" if on == "1" else "off")
     return RedirectResponse("/restore", status_code=status.HTTP_303_SEE_OTHER)
 
 
