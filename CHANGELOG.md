@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.51.2] - 2026-12-20
+
+### Fixed
+
+- **The restore runs table stuck out of its box at the right.** The line under a queued run that says what
+  it waits for did not wrap and set the table's width. It wraps now.
+- German: "Screen der VM" instead of "Bildschirm der VM".
+
 ## [v4.51.1] - 2026-12-20
 
 ### Changed

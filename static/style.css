@@ -1930,6 +1930,10 @@ button.log-dialog-btn svg { width: 18px; height: 18px; }
 .runs-table tr.is-queued { background: var(--chip); }
 .runs-table tr.dragging { opacity: 0.5; }
 
+/* Why a queued run waits, under its name: it may wrap. Unwrapped (cells do not wrap) a long line set the
+   table's width and pushed it out of its box at the right. */
+.run-queue-note { white-space: normal; max-width: 62ch; font-size: 0.82em; line-height: 1.35; }
+
 /* Live ETA shown by the running-restore ring (permanent while restoring):
    a point in time like the running-backup tiles ("until 16:20"), set like the
    card's other detail lines. */
