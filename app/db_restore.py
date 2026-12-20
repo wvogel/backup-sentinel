@@ -45,6 +45,7 @@ _UPDATABLE = frozenset(
         "probe_started_at",
         "probe_ends_at",
         "disk_progress",
+        "data_profile",
         "result",
         "restore_test_id",
         "log",
@@ -102,7 +103,7 @@ def update_run(run_id: int, **fields: Any) -> None:
     values: list[Any] = []
     for c in cols:
         v = fields[c]
-        values.append(Jsonb(v) if c in ("checks", "disk_progress") and v is not None else v)
+        values.append(Jsonb(v) if c in ("checks", "disk_progress", "data_profile") and v is not None else v)
     assignments = ", ".join(f"{c} = %s" for c in cols)
     with connect() as conn, conn.cursor() as cur:
         # nosemgrep: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
@@ -284,6 +285,7 @@ _SUPERSEDED_SQL = """
               = date_trunc('month', COALESCE(r.finished_at, r.started_at, r.queued_at) AT TIME ZONE %(tz)s)
     )
 """
+_SUPERSEDED_IDS_SQL = "SELECT r.id FROM restore_runs r WHERE " + _SUPERSEDED_SQL  # constants only
 _AUTO_DISCARD_KEY = "restore_server.auto_discard_superseded"
 
 
@@ -296,7 +298,7 @@ def _tz() -> str:
 def superseded_run_ids() -> set[int]:
     """Ids of the runs a later green run of the same guest in the same month has superseded."""
     with connect() as conn, conn.cursor() as cur:
-        cur.execute(f"SELECT r.id FROM restore_runs r WHERE {_SUPERSEDED_SQL}", {"tz": _tz()})  # nosec B608
+        cur.execute(_SUPERSEDED_IDS_SQL, {"tz": _tz()})
         return {row["id"] for row in cur.fetchall()}
 
 

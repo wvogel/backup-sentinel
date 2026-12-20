@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.40.0] - 2026-12-20
+
+v4.39.0 was tagged but never built or deployed: its pipeline stopped at a static-analysis finding (a query put
+together from two constants in an f-string). The query is one constant now; v4.40.0 carries v4.39.0's changes.
+
+### Changed
+
+- **A restore's percent and finish time count the data, not the disk size.** Proxmox reports progress against
+  the full size of each disk; empty stretches are skipped in seconds, so a disk a third full crawled to 28 %,
+  jumped to 98 % and the finish time was far off. Before a VM restore Backup Sentinel now reads the snapshot's
+  index files from the PBS (one digest per 4 MiB chunk, every empty chunk the same one) and keeps per disk which
+  stretches hold data. Percent and finish count the data restored so far against all data; the running restore
+  shows how much is in use. The finish time is worked out from the start of the copy, no longer from the start
+  of the run (helper and checks copy nothing).
+- The profile is checked while the restore runs: Proxmox reports the zero bytes it skipped, and a profile that
+  does not fit them is dropped — the display then counts against the full size, as before. The same holds for
+  containers, a PBS that is not registered, or a token that may not read the datastore (role DatastoreReader, as
+  for the space figures). In an encrypted backup the empty chunk's digest is keyed; there the digest the index
+  repeats most often is taken, and the restore's zero count confirms it.
+
 ## [v4.39.0] - 2026-12-20
 
 ### Added

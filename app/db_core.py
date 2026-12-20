@@ -298,6 +298,9 @@ def init_db() -> None:
             # Per-disk copy progress while restoring ({"scsi0": 100, "scsi1": 42}),
             # so the disk bar of the running card shows which disk is being copied.
             cur.execute("ALTER TABLE restore_runs ADD COLUMN IF NOT EXISTS disk_progress JSONB")
+            # Which stretches of each disk hold data, read from the snapshot's index before the restore
+            # ({"scsi0": {"size", "data", "marks": […], "zero"}}): progress and finish time count the data.
+            cur.execute("ALTER TABLE restore_runs ADD COLUMN IF NOT EXISTS data_profile JSONB")
             # Wall-clock start of each pipeline phase ([[phase, timestamp], …]),
             # written as the run enters it — so a run resumed after an app restart
             # still knows where its time went and can record phase_timings.

@@ -89,6 +89,48 @@ class ProgressUpdaterTests(unittest.TestCase):
         # Moving on to the next disk marks the previous one complete.
         self.assertEqual(writes[2]["disk_progress"], {"scsi0": 100, "scsi1": 100, "scsi2": 3})
 
+    def _profiled(self, feed: list[dict]) -> list[int]:
+        """Percents written for a 100G disk whose first 25G hold data, the rest is empty."""
+
+        class Server:
+            def restore_total_bytes(self, vmid, guest_type="qemu"):
+                return 100 * G
+
+        marks = [min(25 * G, (i + 1) * G) for i in range(100)]
+        run = {"data_profile": {"scsi0": {"size": 100 * G, "data": 25 * G, "marks": marks, "zero": "plain"}}}
+        writes: list[dict] = []
+        with (
+            mock.patch.object(restore_worker.db_restore, "update_run", lambda run_id, **kw: writes.append(kw)),
+            mock.patch.object(restore_worker.db_restore, "get_run", lambda run_id: run),
+        ):
+            on_progress = restore_worker._progress_updater(Server(), run_id=1, vmid=9000)
+            for p in feed:
+                on_progress({"drive": "drive-scsi0", **p})
+        self.assertEqual([w["bytes_done"] for w in writes], [p["bytes_done"] for p in feed])  # read bytes stay
+        return [w["percent"] for w in writes]
+
+    def test_with_the_index_profile_the_percent_counts_the_data_not_the_position(self) -> None:
+        pcts = self._profiled(
+            [
+                {"percent": 10, "bytes_done": 10 * G, "zero_bytes": 0},
+                {"percent": 25, "bytes_done": 25 * G, "zero_bytes": 0},
+                {"percent": 60, "bytes_done": 60 * G, "zero_bytes": 35 * G},  # racing through the empty rest
+                {"percent": 100, "bytes_done": 100 * G, "zero_bytes": 75 * G},
+            ]
+        )
+        # without the profile: 10, 25, 60, 100. With it the data is done at 25G and the rest adds nothing.
+        self.assertEqual(pcts, [40, 99, 99, 100])
+
+    def test_a_profile_the_restores_zero_count_refutes_is_dropped(self) -> None:
+        pcts = self._profiled(
+            [
+                {"percent": 10, "bytes_done": 10 * G, "zero_bytes": 0},
+                {"percent": 50, "bytes_done": 50 * G, "zero_bytes": 0},  # the profile expected 25G of zeroes
+                {"percent": 70, "bytes_done": 70 * G, "zero_bytes": 0},
+            ]
+        )
+        self.assertEqual(pcts, [40, 50, 70])  # back to the position on the disk, never backwards
+
 
 if __name__ == "__main__":
     unittest.main()

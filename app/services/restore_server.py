@@ -310,6 +310,7 @@ _PROGRESS_RE = re.compile(r"\bprogress\s+(\d+)%")
 _BYTES_RE = re.compile(r"\((\d+(?:\.\d+)?)\s*([KMGT]i?B)\s*(?:of|/)\s*(\d+(?:\.\d+)?)\s*([KMGT]i?B)\)")
 # Proxmox's own restore line: "progress 90% (read 30924603392 bytes, zeroes = …)".
 _READ_RE = re.compile(r"read\s+(\d+)\s+bytes")
+_ZEROES_RE = re.compile(r"zeroes\s*=\s*\d+%\s*\((\d+)\s+bytes\)")
 _UNIT = {
     "B": 1,
     "KiB": 1024,
@@ -542,6 +543,9 @@ def parse_task_progress(line: str) -> dict[str, Any] | None:
         r = _READ_RE.search(line)
         if r:
             out["bytes_done"] = int(r.group(1))  # Proxmox gives bytes read, no total
+            z = _ZEROES_RE.search(line)
+            if z:
+                out["zero_bytes"] = int(z.group(1))  # of those: empty stretches, skipped
     return out or None
 
 

@@ -16,7 +16,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from app import db_restore
-from app.services import restore_probe
+from app.services import restore_estimate, restore_probe
 from app.services.restore_server import RestoreCancelled, overall_restore_fields
 
 logger = logging.getLogger(__name__)
@@ -354,6 +354,7 @@ def execute(
         _checkpoint()
         _enter_phase("preflight")
         server.preflight_check(plan.source, plan.snapshot_id)
+        restore_estimate.remember(run_id, plan.source, plan.snapshot_id)  # which stretches hold data
         # Bring the helper up FIRST and fail fast (≤60s) if it can't be reached.
         # A restore is expensive (minutes, many GB), so don't pay for it when the
         # cheap helper — which must serve the guest's DHCP and answer probes —
@@ -888,13 +889,37 @@ def _progress_updater(server: Any, run_id: int, vmid: int, guest_type: str = "qe
     read, over the guest's total disk size (storage content). Monotonic. Falls back
     to the raw per-disk percent until the total is known, so an unrecognised log
     format or a server that can't report sizes behaves exactly as before."""
-    st = {"done_base": 0, "cur_read": 0, "cur_drive": None, "total": None}
+    st = {"done_base": 0, "cur_read": 0, "cur_drive": None, "total": None, "floor": 0}
     # Per-disk percent ("scsi0": 100), for the disk bar. Seeded from the run, so a
     # resume after an app restart keeps the disks already copied.
     try:
-        disks: dict[str, int] = dict((db_restore.get_run(run_id) or {}).get("disk_progress") or {})
+        seed = db_restore.get_run(run_id) or {}
+        disks: dict[str, int] = dict(seed.get("disk_progress") or {})
     except Exception:
-        disks = {}
+        seed, disks = {}, {}
+    # Which stretches of each disk hold data (restore_estimate): with it the percent counts the data
+    # restored, not the position on the disk, which races through empty stretches.
+    work: dict[str, Any] = {
+        "profile": seed.get("data_profile") or None,
+        "finished": {dev for dev, pct in disks.items() if pct >= 100},
+    }
+    if work["profile"] and (seed.get("phase") or "") == "restoring":
+        st["floor"] = min(99, int(seed.get("percent") or 0))  # resumed: not below what was shown
+
+    def by_data(p: dict[str, Any], fields: dict[str, Any]) -> None:
+        profile, dev = work["profile"], _disk_dev(st["cur_drive"] or "")
+        if not profile or "bytes_total" in p or fields.get("percent", 0) >= 100:
+            return
+        if dev not in profile:
+            work["profile"] = None  # a disk the index did not list: the profile is not this restore's
+            return
+        if "zero_bytes" in p and not restore_estimate.zeroes_agree(profile[dev], st["cur_read"], p["zero_bytes"]):
+            logger.info("restore run %s: zero bytes of %s do not fit the index profile; dropped", run_id, dev)
+            work["profile"] = None
+            return
+        share = restore_estimate.work_done(profile, work["finished"], dev, st["cur_read"])
+        if share is not None:
+            fields["percent"] = min(99, int(share * 100))
 
     def on_progress(p: dict[str, Any]) -> None:
         drive = p.get("drive")
@@ -903,6 +928,7 @@ def _progress_updater(server: Any, run_id: int, vmid: int, guest_type: str = "qe
             if st["cur_drive"] is not None:
                 st["done_base"] += st["cur_read"]  # the previous disk is fully restored
                 disks[_disk_dev(st["cur_drive"])] = 100
+                work["finished"].add(_disk_dev(st["cur_drive"]))
             st["cur_drive"] = drive
             st["cur_read"] = 0
             try:  # (re)read the total as disks are allocated; max() keeps it from shrinking
@@ -912,6 +938,11 @@ def _progress_updater(server: Any, run_id: int, vmid: int, guest_type: str = "qe
         if read > st["cur_read"]:
             st["cur_read"] = read  # read climbs within a disk
         fields = overall_restore_fields(st["done_base"] + st["cur_read"], st["total"]) if drive else None
+        if fields:
+            fields = dict(fields)
+            by_data(p, fields)
+            if fields["percent"] < 100:  # never backwards, also when the profile is dropped
+                fields["percent"] = st["floor"] = max(st["floor"], fields["percent"])
         fields = dict(fields or _progress_fields(p))
         if drive and "percent" in p:
             disks[_disk_dev(drive)] = max(disks.get(_disk_dev(drive), 0), min(100, int(p["percent"])))

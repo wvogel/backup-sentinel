@@ -514,13 +514,15 @@ def restore_progress(request: Request) -> JSONResponse:
     can run for minutes, so the card updates without a manual reload."""
     from app.i18n import t
     from app.services.human_format import format_size_coarse
-    from app.web.common import restore_disk_fills, restore_eta_text, restore_probe_live
+    from app.web.common import restore_disk_fills, restore_eta_text, restore_probe_live, restore_used_text
 
     out = []
     for r in db_restore.list_runs(limit=20, status="running"):
         phase = r.get("phase") or "restoring"
         name = f"{r['cluster_name']}:{r['vm_name']}" if r.get("vm_name") else f"VM {r.get('vmid_src') or r['vm_id']}"
         progress = f"{format_size_coarse(r['bytes_done'])} {t('restore.read_label')}" if r.get("bytes_done") else ""
+        if used := restore_used_text(r):
+            progress = f"{progress} · {used}".strip(" ·")
         if r.get("throughput_bps"):
             progress = f"{progress} · {format_size_coarse(r['throughput_bps'])}/s".strip(" ·")
         live = restore_probe_live(r)

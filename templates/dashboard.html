@@ -57,6 +57,7 @@
       <span class="muted js-run-phase">{{ t('restore.phase_' ~ run.phase) if run.phase else t('restore.phase_restoring') }}</span>
       <span class="muted js-run-progress">
         {%- if run.bytes_done %}{{ run.bytes_done|size_coarse }} {{ t('restore.read_label') }}{% endif %}
+        {%- if run|restore_used %} · {{ run|restore_used }}{% endif %}
         {%- if run.throughput_bps %} · {{ run.throughput_bps|size_coarse }}/s{% endif %}</span>
       {%- set _eta = run|restore_eta %}
       <span class="run-eta js-run-eta"{% if not _eta %} hidden{% endif %}>{{ _eta }}</span>

@@ -161,11 +161,22 @@ def restore_eta_text(run: dict, now: datetime | None = None) -> str:
     (``restoring`` phase) with real progress — the post-copy finalize/boot/probe
     have no meaningful byte estimate. Derived from elapsed × (100−%)/%, so it
     needs no throughput bookkeeping and shrinks on its own as the percent climbs.
+    The percent counts the data restored where the snapshot's index told which
+    stretches of the disks hold data (restore_estimate), so empty stretches,
+    which take no time, do not stretch the estimate.
     Returned without the "ETA" label, so the caller can place the label once."""
     if (run.get("phase") or "restoring") != "restoring":
         return ""
     pct = run.get("percent") or 0
+    # From the start of the copy, not of the run: the helper and the checks before it copy nothing.
     started = run.get("started_at")
+    for mark in run.get("phase_marks") or []:
+        if isinstance(mark, (list, tuple)) and len(mark) == 2 and mark[0] == "restoring":
+            try:
+                started = datetime.fromisoformat(str(mark[1]))
+            except ValueError:
+                pass
+            break
     if not isinstance(started, datetime) or pct <= 0 or pct >= 100:
         return ""
     if started.tzinfo is None:
@@ -179,6 +190,20 @@ def restore_eta_text(run: dict, now: datetime | None = None) -> str:
     # day once it is not today.
     local, today = eta.astimezone(APP_TIMEZONE), (now or datetime.now(UTC)).astimezone(APP_TIMEZONE).date()
     return t("cluster.running_until", time=local.strftime("%H:%M" if local.date() == today else "%d.%m. %H:%M"))
+
+
+def restore_used_text(run: dict) -> str:
+    """ "62 GB belegt": how much of the disks holds data, where the snapshot's index told (else "")."""
+    profile = run.get("data_profile")
+    used = (
+        sum(int(d.get("data") or 0) for d in profile.values() if isinstance(d, dict))
+        if isinstance(profile, dict)
+        else 0
+    )
+    return f"{format_size_coarse(used)} {t('restore.used_label')}" if used > 0 else ""
+
+
+templates.env.filters["restore_used"] = restore_used_text
 
 
 # Phases after the data copy: every disk is fully restored by then.

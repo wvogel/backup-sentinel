@@ -310,7 +310,7 @@ def test_parse_task_progress_proxmox_read_bytes_format():
     out = parse_task_progress(
         "progress 90% (read 30924603392 bytes, zeroes = 60% (18668847104 bytes), duration 39 sec)"
     )
-    assert out == {"percent": 90, "bytes_done": 30924603392}
+    assert out == {"percent": 90, "bytes_done": 30924603392, "zero_bytes": 18668847104}
 
 
 def test_stall_backstop_tolerates_slow_huge_restore():
