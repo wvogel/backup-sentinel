@@ -727,7 +727,7 @@
   "restore.dns_answer_hint": "On the test network the helper answers this VM's name lookups at once with 'no such name' and its time requests (NTP) with its own time instead of letting them run into their timeout (e.g. a firewall resolving VPN peers and setting its clock at boot). The helper stands in for the VM's gateway for that; still nothing leaves the sandbox.",
   "restore.note_dns_answered": "{n} name lookups answered with no such name",
   "restore.note_ntp_answered": "{n} time requests answered",
-  "restore.live_screen": "The VM's screen (every 10 s)",
+  "restore.live_screen": "The VM's screen (every 5 s)",
   "restore.screen_last": "The VM's last screen during the test",
   "restore.live_agent_wire": "Address heard on the test network (ARP)",
   "restore.used_of": "{done} of {total}",

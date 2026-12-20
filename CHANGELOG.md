@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.45.2] - 2026-12-20
+
+### Changed
+
+- **The running test's display no longer jumps.** On the restore page its two clocks stand at the card's
+  right above the cancel button; their width changes every second and pushed the block's lines around. The
+  VM's screen has a black place of fixed shape from the start, so nothing moves when the first picture
+  arrives, and the picture is taken every 5 seconds instead of every 10.
+
 ## [v4.45.1] - 2026-12-20
 
 ### Changed

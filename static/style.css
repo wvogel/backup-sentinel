@@ -1957,6 +1957,18 @@ button.log-dialog-btn svg { width: 18px; height: 18px; }
 .icon-button.icon-cancel:hover { color: var(--critical); }
 /* Cancel button on the running card sits at the far right. */
 .running-cancel { margin-left: auto; flex: none; }
+/* /restore: the running test's clocks stand above the cancel button, in a place that keeps its size. */
+.running-side { margin-left: auto; flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+.running-side .running-cancel { margin-left: 0; }
+.run-clocks {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  justify-content: flex-end;
+  min-height: 2.7em;
+  font-size: 0.88rem;
+  line-height: 1.35;
+}
 .running-cancel button { white-space: nowrap; }
 
 /* Runs log: server-side filter bar + pager. */
@@ -4408,7 +4420,20 @@ fieldset.rhost-graph { height: 58px; width: 100%; }
 .pl-side { grid-area: side; display: flex; flex-direction: column; gap: 5px; min-width: 0; }
 .pl-facts { display: flex; flex-wrap: wrap; gap: 2px 12px; }
 .pl-facts:empty { display: none; }
-.pl-screen { grid-area: screen; display: block; max-width: 320px; line-height: 0; cursor: zoom-in; }
+.pl-clocks { display: contents; }
+/* The VM's screen: a black place of fixed shape from the start, the picture fitted into it. */
+.pl-screen {
+  grid-area: screen;
+  display: block;
+  max-width: 320px;
+  aspect-ratio: 4 / 3;
+  line-height: 0;
+  cursor: zoom-in;
+  background: #000;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  overflow: hidden;
+}
 /* /restore: while the test runs its block takes the room beside progress and size, the screen at its right. */
 .running-cols:has(> .running-col-probe > .probe-live:not([hidden])) {
   grid-auto-flow: row;
@@ -4424,8 +4449,9 @@ fieldset.rhost-graph { height: 58px; width: 100%; }
   grid-template-areas: "head load side screen" "bar bar bar screen";
 }
 .pl-screen[hidden] { display: none; }
-.pl-screen img { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 6px; background: #000; }
-.pl-screen:hover img { border-color: var(--accent); }
+.pl-screen img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.pl-screen img:not([src]) { display: none; }
+.pl-screen:hover { border-color: var(--accent); }
 .pl-agent.is-off,
 .pl-agent.is-silent { color: var(--warn); }
 .pl-agent.is-reported,

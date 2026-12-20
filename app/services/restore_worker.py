@@ -99,7 +99,7 @@ def _busy(server: Any, plan: RunPlan) -> tuple[bool, str, list[float] | None]:
     )
 
 
-SCREEN_EVERY_S = 10.0  # the restored VM's screen is taken this often while its test runs
+SCREEN_EVERY_S = 5.0  # the restored VM's screen is taken this often while its test runs
 
 
 def _screenshot(server: Any, plan: RunPlan, run_id: int, since_boot: float | None) -> None:
@@ -247,7 +247,7 @@ def _probe_loop(
             if answered.get("ntp_answers"):
                 dns["said"] += f", {answered['ntp_answers']} time requests answered"
         if run_id is not None and plan.guest_type != "lxc" and pass_start >= next_shot:
-            next_shot = pass_start + SCREEN_EVERY_S
+            next_shot = pass_start + SCREEN_EVERY_S - 0.5  # a pass a moment early must not skip its picture
             _screenshot(server, plan, run_id, None if untimed else pass_start - boot_at)
         if plan.probe_override:
             targets = [{"ip": plan.primary_ip, "ports": plan.tcp_ports, "prefix": plan.sandbox_prefix}]

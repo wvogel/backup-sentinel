@@ -153,7 +153,7 @@ def list_runs(
     # plus the guest's provisioned size and per-disk breakdown for the size bars.
     base = (
         "SELECT r.*, v.name AS vm_name, v.vmid AS vmid_src, c.name AS cluster_name, c.slug AS cluster_slug, "
-        "v.disk_bytes, "
+        "v.disk_bytes, v.guest_type, "
         "(SELECT COALESCE(jsonb_agg(jsonb_build_object('dev', d.dev, 'storage', d.storage, 'size_bytes', d.size_bytes) "
         "ORDER BY d.ordinal), '[]'::jsonb) FROM vm_disks d WHERE d.vm_id = v.id) AS disks "
         f"{_RUNS_JOIN}"

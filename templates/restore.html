@@ -143,13 +143,17 @@
           {%- endif %}
           {#- Live during probing: the detected/DHCP IP and the checks already green. #}
           <div class="running-col running-col-probe">
-            {{ pc.probe_live(run) }}
+            {{ pc.probe_live(run, clocks=False) }}
           </div>
         </div>
       </div>
+      {#- At the right: the test's clocks (their width changes every second) above the cancel button. #}
+      <div class="running-side">
+      <div class="run-clocks js-run-clocks">{{ pc.probe_clocks(run|probe_live) }}</div>
       <form action="/restore/runs/{{ run.id }}/cancel" method="post" class="inline-form running-cancel js-confirm-form" data-confirm-title="{{ t('restore.cancel_confirm_title') }}" data-confirm-body="{{ t('restore.cancel_confirm') }}" data-confirm-ok="{{ t('restore.cancel_run') }}">
         <button type="submit" class="button-secondary" title="{{ t('restore.cancel_run') }}">⏹ {{ t('restore.cancel_run') }}</button>
       </form>
+      </div>
     </div>
     {% endfor %}
   </div>

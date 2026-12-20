@@ -1,12 +1,19 @@
-{%- macro probe_live_body(pl) -%}
+{#- The two clocks: since the VM's start, and what is left. Their width changes every second, so on /restore
+    they stand apart at the card's right (probe_clocks there, moved by restore-progress.js after each poll). -#}
+{%- macro probe_clocks(pl) -%}
+{%- if pl %}
+  {%- if pl.elapsed is not none %}<span class="pl-clock pl-elapsed" data-tooltip="{{ t('restore.live_since_start') }}"><span class="pl-clock-sym">▶</span> <span data-tick="up" data-secs="{{ pl.elapsed }}">{{ pl.elapsed_text }}</span></span>{% endif %}
+  {%- if pl.left is not none %}<span class="pl-clock pl-left" data-tooltip="{{ t('restore.live_left_busy') if pl.busy else t('restore.live_left_quiet') }}"><span class="pl-clock-sym">{{ '≤' if pl.busy else '⏳' }}</span> <span data-tick="down" data-secs="{{ pl.left }}">{{ pl.left_text }}</span></span>{% endif %}
+{%- endif %}
+{%- endmacro -%}
+{%- macro probe_live_body(pl, clocks=True) -%}
 {#- What the restored guest is doing right now: working (the test waits on) or quiet (the probe window runs),
     its load, the guest agent, and every check: green with the time it first answered, the others waited for.
     Re-rendered by the poll (restore-progress.js swaps this body); the clocks tick locally in between. -#}
 {%- if pl %}
 <div class="pl-head">
   <span class="pl-state"><span class="pl-dot" aria-hidden="true"></span><strong>{{ t('restore.live_busy') if pl.busy else t('restore.live_quiet') }}</strong></span>
-  {%- if pl.elapsed is not none %}<span class="pl-clock pl-elapsed" data-tooltip="{{ t('restore.live_since_start') }}"><span class="pl-clock-sym">▶</span> <span data-tick="up" data-secs="{{ pl.elapsed }}">{{ pl.elapsed_text }}</span></span>{% endif %}
-  {%- if pl.left is not none %}<span class="pl-clock pl-left" data-tooltip="{{ t('restore.live_left_busy') if pl.busy else t('restore.live_left_quiet') }}"><span class="pl-clock-sym">{{ '≤' if pl.busy else '⏳' }}</span> <span data-tick="down" data-secs="{{ pl.left }}">{{ pl.left_text }}</span></span>{% endif %}
+  {%- if clocks %}<span class="pl-clocks">{{ probe_clocks(pl) }}</span>{% endif %}
 </div>
 {%- if pl.cpu_pct is not none %}
 <div class="pl-load">
@@ -28,11 +35,12 @@
 <div class="pl-bar" aria-hidden="true"><span data-css-width="{{ pl.pct }}"></span></div>
 {%- endif %}
 {%- endmacro -%}
-{%- macro probe_live(run) -%}
+{%- macro probe_live(run, clocks=True) -%}
 {%- set pl = run|probe_live %}
-<div class="probe-live js-probe-live{{ ' is-busy' if pl and pl.busy }}" data-run-id="{{ run.id }}"{% if not pl %} hidden{% endif %}>{{ probe_live_body(pl) }}
-{#- The VM's screen, for admins: filled and renewed by the poll (restore-progress.js), which keeps this
-    element when it swaps the body. No link element: the overview wraps the whole box in one, and a link in a
-    link breaks the page apart. A click opens the picture (script). -#}
-{%- if role == 'admin' %}<span class="pl-screen js-probe-screen" role="link" tabindex="0" data-tooltip="{{ t('restore.live_screen') }}" hidden><img alt="{{ t('restore.live_screen') }}"></span>{% endif %}</div>
+<div class="probe-live js-probe-live{{ ' is-busy' if pl and pl.busy }}" data-run-id="{{ run.id }}"{% if not pl %} hidden{% endif %}>{{ probe_live_body(pl, clocks) }}
+{#- The VM's screen, for admins: a black place of fixed size from the start, so nothing moves when the first
+    picture arrives; filled and renewed by the poll (restore-progress.js), which keeps this element when it
+    swaps the body. No link element: the overview wraps the whole box in one, and a link in a link breaks
+    the page apart. A click opens the picture (script). A container has no screen. -#}
+{%- if role == 'admin' and run.guest_type != 'lxc' %}<span class="pl-screen js-probe-screen" role="link" tabindex="0" data-tooltip="{{ t('restore.live_screen') }}"><img alt=""></span>{% endif %}</div>
 {%- endmacro -%}

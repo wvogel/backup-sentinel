@@ -198,10 +198,19 @@
           const shot = live.querySelector(".js-probe-screen");
           live.innerHTML = r.probe_html || "";
           if (shot) {
+            // its black place stands from the start: nothing moves when the first picture arrives
             live.appendChild(shot);
-            shot.hidden = !r.screen || !r.probe_html;
             const img = shot.querySelector("img");
             if (r.screen && img && img.getAttribute("src") !== r.screen) img.src = r.screen;
+          }
+          // /restore keeps the clocks at the card's right, by the cancel button: their width changes
+          // every second and would push the block's lines around.
+          const side = card.querySelector(".js-run-clocks");
+          if (side) {
+            const clocks = live.querySelector(".pl-clocks");
+            side.replaceChildren(...(clocks ? clocks.childNodes : []));
+            if (clocks) clocks.remove();
+            side.dataset.at = Date.now();
           }
           stampLive(live);
         }
@@ -265,7 +274,8 @@
       el.textContent = clock(el.dataset.tick === "up" ? base + since : base - since);
     }
   }
-  for (const live of document.querySelectorAll(".js-probe-live")) live.dataset.at = Date.now();
+  const LIVE = ".js-probe-live, .js-run-clocks";
+  for (const live of document.querySelectorAll(LIVE)) live.dataset.at = Date.now();
   // The VM's screen opens in a tab of its own; on the overview the click must not follow the box's link.
   const openShot = (ev) => {
     const shot = ev.target.closest && ev.target.closest(".js-probe-screen");
@@ -277,7 +287,7 @@
   };
   document.addEventListener("click", openShot, true);
   document.addEventListener("keydown", openShot, true);
-  setInterval(() => document.querySelectorAll(".js-probe-live").forEach(tickLive), 1000);
+  setInterval(() => document.querySelectorAll(LIVE).forEach(tickLive), 1000);
 
   // Show the last-known curves immediately, before the first poll lands, so a
   // reload or page change doesn't flash empty graphs.
