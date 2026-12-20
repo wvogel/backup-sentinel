@@ -83,6 +83,29 @@ class VerifyViewTest(unittest.TestCase):
         for line in lines:  # a section line, else a "label: value" pair the tooltip lays out in two columns
             self.assertRegex(line, r"^(§ |[^:·]{1,32}: \S)")
 
+    def test_no_volume_through_says_no_false_zero(self):
+        """One volume, still being read: the log gives no pace - no "0 %", the share is unknown."""
+        progress = pbs.verify_volumes(LOG[:3]) | {"sizes": {"drive-scsi2.img.fidx": 2048 * MIB}}
+        view = activity.verify_volumes(progress, NOW)
+        self.assertIsNone(view["percent"])
+        self.assertIsNone(view["volumes"][0]["percent"])
+        text = "\n".join(activity.verify_volume_lines(progress, NOW))
+        self.assertNotIn("0 %", text)
+        self.assertIn("⟦? run⟧", text)
+
+    def test_no_volume_through_uses_the_estimate_made_at_the_start(self):
+        progress = pbs.verify_volumes(LOG[:3]) | {"sizes": {"drive-scsi2.img.fidx": 2048 * MIB}}
+        started = datetime(2026, 12, 20, 8, 41, 48, tzinfo=UTC)  # the volume's "check" line
+        now, end = started + timedelta(seconds=250), started + timedelta(seconds=1000)
+        view = activity.verify_volumes(progress, now, started, end)
+        self.assertTrue(view["guessed"])
+        self.assertEqual(view["percent"], 25)
+        text = "\n".join(activity.verify_volume_lines(progress, now, started, end))
+        self.assertIn("⟦25 run⟧", text)
+        self.assertIn("(geschätzt)", text)
+        late = activity.verify_volumes(progress, end + timedelta(seconds=1), started, end)  # the estimate is over
+        self.assertIsNone(late["percent"])
+
     def test_errors_are_said(self):
         bad = [line.replace("(0 errors)", "(3 errors)") for line in LOG]
         lines = activity.verify_volume_lines(pbs.verify_volumes(bad) | {"sizes": SIZES}, NOW)

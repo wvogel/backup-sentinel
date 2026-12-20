@@ -96,13 +96,18 @@ def verify_eta(started: datetime | None, percent: float | None, now: datetime) -
     return started + timedelta(seconds=elapsed * 100 / percent)
 
 
-def verify_volumes(progress: dict[str, Any], now: datetime) -> dict[str, Any] | None:
+def verify_volumes(
+    progress: dict[str, Any], now: datetime, started: datetime | None = None, guess_end: datetime | None = None
+) -> dict[str, Any] | None:
     """The snapshot a running verify reads, volume by volume (what its log says, `pbs.verify_volumes`, with
     the archive sizes PBS lists for the snapshot): {"volumes": [{"name", "state" ("done"/"running"/"open"),
     "bytes", "percent", "seconds", "rate", "read_rate", "errors", "started"}], "done", "count", "bytes_done",
     "bytes_total" (None while a size is unknown), "percent", "rate" (bytes/s of the archives, the last one
     through), "read_rate" (as read from the datastore), "errors", "eta"}. None when the log names no volume.
-    The running volume's share is its time times the pace of the last one through: an estimate, never 100."""
+    The running volume's share is its time times the pace of the last one through: an estimate, never 100.
+    While no volume is through the log gives no pace: then the pace is the one the estimate made at the
+    start stands for (`started` to `guess_end` for the snapshot's size; "guessed" True), as long as that
+    end is still ahead; else nothing is said about the share (percent None), never a false 0 %."""
     logged = list(progress.get("volumes") or [])
     if not logged:
         return None
@@ -111,6 +116,11 @@ def verify_volumes(progress: dict[str, Any], now: datetime) -> dict[str, Any] | 
     last = through[-1] if through else None
     rate = float(last["rate"]) if last and last.get("rate") else None
     read_rate = float(last["read_rate"]) if last and last.get("read_rate") else None
+    guessed = False
+    if rate is None and started is not None and guess_end is not None and guess_end > now and sizes:
+        span = (guess_end - started).total_seconds()
+        if span > 0 and all(v["name"] in sizes for v in logged):
+            rate, guessed = sum(sizes.values()) / span, True
     volumes: list[dict[str, Any]] = []
     for v in logged:
         size = v.get("bytes") or sizes.get(v["name"])
@@ -140,7 +150,8 @@ def verify_volumes(progress: dict[str, Any], now: datetime) -> dict[str, Any] | 
         "count": len(volumes) if sizes else None,
         "bytes_done": done_bytes,
         "bytes_total": total,
-        "percent": int(done_bytes * 100 / total) if total else None,
+        "percent": int(done_bytes * 100 / total) if total and rate else None,
+        "guessed": guessed,
         "rate": rate,
         "read_rate": read_rate,
         "errors": sum(int(v.get("errors") or 0) for v in through),
@@ -158,14 +169,18 @@ def _rate(value: float) -> str:
     return f"{format_size_coarse(int(value))}/s"
 
 
-def verify_volume_lines(progress: dict[str, Any], now: datetime) -> list[str]:
+def verify_volume_lines(
+    progress: dict[str, Any], now: datetime, started: datetime | None = None, guess_end: datetime | None = None
+) -> list[str]:
     """The lines of a running verify's volumes for a tooltip: the whole first, then one line per volume with
     a meter ("⟦42 run⟧", drawn as a bar by static/js/common.js) under a section line ("§ …"). Empty when the log names no volume."""
-    view = verify_volumes(progress, now)
+    view = verify_volumes(progress, now, started, guess_end)
     if view is None:
         return []
     lines = []
-    if view["bytes_total"]:
+    if view["bytes_total"] and view["percent"] is None:  # no volume through, no estimate: no share is known
+        lines.append(t("activity.vv_total_unknown", total=format_size_coarse(view["bytes_total"])))
+    elif view["bytes_total"]:
         lines.append(
             t(
                 "activity.vv_total",
@@ -174,11 +189,14 @@ def verify_volume_lines(progress: dict[str, Any], now: datetime) -> list[str]:
                 total=format_size_coarse(view["bytes_total"]),
             )
         )
-    if view["rate"]:
+    if view["rate"] and view["guessed"]:
+        lines.append(t("activity.vv_rate_guess", rate=_rate(view["rate"])))
+    elif view["rate"]:
         lines.append(t("activity.vv_rate", rate=_rate(view["rate"]), read=_rate(view["read_rate"] or 0)))
     lines.append(t("activity.vv_errors", count=view["errors"]) if view["errors"] else t("activity.vv_no_errors"))
     if view["eta"] is not None:
-        lines.append(t("activity.vv_eta", when=_when(view["eta"], now)))
+        key = "activity.vv_eta_guess" if view["guessed"] else "activity.vv_eta"
+        lines.append(t(key, when=_when(view["eta"], now)))
     count = view["count"]
     lines.append(
         t("activity.vv_count", done=view["done"], total=count)
@@ -197,7 +215,8 @@ def verify_volume_lines(progress: dict[str, Any], now: datetime) -> list[str]:
             since = t("activity.vv_since", when=_when(v["started"], now)) if v.get("started") else ""
             pct = v["percent"]
             said = f"≈ {pct} % · " if pct is not None else ""
-            lines.append(f"{_volume(v['name'])}: ⟦{pct if pct is not None else 0} run⟧ {said}{size}" + (f" · {since}" if since else ""))  # fmt: skip
+            meter = f"⟦{pct} run⟧" if pct is not None else "⟦? run⟧"
+            lines.append(f"{_volume(v['name'])}: {meter} {said}{size}" + (f" · {since}" if since else ""))
         else:
             lines.append(f"{_volume(v['name'])}: ⟦0⟧ {size} · {t('activity.vv_open')}")
     return lines
@@ -261,7 +280,8 @@ def task_lines(
             details.append(t(key, pct=percent, done=progress["done"], total=progress["total"]))
         if progress.get("group"):
             details.append(t("activity.current", group=_guest_path(progress["group"], task["store"], name)))
-        volumes = verify_volume_lines(progress, now)
+        guess_end = guess(task) if guess is not None else None
+        volumes = verify_volume_lines(progress, now, started, guess_end)
         eta = verify_eta(started, progress.get("percent"), now)
         if volumes:
             return [head, *volumes]

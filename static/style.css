@@ -2868,6 +2868,7 @@ details[open] > .encryption-alert-summary::before {
   background-size: 200% 100%;
   animation: tip-meter-run 1.2s linear infinite;
 }
+.tip-meter.is-unknown > i { opacity: 0.38; }
 @keyframes tip-meter-run {
   to { background-position: -32px 0; }
 }

@@ -814,7 +814,7 @@ def _verify_log_eta(bar: Mapping[str, Any], tasks: list[dict[str, Any]]) -> date
     if (eta := verify_eta(task.get("started"), progress.get("percent"), now)) is not None:
         return eta
     view = verify_volumes(progress, now)  # one snapshot: by the pace of the volumes already through
-    return view["eta"] if view else None
+    return view["eta"] if view and not view["guessed"] else None
 
 
 def _verify_task(bar: Mapping[str, Any], tasks: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -833,7 +833,10 @@ def _verify_live_lines(bar: Mapping[str, Any], tasks: list[dict[str, Any]]) -> l
     from app.web.activity import verify_volume_lines
 
     task = _verify_task(bar, tasks)
-    return verify_volume_lines(task.get("progress") or {}, datetime.now(UTC)) if task else []
+    if task is None:
+        return []
+    # The estimate made at the start stands in for a pace while no volume is through.
+    return verify_volume_lines(task.get("progress") or {}, datetime.now(UTC), bar.get("start"), bar.get("expected_end"))
 
 
 def _real_place(bar: Mapping[str, Any], words: _Names) -> str:

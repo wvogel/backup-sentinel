@@ -554,7 +554,7 @@ window.copyText = copyText;
   // A value: its " · " parts set apart, a status word in its colour.
   // A value may open with a meter, "⟦42 run⟧": a bar filled to that share, in the colour of its state
   // (ok, run, bad; none = not begun).
-  const METER = /^⟦(\d{1,3})(?: (ok|run|bad))?⟧\s*/;
+  const METER = /^⟦(\d{1,3}|\?)(?: (ok|run|bad))?⟧\s*/;
   function value(text) {
     const node = el("tip-v");
     const meter = text.match(METER);
@@ -562,7 +562,9 @@ window.copyText = copyText;
       const bar = el("tip-meter");
       const fill = document.createElement("i");
       bar.dataset.state = meter[2] || "open";
-      fill.style.width = Math.min(100, Number(meter[1])) + "%";
+      // "?": at work, how far is not known - the whole bar moves, dimmed.
+      if (meter[1] === "?") bar.classList.add("is-unknown");
+      fill.style.width = meter[1] === "?" ? "100%" : Math.min(100, Number(meter[1])) + "%";
       bar.append(fill);
       node.classList.add("has-meter");
       node.append(bar);

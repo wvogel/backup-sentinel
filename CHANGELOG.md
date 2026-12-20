@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.53.1] - 2026-12-20
+
+### Fixed
+
+- **A verify whose first volume is still being read no longer says "0 %".** The log gives a pace only once
+  a volume is through. Until then the share follows the estimate made at the start, marked as estimated;
+  where that estimate is missing or over, the bar moves without a figure ("no volume through yet").
+
 ## [v4.53.0] - 2026-12-20
 
 ### Added
