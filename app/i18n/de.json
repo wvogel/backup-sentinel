@@ -731,6 +731,8 @@
   "restore.note_ntp_answered": "{n} Zeitanfragen beantwortet",
   "restore.note_cpu_host": "eigenes Modell {model} ist auf dem Restore-Host unbekannt: mit „host“ gestartet",
   "restore.note_efi_mismatch": "EFI-Disk im Backup hat das {have}-Format ({size} Bytes), die Konfiguration sagt efitype={want}: Aus diesem Backup startet die VM nicht verlässlich; die VM braucht eine neue EFI-Disk",
+  "restore.note_efi_replaced": "EFI-Disk im Backup hat das {have}-Format ({size} Bytes), die Konfiguration sagt efitype={want}: Test-VM mit neuer EFI-Disk gestartet; die echte VM braucht ebenfalls eine neue",
+  "restore.note_efi_failed": "; neue EFI-Disk für die Test-VM fehlgeschlagen: ",
   "restore.live_screen": "Bildschirm der VM (alle 5 s)",
   "restore.screen_last": "Letzter Bildschirm der VM im Test",
   "restore.live_agent_wire": "Adresse im Testnetz gehört (ARP)",

@@ -152,3 +152,12 @@ def test_the_note_of_an_unfit_efi_disk_reads_in_german():
     )
     said = localize(note, lambda k, **kw: tl("de", k, **kw))
     assert said.startswith("EFI-Disk im Backup hat das 2m-Format (131072 Bytes), die Konfiguration sagt efitype=4m")
+
+
+def test_the_note_of_a_replaced_efi_disk_reads_in_german():
+    note = (
+        "EFI disk in the backup has the 2m format (131072 bytes), its config says efitype=4m: "
+        "the test VM got a new EFI disk; the real VM needs one too"
+    )
+    said = localize(note, lambda k, **kw: tl("de", k, **kw))
+    assert said.endswith("efitype=4m: Test-VM mit neuer EFI-Disk gestartet; die echte VM braucht ebenfalls eine neue")

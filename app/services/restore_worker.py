@@ -17,7 +17,7 @@ from typing import Any
 
 from app import db_restore
 from app.services import restore_estimate, restore_probe
-from app.services.restore_server import RestoreCancelled, RestoreTaskError, efi_mismatch, overall_restore_fields
+from app.services.restore_server import RestoreCancelled, efi_mismatch, overall_restore_fields
 
 logger = logging.getLogger(__name__)
 
@@ -213,6 +213,9 @@ def _probe_loop(
         model = getattr(server, "cpu_replaced", "")
         if isinstance(model, str) and model:
             out[restore_probe.CPU_NOTE] = f"custom model {model} is unknown on the restore host: started with host"
+        efi_said = getattr(server, "efi_replaced", "")
+        if isinstance(efi_said, str) and efi_said:
+            out[restore_probe.EFI_NOTE] = efi_said
         if work["busy"]:
             out["busy"] = True
         # For the live card only (lists and words, so nothing takes them for a probe result): the guest's load
@@ -431,14 +434,12 @@ def execute(
         _enter_phase("preflight")
         backup_config = server.preflight_check(plan.source, plan.snapshot_id)
         profile = restore_estimate.remember(run_id, plan.source, plan.snapshot_id)  # which stretches hold data
-        # A backup whose EFI disk has the other firmware format than its config names ends here, with the
-        # reason, instead of as a guest that shows no picture for half an hour.
+        # A backup whose EFI disk has the other firmware format than its config names: the test guest gets a
+        # new EFI disk before its start (restore_server._replace_unfit_efi) and the run says so.
         efi = (profile.get("efidisk0") if isinstance(profile, dict) else None) or {}
-        unfit = efi_mismatch(
+        server.efi_unfit = efi_mismatch(
             backup_config if isinstance(backup_config, str) else "", efi.get("size") if isinstance(efi, dict) else None
         )
-        if unfit:
-            raise RestoreTaskError(unfit)
         # Bring the helper up FIRST and fail fast (≤60s) if it can't be reached.
         # A restore is expensive (minutes, many GB), so don't pay for it when the
         # cheap helper — which must serve the guest's DHCP and answer probes —

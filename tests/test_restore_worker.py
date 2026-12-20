@@ -802,7 +802,7 @@ class WorkerTest(unittest.TestCase):
         self.assertEqual(res, "error")
         self.assertEqual(self._restore_test_count(), 0)
 
-    def test_a_backup_whose_efi_disk_does_not_fit_its_config_ends_at_the_preflight(self):
+    def test_a_backup_whose_efi_disk_does_not_fit_its_config_is_handed_to_the_server(self):
         from unittest import mock
 
         from app.services import restore_estimate
@@ -813,11 +813,9 @@ class WorkerTest(unittest.TestCase):
             "bios: ovmf\nefidisk0: store:vm-100-disk-0,efitype=4m,size=528K\n"
         )
         with mock.patch.object(restore_estimate, "remember", return_value={"efidisk0": {"size": 131072}}):
-            res = execute(run_id, _plan(self.vm_id), srv, production_hosts=set(), now=lambda: 0.0, sleep=lambda s: None)
-        self.assertEqual(res, "error")
-        self.assertNotIn("provision_helper", srv.calls)
-        self.assertNotIn("restore", srv.calls)
-        self.assertIn("EFI disk in the backup has the 2m format", str(db_restore.get_run(run_id)["checks"]))
+            execute(run_id, _plan(self.vm_id), srv, production_hosts=set(), now=lambda: 0.0, sleep=lambda s: None)
+        self.assertIn("EFI disk in the backup has the 2m format", srv.efi_unfit)
+        self.assertIn("restore", srv.calls)  # the test goes on
 
     def test_preflight_failure_aborts_before_helper(self):
         # A wrong-key pre-flight must fail the run with the real reason and WITHOUT

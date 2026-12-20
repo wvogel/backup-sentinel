@@ -37,6 +37,7 @@ from app.services.restore_probe import (
     AGENT_STATE,
     CPU_NOTE,
     DNS_NOTE,
+    EFI_NOTE,
     LOAD_NOW,
     SINCE_BOOT,
     fmt_since,
@@ -118,6 +119,9 @@ def restore_status_tooltip(run: dict) -> str:
     cpu = checks.get(CPU_NOTE)
     if isinstance(cpu, str) and cpu:
         lines.append(f"CPU: {localize(cpu, t)}")
+    efi = checks.get(EFI_NOTE)
+    if isinstance(efi, str) and efi:
+        lines.append(localize(efi, t))
     worked = checks.get(ACTIVITY_NOTE)
     if isinstance(worked, str) and worked:
         lines.append(f"VM: {localize(worked, t)}")

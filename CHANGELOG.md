@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.50.0] - 2026-12-20
+
+### Changed
+
+- **A backup whose EFI disk does not fit its config no longer ends the restore test.** The test guest gets a
+  fresh EFI disk in the config's format before its start, as an admin would give it by hand, and is then
+  tested as usual. The run's tooltip names the finding and that the real VM needs a new EFI disk too.
+
 ## [v4.49.1] - 2026-12-20
 
 ### Fixed

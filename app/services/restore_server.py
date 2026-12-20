@@ -247,7 +247,8 @@ def efi_mismatch(cfg_text: str, efi_bytes: Any) -> str:
     """Why a backup's EFI disk does not fit its config ("" when it fits or cannot be told): the config names
     one firmware format (``efitype``, 2m when absent) and the saved EFI disk has the size of the other. A
     firmware started on the other format's variable store may run (an older one did) or hang before its
-    first picture (a newer one does), so the guest does not start reliably from this backup."""
+    first picture (a newer one does). The test guest gets a new EFI disk (``_replace_unfit_efi``) and the
+    run carries this text as its note."""
     line = ""
     for raw in (cfg_text or "").splitlines():
         if raw.startswith("["):
@@ -264,7 +265,7 @@ def efi_mismatch(cfg_text: str, efi_bytes: Any) -> str:
         return ""
     return (
         f"EFI disk in the backup has the {have} format ({efi_bytes} bytes), its config says efitype={want}: "
-        "the guest does not start reliably from this backup; give the VM a new EFI disk"
+        "the test VM got a new EFI disk; the real VM needs one too"
     )
 
 
@@ -1808,6 +1809,7 @@ class RestoreServer:
         node = self.node()
         config = self.pve.get(f"/nodes/{node}/qemu/{vmid}/config") or {}
         self.cpu_replaced = self._replace_unknown_cpu(vmid, node, config)
+        self.efi_replaced = self._replace_unfit_efi(vmid, node, config)
         bridge = self.config["sandbox_bridge"]
         changes = {}
         if name:
@@ -1854,6 +1856,28 @@ class RestoreServer:
         self.pve_root.post(f"/nodes/{node}/qemu/{vmid}/config", {"cpu": "host"})
         logger.info("vm %s: custom CPU model %s unknown here, started with host", vmid, found.group(1))
         return found.group(1)
+
+    def _replace_unfit_efi(self, vmid: int, node: str, config: Any) -> str:
+        """A backup whose EFI disk has the other firmware format than its config names (``efi_unfit``, set by
+        the worker from ``efi_mismatch``): the restored guest gets a fresh EFI disk in the config's format on
+        the same storage, as an admin would give it by hand, and starts from that. The firmware finds the
+        boot loader on the system disk by itself. Returns the note for the run ("" when nothing was
+        replaced); a replacement that fails ends the run with the reason."""
+        unfit = str(getattr(self, "efi_unfit", "") or "")
+        line = str(config.get("efidisk0") or "")
+        if not unfit or ":" not in line:
+            return ""
+        found = re.search(r"\befitype=(2m|4m)\b", line)
+        fresh = f"{line.split(':', 1)[0]}:1,efitype={found.group(1) if found else '2m'}"
+        if re.search(r"\bpre-enrolled-keys=1\b", line):
+            fresh += ",pre-enrolled-keys=1"
+        try:
+            self.pve_root.post(f"/nodes/{node}/qemu/{vmid}/config", {"delete": "efidisk0"})
+            self.pve_root.post(f"/nodes/{node}/qemu/{vmid}/config", {"efidisk0": fresh})
+        except Exception as exc:
+            raise RestoreTaskError(f"{unfit}; giving the test VM a new one failed: {str(exc)[:300]}") from exc
+        logger.info("vm %s: EFI disk replaced (%s)", vmid, fresh)
+        return unfit
 
     def start(self, vmid: int) -> None:
         self.pve.post(f"/nodes/{self.node()}/qemu/{vmid}/status/start", {})

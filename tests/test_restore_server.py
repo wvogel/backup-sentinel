@@ -152,6 +152,25 @@ def test_an_efi_disk_of_the_other_format_than_the_config_names_is_named():
     assert efi_mismatch("bios: ovmf\n[snap]\nefidisk0: s:d,efitype=4m\n", 131072) == ""  # snapshots do not count
 
 
+def test_a_test_guest_with_an_unfit_efi_disk_gets_a_new_one():
+    line = "restore-test:vm-9000-disk-0,efitype=4m,ms-cert=2023w,pre-enrolled-keys=1,size=4M"
+    responses = {
+        "/nodes": [{"node": "r1", "status": "online"}],
+        "/nodes/r1/qemu/9000/config": {"net0": "virtio=AA:BB:CC:DD:EE:01,bridge=vmbr0", "efidisk0": line},
+    }
+    srv = _server(responses)
+    srv.rewrite_nics(9000, 901)  # nothing found: left alone
+    assert srv.efi_replaced == "" and not any("efidisk0" in str(d) for _, d in srv.pve.posts)
+    srv = _server(responses)
+    srv.efi_unfit = "EFI disk in the backup has the 2m format (131072 bytes), its config says efitype=4m: ..."
+    srv.rewrite_nics(9000, 901)
+    posts = [d for p, d in srv.pve.posts if p == "/nodes/r1/qemu/9000/config"]
+    assert posts.index({"delete": "efidisk0"}) < posts.index(
+        {"efidisk0": "restore-test:1,efitype=4m,pre-enrolled-keys=1"}
+    )
+    assert srv.efi_replaced == srv.efi_unfit
+
+
 def test_preflight_passes_when_config_extracts():
     responses = {
         "/nodes": [{"node": "r1", "status": "online"}],

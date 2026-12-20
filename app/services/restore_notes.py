@@ -38,6 +38,12 @@ _PHRASES: tuple[tuple[re.Pattern[str], str], ...] = tuple(
             "restore.note_efi_mismatch",
         ),
         (
+            r"EFI disk in the backup has the (?P<have>2m|4m) format \((?P<size>\d+) bytes\), its config says "
+            r"efitype=(?P<want>2m|4m): the test VM got a new EFI disk; the real VM needs one too",
+            "restore.note_efi_replaced",
+        ),
+        (r"; giving the test VM a new one failed: ", "restore.note_efi_failed"),
+        (
             r"custom model (?P<model>\S+) is unknown on the restore host: started with host",
             "restore.note_cpu_host",
         ),
