@@ -12,7 +12,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 
 from app import db
-from app.config import APP_VERSION, DEBUG, SECRET_KEY
+from app.config import APP_VERSION, CACHE_BUSTER, DEBUG, SECRET_KEY
 from app.i18n import DEFAULT_LANGUAGE, SUPPORTED_LANGUAGES, set_language
 from app.web import auth as auth_module
 from app.web.auth import RoleMiddleware
@@ -134,6 +134,10 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
             "base-uri 'self'; "
             "form-action 'self'",
         )
+        # Which build answered: a page left open across a deploy still runs the old scripts against the new
+        # server; common.js compares this with the build the page was made by and loads the page anew.
+        if not request.url.path.startswith("/static/"):
+            response.headers["X-Assets-Version"] = CACHE_BUSTER
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")

@@ -1,5 +1,44 @@
 // ── Shared utilities ──────────────────────────────────────────────────────────
 
+// ── A page never runs old scripts against a new server ───────────────────────
+// Scripts and styles are linked with the build's version, so a page that is loaded gets the current ones.
+// A page left open across a deploy keeps the old ones, while its polls are answered by the new build. Every
+// answer names the build (X-Assets-Version); when it is not the one this page was made by, the page loads
+// anew: at once, or as soon as nobody is typing and no dialog is open. Once per build, so it cannot loop.
+(function () {
+  const mine = document.documentElement.dataset.assets;
+  if (!mine || !window.fetch) return;
+  let wanted = "";
+  function busy() {
+    const el = document.activeElement;
+    const typing = el && (el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable ||
+      (el.tagName === "INPUT" && !["checkbox", "radio", "button", "submit"].includes(el.type)));
+    return typing || !!document.querySelector("dialog[open]");
+  }
+  function renew() {
+    if (!wanted) return;
+    if (busy()) { setTimeout(renew, 2000); return; }
+    try {
+      if (sessionStorage.getItem("bs.renewed") === wanted) return;
+      sessionStorage.setItem("bs.renewed", wanted);
+    } catch (e) { /* no storage: reload once per page life (wanted is cleared below) */ }
+    wanted = "";
+    location.reload();
+  }
+  const plain = window.fetch.bind(window);
+  window.fetch = async function (...args) {
+    const res = await plain(...args);
+    try {
+      const theirs = res.headers.get("X-Assets-Version");
+      if (theirs && theirs !== mine && !wanted && new URL(res.url, location.href).origin === location.origin) {
+        wanted = theirs;
+        setTimeout(renew, 0);
+      }
+    } catch (e) { /* an opaque or odd answer says nothing about the build */ }
+    return res;
+  };
+})();
+
 // ── Values from the data as styles ───────────────────────────────────────────
 // The Content-Security-Policy forbids style attributes, so the server writes a
 // bar's width or a ring's percentage as data-css-* and this sets it — on load

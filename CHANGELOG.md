@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.45.3] - 2026-12-20
+
+### Fixed
+
+- **A page left open across an update no longer runs old scripts.** Scripts and styles were already linked
+  with the build's version, so a loaded page got the current ones; a page that stayed open kept the old
+  ones while its live updates came from the new build, and showed them wrongly until a reload. Every answer
+  now names its build, and a page made by another build loads itself anew, waiting while someone types or a
+  dialog is open.
+
 ## [v4.45.2] - 2026-12-20
 
 ### Changed
