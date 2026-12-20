@@ -17,7 +17,7 @@ from typing import Any
 
 from app import db_restore
 from app.services import restore_estimate, restore_probe
-from app.services.restore_server import RestoreCancelled, overall_restore_fields
+from app.services.restore_server import RestoreCancelled, RestoreTaskError, efi_mismatch, overall_restore_fields
 
 logger = logging.getLogger(__name__)
 
@@ -429,8 +429,16 @@ def execute(
         # the normal restore, so a working backup is never falsely blocked.
         _checkpoint()
         _enter_phase("preflight")
-        server.preflight_check(plan.source, plan.snapshot_id)
-        restore_estimate.remember(run_id, plan.source, plan.snapshot_id)  # which stretches hold data
+        backup_config = server.preflight_check(plan.source, plan.snapshot_id)
+        profile = restore_estimate.remember(run_id, plan.source, plan.snapshot_id)  # which stretches hold data
+        # A backup whose EFI disk has the other firmware format than its config names ends here, with the
+        # reason, instead of as a guest that shows no picture for half an hour.
+        efi = (profile.get("efidisk0") if isinstance(profile, dict) else None) or {}
+        unfit = efi_mismatch(
+            backup_config if isinstance(backup_config, str) else "", efi.get("size") if isinstance(efi, dict) else None
+        )
+        if unfit:
+            raise RestoreTaskError(unfit)
         # Bring the helper up FIRST and fail fast (≤60s) if it can't be reached.
         # A restore is expensive (minutes, many GB), so don't pay for it when the
         # cheap helper — which must serve the guest's DHCP and answer probes —

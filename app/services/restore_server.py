@@ -239,6 +239,35 @@ def _with_vlan(ip: str, vlans: dict[str, int]) -> str:
     return f"{ip} (VLAN {vlans[ip]})" if ip in vlans else ip
 
 
+# An OVMF variable store is as large as its format: the 2 MB firmware's is 128 KiB, the 4 MB one's 528 KiB.
+EFI_VARS_BYTES = {"2m": 131072, "4m": 540672}
+
+
+def efi_mismatch(cfg_text: str, efi_bytes: Any) -> str:
+    """Why a backup's EFI disk does not fit its config ("" when it fits or cannot be told): the config names
+    one firmware format (``efitype``, 2m when absent) and the saved EFI disk has the size of the other. A
+    firmware started on the other format's variable store may run (an older one did) or hang before its
+    first picture (a newer one does), so the guest does not start reliably from this backup."""
+    line = ""
+    for raw in (cfg_text or "").splitlines():
+        if raw.startswith("["):
+            break  # snapshot sections: only the current config counts
+        if raw.startswith("efidisk0:"):
+            line = raw
+            break
+    if not line or not isinstance(efi_bytes, int):
+        return ""
+    found = re.search(r"\befitype=(2m|4m)\b", line)
+    want = found.group(1) if found else "2m"
+    have = next((fmt for fmt, size in EFI_VARS_BYTES.items() if size == efi_bytes), "")
+    if not have or have == want:
+        return ""
+    return (
+        f"EFI disk in the backup has the {have} format ({efi_bytes} bytes), its config says efitype={want}: "
+        "the guest does not start reliably from this backup; give the VM a new EFI disk"
+    )
+
+
 def restore_env(config: Any) -> str:
     """The environment a VM restore is started with ("" or "env A=1 B=2 "): how many chunks pbs-restore
     loads from the PBS at once and on how many threads it decodes them. The restore task is forked from the
@@ -1135,7 +1164,7 @@ class RestoreServer:
             return snapshot_id
         return f"{source['storage']}:backup/vm/{source['src_vmid']}/{snapshot_id}"
 
-    def preflight_check(self, source: dict[str, Any], snapshot_id: str) -> None:
+    def preflight_check(self, source: dict[str, Any], snapshot_id: str) -> str:
         """Cheap read of just the backup's config (PVE's own ``vzdump
         extractconfig``, which uses the storage's configured PBS key) BEFORE a
         helper is provisioned and a long restore is kicked. A wrong key, missing
@@ -1146,18 +1175,22 @@ class RestoreServer:
         Only a **recognised-fatal** failure aborts the run (raises
         ``RestoreTaskError``); an inconclusive error (endpoint absent on an older
         PVE, a transient blip) is logged and the normal restore proceeds, so the
-        pre-flight can never turn a restore that WOULD work into a false failure."""
+        pre-flight can never turn a restore that WOULD work into a false failure.
+
+        Returns the backup's config text ("" when it was not read), for the checks made on it."""
         from urllib.parse import quote
 
         node = self.node()
         volid = self._archive_volid(source, snapshot_id)
         try:
-            self.pve.get(f"/nodes/{node}/vzdump/extractconfig?volume={quote(volid, safe='')}")
+            text = self.pve.get(f"/nodes/{node}/vzdump/extractconfig?volume={quote(volid, safe='')}")
+            return text if isinstance(text, str) else ""
         except Exception as exc:
             hint = backup_error_hint(str(exc))
             if hint:
                 raise RestoreTaskError(f"{hint}: {str(exc)[:600]}") from exc
             logger.warning("backup pre-flight inconclusive (proceeding with restore): %s", str(exc)[:300])
+        return ""
 
     def restore(
         self,

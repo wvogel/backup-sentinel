@@ -94,7 +94,7 @@ def restore_status_tooltip(run: dict) -> str:
     if not isinstance(checks, dict):
         return head
     if checks.get("error"):
-        return f"{head}\n{checks['error']}".strip()
+        return f"{head}\n{localize(str(checks['error']), t)}".strip()
     lines: list[str] = []
     for ip, r in checks.items():
         if not isinstance(r, dict) or "icmp" not in r:

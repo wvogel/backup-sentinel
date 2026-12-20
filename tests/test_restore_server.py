@@ -139,6 +139,19 @@ def test_backup_error_hint_recognises_and_ignores():
     assert backup_error_hint("some totally unrelated blip") == ""
 
 
+def test_an_efi_disk_of_the_other_format_than_the_config_names_is_named():
+    from app.services.restore_server import efi_mismatch
+
+    four = "bios: ovmf\nefidisk0: store:vm-100-disk-0,efitype=4m,pre-enrolled-keys=1,size=528K\n"
+    two = "bios: ovmf\nefidisk0: store:vm-100-disk-0,size=128K\n"  # no efitype: 2m
+    assert "has the 2m format (131072 bytes), its config says efitype=4m" in efi_mismatch(four, 131072)
+    assert "has the 4m format (540672 bytes), its config says efitype=2m" in efi_mismatch(two, 540672)
+    assert efi_mismatch(four, 540672) == "" and efi_mismatch(two, 131072) == ""  # they fit
+    assert efi_mismatch(four, 4194304) == ""  # a size that is neither format: not judged
+    assert efi_mismatch(four, None) == "" and efi_mismatch("bios: seabios\n", 131072) == ""  # unknown / no EFI disk
+    assert efi_mismatch("bios: ovmf\n[snap]\nefidisk0: s:d,efitype=4m\n", 131072) == ""  # snapshots do not count
+
+
 def test_preflight_passes_when_config_extracts():
     responses = {
         "/nodes": [{"node": "r1", "status": "online"}],

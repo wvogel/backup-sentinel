@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.49.0] - 2026-12-20
+
+### Added
+
+- **A restore test names a backup whose EFI disk does not fit its config.** The config names one firmware
+  format (`efitype`), the saved EFI disk has the size of the other (128 KiB for 2m, 528 KiB for 4m). An
+  older firmware may run on that, a newer one hangs before its first picture. The test ends at "check
+  backup" with the reason instead of as a guest without a picture for half an hour.
+
 ## [v4.48.1] - 2026-12-20
 
 ### Fixed

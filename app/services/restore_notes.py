@@ -33,6 +33,11 @@ _PHRASES: tuple[tuple[re.Pattern[str], str], ...] = tuple(
         (r"(?P<n>\d+) name lookups answered with no such name", "restore.note_dns_answered"),
         (r"(?P<n>\d+) time requests answered", "restore.note_ntp_answered"),
         (
+            r"EFI disk in the backup has the (?P<have>2m|4m) format \((?P<size>\d+) bytes\), its config says "
+            r"efitype=(?P<want>2m|4m): the guest does not start reliably from this backup; give the VM a new EFI disk",
+            "restore.note_efi_mismatch",
+        ),
+        (
             r"custom model (?P<model>\S+) is unknown on the restore host: started with host",
             "restore.note_cpu_host",
         ),

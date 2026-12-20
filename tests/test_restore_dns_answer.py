@@ -143,3 +143,12 @@ def test_the_note_of_a_replaced_cpu_model_reads_in_german():
     note = "custom model x86-64-v3-win is unknown on the restore host: started with host"
     said = localize(note, lambda k, **kw: tl("de", k, **kw))
     assert said == "eigenes Modell x86-64-v3-win ist auf dem Restore-Host unbekannt: mit „host“ gestartet"
+
+
+def test_the_note_of_an_unfit_efi_disk_reads_in_german():
+    note = (
+        "EFI disk in the backup has the 2m format (131072 bytes), its config says efitype=4m: "
+        "the guest does not start reliably from this backup; give the VM a new EFI disk"
+    )
+    said = localize(note, lambda k, **kw: tl("de", k, **kw))
+    assert said.startswith("EFI-Disk im Backup hat das 2m-Format (131072 Bytes), die Konfiguration sagt efitype=4m")
