@@ -164,14 +164,14 @@ class ViewTests(unittest.TestCase):
         self.assertEqual(view["stores"]["store-a"]["kinds"], {"verify": 42, "gc": 18})
         self.assertEqual(view["stores"]["store-b"]["kinds"], {"verify": None})
         lines = view["stores"]["store-a"]["tooltip"].split("\n")
-        self.assertTrue(lines[0].startswith("Verify job v-daily · running since "))
+        self.assertTrue(lines[0].startswith("§§ Verify job v-daily ‖ running since "))  # the task's headline
         self.assertIn("(1 h 24 min)", lines[0])
         self.assertEqual(lines[1], " • 42 % · 5 of 12 groups")
         self.assertEqual(lines[2], " • now: vm/104")
         self.assertIn("expected to finish around", lines[3])
         self.assertEqual(lines[4], " • last run took 2 h 10 min")
         self.assertEqual(lines[6], " • Phase 1 (mark used chunks) · 18 % · 2,160 of 12,000 index files")
-        self.assertIn("Verify job v-daily · store-a · ", view["tooltip"])
+        self.assertIn("§§ Verify job v-daily · store-a ‖ ", view["tooltip"])
         self.assertIn("no progress reported yet", view["stores"]["store-b"]["tooltip"])
 
     def gc(self, **progress):

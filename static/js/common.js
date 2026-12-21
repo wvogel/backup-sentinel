@@ -646,7 +646,7 @@ window.copyText = copyText;
     else if (subject && short(subject[1]) && (subject[1].includes(" | ") || subject[1].length > 24 || /( \| | → )/.test(subject[2]))) {
       title = subject[1];
       lines = [subject[2], ...lines.slice(1)];
-    } else if (lines.length > 1 && short(first) && (head || (!pairOf(first) && !BULLET.test(first) && !ADDRESS.test(first) && !/[.!?]$/.test(first)))) {
+    } else if (lines.length > 1 && !first.startsWith("§") && short(first) && (head || (!pairOf(first) && !BULLET.test(first) && !ADDRESS.test(first) && !/[.!?]$/.test(first)))) {
       title = first;
       lines = lines.slice(1);
     } else if (lines.length === 1 && pairOf(first, 400) && (first.length > 56 || pairOf(first, 400)[2].includes(" · "))) {
@@ -663,6 +663,14 @@ window.copyText = copyText;
       lines.length > 1 && target.closest("a[href], button") && last.length <= 40 && !pairOf(last) && !BULLET.test(last) && !/[.:!]$/.test(last);
     const body = el("tip-grid");
     lines.slice(0, hinted ? -1 : undefined).forEach((line) => {
+      if (line.startsWith("§§ ")) {
+        // A running task's headline ("§§ Verify … ‖ since 09:39"): the rows below are its details.
+        const [name, note] = line.slice(3).split(" ‖ ");
+        const task = el("tip-line tip-task");
+        task.append(el("tip-task-name", name));
+        if (note) task.append(el("tip-task-note", note));
+        return body.append(task);
+      }
       if (line.startsWith("§ ")) {
         // A section inside the content: what the rows below are, and how far ("§ Volumes · 3 of 6").
         const [name, ...rest] = line.slice(2).split(" · ");

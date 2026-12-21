@@ -2846,6 +2846,30 @@ details[open] > .encryption-alert-summary::before {
   padding-top: 7px;
   border-top: 1px solid rgb(255 255 255 / 0.1);
 }
+/* A running task's headline: the rows under it are its details. */
+.tooltip-float .tip-task {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 8px 0 3px;
+  padding: 7px 0 0 10px;
+  border-top: 1px solid rgb(255 255 255 / 0.1);
+  position: relative;
+}
+.tooltip-float .tip-task::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 9px;
+  bottom: 2px;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--tip-accent);
+}
+.tooltip-float .tip-grid > .tip-task:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
+.tooltip-float .tip-grid > .tip-task:first-child::before { top: 2px; }
+.tip-task-name { font-size: 0.98rem; font-weight: 700; color: #f8fafc; overflow-wrap: anywhere; }
+.tip-task-note { font-size: 0.8rem; color: #cbd5e1; }
 .tip-section-name { font-size: 0.72rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--tip-accent); }
 .tip-section-note { font-size: 0.8rem; color: #cbd5e1; }
 /* A meter in a value: a volume's share, the whole task's share. */

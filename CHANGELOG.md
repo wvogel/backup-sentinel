@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- A running verify or GC heads its details in a datastore's and a PBS's tooltip as a headline (what it is,
+  and since when below it) instead of one more thin line.
+
 ## [v4.56.0] - 2026-12-21
 
 ### Changed

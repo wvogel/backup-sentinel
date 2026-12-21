@@ -75,6 +75,9 @@ def _guest_path(path: str, store: str, name: Namer | None) -> str:
     return f"{ns} | {text}" if ns else text
 
 
+TASK_MARK, TASK_SPLIT = "§§ ", " ‖ "
+
+
 def _what(task: dict[str, Any], name: Namer | None = None) -> str:
     if task["kind"] == "gc":
         return t("activity.gc")
@@ -346,10 +349,12 @@ def task_lines(
 
 
 def _task_head(task: dict[str, Any], now: datetime, with_store: bool, name: Namer | None = None) -> str:
-    head = _what(task, name) + (f" · {task['store']}" if with_store else "")
+    # "§§ what ‖ since when": the headline of the task's block in the tooltip (static/js/common.js) - the
+    # lines under it are this task's details, so it must not read as one more thin line among them.
+    head = TASK_MARK + _what(task, name) + (f" · {task['store']}" if with_store else "")
     if started := task.get("started"):
         duration = format_duration(max(0, int((now - started).total_seconds())))
-        head += " · " + t("activity.since", when=_when(started, now), duration=duration)
+        head += TASK_SPLIT + t("activity.since", when=_when(started, now), duration=duration)
     return head
 
 
