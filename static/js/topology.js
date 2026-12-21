@@ -66,15 +66,20 @@
 
   var calm = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-  // An arrow is as thick as its line is fast: three steps, so the diagram stays calm.
+  // An arrow is as thick as its line is fast: three steps, so the diagram stays calm, and far enough
+  // apart that 10 Gb/s beside 600 Mb/s reads at a glance.
+  // Where the boxes stand close or are low (`compact`, set per draw), all three are slimmer; an arrow
+  // running round the boxes is never thicker than the middle step.
+  var compact = false;
   function widthOf(edge) {
-    if (!edge.mbit) return 18;
-    return edge.mbit >= 10000 ? 26 : edge.mbit >= 1000 ? 18 : 12;
+    var steps = compact ? [30, 22, 14] : [44, 26, 16];
+    var width = !edge.mbit ? steps[1] : edge.mbit >= 10000 ? steps[0] : edge.mbit >= 1000 ? steps[1] : steps[2];
+    return edge.lane ? Math.min(width, steps[1]) : width;
   }
 
   // The head opens at 45 degrees: as long as it is wide beyond the centre line.
   function headHalf(width) {
-    return width / 2 + Math.max(7, width * 0.36);
+    return width / 2 + Math.max(7, Math.min(12, width * 0.36));
   }
   function headLength(width) {
     return headHalf(width);
@@ -112,43 +117,28 @@
     return best;
   }
 
-  var maskCount = 0;
+  var paintCount = 0;
 
-  // The bandwidth stands in the arrow's upper line and breaks it, like a box's heading its border; the
-  // guests it carries stand below. Both only where the stretch is long enough to hold them.
-  function label(svg, group, shape, r, g) {
+  // The bandwidth stands inside the arrow, the guests it carries below it. Both only where the stretch
+  // is long enough to hold them.
+  function label(group, r, g) {
     var at = levelStretch(r.points);
     if (!at) return;
+    // The head belongs to the last stretch: the words sit in the middle of all of it.
+    var last = r.points[r.points.length - 1];
+    var whole = at.y === last[1] && r.dir[0] === 1 && r.points.length === 2 ? headLength(r.width) * 0.5 : 0;
     if (g.rate) {
       var text = node("text", "topo-rate", group);
       text.textContent = g.rate;
-      text.setAttribute("x", at.x);
-      text.setAttribute("y", at.y - r.width / 2);
-      var wide = text.getComputedTextLength() + 10;
-      if (wide > at.len - 8) {
-        // Too short an arrow to hold it: above the arrow instead, if the gap between the boxes has the room.
-        if (r.points.length === 2 && r.dir[0] === 1 && wide - 10 <= at.len + headLength(r.width)) {
-          text.setAttribute("x", at.x + headLength(r.width) / 2);
-          text.setAttribute("y", at.y - headHalf(r.width) - 8);
-        } else {
-          text.remove();
-        }
-      } else {
-        var id = "topo-gap-" + ++maskCount;
-        var mask = node("mask", "", svg);
-        mask.setAttribute("id", id);
-        mask.setAttribute("maskUnits", "userSpaceOnUse");
-        var all = node("rect", "", mask), gap = node("rect", "", mask);
-        [["x", -10000], ["y", -10000], ["width", 20000], ["height", 20000], ["fill", "#fff"]].forEach(function (kv) { all.setAttribute(kv[0], kv[1]); });
-        [["x", at.x - wide / 2], ["y", at.y - r.width / 2 - 8], ["width", wide], ["height", 16], ["fill", "#000"]].forEach(function (kv) { gap.setAttribute(kv[0], kv[1]); });
-        shape.setAttribute("mask", "url(#" + id + ")");
-      }
+      text.setAttribute("x", at.x + whole / 2);
+      text.setAttribute("y", at.y);
+      if (text.getComputedTextLength() > at.len + whole - 8) text.remove();
     }
     if (g.vms) {
       var sub = node("text", "topo-vms", group);
       sub.textContent = T(g.vms === 1 ? "topology.vms_one" : "topology.vms_other").replace("{count}", g.vms);
       sub.setAttribute("x", at.x);
-      sub.setAttribute("y", at.y + r.width / 2 + 13);
+      sub.setAttribute("y", at.y + r.width / 2 + 14);
       if (sub.getComputedTextLength() > at.len - 4) sub.remove();
     }
   }
@@ -306,7 +296,7 @@
       var lane = g.low ? geo.bottom + LANE_GAP + headHalf(width) + lanes.bottom : geo.top - LANE_GAP - headHalf(width) - lanes.top;
       lanes[g.low ? "bottom" : "top"] += step;
       var xa = geo.gapAfter(a.col), xb = geo.gapBefore(b.col);
-      var clear = headHalf(26) + headHalf(width) + 6, sign = g.low ? 1 : -1;
+      var clear = headHalf(compact ? 30 : 44) + headHalf(width) + 6, sign = g.low ? 1 : -1;
       // Never past the box it leaves or enters, however low that box is.
       var ya = a.cy + sign * Math.min(clear, (a.bottom - a.top) / 2 - width / 2 - 10);
       var yb = b.cy + sign * Math.min(clear, (b.bottom - b.top) / 2 - headHalf(width) - 2);
@@ -328,22 +318,43 @@
     };
   }
 
-  // One group per connection (outline, light points, labels), so colour and dimming apply to it as a
-  // whole. Only data moving right now is animated: points of light run along the arrow.
+  // One group per connection (its area, the light passing through it, its words), so colour applies to
+  // it as a whole. The area grows denser toward the head, which says the direction without any line.
+  // Only while data moves, a soft light passes along the arrow, inside its shape.
   function render(svg, g, r, geo) {
     var cls = "topo-edge topo-line-" + g.kind + " topo-state-" + g.state + (g.lane ? " topo-lane" : "") +
       (g.active ? " topo-active" : "");
     var group = node("g", cls, svg);
     group.dataset.boxes = geo.boxEls.indexOf(g.a.box) + " " + geo.boxEls.indexOf(g.b.box);
+    var id = "topo-paint-" + ++paintCount;
+    var d = outline(r.points, r.end, r.dir, r.width);
+    var start = r.points[0];
+    var fall = node("linearGradient", "", group);
+    fall.setAttribute("id", id);
+    fall.setAttribute("gradientUnits", "userSpaceOnUse");
+    [["x1", start[0]], ["y1", start[1]], ["x2", r.end[0]], ["y2", r.end[1]]].forEach(function (kv) { fall.setAttribute(kv[0], kv[1]); });
+    [["0", "topo-fall-from"], ["1", "topo-fall-to"]].forEach(function (stop) {
+      node("stop", stop[1], fall).setAttribute("offset", stop[0]);
+    });
     var shape = node("path", "topo-arrow", group);
-    shape.setAttribute("d", outline(r.points, r.end, r.dir, r.width));
-    if (g.active) {
-      var flow = node("path", "topo-flow", group);
-      flow.setAttribute("d", rounded(r.points.concat([[r.end[0] - r.dir[0] * 6, r.end[1] - r.dir[1] * 6]]),
-        r.points.map(function () { return Math.max(RADIUS, r.width / 2 + 4); }).concat([0])));
-      flow.setAttribute("stroke-width", Math.max(3, r.width * 0.22));
+    shape.setAttribute("d", d);
+    shape.setAttribute("fill", "url(#" + id + ")");
+    if (g.active && !calm) {
+      var clip = node("clipPath", "", group);
+      clip.setAttribute("id", id + "-clip");
+      node("path", "", clip).setAttribute("d", d);
+      var lit = node("g", "", group);
+      lit.setAttribute("clip-path", "url(#" + id + "-clip)");
+      var glow = node("path", "topo-glow", lit);
+      glow.setAttribute("d", rounded(r.points.concat([r.end]), r.points.map(function () { return Math.max(RADIUS, r.width / 2 + 4); }).concat([0])));
+      glow.setAttribute("stroke-width", headHalf(r.width) * 2);
+      var length = glow.getTotalLength(), streak = Math.max(60, length * 0.45);
+      glow.setAttribute("stroke-dasharray", streak + " " + (length + streak));
+      glow.style.setProperty("--glow-from", streak + "px");
+      glow.style.setProperty("--glow-to", -(length + streak) + "px");
+      glow.style.setProperty("--glow-time", Math.max(2.2, (length + streak) / 90).toFixed(2) + "s");
     }
-    label(svg, group, shape, r, g);
+    label(group, r, g);
   }
 
   // A box under the pointer lights the arrows that start or end at it.
@@ -372,6 +383,9 @@
     equalizeHeights(root, stacked);
     var active = activeStorages(root);
     var geo = measure(root);
+    var gap = parseFloat(getComputedStyle(root).columnGap) || 0;
+    var lowest = Math.min.apply(null, geo.boxes.map(function (box) { return box.bottom - box.top; }));
+    compact = stacked || gap < 100 || lowest < 150;
     var groups = bundle(edges, geo, active);
     chooseLanes(groups, geo, stacked);
     if (reserveLanes(root, groups)) {

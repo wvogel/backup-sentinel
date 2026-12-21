@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.57.1] - 2026-12-21
+
+### Changed
+
+- **The diagram's arrows are quiet areas, no outlines.** An arrow has no line around it any more: it is one soft area that grows denser toward its head, with the bandwidth standing inside it and the guests it carries below. The three thicknesses stand further apart, so 10 Gb/s beside 600 Mb/s reads at a glance. While a backup or a pull runs, the arrow takes the running colour and a soft light passes through it, inside its shape (the moving points are gone).
+- **Cards look as before v4.57.0:** flat, without the fall of colour, the shadow and the lift under the pointer. A box of the diagram under the pointer still makes its arrows denser. Rings, bars and the columns in tooltips stay as v4.57.0 made them.
+
+
 ## [v4.57.0] - 2026-12-21
 
 ### Changed

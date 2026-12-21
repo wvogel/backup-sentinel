@@ -59,11 +59,7 @@
   --accent-ink: #ffffff;
   --sage: #e8edf3;
   --sage-ink: #1e293b;
-  /* One look for every card, ring and bar (see "One look" at the end of this file). */
-  --card-shadow: 0 8px 22px rgb(20 30 60 / 0.07);
-  --card-shine: inset 0 1px 0 rgb(255 255 255 / 0.85);
-  --card-top: color-mix(in srgb, var(--line) 45%, var(--panel));
-  --tile-shadow: 0 3px 10px rgb(20 30 60 / 0.06);
+  /* Rings and bars (see "One look" at the end of this file). */
   --track: color-mix(in srgb, var(--ink) 10%, transparent);
   --glow: 30%;
 }
@@ -109,10 +105,6 @@ html[data-theme="dark"] {
   --accent-ink: #1e293b;
   --sage: #444c5a;
   --sage-ink: #eff2f7;
-  --card-shadow: 0 10px 26px rgb(0 0 0 / 0.3);
-  --card-shine: inset 0 1px 0 rgb(255 255 255 / 0.05);
-  --card-top: color-mix(in srgb, var(--line) 72%, var(--ink));
-  --tile-shadow: 0 4px 12px rgb(0 0 0 / 0.26);
   --glow: 55%;
 }
 
@@ -3422,22 +3414,19 @@ html[data-theme="dark"] .node-filter-button.is-active {
   overflow: visible;
 }
 
-/* Arrows of the topology (static/js/topology.js): outlines only, as thick as their line is fast, the
-   bandwidth standing in the upper line. One colour per kind and state. At rest an arrow is quiet; while
-   data moves (running backup or sync) it takes the running colour and points of light run along it. */
-.topo-edge { color: color-mix(in srgb, var(--muted) 75%, var(--ink)); transition: color 0.18s ease; }
+/* Arrows of the topology (static/js/topology.js): quiet areas without any line, as thick as their line is
+   fast, growing denser toward the head; the bandwidth stands inside. One colour per kind and state. While
+   data moves (running backup or sync) the arrow takes the running colour and a soft light passes through
+   it, inside its shape. */
+.topo-edge { color: var(--muted); --fall-from: 0.1; --fall-to: 0.3; }
 .topo-edge.topo-line-sync.topo-state-warning { color: var(--warn); }
 .topo-edge.topo-line-sync.topo-state-failed { color: var(--critical); }
-.topo-edge.topo-line-sync.topo-state-never { color: var(--unknown); opacity: 0.55; }
-.topo-edge.topo-active,
-.topo-edge.is-lit { color: var(--running); }
-.topo-arrow {
-  fill: color-mix(in srgb, currentColor 8%, transparent);
-  stroke: currentColor;
-  stroke-width: 1.75;
-  stroke-linejoin: round;
-}
-.topo-active .topo-arrow { fill: color-mix(in srgb, currentColor 14%, transparent); filter: drop-shadow(0 0 5px color-mix(in srgb, currentColor 45%, transparent)); }
+.topo-edge.topo-line-sync.topo-state-never { color: var(--unknown); --fall-from: 0.06; --fall-to: 0.16; }
+.topo-edge.topo-active { color: var(--running); --fall-from: 0.16; --fall-to: 0.42; }
+.topo-edge.is-lit { --fall-from: 0.18; --fall-to: 0.44; }
+.topo-fall-from { stop-color: currentColor; stop-opacity: var(--fall-from); }
+.topo-fall-to { stop-color: currentColor; stop-opacity: var(--fall-to); }
+.topo-arrow { stroke: none; }
 .topo-rate,
 .topo-vms {
   text-anchor: middle;
@@ -3446,18 +3435,17 @@ html[data-theme="dark"] .node-filter-button.is-active {
   fill: var(--muted);
 }
 .topo-rate { dominant-baseline: central; font-weight: 700; fill: var(--ink); }
-/* Points of light, only drawn while data moves. */
-.topo-flow {
+/* The light of a running transfer: one broad, blurred stroke gliding from the source to the head. */
+.topo-glow {
   fill: none;
   stroke: currentColor;
-  stroke-linecap: round;
-  stroke-dasharray: 0.1 16;
-  animation: topo-flow 0.9s linear infinite;
+  stroke-linecap: butt;
+  opacity: 0.55;
+  filter: blur(9px);
+  stroke-dashoffset: var(--glow-from, 0);
+  animation: topo-glow var(--glow-time, 3s) linear infinite;
 }
-@keyframes topo-flow { to { stroke-dashoffset: -16.1; } }
-@media (prefers-reduced-motion: reduce) {
-  .topo-flow { animation: none; }
-}
+@keyframes topo-glow { to { stroke-dashoffset: var(--glow-to, -400px); } }
 
 /* Columns take their content's width; boxes fill their column's width and
    get one common height (static/js/topology.js), columns centred vertically. */
@@ -6347,45 +6335,10 @@ label.breq-row input[type="text"] { flex: 1 1 220px; min-width: 0; font-weight: 
 .conductor-mini .conductor-request-mark svg { width: 12px; height: 12px; }
 
 
-/* — One look for every card, ring and bar —
-   Cards: a soft fall from the panel colour to its darker sister, a lighter upper edge and a shadow that
-   lifts them off the page. Rings: round ends, a faint track, a soft glow. Bars: round, filled with a fall
-   toward their colour. Colours by threshold everywhere: from 80 % the warning colour, from 90 % the
-   critical one. All from the theme's own colours, so a custom theme carries through. */
-.hero-card,
-.summary-card,
-.table-card,
-.dash-section {
-  background: linear-gradient(180deg, var(--panel) 0%, color-mix(in srgb, var(--panel) 55%, var(--panel-alt)) 100%);
-  border-top-color: var(--card-top);
-  box-shadow: var(--card-shadow), var(--card-shine);
-}
-.cluster-stat,
-.topo-cluster,
-.topo-server,
-.store-ring-card,
-.light-box {
-  background: linear-gradient(180deg, color-mix(in srgb, var(--panel-alt) 45%, var(--panel)) 0%, var(--panel-alt) 100%);
-  border-top-color: var(--card-top);
-  box-shadow: var(--tile-shadow), var(--card-shine);
-}
-.topo-cluster,
-.topo-server {
-  border-radius: var(--radius-card);
-  transition: transform 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
-}
-.topo-cluster:hover,
-.topo-server:hover {
-  transform: translateY(-2px);
-  border-color: color-mix(in srgb, var(--running) 55%, var(--line));
-  box-shadow: var(--card-shadow), var(--card-shine);
-}
-.topo-server.is-unregistered { background: transparent; box-shadow: none; }
-@media (prefers-reduced-motion: reduce) {
-  .topo-cluster, .topo-server { transition: none; }
-  .topo-cluster:hover, .topo-server:hover { transform: none; }
-}
-
+/* — One look for every ring and bar —
+   Rings: round ends, a faint track, a soft glow. Bars: round, filled with a fall toward their colour.
+   Colours by threshold everywhere: from 80 % the warning colour, from 90 % the critical one. All from the
+   theme's own colours, so a custom theme carries through. */
 /* Rings. `--rp` share (0–100), `--rc` colour, `--rt` thickness, `--rr` radius of the line's middle: the
    arc of a conic gradient with a round cap at its start and its end (none at 0 %). */
 .topo-ring,
