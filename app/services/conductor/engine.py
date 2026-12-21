@@ -30,7 +30,7 @@ from datetime import datetime, timedelta
 from app import db
 from app.services.conductor import dryrun, guest_names, maintenance, observer
 from app.services.conductor.model import Action, GroupKey, State
-from app.services.conductor.planner import plan, pull_holds, pull_waits, verify_waits
+from app.services.conductor.planner import plan, pull_holds, pull_waits, verify_holds, verify_waits
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +58,9 @@ _pull_holds: list[dict] = []
 # The last tick's GCs and verifies held for an interrupted pull (`planner.pull_waits`, from the real plan's state:
 # only an own pull is ever interrupted). For the Run tab's notes.
 _pull_waits: list[dict] = []
+# The last tick's groups with an open snapshot -> what stands between them and their next verify
+# (`planner.verify_holds`): an aborted or failed verify says in the Run tab when and why its next try comes.
+_verify_holds: dict[GroupKey, tuple] = {}
 _lock_busy_logged = False
 _lock_lost_logged = False
 
@@ -69,6 +72,7 @@ def reset() -> None:
         _last_state = None
     _set_last(None)
     _set_waits({})
+    _set_verify_holds({})
     _set_pull_holds([])
     _set_pull_waits([])
     _lock_busy_logged = _lock_lost_logged = False
@@ -78,6 +82,18 @@ def _set_waits(value: dict[GroupKey, str]) -> None:
     global _waits
     with _last_lock:
         _waits = value
+
+
+def _set_verify_holds(value: dict[GroupKey, tuple]) -> None:
+    global _verify_holds
+    with _last_lock:
+        _verify_holds = value
+
+
+def last_verify_holds() -> dict[GroupKey, tuple]:
+    """What stood between each group with an open snapshot and its next verify in the last tick."""
+    with _last_lock:
+        return dict(_verify_holds)
 
 
 def _set_pull_holds(value: list[dict]) -> None:
@@ -211,6 +227,11 @@ def tick(now: datetime, act: Act | None = None) -> None:
                 active = {d.key for d in state.datastores if d.mode == "active"}
                 waits.update((k, why) for k, why in verify_waits(state).items() if k[:2] in active)
                 _set_pull_holds(pull_holds(state))
+                try:  # a display's text: it never costs the tick
+                    _set_verify_holds({k: v for k, v in verify_holds(state).items() if k[:2] in active})
+                except Exception:
+                    logger.exception("Conductor: verify holds not worked out")
+                    _set_verify_holds({})
                 _set_pull_waits(pull_waits(state))
                 if act is not None:
                     if lock.alive():

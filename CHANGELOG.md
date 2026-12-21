@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.63.8] - 2026-12-22
+
+### Fixed
+
+- **A task aborted by PBS itself no longer looks like one that went well.** A verify cut off by a PBS shutdown ("Server shutdown requested - aborting task") was drawn like one of Backup Sentinel's own orderly aborts: pale, in the verify's colour - at a glance a green bar. An abort that was not Backup Sentinel's is now red in the chart and in the table (with PBS's words), as what went wrong. Backup Sentinel's own aborts stay pale with their reason. Nothing changes in how the group is planned: such an abort holds no retry back.
+
+### Added
+
+- **A verify that did not end well says when the next try comes.** The bar's hover and the table row of a group's latest failed or aborted verify name what stands between the group and its next verify, by the planner's own rules: "Next try: not before 01:23" (back-off), "after the group's next backup", "after the night's backups", "as soon as the datastore is free", "after 3 other verifies", "in the next cycle" and so on. The line is gone once the group has been tried again or nothing of it is open any more.
+
+
 ## [v4.63.7] - 2026-12-21
 
 ### Changed

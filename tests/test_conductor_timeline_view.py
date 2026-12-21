@@ -887,6 +887,57 @@ class ActiveLaneTests(ViewTestCase):
         self.assertIn("outcome unknown", unknown["tip"])
         self.assertTrue(view["legend_muted"])
 
+    def test_an_abort_that_was_not_backup_sentinels_is_red(self) -> None:
+        """PBS shut down under a running verify: its work is lost and nobody here decided that. It is shown as
+        what went wrong - not pale in the verify's colour like one of Backup Sentinel's own orderly aborts."""
+        start = NOW - timedelta(hours=2)
+        shutdown = "Server shutdown requested - aborting task"
+        view = self.view(
+            [own("verify", start, start + timedelta(minutes=22), ok=None, detail=shutdown, group="vm/100")]
+        )
+        (bar,) = row_bars(view, DS, False)
+        self.assertIn("is-failed", bar["cls"])
+        self.assertNotIn("is-muted", bar["cls"])
+        self.assertIsNotNone(bar["cut"])
+        self.assertIn(shutdown, bar["tip"])
+
+    def test_the_latest_unwell_verify_of_a_group_says_when_the_next_try_comes(self) -> None:
+        from unittest import mock
+
+        from app.services.conductor import timeline_view
+
+        start = NOW - timedelta(hours=5)
+        shutdown = "Server shutdown requested - aborting task"
+        rows = [
+            own("verify", start, start + timedelta(minutes=10), ok=False, detail="x", group="vm/100"),
+            own(
+                "verify",
+                start + timedelta(hours=2),
+                start + timedelta(hours=3),
+                ok=None,
+                detail=shutdown,
+                group="vm/100",
+            ),
+        ]
+        key = timeline_view._verify_key(rows[0])
+        with mock.patch.object(timeline_view, "_verify_holds", return_value={key: ("busy", None, 0)}):
+            view = self.view(rows)
+        older, latest = sorted(row_bars(view, DS, False), key=lambda b: float(b["x"]))
+        self.assertIn("Next try: as soon as the datastore is free", latest["tip"])
+        self.assertNotIn("Next try", older["tip"])  # tried again since
+        with mock.patch.object(timeline_view, "_verify_holds", return_value={}):  # nothing open any more
+            view = self.view(rows)
+        self.assertFalse(any("Next try" in b["tip"] for b in row_bars(view, DS, False)))
+
+    def test_the_next_try_names_its_moment_where_it_has_one(self) -> None:
+        from app.services.conductor import timeline_view
+
+        tz = NOW.tzinfo
+        self.assertIn("Next try: not before", timeline_view.retry_text(("backoff", NOW, 0), tz))
+        self.assertEqual(timeline_view.retry_text(("queue", None, 3), tz), "Next try: after 3 other verifies")
+        self.assertEqual(timeline_view.retry_text(("running", None, 0), tz), "")
+        self.assertEqual(timeline_view.retry_text(None, tz), "")
+
     def test_an_own_task_sentinel_aborted_is_listed_as_aborted_with_its_reason(self) -> None:
         # Seen live (v3.43.8): an own verify Backup Sentinel aborted for a backup was listed as "outcome unknown".
         start = NOW - timedelta(hours=5)

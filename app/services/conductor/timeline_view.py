@@ -375,6 +375,37 @@ def _outcome(task: Mapping[str, Any] | None) -> str:
     return "aborted" if detail.startswith(executor.ABORT_PREFIX) or "abort" in detail.lower() else "unknown"
 
 
+def lost(task: Mapping[str, Any] | None) -> bool:
+    """An own task that was aborted, but not by Backup Sentinel: PBS's own shutdown ("Server shutdown requested -
+    aborting task"), or somebody's abort in PBS. Its work is lost and nobody here decided that - it is shown as
+    what went wrong (red), not as one of Backup Sentinel's own orderly aborts (pale, with their reason)."""
+    if task is None or task.get("end") is None or task.get("ok") is not None:
+        return False
+    detail = str(task.get("detail") or "")
+    return "abort" in detail.lower() and not detail.startswith(executor.ABORT_PREFIX)
+
+
+def retry_text(hold: tuple | None, tz: tzinfo) -> str:
+    """When and why the next verify of a group comes (`planner.verify_holds`), as one line; "" where nothing
+    is owed or it runs already."""
+    if not hold or hold[0] == "running":
+        return ""
+    code, moment, before = hold[0], hold[1], hold[2] if len(hold) > 2 else 0
+    when = _clock(moment, tz, True) if moment is not None else ""
+    if code in ("backoff", "turn", "fit") and not when:
+        code = "busy" if code == "fit" else "next"
+    return t(f"conductor.rt_retry_{code}", when=when, count=before)
+
+
+def _verify_key(src: Mapping[str, Any]) -> tuple[str, str, str, str]:
+    return (
+        str(src.get("host") or ""),
+        str(src.get("store") or ""),
+        str(src.get("ns") or ""),
+        str(src.get("group") or ""),
+    )
+
+
 def _abort_reason(detail: str) -> str:
     """Why Backup Sentinel aborted an own task, as text ("" when it was not Backup Sentinel or the reason has no text)."""
     if detail.startswith(executor.STOP_DETAIL):
@@ -545,6 +576,9 @@ def _active_decision(
         "freed": freed,
         "task_id": (task or {}).get("id"),
         "detail": str(detail),
+        "lost": lost(task),
+        "key4": _verify_key(d),
+        "start": d["start"],
     }
 
 
@@ -919,7 +953,9 @@ def _bar(
     cut = _num(min(100.0, x + w)) if aborted else None
     if own:
         classes.append("is-own")
-        if outcome in ("aborted", "unknown"):
+        if lost(src):  # aborted, and not by Backup Sentinel: something went wrong
+            classes.append("is-failed")
+        elif outcome in ("aborted", "unknown"):
             classes.append("is-muted")
         if outcome == "aborted":
             cut = _num(min(100.0, x + w))
@@ -1345,12 +1381,18 @@ def _rows(
             key, tip = "ok", "\n".join(extra)
         elif outcome == "running":
             key, tip = "running", "\n".join([d["state"], *extra])
+        elif outcome == "aborted" and d.get("lost"):  # not Backup Sentinel's abort: what went wrong, in red
+            key = "failed"
+            text = tip = t("conductor.rt_exec_aborted_why", reason=d.get("detail") or "")
         elif outcome == "aborted":
             key, tip = "aborted", _abort_tip(d.get("detail") or "")
         elif outcome == "failed":
             key, text, tip = "failed", d["state"], d["state"]
         else:
             key, text, tip = "unknown", d["state"], "\n".join(extra)
+        if retry := d.get("retry"):  # the group's latest verify did not end well: when the next try comes
+            text = f"{text} · {retry}" if text else retry
+            tip = f"{tip}\n{retry}" if tip else retry
         out.append(
             {
                 "uid": f"d{d['id']}", "id": d["id"], "mode": d["mode"], "at": d["decided_at"], "when": d["when"],
@@ -1365,6 +1407,9 @@ def _rows(
         key = j["outcome"] if j["outcome"] in ("ok", "running", "failed", "aborted") else "unknown"
         text = j["result"] if key in ("failed", "unknown") else ""
         tip = _abort_tip(j["detail"]) if key == "aborted" else (j["result"] if key != "ok" else "")
+        if key == "aborted" and lost({"end": j["at"], "ok": None, "detail": j["detail"]}):
+            key = "failed"  # as a decision's row: not Backup Sentinel's abort
+            text = tip = t("conductor.rt_exec_aborted_why", reason=j["detail"])
         out.append(
             {
                 "uid": f"j{n}", "id": "", "mode": "real", "at": j["at"], "when": j["when"],
@@ -1766,6 +1811,25 @@ def build(
     active_rows = {
         d["id"]: _active_decision(d, tz, words, info.maintenance, now) for d in data.get("active_decisions", ())
     }
+    # A verify that did not end well says when and why the next try comes - only the group's latest one (an
+    # older bar's group has been tried again since), and only while a snapshot of the group is still open.
+    holds = _verify_holds()
+    newest: dict[tuple[str, str, str, str], datetime] = {}
+    for src in data["real"]:
+        if _kind(src["kind"]) == "verify" and src.get("group"):
+            key4 = _verify_key(src)
+            newest[key4] = max(newest.get(key4, src["start"]), src["start"])
+
+    def retry_of(src: Mapping[str, Any], key4: tuple[str, str, str, str], start: datetime) -> str:
+        unwell = src.get("end") is not None and src.get("ok") is not True
+        if not unwell or start < newest.get(key4, start):
+            return ""
+        return retry_text(holds.get(key4), tz)
+
+    for d in data.get("active_decisions", ()):
+        task = d.get("task")
+        if d["kind"] == "verify" and task is not None and (row := active_rows.get(d["id"])) is not None:
+            row["retry"] = retry_of(task, row["key4"], d["start"])
     # A datastore that is active plans nothing in dry run: what it recorded before the switch is not "now".
     virtual_now = [
         d
@@ -1855,6 +1919,9 @@ def build(
                         if src.get("agg")
                         else _real_tip(src, tz, other, note, _real_place(src, words), now),
                     )
+                    if src.get("ours") and _kind(src["kind"]) == "verify" and not src.get("agg"):
+                        if retry := retry_of(src, _verify_key(src), src["start"]):
+                            bar["tip"] += "\n" + retry
                     used_guess = used_guess or bool(bar["guess_w"])
                     used_foreign = used_foreign or other
                     used_plain = used_plain or not (other or bar["own"])
@@ -2285,6 +2352,15 @@ def _verify_waits() -> dict[tuple[str, str, str, str], str]:
     from app.services.conductor import engine  # engine imports the dry run, which this module imports
 
     return engine.last_verify_waits()
+
+
+def _verify_holds() -> dict[tuple[str, str, str, str], tuple]:
+    from app.services.conductor import engine  # as `_verify_waits`
+
+    try:
+        return engine.last_verify_holds()
+    except Exception:
+        return {}
 
 
 def _maintenance_or_none(cluster_id: int, now: datetime) -> tuple[Any, ...]:

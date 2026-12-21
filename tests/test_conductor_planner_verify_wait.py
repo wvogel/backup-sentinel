@@ -291,3 +291,35 @@ def test_next_window_start_of_the_default_windows():
     saturday_noon = datetime(2026, 12, 5, 11, 0, tzinfo=UTC)  # inside the weekend window: the next one is Monday's
     assert next_window_start(DEFAULT_WINDOWS, saturday_noon, berlin) == datetime(2026, 12, 7, 17, 30, tzinfo=UTC)
     assert next_window_start([], tuesday_noon, berlin) is None
+
+
+# --- what stands between a group and its next verify (planner.verify_holds) ---
+
+
+def test_the_hold_names_the_backup_a_verify_waits_for():
+    assert planner.verify_holds(_state(AT_1724)) == {KEY: ("backup", None, 0)}
+
+
+def test_a_group_that_may_start_now_is_next():
+    assert planner.verify_holds(_state(TODAY_1830 - timedelta(hours=6))) == {KEY: ("next", None, 0)}
+
+
+def test_a_back_off_names_its_moment():
+    now = TODAY_1830 - timedelta(hours=6)
+    until = now + timedelta(hours=1)
+    st = _state(now, not_before={("verify", KEY): until})
+    assert planner.verify_holds(st) == {KEY: ("backoff", until, 0)}
+    assert _verifies(st) == []
+
+
+def test_a_running_verify_of_the_group_is_said_as_running():
+    from tests.conductor_factories import task
+
+    now = TODAY_1830 - timedelta(hours=6)
+    st = _state(now, tasks=(task("verify", 101),))
+    assert planner.verify_holds(st)[KEY][0] == "running"
+
+
+def test_a_group_with_nothing_open_owes_nothing():
+    done = tuple(replace(s, verified=YESTERDAY_1830) for s in _snaps())
+    assert planner.verify_holds(_state(TODAY_1830 - timedelta(hours=6), snaps=done)) == {}

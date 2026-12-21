@@ -1060,6 +1060,59 @@ def verify_waits(state: State) -> dict[GroupKey, str]:
     return out
 
 
+# Why a group with an open snapshot is not verified right now, in the order the reasons are checked.
+VERIFY_HOLDS = (
+    "running", "backoff", "unchanged", "turn", "written", WAIT_PINNED, WAIT_BACKUP, WAIT_PULL, "fit", "busy",
+    "night", "gc", "queue", "next",
+)  # fmt: skip
+
+
+def verify_holds(state: State) -> dict[GroupKey, tuple[str, datetime | None, int]]:
+    """Every group with an open snapshot on a datastore whose duties may start -> (one of VERIFY_HOLDS, the
+    moment it names where it has one, how many verifies come before it): what stands between the group and its
+    next verify, by the planner's own rules. For the Run tab: an aborted or failed verify says there when and
+    why its next try comes - nobody has to ask. A group with nothing open is left out (nothing is owed)."""
+    ctx = _Ctx.build(state)
+    now = state.now
+    out: dict[GroupKey, tuple[str, datetime | None, int]] = {}
+    for d in ctx.maintained():
+        order = _verify_order(ctx, d)
+        may_start = _verify_may_start(ctx, d)
+        day = _backup_day(ctx, d)
+        for key, all_snaps in state.snaps.items():
+            done = finished(all_snaps)
+            if key[:2] != d.key or not any(_needs_verify(s, d, now) for s in done):
+                continue
+            until = state.not_before.get(("verify", key))
+            hold: tuple[str, datetime | None, int]
+            if ctx.occ.has_group("verify", key):
+                hold = ("running", None, 0)
+            elif _active(until, now):
+                hold = ("backoff", until, 0)
+            elif key in state.verify_unchanged:
+                hold = ("unchanged", None, 0)
+            elif not _verify_turn(d, done, now):
+                last = max((s.verified for s in done if s.verified is not None), default=None)
+                turn = last + timedelta(days=d.verify_every_days) - VERIFY_EVERY_SLACK if last else None
+                hold = ("turn", turn, 0)
+            elif _being_written(ctx, key):
+                hold = ("written", None, 0)
+            elif why := verify_wait(ctx, key):
+                hold = (why, None, 0)
+            elif key not in order:  # would not end before the next backup day starts
+                hold = ("fit", day[1] if day else None, 0)
+            elif ctx.occ.count(d.key, "verify") or ctx.occ.count(d.key, "gc"):
+                hold = ("busy", None, order.index(key))
+            elif not may_start:
+                hold = ("night" if _night_still_due(ctx, d) else "gc" if _gc_due(ctx, d) else "busy", None, 0)
+            elif order.index(key):
+                hold = ("queue", None, order.index(key))
+            else:
+                hold = ("next", None, 0)
+            out[key] = hold
+    return out
+
+
 # Why a pull that is still owed in this cycle is not running right now, in the order the reasons are checked.
 PULL_HOLDS = ("running", "not_pullable", "window", "held", "backoff", "namespace", "busy", "line", "fit", "next")
 
