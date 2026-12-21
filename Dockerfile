@@ -1,7 +1,7 @@
 # --- Restore helper CT template (direction A): Alpine + python3 + dnsmasq + the
 #     probe/DHCP agent, baked in and started on boot. Built here so the app can
 #     upload it to PVE via the API — nothing for the operator to prepare.
-FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS helper
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS helper
 RUN apk add --no-cache python3 dnsmasq iproute2 iputils openrc
 COPY app/services/restore_helper_agent.py /opt/restore-helper-agent.py
 RUN printf '#!/sbin/openrc-run\ncommand="/usr/bin/python3"\ncommand_args="/opt/restore-helper-agent.py"\ncommand_background=true\npidfile="/run/restore-helper.pid"\n' \
