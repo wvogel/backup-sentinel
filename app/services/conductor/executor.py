@@ -87,6 +87,7 @@ from app.services.conductor.planner import (
     REQUESTED,
     protected_without_copy,
     pull_waits,
+    verify_count,
 )
 from app.services.pbs import (
     fetch_gc_result,
@@ -855,6 +856,10 @@ class _Run:
         seconds = dryrun.expected_seconds(action, self.obs.state, self.obs)
         if kind == "verify":  # what the estimate assumed: the datastore's pace is learned from it
             db.note_own_task_estimate(task_id, dryrun.verify_estimate(action, self.obs.state)[1])
+            state = self.obs.state  # and how many snapshots it checks: counted once, here (the card reads it)
+            store = next((d for d in state.datastores if d.key == action.ds), None)
+            group = state.snaps.get((*action.ds, action.ns, action.group))
+            db.note_own_task_snapshots(task_id, verify_count(action, group, store, state.now))
         self.row(action, seconds=seconds, upid=upid, task_id=task_id)
 
     def prune(self, action: Action) -> None:

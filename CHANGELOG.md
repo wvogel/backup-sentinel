@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.63.7] - 2026-12-21
+
+### Changed
+
+- **How many snapshots a verify checks is counted once, at its start.** The card of a running group verify worked that number out anew on every refresh - from the task's log and the last observed state. It is known when the task is started (the snapshot it names, every snapshot with PBS's filter off, else what the filter takes) and is now stored with the task (`conductor_tasks.est_snapshots`, migration 57); card, ring and the bar's end read it. A backup that arrives meanwhile no longer shifts the count, and a log longer than the part that is read no longer loses it. A verify started before this, or not by Backup Sentinel, is counted as before.
+
+
+### Fixed
+
+- **The verify ring around a datastore's circle is back while a group's first snapshot is read.** Since v4.63.6 the ring's share was "0 of 5 snapshots" in that phase, and a ring of 0 % draws nothing - the verify looked as if it did not run. The ring now shows the first snapshot's measured share of volumes as part of the whole, and a running ring without a share while nothing is measured.
+
+
 ## [v4.63.6] - 2026-12-21
 
 ### Changed

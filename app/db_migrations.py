@@ -750,6 +750,14 @@ MIGRATIONS: list[tuple[int, str, list[str]]] = [
             "ALTER TABLE conductor_tasks ADD COLUMN IF NOT EXISTS gc_pending_bytes BIGINT",
         ],
     ),
+    (
+        57,
+        "Conductor: how many snapshots an own verify checks",
+        # Counted once, at the start, by the rule the task was started with (PBS's filter, a named snapshot, or
+        # the whole group): PBS itself counts every snapshot of the group and skips the verified ones. What a
+        # running verify shows is counted against it. NULL = not known (started before this). Additive.
+        ["ALTER TABLE conductor_tasks ADD COLUMN IF NOT EXISTS est_snapshots INTEGER"],
+    ),
 ]
 
 

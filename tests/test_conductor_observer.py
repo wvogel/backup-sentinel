@@ -1038,6 +1038,15 @@ class ObserverTestCase(unittest.TestCase):
         self.assertAlmostEqual(state.verify_est_bytes[primary], 107 * gb, delta=2)
         self.assertAlmostEqual(state.verify_est_s[primary], 1070, delta=1)
 
+    def test_the_snapshots_a_verify_checks_are_stored_with_its_task(self) -> None:
+        started = NOW - timedelta(minutes=5)
+        task = db.record_own_task(pbs_host="pbs-a.example.de", store="store-a", grp="vm/100", kind="verify",
+                                  upid="UPID:pbs:count", started_at=started)  # fmt: skip
+        self.assertIsNone(db.own_task_snapshots("UPID:pbs:count"))  # not counted: not known
+        db.note_own_task_snapshots(task, 5)
+        self.assertEqual(db.own_task_snapshots("UPID:pbs:count"), 5)
+        self.assertIsNone(db.own_task_snapshots("UPID:pbs:foreign"))  # not ours
+
     def test_verify_duration_and_next_window_come_from_the_database_every_tick(self) -> None:
         # What a verify's wait for a write of its group needs (planner.verify_wait): survives a restart.
         _, primary = self.offsite_setup()

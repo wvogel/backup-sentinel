@@ -123,7 +123,7 @@ guests start again while the night window is open, otherwise in the next night (
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -934,6 +934,24 @@ def _needs_verify(s: Snap, d: Datastore, now: datetime) -> bool:
     if s.verify_failed_at is not None:
         return _retry_due(s, now)
     return s.verified is None or _outdated(s, d, now)
+
+
+def verify_count(action: Action, snaps: Sequence[Snap] | None, d: Datastore | None, now: datetime) -> int | None:
+    """How many snapshots the verify this action starts will really check - known before it runs: the one it
+    names; with PBS's filter off every finished snapshot of the group; else what the filter takes (never
+    verified here, or verified longer ago than the re-check age - a failed one is not taken again by it).
+    None where the group's snapshots are not known."""
+    if action.snapshots:
+        return len(action.snapshots)
+    done = finished(snaps)
+    if not done:
+        return None
+    if not action.ignore_verified:
+        return len(done)
+    return sum(
+        1 for s in done
+        if (s.verified is None and s.verify_failed_at is None) or (d is not None and _outdated(s, d, now))
+    )  # fmt: skip
 
 
 def _being_written(ctx: _Ctx, key: GroupKey) -> bool:

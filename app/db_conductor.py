@@ -887,6 +887,23 @@ def own_tasks_exist(stores: Collection[tuple[str, str]], since: datetime) -> boo
         return bool(cur.fetchone()["found"])
 
 
+def note_own_task_snapshots(task_id: int, count: int | None) -> None:
+    """How many snapshots an own verify checks, counted once at its start (`planner.verify_count`)."""
+    if not count:
+        return
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute("UPDATE conductor_tasks SET est_snapshots = %s WHERE id = %s", (count, task_id))
+        conn.commit()
+
+
+def own_task_snapshots(upid: str) -> int | None:
+    """What `note_own_task_snapshots` stored for the own task with this UPID; None: not ours, or not known."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute("SELECT est_snapshots FROM conductor_tasks WHERE upid = %s ORDER BY id DESC LIMIT 1", (upid,))
+        row = cur.fetchone()
+    return int(row["est_snapshots"]) if row and row["est_snapshots"] else None
+
+
 def own_upids(since: datetime) -> set[str]:
     """The UPIDs of own tasks started at or after `since`, plus those of every one still open
     (synchronous tasks have none). The same rows as `list_own_tasks`: one source."""

@@ -233,6 +233,34 @@ class VerifyViewTest(unittest.TestCase):
         activity.settle_group(one, "pbs", state)
         self.assertNotIn("unit", one["progress"])
 
+    def test_the_count_stored_at_the_start_is_what_the_card_counts_against(self):
+        """Counted once, when the task was started: the card reads it and counts nothing anew - a backup that
+        arrives meanwhile, or a state not observed yet, changes nothing."""
+        task, started = self._group_task(2)
+        task["progress"].pop("checked")
+        task["upid"] = "UPID:pbs:stored"
+        activity._stored["UPID:pbs:stored"] = 5
+        try:
+            activity.settle_group(task, None)  # no host, no state: the stored count is enough
+            self.assertEqual(
+                task["progress"]["checked"] | {"each": None}, {"done": 2, "total": 5, "skipped": 26, "each": None}
+            )
+            lines = activity.verify_volume_lines(task["progress"], NOW, started)
+            self.assertEqual(lines[0], "Gesamt: ⟦40 run⟧ 40 % · 2 von 5 Sicherungen geprüft")
+        finally:
+            activity._stored.clear()
+            activity._later_seen.clear()
+
+    def test_the_ring_of_a_group_is_never_an_empty_one(self):
+        """Nothing through and nothing measured: the ring shows a running task without a share (None), not 0 %
+        - a 0 % ring draws nothing, and the verify would look as if it did not run."""
+        task, _started = self._group_task(0)
+        checked = task["progress"]["checked"]
+        self.assertEqual(checked["done"], 0)
+        self.assertIsNone(activity._group_share(task, checked, NOW, lambda _task: None))
+        task, _started = self._group_task(2)
+        self.assertEqual(activity._group_share(task, task["progress"]["checked"], NOW, lambda _task: None), 40)
+
     def test_an_outdated_verification_counts_as_ahead(self):
         from types import SimpleNamespace as NS
 
@@ -325,3 +353,25 @@ class VerifyViewTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_how_many_snapshots_a_verify_checks_is_known_before_it_runs() -> None:
+    from types import SimpleNamespace as NS
+
+    from app.services.conductor import planner
+    from app.services.conductor.model import Action
+
+    day = datetime(2026, 12, 21, 18, tzinfo=UTC)
+    snaps = [
+        NS(time=day - timedelta(days=i), ended=day, verified=None if i < 5 else day - timedelta(days=i), verify_failed_at=None)
+        for i in range(31)
+    ]  # fmt: skip
+    store = NS(verify_recheck_days=20)
+    group = Action(kind="start_verify", ds=("pbs", "store-a"), ns="", group="vm/100", ignore_verified=True)
+    # PBS's filter: the 5 never verified and the 10 verified more than 20 days ago
+    assert planner.verify_count(group, snaps, store, day) == 15
+    whole = Action(kind="start_verify", ds=("pbs", "store-a"), ns="", group="vm/100", ignore_verified=False)
+    assert planner.verify_count(whole, snaps, store, day) == 31  # the filter off: every snapshot again
+    one = Action(kind="start_verify", ds=("pbs", "store-a"), ns="", group="vm/100", snapshots=(day,))
+    assert planner.verify_count(one, snaps, store, day) == 1
+    assert planner.verify_count(group, None, store, day) is None

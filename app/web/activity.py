@@ -269,6 +269,26 @@ def _counted(key: str, count: int) -> str:
     return t(f"{key}_one" if count == 1 else key, count=count)
 
 
+_stored: dict[str, int] = {}  # UPID -> the snapshots an own verify checks; it never changes once stored
+
+
+def _stored_snapshots(upid: Any) -> int | None:
+    """What was counted when the task was started (`conductor_tasks.est_snapshots`), read once per task."""
+    if not upid:
+        return None
+    upid = str(upid)
+    if upid not in _stored:
+        from app import db
+
+        count = db.own_task_snapshots(upid)
+        if not count:
+            return None
+        if len(_stored) > 500:
+            _stored.clear()
+        _stored[upid] = count
+    return _stored[upid]
+
+
 def settle_group(task: dict[str, Any], host: str | None, state: Any = None) -> None:
     """Note in a running group verify's progress what it REALLY checks (`progress["checked"]`: {"done",
     "total", "skipped"}). PBS counts every snapshot of the group, takes the newest first and skips the ones
@@ -285,7 +305,26 @@ def settle_group(task: dict[str, Any], host: str | None, state: Any = None) -> N
         # whole, hours for a large guest - is through, and until then the card must not look like one snapshot.
         if not split[2] and progress.get("percent") is None and int(progress.get("group_total") or 0) > 1:
             progress |= {"unit": "snapshots", "done": 0, "total": int(progress["group_total"]), "percent": 0.0}
-        if progress.get("unit") != "snapshots" or not progress.get("snapshot_time") or host is None:
+        if progress.get("unit") != "snapshots":
+            return
+        if stored := _stored_snapshots(task.get("upid")):  # counted once, when Backup Sentinel started the task
+            # The ones through: the log's, while it is read from its first line; in a long log PBS's own
+            # counter, which is the same until the skipped ones are passed over at the end.
+            through = len(progress.get("history") or [])
+            done = through if progress.get("group_total") else max(through, int(progress.get("done") or 0))
+            place = (host or "", str(task["store"]))
+            if took := _later_seconds(progress):
+                from statistics import median
+
+                _later_seen[place] = median(took)
+            progress["checked"] = {
+                "done": min(done, stored),
+                "total": stored,
+                "skipped": max(0, int(progress.get("total") or 0) - stored),
+                "each": _later_seen.get(place),
+            }
+            return
+        if not progress.get("snapshot_time") or host is None:  # not ours, or started before that was stored
             return
         if state is None:
             from app.services.conductor import engine
@@ -580,6 +619,18 @@ def _volume_share(task: dict[str, Any], now: datetime, guess: Guess) -> int | No
     return volumes["percent"] if volumes and not volumes["guessed"] else None
 
 
+def _group_share(task: dict[str, Any], checked: dict[str, Any], now: datetime, guess: Guess) -> int | None:
+    """The ring's share of a group's verify: the snapshots through of the ones it really checks, and of the
+    first one - read whole, the long part - its measured share of volumes. None while nothing is measured:
+    the ring then shows a task running without a share, never an empty one (a 0 % ring is no ring)."""
+    done, total = int(checked["done"]), int(checked["total"])
+    part = 0
+    if not done:
+        part = _volume_share(task, now, guess) or 0
+    percent = (done * 100 + part) // total
+    return percent or None
+
+
 def view(pbs_id: int | None, now: datetime | None = None, cluster_id: int | None = None) -> dict[str, Any] | None:
     """{"kinds": ["gc", "verify"], "tooltip", "stores": {store: {"kinds":
     {"verify": 42, "gc": None}, "tooltip"}}} for a PBS with something running,
@@ -611,7 +662,7 @@ def view(pbs_id: int | None, now: datetime | None = None, cluster_id: int | None
         store["lines"] += [_task_head(task, now, False, name), *body]
         percent = _percent(task.get("progress") or {})
         if checked := (task.get("progress") or {}).get("checked"):  # the ring: of what is really checked
-            percent = checked["done"] * 100 // checked["total"]
+            percent = _group_share(task, checked, now, guess)
         if percent is None and task["kind"] == "verify":
             percent = _volume_share(task, now, guess)
         if store["kinds"].get(task["kind"]) is None:
