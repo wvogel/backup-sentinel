@@ -2845,8 +2845,8 @@ details[open] > .encryption-alert-summary::before {
 .tooltip-float .tip-v { grid-column: 2 / -1; color: #f8fafc; font-weight: 500; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .tooltip-float .tip-v.is-cols { display: contents; }
 .tooltip-float .tip-v.is-cols > .tip-meter { align-self: center; margin-right: 0; }
-.tooltip-float .tip-col { color: #f8fafc; font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.tooltip-float .tip-col.is-num { text-align: right; }
+/* Every column of values ends on one edge: sizes, times and paces compare by their right end. */
+.tooltip-float .tip-col { color: #f8fafc; font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; text-align: right; }
 .tooltip-float .tip-col.is-last { grid-column-end: -1; }
 .tooltip-float .tip-section {
   display: flex;

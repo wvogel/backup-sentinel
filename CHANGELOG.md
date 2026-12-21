@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.57.2] - 2026-12-21
+
+### Fixed
+
+- **Tooltips: every column of values is right-aligned.** In the rows of a section (the volumes of a running verify) only the size ended on one edge; duration and pace began on one instead, so "1 min" and "4 h 33 min" could not be compared at a glance. Now all three end on their right edge.
+
+
 ## [v4.57.1] - 2026-12-21
 
 ### Changed
