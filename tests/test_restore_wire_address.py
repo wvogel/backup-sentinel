@@ -123,3 +123,14 @@ def test_a_container_is_listened_for_like_a_vm_and_its_ports_carry_every_vlan():
         "(bridge vlan add dev veth9000i0 vid 2-900",
         "(bridge vlan add dev veth9000i2 vid 2-900",
     ]
+
+
+def test_the_arp_question_on_the_sandbox_leg_comes_from_the_probes_own_source(monkeypatch):
+    """arp_announce 2 took the leg's first address for a guest reached over a /32: a guest without a default
+    route (a container, its gateway removed) never answered that stranger."""
+    ran = []
+    monkeypatch.setattr(agent.subprocess, "run", lambda cmd, **kw: ran.append(cmd[-1]))
+    agent._harden_sandbox()
+    assert f"net.ipv4.conf.{agent.SBX_IFACE}.arp_announce=0" in ran
+    assert "net.ipv4.conf.all.arp_announce=0" in ran  # the kernel takes the larger of "all" and the interface
+    assert "net.ipv4.conf.mgmt.arp_announce=2" in ran

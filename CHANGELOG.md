@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.54.5] - 2026-12-21
+
+### Fixed
+
+- **A restored guest without a default route never answered the restore test** (no ARP, so no ICMP and no
+  port either): a container, whose gateway the restore removes. The helper reaches a guest in its own subnet
+  from a /32 address, and asked its ARP question from the test network's fallback address instead, because
+  `arp_announce=2` looks for an address whose subnet holds the guest. A guest with a default route answers
+  that stranger, one without cannot. The question now comes from the address the probe itself is sent from.
+
 ## [v4.54.4] - 2026-12-21
 
 ### Fixed

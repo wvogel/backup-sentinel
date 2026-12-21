@@ -472,12 +472,22 @@ def _ensure_reachable(ip: str, prefix: int = 24) -> None:
 def _harden_sandbox() -> None:
     """Per-interface ARP/RPF hardening so the helper's two legs (mgmt on the real
     LAN, sbx on the isolated bridge) can share one IP subnet without ARP flux:
-    each interface answers ARP only for its own addresses (``arp_ignore=1``),
-    announces the on-subnet source (``arp_announce=2``), and reverse-path filtering
-    is loose (``rp_filter=2``) so the guest's reply via the /32 source is not
-    dropped. Best-effort; idempotent."""
+    each interface answers ARP only for its own addresses (``arp_ignore=1``) and
+    reverse-path filtering is loose (``rp_filter=2``) so the guest's reply via the
+    /32 source is not dropped.
+
+    The ARP question itself must come from the address the probe is sent from: on
+    the sandbox leg ``arp_announce`` is 0 (the packet's own source, which the /32
+    route pins to the host in the guest's subnet). With 2 the kernel looks for an
+    address whose SUBNET holds the guest; our /32 holds nobody, so it took the
+    leg's first address (the fallback range) instead. A guest with a default route
+    answers such a stranger anyway; one without (a container, whose gateway the
+    restore removes) has no way back to it and stays silent: no ARP, so nothing
+    else either. "all" is 0 as well, since the kernel takes the larger of "all"
+    and the interface; the management leg keeps 2. Best-effort; idempotent."""
+    announce = {SBX_IFACE: "0", "all": "0", "mgmt": "2"}
     for iface in (SBX_IFACE, "mgmt", "all"):
-        for key, val in (("arp_ignore", "1"), ("arp_announce", "2"), ("rp_filter", "2")):
+        for key, val in (("arp_ignore", "1"), ("arp_announce", announce[iface]), ("rp_filter", "2")):
             try:
                 subprocess.run(["sysctl", "-qw", f"net.ipv4.conf.{iface}.{key}={val}"], capture_output=True)
             except OSError:
