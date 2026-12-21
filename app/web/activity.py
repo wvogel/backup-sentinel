@@ -259,20 +259,96 @@ def _counted(key: str, count: int) -> str:
     return t(f"{key}_one" if count == 1 else key, count=count)
 
 
+def settle_group(task: dict[str, Any], host: str | None, state: Any = None) -> None:
+    """Note in a running group verify's progress what it REALLY checks (`progress["checked"]`: {"done",
+    "total", "skipped"}). PBS counts every snapshot of the group, takes the newest first and skips the ones
+    verified recently in no time at the very end (seen 2026-12-21: 5 of 31 read in 15 min, 26 skipped in one
+    second) - so its own share stays near zero and then jumps. What is still ahead is known before: the
+    group's finished snapshots older than the one being read that are not verified on this datastore, or whose
+    verification is older than the datastore's recheck days. Nothing is noted where that cannot be told."""
+    progress = task.get("progress") or {}
+    try:
+        if task.get("kind") != "verify" or progress.get("unit") != "snapshots" or not progress.get("snapshot_time"):
+            return
+        split = _split(task.get("target") or "")
+        if split is None or host is None:
+            return
+        if state is None:
+            from app.services.conductor import engine
+
+            state = engine.last_state()
+        if state is None:
+            return
+        ns, group, _rest = split
+        snaps = state.snaps.get((host, task["store"], ns, group))
+        if not snaps:
+            return
+        at = datetime.fromtimestamp(int(progress["snapshot_time"]), UTC)
+        recheck = next((d.verify_recheck_days for d in state.datastores if d.key == (host, task["store"])), None)
+        began = task.get("started") or datetime.now(UTC)
+
+        def open_(snap: Any) -> bool:
+            if snap.ended is None or snap.time >= at:
+                return False
+            if snap.verified is None:
+                return True
+            return recheck is not None and (began - snap.verified) // timedelta(days=1) > recheck
+
+        done = len(progress.get("history") or [])
+        total = done + 1 + sum(1 for snap in snaps if open_(snap))
+        progress["checked"] = {
+            "done": done,
+            "total": total,
+            "skipped": max(0, int(progress.get("total") or 0) - total),
+        }
+    except Exception:  # the display never fails for a count
+        return
+
+
+def group_eta(progress: dict[str, Any], now: datetime) -> datetime | None:
+    """When a group's verify ends: what the snapshots through took each (their median), for the one being read
+    and each one really still ahead. While none is through, the one being read by its volumes and each later
+    one at `estimates.EXTRA_SHARE` of it, as the planner assumes. None where neither is known."""
+    from statistics import median
+
+    from app.services.conductor import estimates
+
+    checked = progress["checked"]
+    ahead = max(0, checked["total"] - checked["done"] - 1)
+    began = next((v.get("started") for v in progress.get("volumes") or [] if v.get("started")), None)
+    spent = max(0.0, (now - began).total_seconds()) if began else 0.0
+    took = [float(h["seconds"]) for h in progress.get("history") or [] if h.get("seconds")]
+    if took:
+        each = median(took)
+        return now + timedelta(seconds=max(0.0, each - spent) + ahead * each)
+    view = verify_volumes(progress, now)
+    if view is None or view.get("eta") is None:
+        return None
+    left = (view["eta"] - now).total_seconds()
+    return view["eta"] + timedelta(seconds=ahead * estimates.EXTRA_SHARE * (spent + left))
+
+
 def _group_lines(progress: dict[str, Any], now: datetime, started: datetime | None) -> list[str]:
-    """A verify of a group with several snapshots. The whole is the group's snapshots, as the ring shows it.
-    PBS reads a chunk once per task: only the first snapshot is read in full, every later one costs what is
-    new in it - so a snapshot's size says nothing about how long it takes, and no share of it is guessed.
-    The rows, in the order PBS takes them: the last ones through with what was really read, the snapshot
-    being read, and how many are still ahead."""
+    """A verify of a group with several snapshots. The whole is what the task really checks (`settle_group`:
+    PBS skips the snapshots verified recently, and counts them all the same), else the group's snapshots as
+    PBS counts them. PBS reads a chunk once per task: only the first snapshot is read in full, every later one
+    costs what is new in it - so a snapshot's size says nothing about how long it takes, and no share of it is
+    guessed. The rows, in the order PBS takes them: the last ones through with what was really read, the
+    snapshot being read, and how many are still ahead."""
+    checked = progress.get("checked")
     done, total = int(progress.get("done") or 0), int(progress["total"])
     history = list(progress.get("history") or [])
+    if checked:
+        done, total = int(checked["done"]), int(checked["total"])
     lines = [t("activity.vv_total_snapshots", pct=done * 100 // total, done=done, total=total)]
+    if checked and checked["skipped"]:
+        lines.append(_counted("activity.vv_skipped", checked["skipped"]))
     if history and history[-1]["seconds"] > 0:
         lines.append(t("activity.vv_rate_read", rate=_rate(history[-1]["read_bytes"] / history[-1]["seconds"])))
     errors = sum(int(h["errors"]) for h in history)
     lines.append(t("activity.vv_errors", count=errors) if errors else t("activity.vv_no_errors"))
-    if (end := verify_eta(started, progress.get("percent"), now)) is not None:
+    end = group_eta(progress, now) if checked else verify_eta(started, progress.get("percent"), now)
+    if end is not None:
         lines.append(t("activity.vv_eta", when=_when(end, now)))
     lines.append(t("activity.vv_snapshots"))
 
@@ -302,6 +378,16 @@ def _group_lines(progress: dict[str, Any], now: datetime, started: datetime | No
 def _percent(progress: dict[str, Any]) -> int | None:
     """Whole and cut off, not rounded: 100 only when it is done."""
     return int(progress["percent"]) if progress.get("percent") is not None else None
+
+
+def _host_of(pbs_id: int | None) -> str | None:
+    """The PBS's host as the conductor's state names it; None where that is not known."""
+    try:
+        from app.services.conductor import proposal_store
+
+        return proposal_store.pbs_hosts().get(pbs_id)
+    except Exception:
+        return None
 
 
 Guess = Callable[[dict[str, Any]], datetime | None]  # a running task -> when it is guessed to end
@@ -485,12 +571,16 @@ def view(pbs_id: int | None, now: datetime | None = None, cluster_id: int | None
     stores: dict[str, dict[str, Any]] = {}
     lines: list[str] = []
     name, guess = _namer(pbs_id), _guesser(pbs_id)
+    host = _host_of(pbs_id)
     for task in tasks:
+        settle_group(task, host)
         body = _task_body(task, now, name, guess)  # once: the PBS and its datastore show the same lines
         lines += [_task_head(task, now, True, name), *body]
         store = stores.setdefault(task["store"], {"kinds": {}, "lines": []})
         store["lines"] += [_task_head(task, now, False, name), *body]
         percent = _percent(task.get("progress") or {})
+        if checked := (task.get("progress") or {}).get("checked"):  # the ring: of what is really checked
+            percent = checked["done"] * 100 // checked["total"]
         if percent is None and task["kind"] == "verify":
             percent = _volume_share(task, now, guess)
         if store["kinds"].get(task["kind"]) is None:

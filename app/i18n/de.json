@@ -1080,6 +1080,8 @@
   "activity.vv_before": "davor: ⟦100 ok⟧ {count} Sicherungen geprüft",
   "activity.vv_ahead": "danach: ⟦0⟧ {count} Sicherungen offen",
   "activity.vv_snapshots": "§ Sicherungen · gelesen wird je nur Neues",
+  "activity.vv_skipped_one": "Übersprungen: 1 Sicherung, schon geprüft",
+  "activity.vv_skipped": "Übersprungen: {count} Sicherungen, schon geprüft",
   "activity.vv_total_snapshots": "Gesamt: ⟦{pct} run⟧ {pct} % · {done} von {total} Sicherungen geprüft",
   "activity.vv_rate_read": "Tempo: zuletzt {rate} vom Datastore gelesen",
   "activity.vv_reading": "wird geprüft",

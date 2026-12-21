@@ -807,12 +807,15 @@ def _with_live_gc(real: Iterable[Mapping[str, Any]], lane_by_id: Mapping[str, Ma
 def _verify_log_eta(bar: Mapping[str, Any], tasks: list[dict[str, Any]]) -> datetime | None:
     """A running verify's end by the share its log reports (PBS logs one only for a verify of several groups
     or snapshots): the task of this bar by its UPID, else by its group in the task's target."""
-    from app.web.activity import verify_eta, verify_volumes
+    from app.web.activity import group_eta, settle_group, verify_eta, verify_volumes
 
     task = _verify_task(bar, tasks)
     if task is None:
         return None
     progress, now = task.get("progress") or {}, datetime.now(UTC)
+    settle_group(task, bar.get("host"))
+    if progress.get("checked"):  # a group: by the snapshots it really checks, not by all PBS counts
+        return group_eta(progress, now)
     if (eta := verify_eta(task.get("started"), progress.get("percent"), now)) is not None:
         return eta
     view = verify_volumes(progress, now)  # one snapshot: by the pace of the volumes already through
@@ -832,11 +835,12 @@ def _verify_task(bar: Mapping[str, Any], tasks: list[dict[str, Any]]) -> dict[st
 
 def _verify_live_lines(bar: Mapping[str, Any], tasks: list[dict[str, Any]]) -> list[str]:
     """What a running verify's log says about its volumes right now (`activity.verify_volume_lines`)."""
-    from app.web.activity import verify_volume_lines
+    from app.web.activity import settle_group, verify_volume_lines
 
     task = _verify_task(bar, tasks)
     if task is None:
         return []
+    settle_group(task, bar.get("host"))
     # The estimate made at the start stands in for a pace while no volume is through.
     return verify_volume_lines(
         task.get("progress") or {}, datetime.now(UTC), bar.get("start"), bar.get("expected_end"), snapshot_line=True

@@ -144,6 +144,81 @@ class VerifyViewTest(unittest.TestCase):
         self.assertNotIn("Erfahrungswert", text)
         self.assertTrue(any(line.startswith("Fertig: ≈") for line in lines))
 
+    def _group_task(self, through: int):
+        """A group of 31 snapshots, the 5 newest unverified: PBS takes the newest first and skips the 26
+        verified ones in no time at the end (as seen live). `through` of the 5 are read."""
+        from types import SimpleNamespace as NS
+
+        day = datetime(2026, 12, 21, 18, tzinfo=UTC)
+        snaps = [
+            NS(time=day - timedelta(days=i), ended=day - timedelta(days=i), verified=None if i < 5 else day - timedelta(days=i))
+            for i in range(31)
+        ]  # fmt: skip
+        state = NS(
+            snaps={("pbs", "store-a", "", "vm/100"): snaps},
+            datastores=[NS(key=("pbs", "store-a"), verify_recheck_days=90)],
+        )
+        history = [
+            {"snapshot_time": int((day - timedelta(days=i)).timestamp()), "read_bytes": MIB, "bytes": MIB, "seconds": 180.0, "errors": 0}
+            for i in range(through)
+        ]  # fmt: skip
+        started = NOW - timedelta(seconds=180 * through + 60)
+        progress = {
+            "unit": "snapshots",
+            "done": through,
+            "total": 31,
+            "percent": through * 100 / 31,
+            "history": history,
+        }
+        progress |= {
+            "snapshot_time": int((day - timedelta(days=through)).timestamp()),
+            "volumes": [{"name": "drive-scsi0.img.fidx", "started": NOW - timedelta(seconds=60)}],
+        }
+        task = {"kind": "verify", "store": "store-a", "target": "vm/100", "started": started, "progress": progress}
+        activity.settle_group(task, "pbs", state)
+        return task, started
+
+    def test_a_groups_verify_counts_only_what_it_really_checks(self):
+        task, started = self._group_task(1)
+        progress = task["progress"]
+        self.assertEqual(progress["checked"], {"done": 1, "total": 5, "skipped": 26})
+        lines = activity.verify_volume_lines(progress, NOW, started)
+        self.assertEqual(lines[0], "Gesamt: ⟦20 run⟧ 20 % · 1 von 5 Sicherungen geprüft")
+        self.assertIn("Übersprungen: 26 Sicherungen, schon geprüft", lines)
+        self.assertEqual(lines[-1], "danach: ⟦0⟧ 3 Sicherungen offen")
+        # 3 min a snapshot: 2 min left of the one being read and 3 ahead - not 30 more as PBS's 1/31 says.
+        self.assertEqual(activity.group_eta(progress, NOW), NOW + timedelta(seconds=120 + 3 * 180))
+
+    def test_an_outdated_verification_counts_as_ahead(self):
+        from types import SimpleNamespace as NS
+
+        task, _started = self._group_task(1)
+        key = ("pbs", "store-a", "", "vm/100")
+        snaps = [
+            NS(time=s.time, ended=s.ended, verified=s.verified and s.verified - timedelta(days=200))
+            for s in self._snaps(task)
+        ]
+        state = NS(snaps={key: snaps}, datastores=[NS(key=("pbs", "store-a"), verify_recheck_days=90)])
+        activity.settle_group(task, "pbs", state)
+        self.assertEqual(task["progress"]["checked"], {"done": 1, "total": 31, "skipped": 0})
+
+    def _snaps(self, task):
+        from types import SimpleNamespace as NS
+
+        day = datetime(2026, 12, 21, 18, tzinfo=UTC)
+        return [
+            NS(time=day - timedelta(days=i), ended=day, verified=None if i < 5 else day - timedelta(days=i))
+            for i in range(31)
+        ]
+
+    def test_without_a_state_the_group_stays_as_pbs_counts_it(self):
+        task, started = self._group_task(1)
+        del task["progress"]["checked"]
+        activity.settle_group(task, None)
+        self.assertNotIn("checked", task["progress"])
+        lines = activity.verify_volume_lines(task["progress"], NOW, started)
+        self.assertEqual(lines[0], "Gesamt: ⟦3 run⟧ 3 % · 1 von 31 Sicherungen geprüft")
+
     def test_a_long_group_says_how_many_are_before_and_ahead(self):
         history = [{"snapshot_time": 1795000000 + 86400 * i, "read_bytes": MIB, "bytes": MIB, "seconds": 60.0, "errors": 0} for i in range(8)]  # fmt: skip
         progress = {"unit": "snapshots", "done": 8, "total": 12, "percent": 66.6, "history": history}

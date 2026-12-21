@@ -1080,6 +1080,8 @@
   "activity.vv_before": "before: ⟦100 ok⟧ {count} snapshots verified",
   "activity.vv_ahead": "after: ⟦0⟧ {count} snapshots open",
   "activity.vv_snapshots": "§ Snapshots · only what is new in each is read",
+  "activity.vv_skipped_one": "Skipped: 1 backup, verified already",
+  "activity.vv_skipped": "Skipped: {count} backups, verified already",
   "activity.vv_total_snapshots": "Total: ⟦{pct} run⟧ {pct} % · {done} of {total} snapshots verified",
   "activity.vv_rate_read": "Pace: last {rate} read from the datastore",
   "activity.vv_reading": "being verified",

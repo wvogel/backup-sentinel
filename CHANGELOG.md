@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.63.4] - 2026-12-21
+
+### Fixed
+
+- **A running verify of a group is no longer estimated as if every snapshot had to be read.** PBS counts all snapshots of the group, takes the newest first and skips the ones verified recently in no time at the very end - so "1 of 31" after the first of five open snapshots made the end look six times further off than it was. The card, the bar's end in the run view and the ring now count what the task really checks (the group's snapshots not verified on this datastore, or verified longer ago than the recheck days): "1 of 5 backups verified", a line "Skipped: 26 backups, verified already", and an end from what the snapshots through took each.
+
+
 ## [v4.63.3] - 2026-12-21
 
 ### Fixed
