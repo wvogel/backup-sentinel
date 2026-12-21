@@ -1,3 +1,4 @@
+{% import "_sync_dots.html" as sync_dots with context %}
 {#- The dry-run box of the Run tab (read-only, all roles). `run` is the view model of
     app/services/conductor/timeline_view.py: positions in percent, texts and tooltips
     are done there. The chart is inline SVG (ADR 0004): x is time, linear; a row of
@@ -120,10 +121,9 @@
       {% for lane in run.lanes %}
       <div class="rt-lane is-{{ lane.kind }}" data-lane="{{ lane.id }}">
         <div class="rt-name{% if lane.rows|length == 1 %} is-single{% endif %}">
-          <span class="rt-name-text">{% for part in lane.parts %}<span class="nb">{{ part }}</span>{% if not loop.last %} | {% endif %}{% endfor %}</span>
-          {%- if lane.slow or lane.ds_off or lane.ds_dry or lane.health %}
+          <span class="rt-name-text">{% for part in lane.parts %}<span class="nb">{{ part }}</span>{% if not loop.last %} | {% endif %}{% endfor %}{% if lane.slow %} {{ sync_dots.slow_gauge() }}{% endif %}</span>
+          {%- if lane.ds_off or lane.ds_dry or lane.health %}
           <span class="rt-chips">
-            {%- if lane.slow %}<span class="rt-chip">{{ t('conductor.rt_slow') }}</span>{% endif %}
             {%- if lane.ds_off %}<span class="rt-chip is-muted">{{ t('conductor.rt_ds_off') }}</span>{% endif %}
             {%- if lane.ds_dry %}<span class="rt-chip is-muted">{{ t('conductor.rt_ds_dry') }}</span>{% endif %}
             {%- for chip in lane.health %}<span class="rt-chip {{ chip.cls }}" tabindex="0" data-tooltip="{{ chip.tip }}">{{ chip.text }}</span>{% endfor %}

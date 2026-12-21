@@ -3900,6 +3900,10 @@ html[data-theme="dark"] .space-dialog {
 }
 .topo-store-chips .topo-tag { margin: 0; font-weight: 400; }
 /* Warning sign: the PBS expects the datastore to be full within 30 days. */
+/* A slow datastore's mark (macro slow_gauge): a gauge with the number of heavy tasks it takes at a time. */
+.slow-gauge { display: inline-flex; flex: none; vertical-align: -4px; color: var(--warn); cursor: help; }
+.slow-gauge svg { width: 18px; height: 18px; }
+.slow-gauge text { font-family: inherit; }
 .topo-full-soon { display: inline-flex; flex: none; cursor: default; }
 .topo-full-soon svg { width: 17px; height: 17px; }
 .topo-full-soon.status-text-warning { color: var(--warn); }

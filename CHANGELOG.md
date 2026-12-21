@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.61.0] - 2026-12-21
+
+### Changed
+
+- **A slow datastore is marked by a symbol, in the diagram too.** A small gauge carrying a 1 (the heavy tasks it takes at a time) stands beside the datastore's name in the diagram "Backup targets and replication", where nothing said so before, and at its lane in the run view, where it replaces the chip "slow". Its tooltip says what "slow" changes. A datastore without the mark is not limited.
+
+
 ## [v4.60.1] - 2026-12-21
 
 ### Fixed

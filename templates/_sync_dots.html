@@ -36,3 +36,9 @@
   {{ pbs_svg() }}
 </button>
 {%- endmacro %}
+
+{#- A slow datastore: a gauge carrying the number of heavy tasks it takes at a time. Only the slow one is
+    marked; a datastore without the mark is not limited. What "slow" changes stands in the tooltip. #}
+{% macro slow_gauge() -%}
+<span class="slow-gauge" role="img" tabindex="0" aria-label="{{ t('conductor.slow_title') }}" data-tooltip-title="{{ t('conductor.slow_title') }}" data-tooltip="{{ t('conductor.slow_tip') }}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.2 18.5a9 9 0 1 1 15.600 0"/><path d="M5.700 12.300l1.700.5M8.300 7.600l1.100 1.400M15.700 7.600l-1.100 1.400M18.300 12.300l-1.700.5" opacity=".55"/><text x="12" y="20" stroke="none" fill="currentColor" font-weight="800" font-size="11" text-anchor="middle">1</text></svg></span>
+{%- endmacro %}
