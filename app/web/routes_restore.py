@@ -682,11 +682,19 @@ def delete_run(request: Request, run_id: int) -> RedirectResponse:
 
 @router.get("/restore/runs/{run_id}/screen.png")
 def run_screen(run_id: int) -> Response:
-    """The restored VM's screen as last taken during this run's test (admins only, see auth._ADMIN_READS)."""
+    """The restored guest's screen as last taken during this run's test (admins only, see auth._ADMIN_READS):
+    a VM's picture, or a container's last log lines drawn as one."""
+    from app.services.restore_screen import SVG_HEAD
+
     png = db_restore.get_screen(run_id)
     if png is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
-    return Response(png, media_type="image/png", headers={"Cache-Control": "private, no-store"})
+    headers = {"Cache-Control": "private, no-store"}
+    if bytes(png[: len(SVG_HEAD)]) == SVG_HEAD:
+        # text the guest wrote: shown as a picture only, nothing in it may run or load
+        headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
+        return Response(bytes(png), media_type="image/svg+xml", headers=headers)
+    return Response(png, media_type="image/png", headers=headers)
 
 
 def _discarded(request: Request, gone: list[dict]) -> RedirectResponse:

@@ -89,3 +89,38 @@ def test_the_screen_is_written_by_the_monitor_read_over_ssh_and_removed():
 def test_no_file_on_the_host_is_no_picture_and_no_error():
     assert _server("").screen_png(9000) is None
     assert _server("not base64 at all!").screen_png(9000) is None
+
+
+def test_a_containers_log_lines_are_drawn_as_a_picture_of_text():
+    from app.services.restore_screen import SVG_HEAD, TEXT_LINES, text_to_svg
+
+    text = "\n".join(f"line {i}" for i in range(60)) + "\n\x1b[1;32m[  OK  ]\x1b[0m Started <b>x</b> & more\x07\n\n"
+    svg = text_to_svg(text)
+    assert svg.startswith(SVG_HEAD) and b'height="768"' in svg  # the size of a VM's screen: its place fits
+    shown = svg.decode()
+    assert shown.count("<text ") == TEXT_LINES  # the last lines only
+    assert "line 20<" not in shown and "line 59<" in shown
+    # colour codes and control characters are gone, what the guest wrote cannot become markup
+    assert "[  OK  ] Started &lt;b&gt;x&lt;/b&gt; &amp; more</text></g></svg>" in shown
+    assert "\x1b" not in shown and "\x07" not in shown
+    assert 'y="754"' in shown  # the newest line at the bottom
+    assert text_to_svg("x" * 500).decode().count("x") < 130  # a long line is cut
+    assert text_to_svg("") is None and text_to_svg("\n \n") is None
+
+
+def test_the_restore_server_reads_a_containers_lines_inside_it():
+    from app.services.restore_server import RestoreServer
+
+    srv = RestoreServer.__new__(RestoreServer)
+    ran = []
+
+    class Ssh:
+        def run(self, cmd):
+            ran.append(cmd)
+            return "Dec 21 08:28:50 ct systemd[1]: Reached target multi-user.target\n"
+
+    srv.ssh = Ssh()
+    assert b"Reached target multi-user.target" in srv.console_svg(9000)
+    assert ran[0].startswith("pct exec 9000 -- sh -c 'journalctl -b")
+    srv.ssh.run = lambda cmd: (_ for _ in ()).throw(RuntimeError("container not running"))
+    assert srv.console_svg(9000) is None  # never raises: an extra of the test

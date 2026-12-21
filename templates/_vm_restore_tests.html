@@ -27,7 +27,7 @@
     <td>
       {%- if e.status == 'running' %}<span class="status-icon status-running">⟳</span> {{ t('restore.state_running', pct=e.percent or 0) }}
       {%- else %}<span class="status-icon status-{{ _st }}" data-tooltip="{{ e|restore_status_tooltip }}">{{ icons.get(_st, '•') }}{% with card = e|restore_status_card %}{% include "_run_tip.html" %}{% endwith %}</span> {{ result_labels.get(_st, _st) }}
-      {%- if e.id in screens %} <a class="icon-button" href="/restore/runs/{{ e.id }}/screen.png" target="_blank" rel="noopener" data-tooltip="{{ t('restore.screen_last') }}" aria-label="{{ t('restore.screen_last') }}">▣</a>{% endif %}{% endif -%}
+      {%- if e.id in screens %} <a class="icon-button" href="/restore/runs/{{ e.id }}/screen.png" target="_blank" rel="noopener" data-tooltip="{{ t('restore.console_last' if screens[e.id].text else 'restore.screen_last') }}" aria-label="{{ t('restore.console_last' if screens[e.id].text else 'restore.screen_last') }}">▣</a>{% endif %}{% endif -%}
     </td>
     <td>
       {%- set _chips = e.checks|restore_check_chips %}

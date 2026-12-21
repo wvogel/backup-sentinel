@@ -94,12 +94,9 @@ class RestoreLaneTests(Texts):
         view = box(out)
         lane = next(lane for lane in view["lanes"] if lane["id"] == "restore")
         self.assertEqual(lane["label"], "Restore-Tests")
-        planned, ran_row = lane["rows"]
-        self.assertEqual((planned["caption"], ran_row["caption"]), ("geplant / wartet", "gelaufen"))
-        self.assertTrue(planned["virtual"] and not ran_row["virtual"])
-        self.assertEqual(len(planned["bars"]), 2)
-        self.assertTrue(planned["bars"][1]["tick"])
-        self.assertIn("is-virtual", planned["bars"][0]["cls"])
+        (ran_row,) = lane["rows"]  # what ran only: a held test is not drawn (the restore page says why it waits)
+        self.assertEqual(ran_row["caption"], "Läufe")  # named as the datastore lanes' row
+        self.assertFalse(ran_row["virtual"])
         self.assertIn("is-restore", ran_row["bars"][0]["cls"])
         self.assertIn("is-running", ran_row["bars"][0]["cls"])
         self.assertEqual(lane, view["lanes"][-1])  # after the datastore lanes
@@ -218,7 +215,7 @@ class RestoreLaneTests(Texts):
         self.assertEqual(out["ran"][0]["ok"], False)
         view = box(out)
         lane = next(lane for lane in view["lanes"] if lane["id"] == "restore")
-        self.assertIn("is-failed", lane["rows"][1]["bars"][0]["cls"])
+        self.assertIn("is-failed", lane["rows"][0]["bars"][0]["cls"])
         ok = shape(
             [], [run(started=started, finished=started + timedelta(hours=1), result="limited", status="limited")]
         )

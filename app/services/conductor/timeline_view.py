@@ -2102,12 +2102,14 @@ def maintenance_bands(spans: Iterable[Any], since: datetime, until: datetime, tz
 
 
 def _restore_lane(restore: Mapping[str, Any], since: datetime, until: datetime, now: datetime) -> dict[str, Any] | None:
-    """The "Restore-Tests" lane (restore_timeline.shape's bar sources): planned / waiting (virtual styling)
-    and what ran (real); None when it has no bar in the window."""
+    """The "Restore-Tests" lane (restore_timeline.shape's bar sources): the tests that ran; None when it has
+    no bar in the window. A test held back is not drawn: dozens of them wait for one datastore at a time,
+    which says nothing here and hides what runs. The restore page names each one's reason, the table below
+    the diagram lists the decisions."""
     rows = []
     any_bar = False
     order = 0
-    for virtual, key, caption in ((True, "planned", "row_planned"), (False, "ran", "row_ran")):
+    for virtual, key, caption in ((False, "ran", "row_ran"),):
         bars = []
         for src in restore.get(key) or ():
             order += 1

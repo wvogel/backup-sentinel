@@ -286,10 +286,16 @@ def get_screen(run_id: int) -> bytes | None:
 
 
 def screen_stamps() -> dict[int, dict[str, Any]]:
-    """``{run_id: {"t": epoch seconds, "since_boot": seconds or None}}`` for every run with a screen picture."""
+    """``{run_id: {"t": epoch seconds, "since_boot": seconds or None, "text": bool}}`` for every run with a
+    screen picture; "text" for a container's log lines drawn as one (an SVG, which starts with "<")."""
     with connect() as conn, conn.cursor() as cur:
-        cur.execute("SELECT run_id, EXTRACT(EPOCH FROM taken_at)::bigint AS t, since_boot FROM restore_run_screens")
-        return {r["run_id"]: {"t": r["t"], "since_boot": r["since_boot"]} for r in cur.fetchall()}
+        cur.execute(
+            "SELECT run_id, EXTRACT(EPOCH FROM taken_at)::bigint AS t, since_boot, get_byte(png, 0) = 60 AS text"
+            " FROM restore_run_screens"
+        )
+        return {
+            r["run_id"]: {"t": r["t"], "since_boot": r["since_boot"], "text": bool(r["text"])} for r in cur.fetchall()
+        }
 
 
 def delete_run(run_id: int) -> bool:

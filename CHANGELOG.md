@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.55.0] - 2026-12-21
+
+### Added
+
+- **A restored container shows its last log lines where a VM shows its screen.** A container has no screen,
+  so during the test Backup Sentinel reads the last 40 lines of its log since the start inside it (the
+  journal; without one, the system log or the kernel's) every five seconds and draws them as a picture in
+  the look of a console, the newest line at the bottom. It sits in the running test's card and stays with
+  the run like a VM's last screen (admins only). The picture is text only: colour codes and control
+  characters are dropped, and nothing in it can run or load.
+
+### Changed
+
+- **The run diagram no longer draws restore tests that are held back.** Dozens of tests wait for the same
+  datastore at a time; their bars said nothing there and hid what runs. The lane "Restore tests" shows the
+  tests that ran; why a test waits stays on the restore page, the decisions stay in the table below.
+
 ## [v4.54.6] - 2026-12-21
 
 ### Changed

@@ -1,9 +1,11 @@
-"""The restored VM's screen as a picture: QEMU writes the console as a PPM file, shown as a PNG.
+"""The restored guest's screen as a picture: QEMU writes a VM's console as a PPM file, shown as a PNG. A
+container has no screen; the last lines of its log are drawn as one instead (an SVG of text).
 
-Pure: bytes in, bytes out. `RestoreServer.screen_png` fetches the file from the restore host."""
+Pure: bytes in, bytes out. `RestoreServer.screen_png` / `console_svg` fetch them from the restore host."""
 
 from __future__ import annotations
 
+import html
 import re
 import struct
 import zlib
@@ -47,3 +49,34 @@ def ppm_to_png(data: bytes, max_width: int = MAX_WIDTH) -> bytes | None:
         + _chunk(b"IDAT", zlib.compress(bytes(rows), 6))
         + _chunk(b"IEND", b"")
     )
+
+
+SVG_HEAD = b"<svg "
+TEXT_LINES, TEXT_COLS = 40, 124  # what a 1024 x 768 picture holds at a readable size
+_ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[@-_]")
+_UNPRINTABLE = re.compile(r"[^\x20-\x7e\u00a0-\uffff]")
+
+
+def text_to_svg(text: str, lines: int = TEXT_LINES, cols: int = TEXT_COLS) -> bytes | None:
+    """The last ``lines`` lines of a text as a picture in the look of a console: light on black, fixed
+    width, 1024 x 768 like a VM's screen, the newest line at the bottom. Colour codes and control characters
+    are dropped, a long line is cut. None for a text without a line."""
+    rows = [_UNPRINTABLE.sub("", _ANSI.sub("", row.replace("\t", "    "))).rstrip() for row in text.splitlines()]
+    while rows and not rows[-1]:
+        rows.pop()
+    rows = rows[-lines:]
+    if not any(rows):
+        return None
+    step, height = 18, 768
+    first = height - 14 - step * (len(rows) - 1)  # the last line sits at the bottom, as on a console
+    out = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="{height}" viewBox="0 0 1024 {height}">',
+        '<rect width="100%" height="100%" fill="#000"/>',
+        "<g font-family=\"ui-monospace,SFMono-Regular,Menlo,Consolas,'DejaVu Sans Mono',monospace\""
+        ' font-size="13" fill="#d0d0d0" xml:space="preserve">',
+    ]
+    for i, row in enumerate(rows):
+        shown = row if len(row) <= cols else row[: cols - 1] + "\u2026"
+        out.append(f'<text x="12" y="{first + step * i}">{html.escape(shown, quote=False)}</text>')
+    out.append("</g></svg>")
+    return "".join(out).encode()

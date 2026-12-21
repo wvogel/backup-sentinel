@@ -1938,6 +1938,29 @@ class RestoreServer:
             logger.warning("no screen picture of VM %s: %s", vmid, (packed or "the host wrote no file")[:200])
         return png
 
+    def console_svg(self, vmid: int) -> bytes | None:
+        """What a restored container says right now, as a picture of text (it has no screen): the last lines
+        of its log since the start, asked inside it over ``pct exec`` on the host (the journal; without one,
+        the system log or the kernel's). None when nothing can be read. Never raises."""
+        from app.services.restore_screen import TEXT_LINES, text_to_svg
+
+        n = int(TEXT_LINES)
+        inside = (
+            f"journalctl -b --no-pager -o short -n {n} 2>/dev/null"
+            f" || tail -n {n} /var/log/messages 2>/dev/null"
+            f" || tail -n {n} /var/log/syslog 2>/dev/null"
+            f" || dmesg 2>/dev/null | tail -n {n}"
+        )
+        try:
+            said = self.ssh.run(f"pct exec {int(vmid)} -- sh -c {shlex.quote(inside)}")
+            svg = text_to_svg(str(said or ""))
+        except Exception as exc:
+            svg, said = None, f"{type(exc).__name__}: {exc}"
+        if svg is None and not getattr(self, "_console_warned", False):
+            self._console_warned = True  # once per server object
+            logger.warning("no console lines of container %s: %s", vmid, str(said or "nothing said")[:200])
+        return svg
+
     def guest_agent_nics(self, vmid: int) -> list[tuple[str, int]]:
         """Non-loopback IPv4 (address, prefix) the QEMU guest agent reports for the
         VM, or [] if the agent isn't up yet or absent. Used to discover the live IP

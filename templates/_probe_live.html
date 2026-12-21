@@ -41,6 +41,7 @@
 {#- The VM's screen, for admins: a black place of fixed size from the start, so nothing moves when the first
     picture arrives; filled and renewed by the poll (restore-progress.js), which keeps this element when it
     swaps the body. No link element: the overview wraps the whole box in one, and a link in a link breaks
-    the page apart. A click opens the picture (script). A container has no screen. -#}
-{%- if role == 'admin' and run.guest_type != 'lxc' %}<span class="pl-screen js-probe-screen" role="link" tabindex="0" data-tooltip="{{ t('restore.live_screen') }}"><img alt=""></span>{% endif %}</div>
+    the page apart. A click opens the picture (script). A container has no screen: its last log
+    lines are drawn as one. -#}
+{%- if role == 'admin' %}<span class="pl-screen js-probe-screen" role="link" tabindex="0" data-tooltip="{{ t('restore.live_console' if run.guest_type == 'lxc' else 'restore.live_screen') }}"><img alt=""></span>{% endif %}</div>
 {%- endmacro -%}

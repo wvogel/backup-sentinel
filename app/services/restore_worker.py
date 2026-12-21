@@ -102,9 +102,10 @@ SCREEN_EVERY_S = 5.0  # the restored VM's screen is taken this often while its t
 
 
 def _screenshot(server: Any, plan: RunPlan, run_id: int, since_boot: float | None) -> None:
-    """Keep the VM's screen as it is now with the run (`RestoreServer.screen_png`). An extra: whatever goes
-    wrong here never touches the test."""
-    take = getattr(server, "screen_png", None)
+    """Keep the guest's screen as it is now with the run: a VM's picture (`RestoreServer.screen_png`), a
+    container's last log lines drawn as one (`console_svg`). An extra: whatever goes wrong here never
+    touches the test."""
+    take = getattr(server, "console_svg" if plan.guest_type == "lxc" else "screen_png", None)
     if not callable(take):
         return
     try:
@@ -252,7 +253,7 @@ def _probe_loop(
             dns["said"] = f"{answered.get('dns_answers', 0)} name lookups answered with no such name"
             if answered.get("ntp_answers"):
                 dns["said"] += f", {answered['ntp_answers']} time requests answered"
-        if run_id is not None and plan.guest_type != "lxc" and pass_start >= next_shot:
+        if run_id is not None and pass_start >= next_shot:
             next_shot = pass_start + SCREEN_EVERY_S - 0.5  # a pass a moment early must not skip its picture
             _screenshot(server, plan, run_id, None if untimed else pass_start - boot_at)
         if plan.probe_override:
