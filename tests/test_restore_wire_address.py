@@ -88,3 +88,38 @@ def test_within_a_slash_30_the_helpers_own_address_is_a_neighbour_inside_any_rea
         net = ipaddress.ip_network(f"{ip}/30", strict=False)
         host = next(h for h in net.hosts() if h != ipaddress.ip_address(ip))
         assert host != ipaddress.ip_address(ip) and abs(int(host) - int(ipaddress.ip_address(ip))) <= 2
+
+
+def test_a_container_is_listened_for_like_a_vm_and_its_ports_carry_every_vlan():
+    from app.services.restore_server import RestoreServer
+
+    asked = []
+
+    class Pve:
+        def get(self, path, **kwargs):
+            asked.append(path)
+            return {"net0": "name=eth0,bridge=vmbr9,hwaddr=BC:24:11:AA:BB:CC,ip=10.0.5.37/24,tag=901", "net2": "name=x"}
+
+    ran: list[str] = []
+
+    class Ssh:
+        def run(self, cmd):
+            ran.append(cmd)
+            return "VLANS_OPEN"
+
+    srv = RestoreServer.__new__(RestoreServer)
+    srv.pve, srv.ssh = Pve(), Ssh()
+    srv.node = lambda: "r1"
+    srv._agent_post = lambda mgmt_ip, path, body, timeout=15.0: {
+        "bc:24:11:aa:bb:cc": ["10.0.5.37"],
+        "vlans": {"10.0.5.37": 100},
+    }
+    assert srv.wire_nics(9000, "172.16.0.11", "lxc") == [("10.0.5.37", 30)]
+    assert asked == ["/nodes/r1/lxc/9000/config"]  # the container's config, not a VM's
+    assert srv.wire_vlans == {"10.0.5.37": 100}
+    # a container's network line takes no VLAN ranges, so the bridge is told for each of its running ports
+    assert srv.open_lxc_vlans(9000, 901) == ""
+    assert [c.split(" && ")[0] for c in ran] == [
+        "(bridge vlan add dev veth9000i0 vid 2-900",
+        "(bridge vlan add dev veth9000i2 vid 2-900",
+    ]

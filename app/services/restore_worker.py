@@ -285,15 +285,24 @@ def _probe_loop(
                         + ("" if untimed else f" up to {restore_probe.fmt_since(now() - boot_at)} after the start")
                         + (f"; last answer: {said}" if isinstance(said, str) and said else "")
                     )
+            is_lxc = plan.guest_type == "lxc"
             if nics:
                 discovered = nics  # keep probing these even if a later query times out
-            elif not discovered and plan.guest_type != "lxc" and callable(getattr(server, "wire_nics", None)):
-                # No guest agent (yet): the address the VM itself used on the sandbox network, heard by the
-                # helper in the VM's ARP packets. The agent's answer replaces it once there is one.
+            # No guest agent (yet): the address the guest itself used on the sandbox network, heard by the
+            # helper in the guest's ARP packets. The agent's answer replaces it once there is one. A container
+            # is listened for as well, also beside the address its config names: what was heard (and in which
+            # VLAN) goes into the log, and it is the only address of a container whose config names none.
+            listen = not wire["ips"] if is_lxc else not nics and not discovered
+            if listen and callable(getattr(server, "wire_nics", None)):
                 heard = [
                     # our own DHCP's address keeps the sandbox network's size; any other comes without one
                     (ip, plan.sandbox_prefix if ip == plan.primary_ip else prefix)
-                    for ip, prefix in server.wire_nics(plan.restore_vmid, plan.mgmt_ip) or []
+                    for ip, prefix in (
+                        server.wire_nics(plan.restore_vmid, plan.mgmt_ip, "lxc")
+                        if is_lxc
+                        else server.wire_nics(plan.restore_vmid, plan.mgmt_ip)
+                    )
+                    or []
                 ]
                 if heard and not wire["ips"]:
                     vlans = getattr(server, "wire_vlans", None)
@@ -304,7 +313,8 @@ def _probe_loop(
                     )
                 if heard:
                     wire["ips"] = heard
-                    agent["state"] = "wire"
+                    if not is_lxc:
+                        agent["state"] = "wire"
             if discovered or wire["ips"]:
                 # Our DHCP's IP first (stable sort keeps the agent order otherwise).
                 ordered = sorted(discovered or wire["ips"], key=lambda n: n[0] != plan.primary_ip)
@@ -482,6 +492,7 @@ def execute(
         _answer_dns(server, plan)  # before the guest boots: its first lookups come within seconds
         boot_at = now()
         server.start_lxc(plan.restore_vmid) if _is_lxc else server.start(plan.restore_vmid)
+        _open_lxc_vlans(server, plan)
         _boot["started"] = True
         if plan.primary_ip:
             db_restore.update_run(run_id, detected_ip=plan.primary_ip)  # recorded/override IP
@@ -660,6 +671,17 @@ def _error_log(server: Any, plan: RunPlan, error: str) -> str:
         if diag:
             parts.append(diag)
     return "\n\n".join(parts)
+
+
+def _open_lxc_vlans(server: Any, plan: RunPlan) -> None:
+    """A started container's sandbox ports carry every VLAN, so one it tags itself is heard (a VM's config
+    says so; a host may refuse that in a container's). Not with a VLAN the operator entered. Never raises."""
+    if plan.guest_type != "lxc" or plan.guest_vlan or not callable(getattr(server, "open_lxc_vlans", None)):
+        return
+    try:
+        server.open_lxc_vlans(plan.restore_vmid, plan.vlan_tag)
+    except Exception as exc:
+        logger.debug("container ports not opened for its VLANs: %s", exc)
 
 
 def _failure_diag(server: Any, plan: RunPlan, agent_note: Any = None) -> str | None:
@@ -896,6 +918,7 @@ def resume_run(
                 server.start_lxc(plan.restore_vmid) if _is_lxc else server.start(plan.restore_vmid)
             except Exception as exc:
                 logger.debug("resume: start (maybe already running): %s", exc)
+            _open_lxc_vlans(server, plan)
         # Advance the phase to probing — without this a resumed run kept the stale
         # "finalizing" (Cache-Flush) the restore's last 100% progress callback set,
         # so the card showed "finalizing" while it was really checking reachability.

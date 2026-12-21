@@ -463,6 +463,31 @@ class RunningTasksTest(GateCase):
         db_restore.update_run(running, status="running")
         self.assertEqual(restore_gate.waiting_wants(NOW), ())  # I2b: the single slot is taken
 
+    def test_the_reason_is_kept_over_an_app_start(self):
+        """Right after a start the gate was not asked yet: the page shows the reason kept before it."""
+        self.mode("active")
+        self.tick(tasks=self.gc_running())
+        run = self.queued()
+        restore_gate.check(run, plan_for(), now=NOW)
+        before = restore_gate.queue_note(run["id"])
+        saved = {}
+        with (
+            mock.patch.object(restore_gate.db, "save_settings", side_effect=saved.update),
+            mock.patch.object(restore_gate, "_notes_saved", None),
+        ):
+            restore_gate.remember()
+            restore_gate.remember()  # unchanged: nothing written again
+        self.assertEqual(len(saved), 1)
+        restore_gate.reset()  # the app start: nothing in memory
+        with (
+            mock.patch.object(restore_gate.db, "get_settings_dict", return_value=saved),
+            mock.patch.object(restore_gate, "_remembered", None),
+        ):
+            self.assertEqual(restore_gate.queue_note(run["id"]), before)
+            self.assertIsNone(restore_gate.queue_note(run["id"] + 1))
+            with mock.patch.object(restore_gate, "_born", restore_gate._born - restore_gate.REMEMBERED_FOR_S - 1):
+                self.assertIsNone(restore_gate.queue_note(run["id"]))  # long after the start: only real answers
+
     def test_queue_note_tells_the_last_wait(self):
         self.mode("active")
         self.tick(tasks=self.gc_running())

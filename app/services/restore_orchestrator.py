@@ -571,6 +571,7 @@ def drain(config: dict[str, Any], server: RestoreServer) -> None:
         _drain(config, server)
     finally:
         _publish_waits()
+        restore_gate.remember()  # the reasons, for the page right after the next app start
 
 
 def _drain(config: dict[str, Any], server: RestoreServer) -> None:

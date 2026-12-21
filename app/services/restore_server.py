@@ -2327,7 +2327,20 @@ class RestoreServer:
         itself (root SSH: ``bridge vlan add``): a guest that tags a VLAN is then heard by the helper, which
         finds that VLAN. The helper lives for one run, so nothing has to outlast a restart. "" when done,
         else why not (the test then runs without VLAN detection, as before)."""
-        port = f"veth{int(helper_vmid)}i0"
+        return self._open_port_vlans(f"veth{int(helper_vmid)}i0", vlan_tag)
+
+    def open_lxc_vlans(self, vmid: int, vlan_tag: int) -> str:
+        """The same for the ports of a restored, running container: a container that tags a VLAN itself is
+        heard by the helper like a VM. Its config asks for the trunk as well, but a host may refuse that for
+        a container; the bridge itself does not. "" when every port is open, else why not."""
+        try:
+            cfg = self.pve.get(f"/nodes/{self.node()}/lxc/{int(vmid)}/config", timeout=AGENT_QUERY_TIMEOUT)
+        except Exception as exc:
+            return f"container config not readable: {str(exc)[:200]}"
+        nets = sorted(int(k[3:]) for k in (cfg if isinstance(cfg, dict) else {}) if re.fullmatch(r"net\d+", k))
+        return "; ".join(why for n in nets if (why := self._open_port_vlans(f"veth{int(vmid)}i{n}", vlan_tag)))
+
+    def _open_port_vlans(self, port: str, vlan_tag: int) -> str:
         adds = " && ".join(f"bridge vlan add dev {port} vid {part}" for part in all_vlans_but(int(vlan_tag)).split(";"))
         try:
             out = self.ssh.run(f"({adds}) 2>&1 && echo VLANS_OPEN")
@@ -2336,7 +2349,7 @@ class RestoreServer:
         if "VLANS_OPEN" in str(out):
             return ""
         why = " ".join(str(out).split())[:200] or "no answer"
-        logger.warning("helper port %s not opened for the guest's VLANs: %s", port, why)
+        logger.warning("sandbox port %s not opened for the guest's VLANs: %s", port, why)
         return why
 
     def start_lxc(self, vmid: int) -> None:
@@ -2373,11 +2386,12 @@ class RestoreServer:
             return None
         return {k: int(said.get(k) or 0) for k in ("arp_answers", "dns_answers", "ntp_answers")}
 
-    def wire_nics(self, vmid: int, mgmt_ip: str) -> list[tuple[str, int]]:
-        """IPv4 addresses the restored VM's network cards used on the sandbox network, as the helper heard
-        them in the VM's ARP packets: ``[(ip, WIRE_PREFIX)]``, most recent first. Needs no guest agent in the
-        VM. [] when nothing was heard yet, the VM config is unreadable, or the helper is an older one without
-        the listener. ``self.wire_said`` says what was asked and heard."""
+    def wire_nics(self, vmid: int, mgmt_ip: str, guest_type: str = "qemu") -> list[tuple[str, int]]:
+        """IPv4 addresses the restored guest's network cards used on the sandbox network, as the helper heard
+        them in the guest's ARP packets: ``[(ip, WIRE_PREFIX)]``, most recent first. Needs no guest agent; a
+        container (``guest_type`` "lxc") is heard like a VM. [] when nothing was heard yet, the config is
+        unreadable, or the helper is an older one without the listener. ``self.wire_said`` says what was
+        asked and heard."""
         import ipaddress
 
         from app.services.restore_ip_collect import macs_from_config
@@ -2385,7 +2399,8 @@ class RestoreServer:
         self.wire_said = None
         self.wire_vlans: dict[str, int] = {}
         try:
-            cfg = self.pve.get(f"/nodes/{self.node()}/qemu/{int(vmid)}/config", timeout=AGENT_QUERY_TIMEOUT)
+            kind = "lxc" if guest_type == "lxc" else "qemu"
+            cfg = self.pve.get(f"/nodes/{self.node()}/{kind}/{int(vmid)}/config", timeout=AGENT_QUERY_TIMEOUT)
             macs = sorted(set(macs_from_config(cfg if isinstance(cfg, dict) else {}).values()))
             if not macs:
                 self.wire_said = "VM config names no network card"

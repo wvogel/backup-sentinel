@@ -23,6 +23,7 @@ reports. It also tells the observer which restore runs are waiting (`waiting_wan
 
 from __future__ import annotations
 
+import json
 import logging
 import threading
 import time
@@ -91,7 +92,9 @@ _last_tick: Any = None
 
 def reset() -> None:
     """Forget everything in memory (tests)."""
-    global _last_tick
+    global _last_tick, _notes_saved, _remembered
+    _notes_saved = "{}"  # nothing kept, nothing to write
+    _remembered = {}
     with _lock:
         _last_tick = None
         _wants.clear()
@@ -549,10 +552,74 @@ def running_tasks(observed: Iterable[Task], conns: list[Mapping[str, Any]]) -> l
     return out
 
 
+_NOTES_KEY = "conductor.restore_gate_notes"
+# For this long after an app start a run the gate has no real answer for yet (not asked, or asked before the
+# first observation) is shown with the reason kept from before the start.
+REMEMBERED_FOR_S = 300.0
+_notes_saved: str | None = None  # what `remember` wrote last, so an unchanged pass writes nothing
+_remembered: dict[int, dict[str, Any]] | None = None  # the notes kept before this app start, read once
+_born = time.monotonic()
+
+
+def remember() -> None:
+    """Keep the queued runs' reasons for the time right after the next app start, when the gate has not been
+    asked yet and the page would show the waiting tests without one. Written only when they changed. Never
+    raises."""
+    global _notes_saved
+    try:
+        with _lock:
+            ids = list(_answers)
+        notes = {}
+        for run_id in ids:
+            note = _own_note(run_id)
+            if note is None or note["reason"] in GATE_WAITS:
+                continue
+            holder = note.get("holder")
+            if holder and holder.get("started") is not None:
+                note = {**note, "holder": {**holder, "started": holder["started"].isoformat()}}
+            notes[str(run_id)] = note
+        text = json.dumps(notes, sort_keys=True, separators=(",", ":"))
+        if text != _notes_saved:
+            db.save_settings({_NOTES_KEY: text})
+            _notes_saved = text
+    except Exception:
+        logger.debug("The waiting restore tests' reasons could not be kept", exc_info=True)
+
+
+def _kept_note(run_id: int) -> dict[str, Any] | None:
+    """The reason kept before this app start, while it may still be shown."""
+    global _remembered
+    if time.monotonic() - _born > REMEMBERED_FOR_S:
+        return None
+    if _remembered is None:
+        kept: dict[int, dict[str, Any]] = {}
+        try:
+            for key, note in json.loads(db.get_settings_dict(_NOTES_KEY).get(_NOTES_KEY) or "{}").items():
+                holder = note.get("holder")
+                if holder and holder.get("started"):
+                    holder["started"] = datetime.fromisoformat(holder["started"])
+                kept[int(key)] = note
+        except Exception:
+            kept = {}
+        _remembered = kept
+    return _remembered.get(run_id)
+
+
 def queue_note(run_id: int) -> dict[str, Any] | None:
     """The gate's last answer for a queued run while it waits: {"reason", "mode", "store", "pbs"} and, when it
-    waits for a task, "holder" (kind, ns, group, started, upid); None otherwise
-    (never asked since the start, not gated, or allowed to start)."""
+    waits for a task, "holder" (kind, ns, group, started, upid); None otherwise (not gated, or allowed to
+    start). Right after an app start, until the gate has a real answer for the run, the reason kept from
+    before the start."""
+    with _lock:
+        answer = _answers.get(run_id)
+    if answer is None or answer.reason in GATE_WAITS:
+        kept = _kept_note(run_id)
+        if kept is not None:
+            return kept
+    return _own_note(run_id)
+
+
+def _own_note(run_id: int) -> dict[str, Any] | None:
     with _lock:
         answer = _answers.get(run_id)
     if answer is None or answer.group is None or answer.mode not in _GATED_MODES:

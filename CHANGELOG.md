@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.54.4] - 2026-12-21
+
+### Fixed
+
+- **A restored container that tags a VLAN itself was never heard.** PVE takes no VLAN ranges in a
+  container's network line, so its port on the test network carried the test VLAN only, and the helper was
+  not asked what it heard from a container at all. The ports of the started container are now opened for
+  every VLAN on the bridge itself, as the helper's port is, and the helper is asked for a container as for a
+  VM: the address it heard, with its VLAN, is in the log, and it is the test's address when the container's
+  config names none.
+- **Waiting restore tests stood without their reason for about half a minute after an app start**, until
+  the queue had asked again. The reasons of the last pass are kept in the database and shown until there is
+  a fresh answer (five minutes at most).
+
 ## [v4.54.3] - 2026-12-21
 
 ### Fixed
