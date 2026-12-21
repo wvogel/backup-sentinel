@@ -7,11 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.63.9] - 2026-12-22
+
+### Fixed
+
+- **A group whose verify was cut off is no longer counted as verified, and is verified again at once instead of after the whole cadence.** PBS marks every snapshot a verify got through as verified, also when the task is aborted afterwards (a PBS shutdown, an abort for a backup). With a cadence set ("verify every N days") the group's turn was counted from those snapshots: the rest of the group stayed open for N days, and the datastore's chip said "Verify 100 %". A group whose latest verify did not end OK now keeps its turn until one ends OK - the planner starts it again (after its back-off), and the chip counts it as open.
+
+
 ## [v4.63.8] - 2026-12-22
 
 ### Fixed
 
-- **A task aborted by PBS itself no longer looks like one that went well.** A verify cut off by a PBS shutdown ("Server shutdown requested - aborting task") was drawn like one of Backup Sentinel's own orderly aborts: pale, in the verify's colour - at a glance a green bar. An abort that was not Backup Sentinel's is now red in the chart and in the table (with PBS's words), as what went wrong. Backup Sentinel's own aborts stay pale with their reason. Nothing changes in how the group is planned: such an abort holds no retry back.
+- **A task aborted by PBS itself no longer looks like one that went well.** A verify cut off by a PBS shutdown ("Server shutdown requested - aborting task") was drawn like one of Backup Sentinel's own orderly aborts: pale, in the verify's colour - at a glance a green bar. An abort that was not Backup Sentinel's is now red in the chart and in the table (with PBS's words), as what went wrong. Backup Sentinel's own aborts stay pale with their reason. Nothing changes in how the group is planned: as before, PBS lists such a task as not OK, and the group's next verify waits an hour after it.
 
 ### Added
 

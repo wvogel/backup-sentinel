@@ -2539,6 +2539,7 @@ def _observe(now: datetime) -> Observation:
         },
         verify_rate=verify_rate,
         verify_est_bytes=verify_bytes,
+        verify_cut=verify_cut(merged["verify"]),
         # Accepted approximation: PBS records a pull per namespace (the sync
         # job's worker id names no group), so no duration per group exists.
         sync_est_s={},
@@ -2666,6 +2667,19 @@ def prune_job_covers(job: Mapping[str, Any], ns: str) -> bool:
     if base and not ns.startswith(base + "/"):
         return False
     return len((ns[len(base) + 1 :] if base else ns).split("/")) <= depth
+
+
+def verify_cut(rows: Iterable[Mapping[str, Any]]) -> frozenset[GroupKey]:
+    """The groups whose latest verify (by its start) has ended and did not end OK - see `State.verify_cut`.
+    A verify still running, and a group never verified, are not in it."""
+    latest: dict[GroupKey, Mapping[str, Any]] = {}
+    for row in rows:
+        if row["kind"] != "verify" or not row["group"]:
+            continue
+        key = (row["host"], row["store"], row["ns"], row["group"])
+        if key not in latest or row["started"] >= latest[key]["started"]:
+            latest[key] = row
+    return frozenset(k for k, row in latest.items() if row["ended"] is not None and row["ok"] is not True)
 
 
 def _group_history(

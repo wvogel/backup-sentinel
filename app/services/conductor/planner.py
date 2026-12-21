@@ -1051,7 +1051,9 @@ def verify_waits(state: State) -> dict[GroupKey, str]:
             done = finished(snaps)
             if key[:2] != d.key or not any(_needs_verify(s, d, state.now) for s in done):
                 continue
-            if not _verify_turn(d, done, state.now):  # not its turn by the cadence: it waits for nothing
+            if not _verify_turn(
+                d, done, state.now, key in state.verify_cut
+            ):  # not its turn by the cadence: it waits for nothing
                 continue
             if key in state.verify_unchanged or _held_back(ctx, "verify", key):
                 continue
@@ -1091,7 +1093,7 @@ def verify_holds(state: State) -> dict[GroupKey, tuple[str, datetime | None, int
                 hold = ("backoff", until, 0)
             elif key in state.verify_unchanged:
                 hold = ("unchanged", None, 0)
-            elif not _verify_turn(d, done, now):
+            elif not _verify_turn(d, done, now, key in state.verify_cut):
                 last = max((s.verified for s in done if s.verified is not None), default=None)
                 turn = last + timedelta(days=d.verify_every_days) - VERIFY_EVERY_SLACK if last else None
                 hold = ("turn", turn, 0)
@@ -1212,12 +1214,17 @@ def _failure_open(snaps: Iterable[Snap]) -> bool:
     )
 
 
-def _verify_turn(d: Datastore, snaps: Iterable[Snap], now: datetime) -> bool:
+def _verify_turn(d: Datastore, snaps: Iterable[Snap], now: datetime, cut: bool = False) -> bool:
     """Whether the group's turn has come by the datastore's cadence (`verify_every_days`): never verified here,
     a failed snapshot due again, a failure a newer backup can cure (`_failure_open`), or its latest verification
     here at least that many days ago (less VERIFY_EVERY_SLACK, so the turn does not drift later every round).
-    One task then takes every snapshot written since: PBS reads a chunk once per task. 0: no cadence."""
-    if not d.verify_every_days or any(_retry_due(s, now) for s in snaps) or _failure_open(snaps):
+    One task then takes every snapshot written since: PBS reads a chunk once per task. 0: no cadence.
+
+    `cut` (`State.verify_cut`): the group's latest verify did not end OK. PBS has marked the snapshots that
+    run got through as verified - counted from them, the turn would be over and the rest of the group stay
+    open for the whole cadence, the group looking covered (seen live 2026-12-22: a verify aborted by a PBS
+    shutdown after its first snapshot, "Verify 100 %"). The turn holds until a verify of the group ends OK."""
+    if cut or not d.verify_every_days or any(_retry_due(s, now) for s in snaps) or _failure_open(snaps):
         return True
     last = max((s.verified for s in snaps if s.verified is not None), default=None)
     return last is None or now - last >= timedelta(days=d.verify_every_days) - VERIFY_EVERY_SLACK
@@ -1257,7 +1264,7 @@ def _verify_order(ctx: _Ctx, d: Datastore, pull_hold: bool = True) -> list[Group
             continue
         snaps = finished(all_snaps)
         pending = [s.time for s in snaps if _needs_verify(s, d, now)]
-        if not pending or not _verify_turn(d, snaps, now) or verify_wait(ctx, key):
+        if not pending or not _verify_turn(d, snaps, now, key in ctx.state.verify_cut) or verify_wait(ctx, key):
             continue
         found.append((-(ctx.state.verify_est_s.get(key) or VERIFY_DEFAULT_S), min(pending), key))
     found.sort()

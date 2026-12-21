@@ -323,3 +323,52 @@ def test_a_running_verify_of_the_group_is_said_as_running():
 def test_a_group_with_nothing_open_owes_nothing():
     done = tuple(replace(s, verified=YESTERDAY_1830) for s in _snaps())
     assert planner.verify_holds(_state(TODAY_1830 - timedelta(hours=6), snaps=done)) == {}
+
+
+# --- a verify that was cut off keeps the group's turn (State.verify_cut) ---
+
+
+def _cut_state(cut: bool):
+    """A cadence of 7 days. The group's verify an hour ago got through the newest snapshot and was cut off (a
+    PBS shutdown): PBS has marked that one verified, the older one is still open."""
+    now = TODAY_1830 - timedelta(hours=6)
+    newest = Snap(
+        YESTERDAY_1830 + timedelta(minutes=6), YESTERDAY_1830 + timedelta(minutes=40), now - timedelta(hours=1), True
+    )
+    older = Snap(YESTERDAY_1830 - timedelta(days=1, minutes=-6), YESTERDAY_1830 - timedelta(hours=23), None, True)
+    st = _state(now, snaps=(older, newest), verify_cut=frozenset({KEY}) if cut else frozenset())
+    return replace(st, datastores=(ds(last_gc_end=YESTERDAY_1830, verify_every_days=7),))
+
+
+def test_without_the_cut_the_cadence_counts_from_the_snapshot_the_cut_run_got_through():
+    from app.services.conductor import ds_health
+
+    st = _cut_state(False)
+    assert _verifies(st) == []  # "verified an hour ago": not its turn for a week - the open one waits
+    assert ds_health.verify_cover(st, st.datastores[0])["pct"] == 100
+
+
+def test_a_cut_verify_keeps_the_groups_turn_and_is_not_counted_as_covered():
+    from app.services.conductor import ds_health
+
+    st = _cut_state(True)
+    assert len(_verifies(st)) == 1
+    cover = ds_health.verify_cover(st, st.datastores[0])
+    assert (cover["ok"], cover["all"], cover["pct"]) == (0, 1, 0)
+    assert planner.verify_holds(st) == {KEY: ("next", None, 0)}
+
+
+def test_the_latest_ended_verify_of_a_group_decides_whether_it_was_cut():
+    from app.services.conductor import observer
+
+    def row(started, ended, ok, group="vm/101"):
+        return {"kind": "verify", "host": DS_A[0], "store": DS_A[1], "ns": "", "group": group,
+                "started": started, "ended": ended, "ok": ok}  # fmt: skip
+
+    t0 = YESTERDAY_1830
+    hour = timedelta(hours=1)
+    assert observer.verify_cut([row(t0, t0 + hour, True), row(t0 + 2 * hour, t0 + 3 * hour, False)]) == {KEY}
+    assert observer.verify_cut([row(t0, t0 + hour, False), row(t0 + 2 * hour, t0 + 3 * hour, True)]) == frozenset()
+    assert observer.verify_cut([row(t0, t0 + hour, None)]) == {KEY}  # aborted: no result
+    assert observer.verify_cut([row(t0, t0 + hour, False), row(t0 + 2 * hour, None, None)]) == frozenset()  # runs again
+    assert observer.verify_cut([row(t0, t0 + hour, False, group="")]) == frozenset()  # a job run names no group

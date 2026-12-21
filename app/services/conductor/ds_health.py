@@ -2,7 +2,8 @@
 
 Verify coverage: of the groups with a finished snapshot (in the namespaces asked about), how many need no
 verify right now by the planner's own rule - no snapshot open (`planner._needs_verify`), or open ones whose
-turn by the datastore's cadence has not come (`planner._verify_turn`). A group whose newest judged snapshot
+turn by the datastore's cadence has not come (`planner._verify_turn`; a group whose latest verify did not end
+OK keeps its turn, `State.verify_cut`). A group whose newest judged snapshot
 failed its verification is never covered; once a newer snapshot is verified the guest has a verified backup
 again and the group counts by the rule above (the failed snapshot is open again when its retry is due). A group
 whose turn came more than LATE_DAYS ago is late: only that is a warning, since right after the night's backups
@@ -63,7 +64,7 @@ def verify_cover(state: State, d: Datastore, places: Collection[Place] | None = 
         pending = [s for s in snaps if planner._needs_verify(s, d, now)]
         if failed is not None:
             rest.append({"ns": key[2], "group": key[3], "since": failed, "status": "failed"})
-        elif pending and planner._verify_turn(d, snaps, now):
+        elif pending and planner._verify_turn(d, snaps, now, key in state.verify_cut):
             since = min(_open_since(s, d) for s in pending)
             last = max((s.verified for s in snaps if s.verified is not None), default=None)
             retry = any(planner._retry_due(s, now) for s in pending)  # then its turn came with the retry

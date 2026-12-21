@@ -274,6 +274,11 @@ class State:
     # Groups whose last own verify failed and that have not changed since (no new or removed snapshot, no
     # verification after it): no verify of them is started (`observer.failed_verify_unchanged`).
     verify_unchanged: frozenset[GroupKey] = frozenset()
+    # Groups whose latest ended verify did not end OK (aborted - a PBS shutdown, an abort for a backup - or
+    # failed): PBS marks every snapshot it got through as verified, so the cadence would count from that cut
+    # run and leave the rest of the group open for days. Their turn holds until a verify of them ends OK
+    # (`observer.verify_cut`, `planner._verify_turn`).
+    verify_cut: frozenset[GroupKey] = frozenset()
     # Stage 5: the queued restore tests the observer knows (queue order); the
     # planner judges each one (`planner.restore_verdicts`) and emits no action.
     restore_queue: tuple[RestoreWant, ...] = ()
