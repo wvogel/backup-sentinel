@@ -633,6 +633,72 @@ window.copyText = copyText;
     });
     return node;
   }
+  // A line may be a small chart of a share over time, "⟦chart|38 TiB|19 TiB|21.11.|today|29.12.|30|8|770,771,,774⟧":
+  // the labels of the full and the half height, of the first day, of today and of the day it is full ("" = no
+  // forecast drawn), the days the series spans and the days ahead to that day, then the series in permille (empty
+  // = no value). The axis starts at 0 and ends at the whole; the forecast runs dotted from the last value to it.
+  const CHART = /^⟦chart\|([^⟧]*)⟧$/;
+  const SVG_NS = "http://www.w3.org/2000/svg";
+  function svgPart(name, attrs, text) {
+    const node = document.createElementNS(SVG_NS, name);
+    Object.entries(attrs).forEach(([key, val]) => node.setAttribute(key, val));
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+  function chart(spec) {
+    const [top, mid, from, today, full, spanText, aheadText, list] = spec.split("|");
+    const values = (list || "").split(",").map((v) => (v === "" ? null : Math.min(1, Math.max(0, Number(v) / 1000))));
+    const span = Number(spanText) > 0 ? Number(spanText) : 1;
+    const ahead = full && Number(aheadText) > 0 ? Number(aheadText) : 0;
+    const W = 344, H = 112, L = 54, R = 8, T = 8, B = 19;
+    const x = (day) => L + ((W - L - R) * day) / (span + ahead);
+    const y = (share) => T + (H - T - B) * (1 - share);
+    const at = (index) => x((span * index) / Math.max(1, values.length - 1));
+    const svg = svgPart("svg", { class: "tip-chart-plot", width: W, height: H, viewBox: `0 0 ${W} ${H}`, "aria-hidden": "true" });
+    svg.append(
+      svgPart("line", { class: "tip-chart-grid", x1: L, x2: W - R, y1: y(0), y2: y(0) }),
+      svgPart("line", { class: "tip-chart-grid is-mid", x1: L, x2: W - R, y1: y(0.5), y2: y(0.5) }),
+      svgPart("line", { class: "tip-chart-cap", x1: L, x2: W - R, y1: y(1), y2: y(1) }),
+      svgPart("text", { class: "tip-chart-ax", x: L - 6, y: y(1) + 3.5, "text-anchor": "end" }, top),
+      svgPart("text", { class: "tip-chart-ax", x: L - 6, y: y(0.5) + 3.5, "text-anchor": "end" }, mid),
+      svgPart("text", { class: "tip-chart-ax", x: L - 6, y: y(0) + 3.5, "text-anchor": "end" }, "0"),
+    );
+    // One stretch per run of values: a gap in the series stays a gap.
+    let line = "", run = [], last = null;
+    const close = () => {
+      if (run.length > 1) {
+        const area = run.map(([px, py], i) => `${i ? "L" : "M"}${px.toFixed(1)} ${py.toFixed(1)}`).join("");
+        svg.append(svgPart("path", { class: "tip-chart-area", d: `${area}L${run[run.length - 1][0].toFixed(1)} ${y(0)}L${run[0][0].toFixed(1)} ${y(0)}Z` }));
+      }
+      run = [];
+    };
+    values.forEach((share, index) => {
+      if (share === null) return close();
+      const point = [at(index), y(share)];
+      line += `${run.length ? "L" : "M"}${point[0].toFixed(1)} ${point[1].toFixed(1)}`;
+      run.push(point);
+      last = point;
+    });
+    close();
+    svg.append(svgPart("path", { class: "tip-chart-line", d: line }));
+    if (ahead && last) {
+      svg.append(
+        svgPart("line", { class: "tip-chart-grid", x1: x(span), x2: x(span), y1: y(1), y2: y(0) }),
+        svgPart("line", { class: "tip-chart-ahead", x1: last[0], y1: last[1], x2: x(span + ahead), y2: y(1) }),
+        svgPart("circle", { class: "tip-chart-full", cx: x(span + ahead), cy: y(1), r: 3.5 }),
+        svgPart("text", { class: "tip-chart-ax", x: W - R, y: H - 4, "text-anchor": "end" }, full),
+      );
+    }
+    if (last) svg.append(svgPart("circle", { class: "tip-chart-now", cx: last[0], cy: last[1], r: 4 }));
+    svg.append(svgPart("text", { class: "tip-chart-ax", x: L, y: H - 4 }, from));
+    // Today's label only where it has room beside the full day's.
+    if (!ahead || ahead / (span + ahead) >= 0.18) {
+      svg.append(svgPart("text", { class: "tip-chart-ax", x: x(span), y: H - 4, "text-anchor": ahead ? "middle" : "end" }, today));
+    }
+    const row = el("tip-line tip-chart");
+    row.append(svg);
+    return row;
+  }
   // The headline an element's surroundings give a tooltip that has none of its own: the column's heading for
   // a table cell, the name of the field, box or section a help mark stands in, else the element's own name.
   const HEAD_MAX = 44;
@@ -739,6 +805,8 @@ window.copyText = copyText;
         if (rest.length) section.append(el("tip-section-note", rest.join(" · ")));
         return body.append(section);
       }
+      const plot = line.match(CHART);
+      if (plot) return body.append(chart(plot[1]));
       const item = line.match(BULLET);
       const pair = !item && pairOf(line, limit);
       if (pair) return body.append(el("tip-k", pair[1].trim()), value(pair[2], inSection));

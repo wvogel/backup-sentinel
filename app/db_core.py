@@ -764,6 +764,10 @@ def init_db() -> None:
                 );
                 """
             )
+            # The month's usage as PBS keeps it (permille per step), for the chart in the diagram.
+            cur.execute("ALTER TABLE pbs_datastore_usage ADD COLUMN IF NOT EXISTS history JSONB")
+            cur.execute("ALTER TABLE pbs_datastore_usage ADD COLUMN IF NOT EXISTS history_start TIMESTAMPTZ")
+            cur.execute("ALTER TABLE pbs_datastore_usage ADD COLUMN IF NOT EXISTS history_delta INTEGER")
             cur.execute(
                 """
                 CREATE TABLE IF NOT EXISTS app_settings (

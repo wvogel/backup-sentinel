@@ -2982,6 +2982,18 @@ details[open] > .encryption-alert-summary::before {
 }
 .tip-dot { margin: 0 0.45em; color: #64748b; }
 .tooltip-float .tip-line { grid-column: 1 / -1; overflow-wrap: anywhere; }
+/* A share over time in a tooltip (`chart` in common.js): axis from 0 to the whole, the forecast dotted. */
+.tooltip-float .tip-chart { margin: 6px 0 2px; }
+.tooltip-float .tip-chart-plot { display: block; max-width: 100%; height: auto; }
+.tooltip-float .tip-chart-ax { font-size: 10.5px; fill: #94a3b8; font-variant-numeric: tabular-nums; }
+.tooltip-float .tip-chart-grid { stroke: rgba(255, 255, 255, 0.14); stroke-width: 1; }
+.tooltip-float .tip-chart-grid.is-mid { stroke-dasharray: 2 4; }
+.tooltip-float .tip-chart-cap { stroke: #f87171; stroke-width: 1.5; opacity: 0.85; }
+.tooltip-float .tip-chart-area { fill: #86efac; opacity: 0.18; }
+.tooltip-float .tip-chart-line { fill: none; stroke: #86efac; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.tooltip-float .tip-chart-ahead { stroke: #86efac; stroke-width: 2; stroke-dasharray: 2 5; stroke-linecap: round; }
+.tooltip-float .tip-chart-now { fill: #86efac; stroke: #1f2a40; stroke-width: 2; }
+.tooltip-float .tip-chart-full { fill: #f87171; stroke: #1f2a40; stroke-width: 2; }
 .tooltip-float .tip-url { font-family: var(--font-mono, ui-monospace, monospace); font-size: 0.95em; color: #94a3b8; overflow-wrap: anywhere; }
 .tooltip-float .tip-item { display: flex; gap: 0.5em; }
 .tooltip-float .tip-mark { color: var(--tip-accent); }

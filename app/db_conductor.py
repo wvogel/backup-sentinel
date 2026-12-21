@@ -1257,7 +1257,7 @@ def list_cluster_backup_runs(cluster_id: int, since: datetime, until: datetime) 
         cur.execute(
             """
             SELECT v.vmid, v.name, v.guest_type, v.node_name AS node, be.started_at, be.finished_at,
-                   be.duration_seconds, be.status
+                   be.duration_seconds, be.status, be.transferred_bytes
             FROM backup_events be JOIN vms v ON v.id = be.vm_id
             WHERE v.cluster_id = %s AND be.started_at < %s AND be.started_at >= %s - INTERVAL '2 days'
             ORDER BY be.started_at

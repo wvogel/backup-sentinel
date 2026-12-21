@@ -715,6 +715,30 @@ def owns_group(
     return kind == "backup" and any(g == group and abs(at - started) <= SAME_RUN for g, at in runs)
 
 
+# A backup's PBS task and the run the PVE sync stored of it start this close together.
+WRITTEN_MATCH = timedelta(minutes=10)
+
+
+def _backups_written(real: list[dict[str, Any]], runs: Iterable[Mapping[str, Any]]) -> None:
+    """Give each ended backup of this cluster what it transferred, as its vzdump log counted it (`written`,
+    bytes): the stored run of the same guest that started closest, within WRITTEN_MATCH. Left out where the
+    log was not read, for another cluster's guest and while it runs."""
+    by_group: dict[str, list[tuple[datetime, int]]] = {}
+    for run in runs:
+        if run.get("transferred_bytes") is None:
+            continue
+        group = f"{'ct' if run['guest_type'] == 'lxc' else 'vm'}/{run['vmid']}"
+        by_group.setdefault(group, []).append((run["started_at"], int(run["transferred_bytes"])))
+    for bar in real:
+        if bar["kind"] != "backup" or bar.get("written") is not None or bar.get("end") is None:
+            continue
+        if bar.get("guest_cluster") or not bar.get("guest"):
+            continue
+        near = [(abs(at - bar["start"]), size) for at, size in by_group.get(bar["group"], ())]
+        if near and (best := min(near))[0] <= WRITTEN_MATCH:
+            bar["written"] = best[1]
+
+
 def timeline(
     cluster_id: int,
     since: datetime,
@@ -796,6 +820,7 @@ def timeline(
                 "end": end,
                 "end_unknown": end_unknown,
                 "ok": None if run["status"] not in ("ok", "failed") else run["status"] == "ok",
+                "written": run.get("transferred_bytes"),
             }
         )
     pbs_ids = [i for i, h in host_of.items() if h in {s[0] for s in stores}]
@@ -925,6 +950,7 @@ def timeline(
         )
     _guess_running(real)
     _measure_backups(real, cluster_id, now)
+    _backups_written(real, backup_runs)
 
     virtual: list[dict[str, Any]] = []
     decisions: list[dict[str, Any]] = []

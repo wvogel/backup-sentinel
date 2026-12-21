@@ -639,8 +639,9 @@ def replace_datastore_usage(pbs_id: int, rows: list[dict[str, Any]]) -> None:
             cur.execute(
                 """
                 INSERT INTO pbs_datastore_usage
-                    (pbs_id, store, total_bytes, used_bytes, avail_bytes, estimated_full_at, updated_at)
-                VALUES (%s, %s, %s, %s, %s, %s, %s)
+                    (pbs_id, store, total_bytes, used_bytes, avail_bytes, estimated_full_at, updated_at,
+                     history, history_start, history_delta)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 """,
                 (
                     pbs_id,
@@ -650,6 +651,9 @@ def replace_datastore_usage(pbs_id: int, rows: list[dict[str, Any]]) -> None:
                     row["avail_bytes"],
                     row["estimated_full_at"],
                     now,
+                    json.dumps(row["history"]) if row.get("history") else None,
+                    row.get("history_start"),
+                    row.get("history_delta"),
                 ),
             )
         conn.commit()
@@ -658,6 +662,7 @@ def replace_datastore_usage(pbs_id: int, rows: list[dict[str, Any]]) -> None:
 def list_datastore_usage(cluster_id: int | None = None) -> list[dict[str, Any]]:
     query = """
         SELECT u.pbs_id, u.store, u.total_bytes, u.used_bytes, u.avail_bytes, u.updated_at,
+               u.history, u.history_start, u.history_delta,
                -- A full date in the past is no forecast (see fetch_datastore_usage).
                CASE WHEN u.estimated_full_at > NOW() THEN u.estimated_full_at END AS estimated_full_at,
                p.name AS pbs_name, p.cluster_id, p.fingerprint AS pbs_fingerprint

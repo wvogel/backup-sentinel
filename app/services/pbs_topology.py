@@ -322,6 +322,10 @@ def build_topology(
             "used_bytes": int(row["used_bytes"]) if row else None,
             "total_bytes": total or None,
             "estimated_full_at": row["estimated_full_at"] if row else None,
+            # The month's usage as PBS keeps it (permille per step): the chart of the datastore's tooltip.
+            "history": row.get("history") if row else None,
+            "history_start": row.get("history_start") if row else None,
+            "history_delta": row.get("history_delta") if row else None,
             # Guests whose backups lie here by sync job (None: unknown).
             "synced_vms": len(synced[node][0]) if synced is not None else None,
             # Guests whose copy here is out of date, with its date.

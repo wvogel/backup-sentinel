@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.62.0] - 2026-12-21
+
+### Changed
+
+- **A datastore's tooltip shows the usage of the last month instead of a bar.** The bar only repeated the ring. In its place stands a small chart of the month as PBS itself keeps it (the series its full-date estimate is drawn from, read with the usage as before, no further rights): the axis runs from 0 to the capacity, and where PBS expects the datastore full within twice the time shown, a dotted line runs on to that day. A row above says by how much the usage changed. The series arrives with the next sync of the PBS.
+- **A finished backup's tooltip in the run view says how much it wrote**, as its vzdump log counted it.
+
+
 ## [v4.61.0] - 2026-12-21
 
 ### Changed

@@ -962,9 +962,40 @@ def fetch_datastore_usage(conn: dict[str, Any]) -> list[dict[str, Any]]:
                 "used_bytes": int(row.get("used") or 0),
                 "avail_bytes": int(row.get("avail") or 0),
                 "estimated_full_at": full_at,
+                **usage_history(row),
             }
         )
     return result
+
+
+# The month's usage as PBS keeps it, thinned to this many points for the small chart of the diagram.
+HISTORY_POINTS = 60
+
+
+def usage_history(row: Mapping[str, Any]) -> dict[str, Any]:
+    """The usage of the last month from a `status/datastore-usage` row: PBS's own series its full-date estimate
+    is drawn from (`history`: used/total per step, None where it has no value; `history-start`, `history-delta`
+    in seconds). Thinned to HISTORY_POINTS, each point in permille. All None when PBS sent no usable series."""
+    empty = {"history": None, "history_start": None, "history_delta": None}
+    values = row.get("history")
+    try:
+        start, delta = int(row.get("history-start") or 0), int(row.get("history-delta") or 0)
+    except TypeError, ValueError:
+        return empty
+    if not isinstance(values, list) or start <= 0 or delta <= 0:
+        return empty
+    step = max(1, -(-len(values) // HISTORY_POINTS))
+    points: list[int | None] = []
+    for value in values[::step]:
+        ok = isinstance(value, (int, float)) and not isinstance(value, bool) and value == value
+        points.append(round(min(1.0, max(0.0, float(value))) * 1000) if ok else None)
+    if sum(p is not None for p in points) < 2:
+        return empty
+    try:
+        began = datetime.fromtimestamp(start, UTC)
+    except OverflowError, OSError, ValueError:
+        return empty
+    return {"history": points, "history_start": began, "history_delta": delta * step}
 
 
 # PBS extrapolates the last month linearly: on a datastore still mostly empty

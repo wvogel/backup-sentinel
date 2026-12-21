@@ -18,7 +18,7 @@ from app.services.pbs_topology import build_topology
 
 logger = logging.getLogger(__name__)
 
-_DATE_KEYS = {"estimated_full_at", "last_run_at", "next_run_at", "running_since", "latest"}
+_DATE_KEYS = {"estimated_full_at", "history_start", "last_run_at", "next_run_at", "running_since", "latest"}
 
 
 def guests_by_storage(storages_by_vmid: dict[int, list[str]]) -> dict[str, set[int]]:
@@ -129,6 +129,36 @@ def mark_full_soon(topology: dict[str, Any], now: datetime) -> None:
                 store["full_soon"] = (
                     ("critical" if days <= FULL_CRITICAL_DAYS else "warning") if soon and days is not None else None
                 )
+                store["usage_chart"] = usage_chart(store, days)
+
+
+# The forecast is drawn on while the full date lies no further ahead than this many times the history shown:
+# further out the month itself would shrink to a sliver.
+CHART_AHEAD = 2
+
+
+def usage_chart(store: Mapping[str, Any], days_to_full: float | None) -> dict[str, Any] | None:
+    """What the tooltip's small chart of a datastore's usage needs: the month as PBS keeps it and, where PBS
+    expects it full soon enough to draw, how far ahead. {"start", "span_days", "ahead_days" (None: no forecast
+    drawn), "points" ("770,771,,774": permille, empty where PBS has no value), "days", "delta_bytes" (the change
+    between the first and the last value)}; None without a series."""
+    points, start, delta = store.get("history"), store.get("history_start"), store.get("history_delta")
+    total = store.get("total_bytes")
+    if not isinstance(points, list) or not isinstance(start, datetime) or not delta or not total:
+        return None
+    known = [(i, p) for i, p in enumerate(points) if p is not None]
+    if len(known) < 2:
+        return None
+    span = (len(points) - 1) * int(delta) / 86400
+    ahead = days_to_full if days_to_full is not None and 0 < days_to_full <= span * CHART_AHEAD else None
+    return {
+        "start": start,
+        "span_days": round(span, 2),
+        "ahead_days": round(ahead, 2) if ahead is not None else None,
+        "points": ",".join("" if p is None else str(int(p)) for p in points),
+        "days": max(1, round((known[-1][0] - known[0][0]) * int(delta) / 86400)),
+        "delta_bytes": round((known[-1][1] - known[0][1]) / 1000 * int(total)),
+    }
 
 
 # Inside one network (the cluster to its near PBS, two datastores of one PBS): no line of a PBS in between.

@@ -604,6 +604,8 @@ def _real_tip(
         lines.append(place)
     if end is not None and (freed := task_yield(kind, bar)):
         lines += freed["lines"]
+    if kind == "backup" and end is not None and bar.get("written") is not None:  # as its vzdump log counted it
+        lines.append(t("conductor.rt_backup_written", size=format_size(int(bar["written"]))))
     if kind == "backup" and bar.get("node"):  # a datastore's lane has a line per node: say which
         lines.append(t("conductor.rt_node", node=bar["node"]))
     if bar.get("ours"):
