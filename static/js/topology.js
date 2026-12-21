@@ -53,14 +53,21 @@
     return { points: moved, radii: radii };
   }
 
-  // Every box as tall as the tallest one: a calm grid without stretching
-  // single boxes to the height of a column holding several.
+  // Every box as tall as the tallest one: a calm grid without stretching single boxes to the height of
+  // a column holding several. The cluster's box lists its nodes and may be the tallest: it sets the
+  // height only where no column holds several boxes, else they would all grow and the columns with them.
   function equalizeHeights(root, stacked) {
-    var boxes = root.querySelectorAll(".topo-server, .topo-cluster");
-    var tallest = 0;
+    var boxes = Array.prototype.slice.call(root.querySelectorAll(".topo-server, .topo-cluster"));
     boxes.forEach(function (el) { el.style.minHeight = ""; });
     if (stacked) return;
-    boxes.forEach(function (el) { tallest = Math.max(tallest, el.offsetHeight); });
+    var several = Array.prototype.some.call(root.querySelectorAll(".topology-col"), function (col) {
+      return col.querySelectorAll(".topo-server").length > 1;
+    });
+    var tallest = 0;
+    boxes.forEach(function (el) {
+      if (several && el.classList.contains("topo-cluster")) return;
+      tallest = Math.max(tallest, el.offsetHeight);
+    });
     boxes.forEach(function (el) { el.style.minHeight = tallest + "px"; });
   }
 

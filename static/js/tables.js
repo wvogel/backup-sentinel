@@ -144,6 +144,15 @@ for (const list of document.querySelectorAll(".js-node-filter-list")) {
       applyNodeFilter();
     });
   }
+
+  // A node in the diagram's cluster box picks the same filter and brings the table into view.
+  for (const pick of document.querySelectorAll("[data-node-pick]")) {
+    pick.addEventListener("click", () => {
+      activeNode = pick.dataset.nodePick || "";
+      applyNodeFilter();
+      list.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  }
 }
 
 for (const tileGroup of document.querySelectorAll(".js-stat-filter-tiles")) {

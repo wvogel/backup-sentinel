@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.58.0] - 2026-12-21
+
+### Changed
+
+- **The cluster's box in the diagram lists its nodes,** one per row with the number of its guests on one right edge, instead of repeating the two totals that already stand in the tiles above. A click on a node filters the table below to it and brings it into view; a node that is not online stands in the warning colour, a node without guests shows a muted 0. From nine nodes on the list runs in two columns. "Backup current" with its bar stays below.
+- The box sets the common height of the diagram's boxes only where no column holds several of them; otherwise a long node list would make every PBS box and with them the whole diagram taller.
+
+
 ## [v4.57.2] - 2026-12-21
 
 ### Fixed

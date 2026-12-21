@@ -11,17 +11,25 @@
   <div class="topology-col">
     <div class="topo-cluster" data-node="cluster">
       <div class="topo-server-name">{{ dots.pve_icon(cluster) }}<span class="topo-name-text">{{ cluster.name }}</span></div>
-      {#- What the arrows start from: how many nodes and guests, and how many of them have a current backup. #}
+      {#- What the arrows start from: each node with its guests (a click filters the table below to it),
+          then how many of all guests have a current backup. Nodes and guests in total stand in the tiles
+          above. From nine nodes on the list runs in two columns. #}
       {%- if vm_rows is defined and nodes is defined %}
       {%- set late = vm_rows | selectattr("backup_severity", "in", ["critical", "warning"]) | list | length %}
       {%- set bad = vm_rows | selectattr("backup_severity", "equalto", "critical") | list | length %}
+      {%- if nodes %}
+      <ul class="topo-nodes{% if nodes|length > 8 %} is-many{% endif %}" aria-label="{{ t('common.nodes') }}">
+        {%- for node in nodes %}
+        {%- set count = vm_rows | selectattr("node_name", "equalto", node.name) | list | length %}
+        <li><button type="button" class="topo-node{% if not count %} is-empty{% endif %}{% if node.status != 'online' %} is-offline{% endif %}" data-node-pick="{{ node.name }}"{% if node.status != 'online' %} data-tooltip-title="{{ node.name }}" data-tooltip="Status: {{ node.status }}"{% endif %}><span class="topo-node-name">{{ node.name }}</span><span class="topo-node-count">{{ count }}</span></button></li>
+        {%- endfor %}
+      </ul>
+      {%- endif %}
+      {%- if vm_rows %}
       <dl class="topo-facts">
-        <dt>{{ t('common.nodes') }}</dt><dd>{{ nodes|length }}</dd>
-        <dt>{{ t('common.vms') }}</dt><dd>{{ vm_rows|length }}</dd>
-        {%- if vm_rows %}
         <dt>{{ t('topology.backup_current') }}</dt><dd>{{ t('topology.of', done=vm_rows|length - late, total=vm_rows|length) }}</dd>
-        {%- endif %}
       </dl>
+      {%- endif %}
       {%- if vm_rows %}
       <div class="bar{% if bad %} is-critical{% elif late %} is-warning{% endif %}" role="img" aria-label="{{ t('topology.backup_current') }}: {{ t('topology.of', done=vm_rows|length - late, total=vm_rows|length) }}"><span data-css-width="{{ ((vm_rows|length - late) * 100 // (vm_rows|length)) }}"></span></div>
       {%- endif %}
