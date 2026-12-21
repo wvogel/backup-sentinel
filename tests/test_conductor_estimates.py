@@ -42,8 +42,18 @@ def test_one_task_reads_the_largest_snapshot_in_full_and_a_twentieth_of_each_fur
 def test_a_verify_reads_the_open_snapshots_only() -> None:
     snaps = [sized(NOW - timedelta(days=2), 100 * GB, verified=NOW - timedelta(days=1)),
              sized(NOW - timedelta(days=1), 40 * GB), sized(NOW, 20 * GB)]  # fmt: skip
-    assert estimates.open_bytes(snaps) == int(40 * GB + 0.05 * 20 * GB)
+    assert estimates.open_bytes(snaps) == 20 * GB  # the newest open one: PBS takes it first and reads it whole
     assert estimates.open_bytes(snaps[:1]) is None  # nothing open
+
+
+def test_each_further_open_snapshot_costs_a_measured_time_not_a_share_of_its_size() -> None:
+    snaps = [sized(NOW - timedelta(days=i), (i + 1) * 500 * GB) for i in range(5)]
+    rate = 1 / (100 * 1024 * 1024)  # 100 MiB/s
+    size = estimates.open_bytes(snaps, rate)
+    # the newest (500 GB) in full, the four older ones at LATER_SNAPSHOT_S each - whatever their size
+    assert size == 500 * GB + int(4 * estimates.LATER_SNAPSHOT_S / rate)
+    assert estimates.verify_seconds(size, rate) == int(500 * GB * rate + 4 * estimates.LATER_SNAPSHOT_S)
+    assert estimates.open_bytes(snaps[:1], rate) == 500 * GB  # one open snapshot: nothing added
 
 
 def test_the_pace_of_a_datastore_is_the_median_of_its_latest_verifies() -> None:

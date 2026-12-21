@@ -555,6 +555,7 @@ MAINTENANCE_TIMEOUT = 8.0
 _VERIFY_PERCENT_RE = re.compile(
     r"percentage done:\s*([\d.]+)%\s*\((\d+)/(\d+) (groups|snapshots)(?:, (\d+)/(\d+) snapshots in group #\d+)?\)"
 )
+_VERIFY_GROUP_COUNT_RE = re.compile(r"(?:^|: )verify group [^:\s]+:(\S+) \((\d+) snapshots?\)")
 _VERIFY_GROUP_RE = re.compile(r"^verify group [^:\s]+:(\S+) \(\d+ snapshots?\)")
 # One snapshot's verify in the log: its header, one "check" per archive and, for an index, what was read.
 _VERIFY_SNAP_RE = re.compile(r"(?:^|: )verify [^:\s]+:(\S+/(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ))\s*$")
@@ -754,6 +755,11 @@ def maintenance_progress(conn: dict[str, Any], upid: str, kind: str) -> dict[str
             if match:
                 state["group"] = match.group(1)
                 break
+        # A verify of ONE group says how many snapshots it has in its first line - long before its first
+        # "percentage done", which comes only when the first snapshot (read whole) is through.
+        counts = {m.groups() for m in map(_VERIFY_GROUP_COUNT_RE.search, texts) if m}
+        if len(counts) == 1:
+            state["group_total"] = int(next(iter(counts))[1])
         return state | verify_volumes(texts)
     for text in reversed(texts):
         phase = _GC_PHASE_RE.search(text)

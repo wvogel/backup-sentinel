@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.63.6] - 2026-12-21
+
+### Changed
+
+- **A group's verify is planned with the measured time per further snapshot.** Before its start a verify was guessed as the largest open snapshot in full plus 5 % of the size of each further one. What a further snapshot really takes is about a minute, whatever its size (v4.63.5). The plan now takes the newest open snapshot in full (PBS takes it first and reads it whole) at the datastore's pace and 70 seconds for each further one. The pace learned from finished verifies counts the same way.
+
+
+### Fixed
+
+- **A group's verify looks like a group from its first second.** PBS logs its first share only when the first snapshot - read whole, hours for a large guest - is through. Until then the card showed the task like a verify of one snapshot: its volumes, no word of the group. The task's first log line says how many snapshots the group has, so the card now starts with "0 of 5 backups verified", the skipped ones and how many are still ahead, with the first snapshot's volumes below.
+
+
 ## [v4.63.5] - 2026-12-21
 
 ### Fixed

@@ -1,6 +1,7 @@
 """How long a verify or a first pull will take, guessed from sizes (operator design 2026-12-06). Pure.
 
-A verify: what it reads (`data_bytes` of the snapshots it takes) times the datastore's pace, learned from
+A verify: what it reads times the datastore's pace - of a group the newest open snapshot in full and a fixed
+time for each further one (`open_bytes`, `LATER_SNAPSHOT_S`), of named snapshots `data_bytes` - the pace, learned from
 Backup Sentinel's own finished verifies there (`verify_rates`: seconds per byte, the median of the latest ones). A
 datastore without one of its own borrows the median of the others.
 
@@ -23,6 +24,12 @@ from typing import Any
 from app.services.conductor.model import DsKey, GroupKey, Snap, Task
 
 EXTRA_SHARE = 0.05  # of each further snapshot one task reads: a chunk is read once per task
+# What each FURTHER snapshot of a group's verify takes. PBS reads a chunk once per task: the first snapshot it
+# takes (the newest) is read whole, every later one only where it differs. Measured on 39 verifies of four
+# clusters (2026-12-21, 303 later snapshots): about a minute each (median 54 to 72 s, some 8 GiB read) whether the
+# first one took one minute or ten hours - a fixed time, not a share of anything's size (5 % of the first one's
+# time was five times too little at the median, 25 % between a quarter and nine times the truth).
+LATER_SNAPSHOT_S = 70.0
 SAMPLES = 10  # the latest finished tasks a pace is learned from
 MIN_SAMPLE_S = 60  # a shorter task says nothing about the pace (start-up, an empty snapshot)
 FACTOR_RANGE = (0.02, 2.0)
@@ -37,9 +44,19 @@ def data_bytes(sizes: Sequence[int | None]) -> int | None:
     return int(known[0] + EXTRA_SHARE * sum(known[1:]))
 
 
-def open_bytes(snaps: Iterable[Snap]) -> int | None:
-    """What a verify of the group reads now: its finished snapshots not verified on this datastore."""
-    return data_bytes([s.size for s in snaps if s.ended is not None and s.verified is None])
+def open_bytes(snaps: Iterable[Snap], rate: float | None = None) -> int | None:
+    """What a verify of the group costs now, in bytes at the datastore's pace (`rate`, seconds per byte): of
+    its finished snapshots not verified on this datastore the newest in full (PBS takes it first and reads it
+    whole), and LATER_SNAPSHOT_S for each further one - as bytes, so that seconds = bytes x pace holds for the
+    estimate and for the pace learned from it. Without a pace only the newest one's size (None: no size
+    known)."""
+    open_ = sorted((s for s in snaps if s.ended is not None and s.verified is None), key=lambda s: s.time)
+    sizes = [int(s.size) for s in open_ if s.size]
+    if not sizes:
+        return None
+    first = int(open_[-1].size or 0) or max(sizes)
+    later = len(open_) - 1
+    return first + (int(later * LATER_SNAPSHOT_S / rate) if rate and later else 0)
 
 
 def snapshot_bytes(snaps: Iterable[Snap], at: datetime) -> int | None:

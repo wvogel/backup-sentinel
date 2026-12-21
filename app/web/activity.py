@@ -12,6 +12,7 @@ from typing import Any
 from app.i18n import t
 from app.services import pbs_activity
 from app.services.backup_status import format_duration
+from app.services.conductor.estimates import LATER_SNAPSHOT_S  # what each further snapshot of a group takes
 from app.services.human_format import format_rate, format_size, format_size_about
 from app.web.common import APP_TIMEZONE, templates
 
@@ -189,7 +190,10 @@ def verify_volume_lines(
     if view is None:
         return []
     if progress.get("unit") == "snapshots" and int(progress.get("total") or 0) > 1:
-        return _group_lines(progress, now, started)
+        lines = _group_lines(progress, now, started, guess_end)
+        if not progress.get("history"):  # the first snapshot is read whole: its volumes say how far it is
+            lines += _volume_rows(view, now)
+        return lines
     lines = []
     about = any(x["state"] == "running" for x in view["volumes"])  # the running volume's part is estimated
     if snapshot_line and progress.get("snapshot_time"):  # where the line above does not name the snapshot
@@ -217,6 +221,12 @@ def verify_volume_lines(
     lines.append(t("activity.vv_errors", count=view["errors"]) if view["errors"] else t("activity.vv_no_errors"))
     if view["eta"] is not None:
         lines.append(t("activity.vv_eta_guess" if view["guessed"] else "activity.vv_eta", when=_when(view["eta"], now)))
+    return lines + _volume_rows(view, now)
+
+
+def _volume_rows(view: dict[str, Any], now: datetime) -> list[str]:
+    """The section of a snapshot's volumes: its head and one row each; nothing for a single volume."""
+    lines: list[str] = []
     count = view["count"]
     if count == 1:  # one volume is the whole: its row would repeat the line above
         return lines
@@ -268,10 +278,14 @@ def settle_group(task: dict[str, Any], host: str | None, state: Any = None) -> N
     verification is older than the datastore's recheck days. Nothing is noted where that cannot be told."""
     progress = task.get("progress") or {}
     try:
-        if task.get("kind") != "verify" or progress.get("unit") != "snapshots" or not progress.get("snapshot_time"):
-            return
         split = _split(task.get("target") or "")
-        if split is None or host is None:
+        if task.get("kind") != "verify" or split is None:
+            return
+        # A group's task is a group from its first second: PBS logs no share until the first snapshot - read
+        # whole, hours for a large guest - is through, and until then the card must not look like one snapshot.
+        if not split[2] and progress.get("percent") is None and int(progress.get("group_total") or 0) > 1:
+            progress |= {"unit": "snapshots", "done": 0, "total": int(progress["group_total"]), "percent": 0.0}
+        if progress.get("unit") != "snapshots" or not progress.get("snapshot_time") or host is None:
             return
         if state is None:
             from app.services.conductor import engine
@@ -311,14 +325,6 @@ def settle_group(task: dict[str, Any], host: str | None, state: Any = None) -> N
         return
 
 
-# What each FURTHER snapshot of a group's verify costs. PBS reads a chunk once per task: the first snapshot it
-# takes (the newest) is read whole, every later one only where it differs. Measured on 39 verifies of four
-# clusters (2026-12-21, 303 later snapshots): about a minute each (median 54 to 72 s, some 8 GiB read) whether the
-# first one took one minute or ten hours - a fixed time, not a share of the first (5 % of it was five times too
-# little at the median, 25 % between a quarter and nine times the truth). The task's own later snapshots say
-# it best (the second one alone: 0.35 to 1.5 times the truth); until one is through, what the datastore's
-# last tasks showed, else this.
-LATER_SNAPSHOT_S = 70.0
 _later_seen: dict[tuple[str, str], float] = {}
 
 
@@ -327,7 +333,9 @@ def _later_seconds(progress: dict[str, Any]) -> list[float]:
     return [float(h["seconds"]) for h in (progress.get("history") or [])[1:] if h.get("seconds")]
 
 
-def group_eta(progress: dict[str, Any], now: datetime) -> datetime | None:
+def group_eta(
+    progress: dict[str, Any], now: datetime, started: datetime | None = None, guess_end: datetime | None = None
+) -> datetime | None:
     """When a group's verify ends: the first snapshot by its volumes, each later one - the one being read and
     the ones really still ahead - at what the later ones of this task took (their median), else at what the
     datastore's last tasks showed, else LATER_SNAPSHOT_S. None while the first is read and its end not known."""
@@ -338,16 +346,20 @@ def group_eta(progress: dict[str, Any], now: datetime) -> datetime | None:
     took = _later_seconds(progress)
     each = median(took) if took else float(checked.get("each") or LATER_SNAPSHOT_S)
     if not progress.get("history"):  # the first one: read whole
-        view = verify_volumes(progress, now)
+        view = verify_volumes(progress, now, started, guess_end)
         if view is None or view.get("eta") is None:
             return None
+        if view["guessed"]:  # no volume through yet: the estimate made at the start, the later ones in it
+            return guess_end
         return view["eta"] + timedelta(seconds=ahead * each)
     began = next((v.get("started") for v in progress.get("volumes") or [] if v.get("started")), None)
     spent = max(0.0, (now - began).total_seconds()) if began else 0.0
     return now + timedelta(seconds=max(0.0, each - spent) + ahead * each)
 
 
-def _group_lines(progress: dict[str, Any], now: datetime, started: datetime | None) -> list[str]:
+def _group_lines(
+    progress: dict[str, Any], now: datetime, started: datetime | None, guess_end: datetime | None = None
+) -> list[str]:
     """A verify of a group with several snapshots. The whole is what the task really checks (`settle_group`:
     PBS skips the snapshots verified recently, and counts them all the same), else the group's snapshots as
     PBS counts them. PBS reads a chunk once per task: only the first snapshot is read in full, every later one
@@ -366,7 +378,7 @@ def _group_lines(progress: dict[str, Any], now: datetime, started: datetime | No
         lines.append(t("activity.vv_rate_read", rate=_rate(history[-1]["read_bytes"] / history[-1]["seconds"])))
     errors = sum(int(h["errors"]) for h in history)
     lines.append(t("activity.vv_errors", count=errors) if errors else t("activity.vv_no_errors"))
-    end = group_eta(progress, now) if checked else verify_eta(started, progress.get("percent"), now)
+    end = group_eta(progress, now, started, guess_end) if checked else verify_eta(started, progress.get("percent"), now)
     if end is not None:
         lines.append(t("activity.vv_eta", when=_when(end, now)))
     lines.append(t("activity.vv_snapshots"))

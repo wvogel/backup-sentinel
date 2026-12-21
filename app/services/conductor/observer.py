@@ -2471,13 +2471,15 @@ def _observe(now: datetime) -> Observation:
     last_prune, not_before, verify_est = _group_history(
         merged["prune"] + merged["verify"], snaps, enabled_prune_jobs(hosts)
     )
-    # A verify by size: what the group's open snapshots hold times the datastore's pace (`estimates`); where
+    # A verify by size: the group's newest open snapshot in full and a measured time for each further one, at the
+    # datastore's pace (`estimates.open_bytes`); where
     # that is not known (no size listed yet, nothing open, no verify measured) the last verify's duration stays.
     verify_rate = by_size.verify_rates(own_rows, snaps)
     verify_bytes: dict[GroupKey, int] = {}
     for key, group_snaps in snaps.items():
-        size = by_size.open_bytes(group_snaps)
-        seconds = by_size.verify_seconds(size, by_size.verify_rate(verify_rate, (key[0], key[1])))
+        rate = by_size.verify_rate(verify_rate, (key[0], key[1]))
+        size = by_size.open_bytes(group_snaps, rate)
+        seconds = by_size.verify_seconds(size, rate)
         if size:  # known without a pace too: the first verify with a size is what the pace is learned from
             verify_bytes[key] = size
         if size and seconds:

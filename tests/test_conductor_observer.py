@@ -1024,7 +1024,7 @@ class ObserverTestCase(unittest.TestCase):
         state = observer.observe_full(NOW).state
         self.assertEqual([s.size for s in state.snaps[primary]], [200 * gb, 100 * gb])
         self.assertEqual(state.verify_est_s[primary], 283 * 60)  # no pace measured yet: the last verify's time
-        self.assertEqual(state.verify_est_bytes[primary], 205 * gb)  # what the next verify will have read
+        self.assertEqual(state.verify_est_bytes[primary], 100 * gb)  # the newest open one, read whole
         # an own verify of another group there read 50 GB in 500 s: 10 s per GB
         started = NOW - timedelta(days=3)
         task = db.record_own_task(pbs_host="pbs-a.example.de", store="store-a", grp="vm/999", kind="verify",
@@ -1034,8 +1034,9 @@ class ObserverTestCase(unittest.TestCase):
         observer.reset()
         observer.invalidate()
         state = observer.observe_full(NOW).state
-        self.assertEqual(state.verify_est_bytes[primary], 205 * gb)  # the largest in full, 5 % of the other
-        self.assertEqual(state.verify_est_s[primary], 2050)
+        # the newest in full (1000 s) and the measured 70 s for the other one - as bytes at the pace: 7 GB
+        self.assertAlmostEqual(state.verify_est_bytes[primary], 107 * gb, delta=2)
+        self.assertAlmostEqual(state.verify_est_s[primary], 1070, delta=1)
 
     def test_verify_duration_and_next_window_come_from_the_database_every_tick(self) -> None:
         # What a verify's wait for a write of its group needs (planner.verify_wait): survives a restart.

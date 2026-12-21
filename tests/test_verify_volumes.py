@@ -207,6 +207,32 @@ class VerifyViewTest(unittest.TestCase):
         self.assertEqual(activity.group_eta(progress, NOW), NOW + timedelta(seconds=45))
         activity._later_seen.clear()
 
+    def test_a_groups_verify_is_a_group_before_pbs_logs_its_first_share(self):
+        """PBS logs "percentage done" only when the first snapshot - read whole - is through. Until then the
+        task's first line says it is a group: the card counts its snapshots and shows the first one's volumes."""
+        from types import SimpleNamespace as NS
+
+        log = ["2026-12-20T09:41:40+01:00: verify group store-a:vm/100 (31 snapshots)", *LOG]
+        self.assertEqual(pbs._VERIFY_GROUP_COUNT_RE.search(log[0]).group(2), "31")
+        progress = pbs.verify_volumes(log) | {"sizes": SIZES, "group_total": 31}
+        at = datetime.fromtimestamp(progress["snapshot_time"], UTC)
+        snaps = [NS(time=at - timedelta(days=i), ended=at, verified=None if i < 5 else at) for i in range(31)]
+        state = NS(snaps={("pbs", "store-a", "", "vm/100"): snaps}, datastores=[])
+        task = {"kind": "verify", "store": "store-a", "target": "vm/100", "started": NOW, "progress": progress}
+        activity.settle_group(task, "pbs", state)
+        self.assertEqual(progress["checked"], {"done": 0, "total": 5, "skipped": 26, "each": None})
+        lines = activity.verify_volume_lines(progress, NOW, NOW - timedelta(hours=2))
+        self.assertEqual(lines[0], "Gesamt: ⟦0 run⟧ 0 % · 0 von 5 Sicherungen geprüft")
+        self.assertIn("Übersprungen: 26 Sicherungen, schon geprüft", lines)
+        self.assertIn("danach: ⟦0⟧ 4 Sicherungen offen", lines)
+        self.assertTrue(any(line.startswith("scsi2: ⟦100 ok⟧") for line in lines))  # the first one's volumes
+        self.assertTrue(any(line.startswith("scsi1: ") for line in lines))
+        # a snapshot named in the task's target stays one snapshot
+        one = {"kind": "verify", "store": "store-a", "target": "vm/100/2026-12-17T18:39:06Z", "started": NOW}
+        one["progress"] = pbs.verify_volumes(log) | {"group_total": 31}
+        activity.settle_group(one, "pbs", state)
+        self.assertNotIn("unit", one["progress"])
+
     def test_an_outdated_verification_counts_as_ahead(self):
         from types import SimpleNamespace as NS
 
