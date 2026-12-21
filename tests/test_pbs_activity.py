@@ -3,7 +3,7 @@ from datetime import UTC, datetime, timedelta
 from unittest import mock
 
 from app.i18n import DEFAULT_LANGUAGE, set_language
-from app.services import pbs_activity
+from app.services import pbs, pbs_activity
 from app.web import activity
 
 NOW = datetime(2026, 11, 26, 3, 24, tzinfo=UTC)
@@ -119,6 +119,28 @@ class ViewTests(unittest.TestCase):
     def test_nothing_running(self) -> None:
         self.assertIsNone(self.view([]))
         self.assertIsNone(activity.view(None))
+
+    def test_the_ring_of_one_snapshots_verify_is_the_share_of_its_volumes(self) -> None:
+        """Measured on a volume that is through; a share that rests only on the start estimate does not
+        fill the ring."""
+        mib = 1024 * 1024
+        log = [
+            "2026-10-20T09:41:48+00:00: verify store-b:vm/100/2026-10-16T20:00:01Z",
+            "2026-10-20T09:41:48+00:00:   check drive-scsi1.img.fidx",
+            "2026-10-20T09:43:28+00:00:   verified 1024.00/1024.00 MiB in 100.00 seconds, speed 10.24/10.24 MiB/s (0 errors)",
+            "2026-10-20T09:43:28+00:00:   check drive-scsi0.img.fidx",
+        ]
+        sizes = {"drive-scsi1.img.fidx": 1024 * mib, "drive-scsi0.img.fidx": 3072 * mib}
+        one = {"worker_type": "verify_snapshot", "worker_id": "store-b:vm/100/2026-10-16T20:00:01Z"}
+        now = datetime(2026, 10, 20, 9, 45, 8, tzinfo=UTC)  # 100 s into scsi0: 1 of 4 GiB through, 1 read since
+        measured = pbs.verify_volumes(log) | {"sizes": sizes}
+        guessed = pbs.verify_volumes(log[:2]) | {"sizes": {"drive-scsi1.img.fidx": 1024 * mib}}
+        for progress, end, share in ((measured, None, 50), (guessed, now + timedelta(hours=1), None)):
+            with (
+                mock.patch.object(pbs_activity, "tasks", return_value=[task(**one, progress=progress)]),
+                mock.patch.object(activity, "_guesser", return_value=lambda task, end=end: end),
+            ):
+                self.assertEqual(activity.view(7, now)["stores"]["store-b"]["kinds"], {"verify": share})
 
     def test_gc_and_verify_at_once(self) -> None:
         view = self.view(

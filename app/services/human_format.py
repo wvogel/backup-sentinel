@@ -62,10 +62,11 @@ def _floor_2sig(v: float) -> float:
     return math.floor(v / factor) * factor
 
 
-def format_size_coarse(value: object, lang: str | None = None) -> str:
+def format_size_coarse(value: object, lang: str | None = None, units: tuple[str, ...] | None = None) -> str:
     """Bytes at two significant figures, rounded down, for at-a-glance storage
     sizes: "430 GB", "1,9 TB", "36 TB". No noisy decimals ("436,72 GB" → "430 GB").
     Binary scaling like the Proxmox GUI, with short (GB/TB) labels; "–" when unknown."""
+    units = units or _SIZE_UNITS_SHORT
     try:
         v = float(value)  # type: ignore[arg-type]
     except TypeError, ValueError:
@@ -73,12 +74,18 @@ def format_size_coarse(value: object, lang: str | None = None) -> str:
     if not math.isfinite(v) or v < 0:
         return "–"
     unit = 0
-    while unit < len(_SIZE_UNITS_SHORT) - 1 and v >= 1000:
+    while unit < len(units) - 1 and v >= 1000:
         v /= 1024
         unit += 1
     f = _floor_2sig(v)
     number = str(int(f)) if f == int(f) else f"{f:.1f}"
-    return f"{_localize(number, lang)} {_SIZE_UNITS_SHORT[unit]}"
+    return f"{_localize(number, lang)} {units[unit]}"
+
+
+def format_size_about(value: object, lang: str | None = None) -> str:
+    """An estimated amount beside exact ones (`format_size`): the same binary labels, but only two
+    significant figures, rounded down ("360 GiB") - an estimate must not look measured."""
+    return format_size_coarse(value, lang, _SIZE_UNITS)
 
 
 def format_rate(bytes_per_second: object, lang: str | None = None) -> str:

@@ -12,7 +12,7 @@ from typing import Any
 from app.i18n import t
 from app.services import pbs_activity
 from app.services.backup_status import format_duration
-from app.services.human_format import format_rate, format_size
+from app.services.human_format import format_rate, format_size, format_size_about
 from app.web.common import APP_TIMEZONE, templates
 
 # Below this the share done says too little to extrapolate from.
@@ -199,7 +199,7 @@ def verify_volume_lines(
         said = t(
             "activity.vv_total_about" if about else "activity.vv_total",
             pct=view["percent"],
-            done=format_size(view["bytes_done"]),
+            done=(format_size_about if view["guessed"] else format_size)(view["bytes_done"]),
             total=format_size(view["bytes_total"]),
         )
         lines.append(f"{label}: {said}")
@@ -214,6 +214,8 @@ def verify_volume_lines(
     if view["eta"] is not None:
         lines.append(t("activity.vv_eta_guess" if view["guessed"] else "activity.vv_eta", when=_when(view["eta"], now)))
     count = view["count"]
+    if count == 1:  # one volume is the whole: its row would repeat the line above
+        return lines
     lines.append(
         t("activity.vv_count", done=view["done"], total=count)
         if count
@@ -248,6 +250,11 @@ def verify_volume_lines(
 _GROUP_ROWS = 5
 
 
+def _counted(key: str, count: int) -> str:
+    """The text `key` for `count` things, its "_one" form for a single one."""
+    return t(f"{key}_one" if count == 1 else key, count=count)
+
+
 def _group_lines(progress: dict[str, Any], now: datetime, started: datetime | None) -> list[str]:
     """A verify of a group with several snapshots. The whole is the group's snapshots, as the ring shows it.
     PBS reads a chunk once per task: only the first snapshot is read in full, every later one costs what is
@@ -271,7 +278,7 @@ def _group_lines(progress: dict[str, Any], now: datetime, started: datetime | No
 
     shown = history[-_GROUP_ROWS:]
     if done > len(shown):  # the ones before: through, without a row each
-        lines.append(t("activity.vv_before", count=done - len(shown)))
+        lines.append(_counted("activity.vv_before", done - len(shown)))
     for h in shown:
         date, clock = day(h["snapshot_time"])
         tail = t("activity.vv_read", size=format_size(h["read_bytes"]), took=format_duration(int(h["seconds"])))
@@ -284,7 +291,7 @@ def _group_lines(progress: dict[str, Any], now: datetime, started: datetime | No
         since = " · " + t("activity.vv_since", when=_when(began, now)) if began else ""
         lines.append(f"{date}: ⟦? run⟧ {clock} · {t('activity.vv_reading')}{since}")
     if total > done + 1:
-        lines.append(t("activity.vv_ahead", count=total - done - 1))
+        lines.append(_counted("activity.vv_ahead", total - done - 1))
     return lines
 
 
@@ -427,6 +434,19 @@ def concerns(
     return any(ns == "" or own == ns or own.startswith(ns + "/") for own in mine)
 
 
+def _volume_share(task: dict[str, Any], now: datetime, guess: Guess) -> int | None:
+    """The ring's share for a verify of one snapshot: that of its volumes, where the log names them and a
+    volume through has measured the pace. An estimate does not fill the ring."""
+    progress = task.get("progress") or {}
+    if not progress.get("volumes"):
+        return None
+    try:
+        volumes = verify_volumes(progress, now, task.get("started"), guess(task))
+    except Exception:  # the display never fails for a share
+        return None
+    return volumes["percent"] if volumes and not volumes["guessed"] else None
+
+
 def view(pbs_id: int | None, now: datetime | None = None, cluster_id: int | None = None) -> dict[str, Any] | None:
     """{"kinds": ["gc", "verify"], "tooltip", "stores": {store: {"kinds":
     {"verify": 42, "gc": None}, "tooltip"}}} for a PBS with something running,
@@ -454,12 +474,8 @@ def view(pbs_id: int | None, now: datetime | None = None, cluster_id: int | None
         store = stores.setdefault(task["store"], {"kinds": {}, "lines": []})
         store["lines"] += task_lines(task, now, with_store=False, name=name, guess=guess)
         percent = _percent(task.get("progress") or {})
-        if percent is None and task["kind"] == "verify":  # one snapshot: the share of its volumes
-            try:
-                volumes = verify_volumes(task.get("progress") or {}, now, task.get("started"), guess(task))
-                percent = volumes["percent"] if volumes else None
-            except Exception:
-                percent = None
+        if percent is None and task["kind"] == "verify":
+            percent = _volume_share(task, now, guess)
         if store["kinds"].get(task["kind"]) is None:
             store["kinds"][task["kind"]] = percent
     return {

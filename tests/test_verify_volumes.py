@@ -167,6 +167,28 @@ class VerifyViewTest(unittest.TestCase):
         with_line = activity.verify_volume_lines(progress, NOW, snapshot_line=True)
         self.assertEqual(with_line[0], "Sicherung: 17.12.2026 19:39")
 
+    def test_one_snapshot_before_or_ahead_is_said_in_the_singular(self):
+        history = [{"snapshot_time": 1795000000 + 86400 * i, "read_bytes": MIB, "bytes": MIB, "seconds": 60.0, "errors": 0} for i in range(6)]  # fmt: skip
+        progress = {"unit": "snapshots", "done": 6, "total": 8, "percent": 75.0, "history": history}
+        progress |= {"snapshot_time": 1796000000, "volumes": [{"name": "drive-scsi0.img.fidx", "started": NOW}]}
+        lines = activity.verify_volume_lines(progress, NOW, NOW - timedelta(hours=1))
+        self.assertIn("davor: ⟦100 ok⟧ 1 Sicherung geprüft", lines)
+        self.assertEqual(lines[-1], "danach: ⟦0⟧ 1 Sicherung offen")
+
+    def test_a_single_volume_gets_no_row_that_repeats_the_whole(self):
+        progress = pbs.verify_volumes(LOG[:3]) | {"sizes": {"drive-scsi2.img.fidx": 2048 * MIB}}
+        lines = activity.verify_volume_lines(progress, NOW)
+        self.assertFalse(any(line.startswith(("§", "scsi2:")) for line in lines), lines)
+        self.assertTrue(lines[0].startswith("Gesamt: ⟦? run⟧"))
+
+    def test_an_amount_from_the_start_estimate_is_coarse(self):
+        """An estimate must not look measured: two significant figures, rounded down, beside the exact total."""
+        progress = pbs.verify_volumes(LOG[:3]) | {"sizes": {"drive-scsi2.img.fidx": 655360 * MIB}}
+        started = datetime(2026, 12, 20, 8, 41, 48, tzinfo=UTC)
+        now, end = started + timedelta(seconds=577), started + timedelta(seconds=1000)
+        total = activity.verify_volume_lines(progress, now, started, end)[0]
+        self.assertEqual(total, "Gesamt: ⟦57 run⟧ ≈ 57 % · ≈ 360 GiB von 640 GiB")
+
     def test_recent_rate_is_the_mean_of_the_last_points(self):
         rows = [{"time": i, "read_bytes": v} for i, v in enumerate([None, 10.0, 20.0, None, 30.0])]
         self.assertEqual(pbs._recent_rate(rows, "read_bytes", points=2), 25.0)

@@ -1057,6 +1057,8 @@
   "activity.vv_eta": "Fertig: ≈ {when} (hochgerechnet)",
   "activity.vv_since": "seit {when}",
   "activity.vv_open": "offen",
+  "activity.vv_before_one": "davor: ⟦100 ok⟧ 1 Sicherung geprüft",
+  "activity.vv_ahead_one": "danach: ⟦0⟧ 1 Sicherung offen",
   "activity.vv_until": "bis ≈ {when}",
   "activity.vv_before": "davor: ⟦100 ok⟧ {count} Sicherungen geprüft",
   "activity.vv_ahead": "danach: ⟦0⟧ {count} Sicherungen offen",

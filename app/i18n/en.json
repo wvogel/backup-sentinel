@@ -1057,6 +1057,8 @@
   "activity.vv_eta": "Done: ≈ {when} (extrapolated)",
   "activity.vv_since": "since {when}",
   "activity.vv_open": "open",
+  "activity.vv_before_one": "before: ⟦100 ok⟧ 1 snapshot verified",
+  "activity.vv_ahead_one": "after: ⟦0⟧ 1 snapshot open",
   "activity.vv_until": "until ≈ {when}",
   "activity.vv_before": "before: ⟦100 ok⟧ {count} snapshots verified",
   "activity.vv_ahead": "after: ⟦0⟧ {count} snapshots open",

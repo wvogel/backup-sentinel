@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.54.1] - 2026-12-21
+
+### Fixed
+
+- **The running verify's card, four details.** One snapshot before or ahead is said in the singular. A
+  snapshot with a single volume gets no volume row that repeats the line above it. An amount that rests on
+  the estimate made at the start is shown at two significant figures ("≈ 360 GiB"), so it does not look
+  measured. The ring around a datastore fills only from a pace the log measured, not from that estimate.
+
 ## [v4.54.0] - 2026-12-21
 
 ### Changed
