@@ -53,11 +53,32 @@ class UsageChartTests(unittest.TestCase):
         self.assertIsNone(topology_store.usage_chart({"total_bytes": 5}, 3))
         self.assertIsNone(topology_store.usage_chart({**STORE, "history": [None, 5]}, 3))
 
+    def test_own_trend_reads_the_last_two_weeks_only(self) -> None:
+        now = START + timedelta(days=30)
+        # flat for 16 days, then +10 permille a day: the month's line is slower than the last two weeks'
+        points = [500] * 17 + [500 + 10 * i for i in range(1, 15)]
+        trend = topology_store.usage_trend(points, START, 86400, now)
+        self.assertEqual((trend["known"], trend["days"]), (True, 14))
+        self.assertEqual(trend["full_at"], START + timedelta(days=30 + 36))  # 360 permille left at 10 a day
+        chart = topology_store.usage_chart(
+            {"history": points, "history_start": START, "history_delta": 86400, "total_bytes": 1000}, 50, now
+        )
+        self.assertEqual((chart["ahead_days"], chart["trend_ahead_days"]), (50, 36))
+
+    def test_own_trend_says_when_nothing_fills(self) -> None:
+        now = START + timedelta(days=30)
+        falling = topology_store.usage_trend([700 - i for i in range(31)], START, 86400, now)
+        self.assertEqual((falling["known"], falling["full_at"]), (True, None))
+        self.assertFalse(topology_store.usage_trend([500, None, None, 510], START, 86400, now)["known"])
+        self.assertFalse(topology_store.usage_trend([500, 501, 502, 503, 504], START, 86400, now)["known"])  # 4 days
+
     def test_tooltip_has_the_chart_and_no_meter(self) -> None:
         template = (ROOT / "templates" / "_topology.html").read_text(encoding="utf-8")
         self.assertIn("⟦chart|", template)
         script = (ROOT / "static" / "js" / "common.js").read_text(encoding="utf-8")
         self.assertIn("const CHART = ", script)
+        self.assertIn("topology.full_trend", template)
+        self.assertIn('"tip-chart-ahead is-own"', script)
         # the axis runs from nothing to the whole
         self.assertIn("y1: y(0), y2: y(0) })", script)
         for lang in ("de", "en"):

@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Callable, Mapping
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from app import db
@@ -129,7 +129,7 @@ def mark_full_soon(topology: dict[str, Any], now: datetime) -> None:
                 store["full_soon"] = (
                     ("critical" if days <= FULL_CRITICAL_DAYS else "warning") if soon and days is not None else None
                 )
-                store["usage_chart"] = usage_chart(store, days)
+                store["usage_chart"] = usage_chart(store, days, now)
 
 
 # The forecast is drawn on while the full date lies no further ahead than this many times the history shown:
@@ -137,11 +137,46 @@ def mark_full_soon(topology: dict[str, Any], now: datetime) -> None:
 CHART_AHEAD = 2
 
 
-def usage_chart(store: Mapping[str, Any], days_to_full: float | None) -> dict[str, Any] | None:
+# Backup Sentinel's own forecast: a straight line through the usage of these last days, beside PBS's, which
+# draws its line through the whole month. A fresh burst or a recent prune tells in the short one first.
+TREND_DAYS = 14
+TREND_MIN_DAYS = 7  # values spanning less say no trend
+TREND_MIN_POINTS = 4
+TREND_MAX_DAYS = 3650  # further out is no forecast
+
+
+def usage_trend(points: list[Any], start: datetime, delta: int, now: datetime) -> dict[str, Any] | None:
+    """When the datastore is full if the last TREND_DAYS go on as they went: least squares through the values
+    of those days, carried on to the whole. {"known": False} without enough values; else {"known": True,
+    "full_at": datetime | None (None: not filling), "days": the days the line spans}."""
+    step = int(delta) / 86400
+    first = max(0, len(points) - 1 - round(TREND_DAYS / step))
+    known = [(i * step, p) for i, p in enumerate(points) if i >= first and p is not None]
+    if len(known) < TREND_MIN_POINTS or known[-1][0] - known[0][0] < TREND_MIN_DAYS:
+        return {"known": False}
+    n = len(known)
+    mean_x, mean_y = sum(x for x, _ in known) / n, sum(y for _, y in known) / n
+    spread = sum((x - mean_x) ** 2 for x, _ in known)
+    slope = sum((x - mean_x) * (y - mean_y) for x, y in known) / spread  # permille per day
+    days = max(1, round(known[-1][0] - known[0][0]))
+    at_end = mean_y + slope * (known[-1][0] - mean_x)
+    if slope <= 0 or at_end >= 1000:
+        return {"known": True, "full_at": None, "days": days}
+    to_full = (1000 - at_end) / slope
+    full_at = start + timedelta(days=known[-1][0] + to_full)
+    if to_full > TREND_MAX_DAYS or full_at <= now:
+        full_at = None
+    return {"known": True, "full_at": full_at, "days": days}
+
+
+def usage_chart(
+    store: Mapping[str, Any], days_to_full: float | None, now: datetime | None = None
+) -> dict[str, Any] | None:
     """What the tooltip's small chart of a datastore's usage needs: the month as PBS keeps it and, where PBS
     expects it full soon enough to draw, how far ahead. {"start", "span_days", "ahead_days" (None: no forecast
     drawn), "points" ("770,771,,774": permille, empty where PBS has no value), "days", "delta_bytes" (the change
-    between the first and the last value)}; None without a series."""
+    between the first and the last value), "trend" (`usage_trend`), "trend_ahead_days" (None: not drawn)};
+    None without a series."""
     points, start, delta = store.get("history"), store.get("history_start"), store.get("history_delta")
     total = store.get("total_bytes")
     if not isinstance(points, list) or not isinstance(start, datetime) or not delta or not total:
@@ -151,6 +186,9 @@ def usage_chart(store: Mapping[str, Any], days_to_full: float | None) -> dict[st
         return None
     span = (len(points) - 1) * int(delta) / 86400
     ahead = days_to_full if days_to_full is not None and 0 < days_to_full <= span * CHART_AHEAD else None
+    now = now or datetime.now(UTC)
+    trend = usage_trend(points, start, int(delta), now)
+    trend_days = (trend["full_at"] - now).total_seconds() / 86400 if trend.get("full_at") else None
     return {
         "start": start,
         "span_days": round(span, 2),
@@ -158,6 +196,10 @@ def usage_chart(store: Mapping[str, Any], days_to_full: float | None) -> dict[st
         "points": ",".join("" if p is None else str(int(p)) for p in points),
         "days": max(1, round((known[-1][0] - known[0][0]) * int(delta) / 86400)),
         "delta_bytes": round((known[-1][1] - known[0][1]) / 1000 * int(total)),
+        "trend": trend,
+        "trend_ahead_days": round(trend_days, 2)
+        if trend_days is not None and trend_days <= span * CHART_AHEAD
+        else None,
     }
 
 

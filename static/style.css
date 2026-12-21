@@ -2992,6 +2992,8 @@ details[open] > .encryption-alert-summary::before {
 .tooltip-float .tip-chart-area { fill: #86efac; opacity: 0.18; }
 .tooltip-float .tip-chart-line { fill: none; stroke: #86efac; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
 .tooltip-float .tip-chart-ahead { stroke: #86efac; stroke-width: 2; stroke-dasharray: 2 5; stroke-linecap: round; }
+.tooltip-float .tip-chart-ahead.is-own { stroke: #7dd3fc; stroke-dasharray: 7 5; }
+.tooltip-float .tip-chart-full.is-own { fill: #7dd3fc; }
 .tooltip-float .tip-chart-now { fill: #86efac; stroke: #1f2a40; stroke-width: 2; }
 .tooltip-float .tip-chart-full { fill: #f87171; stroke: #1f2a40; stroke-width: 2; }
 .tooltip-float .tip-url { font-family: var(--font-mono, ui-monospace, monospace); font-size: 0.95em; color: #94a3b8; overflow-wrap: anywhere; }

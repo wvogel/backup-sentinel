@@ -637,6 +637,8 @@ window.copyText = copyText;
   // the labels of the full and the half height, of the first day, of today and of the day it is full ("" = no
   // forecast drawn), the days the series spans and the days ahead to that day, then the series in permille (empty
   // = no value). The axis starts at 0 and ends at the whole; the forecast runs dotted from the last value to it.
+  // Four more parts may follow: the day and the days ahead of a second forecast (drawn dashed, in another
+  // colour) and the names the two carry at their ends, "|12.01.|22|PBS|Trend".
   const CHART = /^⟦chart\|([^⟧]*)⟧$/;
   const SVG_NS = "http://www.w3.org/2000/svg";
   function svgPart(name, attrs, text) {
@@ -646,11 +648,13 @@ window.copyText = copyText;
     return node;
   }
   function chart(spec) {
-    const [top, mid, from, today, full, spanText, aheadText, list] = spec.split("|");
+    const [top, mid, from, today, full, spanText, aheadText, list, full2, ahead2Text, name1, name2] = spec.split("|");
     const values = (list || "").split(",").map((v) => (v === "" ? null : Math.min(1, Math.max(0, Number(v) / 1000))));
     const span = Number(spanText) > 0 ? Number(spanText) : 1;
-    const ahead = full && Number(aheadText) > 0 ? Number(aheadText) : 0;
-    const W = 344, H = 112, L = 54, R = 8, T = 8, B = 19;
+    const ahead1 = full && Number(aheadText) > 0 ? Number(aheadText) : 0;
+    const ahead2 = full2 && Number(ahead2Text) > 0 ? Number(ahead2Text) : 0;
+    const ahead = Math.max(ahead1, ahead2);
+    const W = 344, H = 124, L = 54, R = 8, T = 20, B = 19;
     const x = (day) => L + ((W - L - R) * day) / (span + ahead);
     const y = (share) => T + (H - T - B) * (1 - share);
     const at = (index) => x((span * index) / Math.max(1, values.length - 1));
@@ -682,17 +686,38 @@ window.copyText = copyText;
     close();
     svg.append(svgPart("path", { class: "tip-chart-line", d: line }));
     if (ahead && last) {
-      svg.append(
-        svgPart("line", { class: "tip-chart-grid", x1: x(span), x2: x(span), y1: y(1), y2: y(0) }),
-        svgPart("line", { class: "tip-chart-ahead", x1: last[0], y1: last[1], x2: x(span + ahead), y2: y(1) }),
-        svgPart("circle", { class: "tip-chart-full", cx: x(span + ahead), cy: y(1), r: 3.5 }),
-        svgPart("text", { class: "tip-chart-ax", x: W - R, y: H - 4, "text-anchor": "end" }, full),
-      );
+      svg.append(svgPart("line", { class: "tip-chart-grid", x1: x(span), x2: x(span), y1: y(1), y2: y(0) }));
+      // Each forecast: its line to the day it is full, a dot there, its name under the dot and its day on
+      // the axis. The nearer one first: its words win where both meet.
+      const both = ahead1 && ahead2;
+      const lines = [[ahead1, full, name1, "tip-chart-ahead"], [ahead2, full2, name2, "tip-chart-ahead is-own"]]
+        .filter(([days]) => days)
+        .sort((a, b) => a[0] - b[0]);
+      let taken = null;
+      lines.forEach(([days, day, name, cls]) => {
+        const px = x(span + days);
+        svg.append(
+          svgPart("line", { class: cls, x1: last[0], y1: last[1], x2: px, y2: y(1) }),
+          svgPart("circle", { class: "tip-chart-full" + (cls.includes("is-own") ? " is-own" : ""), cx: px, cy: y(1), r: 3.5 }),
+        );
+        // The days on the axis and the names keep clear of each other: the nearer forecast is said first.
+        const free = taken === null || px - taken >= 44;
+        const anchor = px > W - R - 22 ? "end" : "middle";
+        if (free) svg.append(svgPart("text", { class: "tip-chart-ax", x: Math.min(px, W - R), y: H - 4, "text-anchor": anchor }, day));
+        // The name above its dot; the later of two that stand close goes to the right of its own, if it fits.
+        if (both && name && free) {
+          svg.append(svgPart("text", { class: "tip-chart-ax tip-chart-name", x: Math.min(px + 4, W - R), y: y(1) - 8, "text-anchor": "end" }, name));
+        } else if (both && name && px + 44 < W - R) {
+          svg.append(svgPart("text", { class: "tip-chart-ax tip-chart-name", x: px + 7, y: y(1) - 8 }, name));
+        }
+        if (free) taken = px;
+      });
     }
     if (last) svg.append(svgPart("circle", { class: "tip-chart-now", cx: last[0], cy: last[1], r: 4 }));
     svg.append(svgPart("text", { class: "tip-chart-ax", x: L, y: H - 4 }, from));
     // Today's label only where it has room beside the full day's.
-    if (!ahead || ahead / (span + ahead) >= 0.18) {
+    const nearest = Math.min(ahead1 || ahead, ahead2 || ahead);
+    if (!ahead || nearest / (span + ahead) >= 0.18) {
       svg.append(svgPart("text", { class: "tip-chart-ax", x: x(span), y: H - 4, "text-anchor": ahead ? "middle" : "end" }, today));
     }
     const row = el("tip-line tip-chart");
