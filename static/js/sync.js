@@ -59,7 +59,7 @@ if (logDialog) {
 
 // ── Sync with spinner + live log ────────────────────────────────────────────
 // While a sync runs, its log is buffered in window._liveSync* (the log dialog
-// shows it for sync symbols); when it ends, a lightbox shows and the page reloads.
+// shows it for sync symbols); when it ends, its button says so and the page reloads.
 function syncStatusUrl(slug, since) {
   return `/api/clusters/${encodeURIComponent(slug)}/sync-status?since=${since}`;
 }
@@ -89,9 +89,42 @@ function finishSync(btn) {
     logStatus.classList.remove("muted");
     logStatus.classList.add("ok-text");
   }
-  window.showSuccessLightbox(T("js.sync_complete"), T("js.data_updating"));
-  setTimeout(() => location.reload(), 2500);
+  // Said where it was started, not over the page: the button turns into a check, the page loads the new
+  // data, and there the check stays a moment longer beside "up to date" while the rows flash once.
+  if (btn) btn.classList.add("is-done");
+  const form = btn && btn.closest(".js-sync-form");
+  try {
+    sessionStorage.setItem(SYNC_DONE_KEY, JSON.stringify({ slug: form ? form.dataset.clusterSlug : "", at: Date.now() }));
+  } catch { /* private mode */ }
+  setTimeout(() => location.reload(), 700);
 }
+
+const SYNC_DONE_KEY = "bsentinel-sync-done";
+(function saySyncDone() {
+  let done = null;
+  try {
+    done = JSON.parse(sessionStorage.getItem(SYNC_DONE_KEY) || "null");
+    sessionStorage.removeItem(SYNC_DONE_KEY);
+  } catch { /* private mode */ }
+  if (!done || Date.now() - done.at > 15000) return;
+  const form = Array.from(document.querySelectorAll(".js-sync-form")).find((f) => f.dataset.clusterSlug === done.slug);
+  const btn = form && form.querySelector(".js-sync-btn");
+  if (!btn) return;
+  btn.classList.add("is-done");
+  const said = document.createElement("span");
+  said.className = "sync-said";
+  said.textContent = T("js.sync_fresh");
+  said.setAttribute("role", "status");
+  // After the name the button stands before, not between the two.
+  (form.closest("h1, h2, h3") || form.parentElement).append(said);
+  const rows = document.querySelectorAll("#vm-table tbody tr");
+  rows.forEach((row) => row.classList.add("is-fresh"));
+  setTimeout(() => {
+    btn.classList.remove("is-done");
+    said.remove();
+    rows.forEach((row) => row.classList.remove("is-fresh"));
+  }, 3000);
+})();
 
 // Follow a running sync of `slug` until it ends. `initial` is a sync-status
 // answer already fetched (its log seeds the buffer).

@@ -168,7 +168,7 @@
   }
 
   // The datastore that receives right now says so: its row is tinted from the box's left edge, where
-  // the arrow arrives, and names the guest being backed up (several: their number) in place of its
+  // the arrow arrives, and names the guest being backed up (several: their number) behind its
   // chips. A datastore a running sync pulls into is tinted too; its sync row already says what runs.
   function markReceivers(root, edges, active) {
     root.querySelectorAll(".topo-store.is-receiving").forEach(function (el) { el.classList.remove("is-receiving", "has-rx"); });
@@ -192,11 +192,15 @@
       }
       if (!list.length || !text) return;
       store.classList.add("has-rx");
-      var line = document.createElement("div");
+      // Behind the chips, in their line (they keep saying how many guests the datastore holds); a
+      // datastore without chips gets the line below its name.
+      var chips = text.querySelector(".topo-store-chips");
+      var line = document.createElement(chips ? "span" : "div");
       line.className = "topo-store-rx";
       line.textContent = list.length === 1 ? list[0] : T("topology.backups_running").replace("{count}", list.length);
       var name = text.querySelector(".topo-store-name");
-      text.insertBefore(line, name ? name.nextSibling : null);
+      if (chips) chips.appendChild(line);
+      else text.insertBefore(line, name ? name.nextSibling : null);
     });
   }
 

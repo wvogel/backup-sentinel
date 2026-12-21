@@ -719,8 +719,9 @@ class ClusterPageTests(DbTestCase):
         html = self.page()
         self.assertRegex(html, r'class="inline-form js-sync-form"\s+data-cluster-slug="test" data-sync-watch>')
         self.assertNotIn("sync-status", html)
-        # The completion lightbox sync.js shows is part of every page.
-        self.assertIn('id="success-lightbox"', html)
+        # Where status messages show (small cards in the corner) is part of every page.
+        self.assertIn('id="toasts"', html)
+        self.assertNotIn("success-lightbox", html)
 
     def test_invalid_restore_test_date_is_translated(self) -> None:
         form = {"vm_id": "1", "tested_at": "kein Datum", "result": "success", "recovery_type": "full"}

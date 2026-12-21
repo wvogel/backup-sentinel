@@ -154,40 +154,83 @@ document.addEventListener("DOMContentLoaded", syncAnimations);
 // Anything started elsewhere (a class switched on later) falls in step too.
 document.addEventListener("animationstart", syncAnimations);
 
-// ── Status Lightbox ─────────────────────────────────────────────────────────
-// Briefly flashes a result over the page: a green ✓ when ok, a red ✗ otherwise. With durationMs 0 it stays
-// until dismissed (its close button, a click beside it, Escape): for a result that needs reading.
-function hideStatusLightbox() {
-  const overlay = document.getElementById("success-lightbox");
-  if (overlay) overlay.classList.add("hidden");
+// ── Status messages ─────────────────────────────────────────────────────────
+// A result is said by a small card in the lower right corner (a toast): a green ✓ when ok, a red ✗
+// otherwise. It covers nothing and locks nothing; a thin line runs out while it stays. With durationMs 0,
+// and whenever something failed, it stays until closed (its ×, Escape): a result that needs reading.
+// A message outlives the reload that often follows it: it is kept for its remaining time and shown again
+// on the next page.
+const TOAST_KEY = "bsentinel-toast";
+function toastPart(cls, text) {
+  const node = document.createElement("div");
+  node.className = cls;
+  if (text) node.textContent = text;
+  return node;
 }
-function showStatusLightbox(ok, title, msg, durationMs = 2600) {
-  const overlay = document.getElementById("success-lightbox");
-  if (!overlay) return;
-  const icon = document.getElementById("success-lightbox-icon");
-  const box = overlay.querySelector(".lightbox-box");
-  if (icon) icon.innerHTML = ok ? "&#x2713;" : "&#x2717;";
-  if (box) box.classList.toggle("lightbox-failure", !ok);
-  document.getElementById("success-lightbox-title").textContent = title;
-  document.getElementById("success-lightbox-msg").textContent = msg || "";
-  const sticky = !(durationMs > 0);
-  const actions = document.getElementById("success-lightbox-actions");
-  if (actions) actions.classList.toggle("hidden", !sticky);
-  overlay.classList.remove("hidden");
-  clearTimeout(overlay._hideTimer);
-  if (!sticky) overlay._hideTimer = setTimeout(hideStatusLightbox, durationMs);
-  if (!overlay._dismissBound) {
-    overlay._dismissBound = true;
-    overlay.addEventListener("click", (event) => {
-      if (event.target === overlay || event.target.id === "success-lightbox-close") hideStatusLightbox();
-    });
-    document.addEventListener("keydown", (event) => {
-      if (event.key === "Escape" && !overlay.classList.contains("hidden")) hideStatusLightbox();
-    });
+function toastHost() {
+  let host = document.getElementById("toasts");
+  if (!host) {
+    host = document.createElement("div");
+    host.id = "toasts";
+    host.className = "toasts";
+    host.setAttribute("aria-live", "polite");
+    document.body.appendChild(host);
+  }
+  return host;
+}
+function hideStatusLightbox(toast) {
+  const list = toast ? [toast] : Array.from(document.querySelectorAll("#toasts .toast"));
+  for (const item of list) {
+    clearTimeout(item._hideTimer);
+    item.classList.add("is-leaving");
+    setTimeout(() => item.remove(), 220);
+  }
+  try { sessionStorage.removeItem(TOAST_KEY); } catch { /* private mode */ }
+}
+function showStatusLightbox(ok, title, msg, durationMs = 2600, carried = false) {
+  const sticky = !ok || !(durationMs > 0);
+  const toast = toastPart("toast" + (ok ? "" : " is-bad") + (sticky ? " is-sticky" : ""));
+  toast.setAttribute("role", ok ? "status" : "alert");
+  const icon = toastPart("toast-icon", ok ? "✓" : "✗");
+  icon.setAttribute("aria-hidden", "true");
+  const text = toastPart("toast-text");
+  text.append(toastPart("toast-title", title));
+  if (msg) text.append(toastPart("toast-msg", msg));
+  toast.append(icon, text);
+  if (sticky) {
+    const close = document.createElement("button");
+    close.type = "button";
+    close.className = "toast-close";
+    close.textContent = "×";
+    close.setAttribute("aria-label", T("common.close"));
+    close.addEventListener("click", () => hideStatusLightbox(toast));
+    toast.append(close);
+  } else {
+    const run = toastPart("toast-run");
+    run.style.setProperty("--toast-time", durationMs + "ms");
+    toast.append(run);
+    toast._hideTimer = setTimeout(() => hideStatusLightbox(toast), durationMs);
+  }
+  toastHost().append(toast);
+  if (!carried) {
+    try {
+      sessionStorage.setItem(TOAST_KEY, JSON.stringify({ ok, title, msg, sticky, until: Date.now() + (sticky ? 60000 : durationMs) }));
+    } catch { /* private mode */ }
   }
 }
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && document.querySelector("#toasts .toast.is-sticky")) hideStatusLightbox();
+});
+document.addEventListener("DOMContentLoaded", () => {
+  let kept = null;
+  try { kept = JSON.parse(sessionStorage.getItem(TOAST_KEY) || "null"); } catch { /* private mode */ }
+  if (!kept) return;
+  const left = kept.until - Date.now();
+  if (left > 400) showStatusLightbox(kept.ok, kept.title, kept.msg, kept.sticky ? 0 : left, true);
+  else { try { sessionStorage.removeItem(TOAST_KEY); } catch { /* private mode */ } }
+});
 
-function showSuccessLightbox(title, msg, durationMs = 2000) {
+function showSuccessLightbox(title, msg, durationMs = 3200) {
   showStatusLightbox(true, title, msg, durationMs);
 }
 

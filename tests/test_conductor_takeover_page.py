@@ -156,4 +156,4 @@ def test_the_takeover_dialog_drops_a_late_answer_and_listens_for_close_before_fe
     assert body.index('addEventListener("close"') < body.index("await fetch(")
     assert body.count("if (!current()) return;") == 2  # the answer and the failure text alike
     common = Path("static/js/common.js").read_text()
-    assert "const sticky = !(durationMs > 0);" in common  # 0: stays until dismissed
+    assert "const sticky = !ok || !(durationMs > 0);" in common  # 0, and every failure: stays until closed

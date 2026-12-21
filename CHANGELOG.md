@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.60.0] - 2026-12-21
+
+### Changed
+
+- **Results no longer lay a box over the page.** What used to dim the page and lock it for two seconds ("Saved", "Cluster renamed", "PBS removed", a failed save …) is now a small card in the lower right corner: it covers no content, the page stays usable, and a thin line runs out while it stays. A failure, and a result that needs reading, stays until closed (its ×, Escape). A message outlives the reload that often follows it and shows for its remaining time on the next page.
+- **A finished sync says so where it was started.** The sync button turns into a check, the page loads the new data sooner than before (after 0.7 s instead of 2.5 s), and there the check stays for three seconds beside "up to date" while the table's rows flash once. No message over the page.
+- Dialogs that ask for a decision (confirming a deletion, renaming) stay dialogs.
+- **The diagram's receiving datastore keeps its chips.** The guest being backed up (or "2 backups") now stands behind "PVE · 24 VMs" instead of replacing it.
+
+
 ## [v4.59.0] - 2026-12-21
 
 ### Added
