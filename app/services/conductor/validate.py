@@ -13,12 +13,6 @@ from collections.abc import Iterable, Mapping
 from app.services.conductor.prefill import KEEP_KEYS
 
 MODES = ("off", "dry_run")  # what the cluster FORM may set: "active" only through the checked takeover
-# A cluster's switch (stage 3): reached only through POST /clusters/{slug}/conductor/activate, left only through
-# the hand-back.
-CLUSTER_MODES = ("off", "dry_run", "active")
-# A datastore's switch. "active" is reached only through the checked takeover (POST /conductor/datastore/activate)
-# and left only through the hand-back; the ordinary datastore form offers MODES alone.
-DATASTORE_MODES = ("off", "dry_run", "active")
 CADENCES = ("daily", "weekly", "hourly")  # hourly: every N hours within the cluster's daytime window (D1)
 # What the guest form posts for the cadence: "inferred" = as the backup jobs say (no cadence of its own).
 CADENCE_CHOICES = (*CADENCES, "inferred")

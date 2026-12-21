@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.54.2] - 2026-12-21
+
+### Changed
+
+- **Tidied, no change in behaviour.** A running task's tooltip lines are built once per poll for the PBS
+  and its datastore instead of twice. Removed ten definitions nothing referred to any more (among them the
+  old embedded probe script and unused mode lists). Docs: the running verify's card for one snapshot and
+  for a group, in German and English.
+
 ## [v4.54.1] - 2026-12-21
 
 ### Fixed

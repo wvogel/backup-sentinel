@@ -1148,17 +1148,6 @@ def view(checks: list[Check]) -> dict[str, Any]:
 # datastore must be in dry run; looking at the dry run first is advice, not a gate.
 MIN_DRY_RUN_HOURS = 0
 OWN_JOB_PREFIX = "bs-"  # (pbs_write.OWN_JOB_PREFIX) a job of Backup Sentinel's own: this id prefix AND the mark
-# The rows of a datastore's checklist, in the shown order.
-DATASTORE = (
-    "ds_reachable",
-    "ds_version",
-    "ds_tasks",
-    "ds_rights",
-    "ds_maintenance",
-    "ds_dry_run",
-    "ds_jobs",
-    "ds_retention",
-)
 # The token's privileges a conducted datastore needs, and the one built-in role that has them (A4).
 DS_PRIVILEGES = ("Datastore.Modify", "Datastore.Verify")
 TASK_PRIVILEGES = ("Sys.Audit",)
@@ -1651,12 +1640,6 @@ def _pve_rows(host: str, store: str, plans: tuple[NsPlan, ...]) -> tuple[tuple[N
 
 
 _ds_cache: dict[tuple[str, str, str], tuple[float, Inspection]] = {}
-
-
-def check_datastore(pbs_host: str, store: str, *, fresh: bool = True) -> list[Check]:
-    """The checklist of switching one datastore to active (see `inspect_datastore`); `fresh=False` may
-    reuse an answer of the last minute."""
-    return datastore_inspection(pbs_host, store, fresh=fresh).checks
 
 
 def datastore_inspection(pbs_host: str, store: str, *, fresh: bool = True, now: datetime | None = None) -> Inspection:

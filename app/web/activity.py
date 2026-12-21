@@ -178,15 +178,16 @@ def verify_volume_lines(
     guess_end: datetime | None = None,
     snapshot_line: bool = False,
 ) -> list[str]:
-    """The lines of a running verify's volumes for a tooltip: the whole first, then one line per volume with
-    a meter ("⟦42 run⟧", drawn as a bar by static/js/common.js) under a section line ("§ …"). Empty when the log names no volume."""
+    """The lines of a running verify for a tooltip, from what its log says. One snapshot: the whole first,
+    then one line per volume with a meter ("⟦42 run⟧", drawn as a bar by static/js/common.js) under a
+    section line ("§ …"). A group with several snapshots: see `_group_lines`. Empty when the log names no
+    volume. `snapshot_line`: say the snapshot's date, where the line above these does not name it."""
     view = verify_volumes(progress, now, started, guess_end)
     if view is None:
         return []
-    lines = []
-    several = progress.get("unit") == "snapshots" and int(progress.get("total") or 0) > 1
-    if several:
+    if progress.get("unit") == "snapshots" and int(progress.get("total") or 0) > 1:
         return _group_lines(progress, now, started)
+    lines = []
     about = any(x["state"] == "running" for x in view["volumes"])  # the running volume's part is estimated
     if snapshot_line and progress.get("snapshot_time"):  # where the line above does not name the snapshot
         at = datetime.fromtimestamp(int(progress["snapshot_time"]), UTC)
@@ -340,11 +341,21 @@ def _guesser(pbs_id: int) -> Guess:
 def task_lines(
     task: dict[str, Any], now: datetime, with_store: bool, name: Namer | None = None, guess: Guess | None = None
 ) -> list[str]:
-    progress, started = task.get("progress") or {}, task.get("started")
+    """A running task's tooltip lines: what it is and since when, then what is known of its progress."""
+    return [_task_head(task, now, with_store, name), *_task_body(task, now, name, guess)]
+
+
+def _task_head(task: dict[str, Any], now: datetime, with_store: bool, name: Namer | None = None) -> str:
     head = _what(task, name) + (f" · {task['store']}" if with_store else "")
-    if started:
+    if started := task.get("started"):
         duration = format_duration(max(0, int((now - started).total_seconds())))
         head += " · " + t("activity.since", when=_when(started, now), duration=duration)
+    return head
+
+
+def _task_body(task: dict[str, Any], now: datetime, name: Namer | None = None, guess: Guess | None = None) -> list[str]:
+    """The lines under a task's head; the same whether the head names the datastore or not."""
+    progress, started = task.get("progress") or {}, task.get("started")
     details = []
     percent = _percent(progress)
     if task["kind"] == "verify":
@@ -357,10 +368,10 @@ def task_lines(
         volumes = verify_volume_lines(progress, now, started, guess_end)
         eta = verify_eta(started, progress.get("percent"), now)
         if volumes:
-            return [head, *volumes]
+            return volumes
         if eta:
             details.append(t("activity.eta", when=_when(eta, now)))
-        elif guess is not None and (end := guess(task)) is not None:  # no pace in the log yet: by size
+        elif (end := guess_end) is not None:  # no pace in the log yet: by size
             details.append(t("activity.eta_guess_late" if end <= now else "activity.eta_guess", when=_when(end, now)))
     else:
         from app.services.conductor.timeline_view import gc_live_line
@@ -374,7 +385,7 @@ def task_lines(
         details.append(t("activity.no_progress"))
     if task.get("last_seconds"):
         details.append(t("activity.last_duration", duration=format_duration(task["last_seconds"])))
-    return [head, *(f" • {line}" for line in details)]
+    return [f" • {line}" for line in details]
 
 
 def _namer(pbs_id: int) -> Namer:
@@ -470,9 +481,10 @@ def view(pbs_id: int | None, now: datetime | None = None, cluster_id: int | None
     lines: list[str] = []
     name, guess = _namer(pbs_id), _guesser(pbs_id)
     for task in tasks:
-        lines += task_lines(task, now, with_store=True, name=name, guess=guess)
+        body = _task_body(task, now, name, guess)  # once: the PBS and its datastore show the same lines
+        lines += [_task_head(task, now, True, name), *body]
         store = stores.setdefault(task["store"], {"kinds": {}, "lines": []})
-        store["lines"] += task_lines(task, now, with_store=False, name=name, guess=guess)
+        store["lines"] += [_task_head(task, now, False, name), *body]
         percent = _percent(task.get("progress") or {})
         if percent is None and task["kind"] == "verify":
             percent = _volume_share(task, now, guess)

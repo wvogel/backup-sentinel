@@ -81,10 +81,6 @@ ADMINS = parse_names(os.getenv("BSENTINEL_ADMINS", ""))
 OPERATORS = parse_names(os.getenv("BSENTINEL_OPERATORS", ""))
 
 
-def roles_enabled(admins: frozenset[str] | None = None, operators: frozenset[str] | None = None) -> bool:
-    return bool((ADMINS if admins is None else admins) or (OPERATORS if operators is None else operators))
-
-
 def identities(headers: Mapping[str, str]) -> set[str]:
     """Every name the signed-in user goes by: e-mail, user name and groups."""
     names = {headers.get(h, "").strip().lower() for h in _USER_HEADERS}

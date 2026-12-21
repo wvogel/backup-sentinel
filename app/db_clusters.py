@@ -794,12 +794,6 @@ def list_pbs_sync_jobs() -> list[dict[str, Any]]:
         return list(cur.fetchall())
 
 
-def update_pbs_cert_fingerprints(pbs_id: int, fingerprints: list[str]) -> None:
-    with connect() as conn, conn.cursor() as cur:
-        cur.execute("UPDATE pbs_connections SET cert_fingerprints = %s WHERE id = %s", (fingerprints, pbs_id))
-        conn.commit()
-
-
 def save_cluster_topology(cluster_id: int, data_json: str) -> None:
     with connect() as conn, conn.cursor() as cur:
         cur.execute(

@@ -116,11 +116,6 @@ def gc_eta(task: dict[str, Any]) -> datetime | None:
     return phase_end + timedelta(seconds=sweep or 0)
 
 
-def running_gc(pbs_id: int, store: str) -> dict[str, Any] | None:
-    """The garbage collection the last look found running on this datastore."""
-    return next((task for task in tasks(pbs_id) if task["kind"] == "gc" and task["store"] == store), None)
-
-
 def running_on(pbs_ids: list[int], store: str, kind: str) -> list[dict[str, Any]]:
     """The tasks of a kind the last looks found running on this datastore, through ANY registration of its PBS:
     one PBS is registered once per cluster, and each look keeps only the datastores of its cluster's diagram."""

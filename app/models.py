@@ -62,7 +62,6 @@ class RestoreTestCreate(BaseModel):
 
 
 DISK_CLASSES = ("enterprise-ssd", "standard-ssd", "sas-hdd", "sata-hdd")
-RESTORE_CADENCES = ("month", "quarter", "half_year", "year")
 
 
 class TargetStorage(BaseModel):

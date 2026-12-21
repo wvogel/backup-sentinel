@@ -3,9 +3,8 @@
 The helper container runs a small **probe agent** on the isolated sandbox L2:
 ICMP echo and TCP socket connects against the restored VM's IP(s). It returns
 structured JSON; the worker collects it over the helper's **management** leg
-(spec §10). This module holds the embedded agent script, a thin worker-side
-client (injectable transport, so it is testable without a network), and the
-pure result classifier (spec §13).
+(spec §10). This module holds a thin worker-side client (injectable transport,
+so it is testable without a network) and the pure result classifier (spec §13).
 """
 
 from __future__ import annotations
@@ -14,46 +13,6 @@ from collections.abc import Callable
 from typing import Any, Literal
 
 RestoreResult = Literal["passed", "limited", "failed"]
-
-# The probe agent script, deployed into the helper LXC. Kept dependency-free
-# (BusyBox/Python3 stdlib) so it runs in a tiny image. It reads a JSON request
-# {"targets": [{"ip": "...", "ports": [..]}]} and prints one JSON result object:
-# {"<ip>": {"icmp": bool, "ports": {"<port>": bool}, "latency_ms": float|None, "ts": epoch}}.
-PROBE_AGENT_SCRIPT = r"""#!/usr/bin/env python3
-import json, socket, subprocess, sys, time
-
-def icmp(ip):
-    try:
-        r = subprocess.run(["ping", "-c", "1", "-W", "1", ip], capture_output=True, timeout=3)
-        return r.returncode == 0
-    except Exception:
-        return False
-
-def tcp(ip, port, timeout=2.0):
-    try:
-        with socket.create_connection((ip, int(port)), timeout=timeout):
-            return True
-    except Exception:
-        return False
-
-def main():
-    req = json.load(sys.stdin)
-    out = {}
-    for t in req.get("targets", []):
-        ip = t["ip"]
-        start = time.time()
-        ok = icmp(ip)
-        out[ip] = {
-            "icmp": ok,
-            "latency_ms": round((time.time() - start) * 1000, 1) if ok else None,
-            "ports": {str(p): tcp(ip, p) for p in t.get("ports", [])},
-            "ts": int(time.time()),
-        }
-    json.dump(out, sys.stdout)
-
-if __name__ == "__main__":
-    main()
-"""
 
 
 def classify(

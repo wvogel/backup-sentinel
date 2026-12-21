@@ -35,7 +35,6 @@ KEYS = (
     "route_pbs", "route_rights", "route_owner", "route_remote", "route_source", "route_dry_run", "route_jobs",
     "route_coverage", "route_protection", "route_drift",
 )  # fmt: skip
-UNCOVERED_WHY = ("no_guest", "cluster_off", "offsite_elsewhere", "unencrypted")
 _DATASTORE_RIGHTS = ("Datastore.Backup", "Datastore.Modify", "Datastore.Audit")
 
 

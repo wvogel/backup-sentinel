@@ -16,7 +16,6 @@ from app.services.proxmox_progress import APP_TIMEZONE
 
 PAUSE_MIN, PAUSE_MAX = 15, 1440
 MAINTENANCE_MIN, MAINTENANCE_MAX, MAINTENANCE_DEFAULT = 15, 1440, 120
-PAUSE_CHOICES = (30, 60, 120, 240)
 
 
 def _live(row: Mapping[str, Any], now: datetime) -> bool:
