@@ -2858,7 +2858,7 @@ details[open] > .encryption-alert-summary::before {
   --tip-accent: #7dd3fc;
   position: fixed;
   z-index: 1000;
-  max-width: min(440px, calc(100vw - 16px));
+  max-width: min(480px, calc(100vw - 16px));
   font-size: 0.75rem;
   font-weight: 400;
   line-height: 1.45;
@@ -2909,8 +2909,9 @@ details[open] > .encryption-alert-summary::before {
 .tooltip-float .tip-head:last-child { margin-bottom: -8px; border-bottom: 0; }
 /* Label, then the value. A section's rows (static/js/common.js) put meter and parts in columns of their own
    (2 to 6), so they line up from row to row; every other value spans them all. */
-.tooltip-float .tip-grid { display: grid; grid-template-columns: minmax(0, max-content) repeat(4, max-content) 1fr; gap: 2px 14px; }
-.tooltip-float .tip-k { grid-column: 1; color: #94a3b8; }
+/* The names keep to one line: a wrapped first column makes the whole card taller than its values need. */
+.tooltip-float .tip-grid { display: grid; grid-template-columns: max-content repeat(4, max-content) 1fr; gap: 2px 14px; }
+.tooltip-float .tip-k { grid-column: 1; color: #94a3b8; white-space: nowrap; }
 .tooltip-float .tip-v { grid-column: 2 / -1; color: #f8fafc; font-weight: 500; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .tooltip-float .tip-v.is-cols { display: contents; }
 .tooltip-float .tip-v.is-cols > .tip-meter { align-self: center; margin-right: 0; }

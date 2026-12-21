@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.63.3] - 2026-12-21
+
+### Fixed
+
+- **A tooltip's first column no longer wraps.** In a wide card (a datastore with a running verify and its volumes) the names "Full by PBS", "Full by trend", "Last GC" and "Next GC" broke into two lines each and made the card taller than its values need. The names keep to one line; the card may be 480 px wide instead of 440.
+
+
 ## [v4.63.2] - 2026-12-21
 
 ### Changed
