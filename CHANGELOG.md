@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.62.1] - 2026-12-21
+
+### Fixed
+
+- **A tall tooltip stays inside the window.** One that fits neither above nor below its element (a datastore with a running verify and its volumes) ran off the lower edge; the usage chart made it taller still.
+- **A backup's written size is its own run's only.** Where the log of the nearest run was not read, the size of a neighbouring run of the same guest is no longer shown.
+
+
 ## [v4.62.0] - 2026-12-21
 
 ### Changed

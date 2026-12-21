@@ -84,6 +84,15 @@ class BackupWrittenTests(unittest.TestCase):
         self.assertNotIn("written", other)
         self.assertNotIn("written", running)
 
+    def test_a_run_without_a_size_never_lends_its_neighbours(self) -> None:
+        bar = self.bar()
+        runs = [
+            {"guest_type": "qemu", "vmid": 103, "started_at": bar["start"], "transferred_bytes": None},
+            {"guest_type": "qemu", "vmid": 103, "started_at": bar["start"] + timedelta(minutes=8), "transferred_bytes": 9},
+        ]  # fmt: skip
+        dryrun._backups_written([bar], runs)
+        self.assertNotIn("written", bar)
+
     def test_tooltip_says_what_was_written(self) -> None:
         tip = timeline_view._real_tip(self.bar(written=5 * 1024**3), ZoneInfo("Europe/Berlin"))
         self.assertIn("5 GiB", tip)

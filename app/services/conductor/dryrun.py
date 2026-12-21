@@ -721,22 +721,21 @@ WRITTEN_MATCH = timedelta(minutes=10)
 
 def _backups_written(real: list[dict[str, Any]], runs: Iterable[Mapping[str, Any]]) -> None:
     """Give each ended backup of this cluster what it transferred, as its vzdump log counted it (`written`,
-    bytes): the stored run of the same guest that started closest, within WRITTEN_MATCH. Left out where the
-    log was not read, for another cluster's guest and while it runs."""
-    by_group: dict[str, list[tuple[datetime, int]]] = {}
+    bytes): the stored run of the same guest that started closest, within WRITTEN_MATCH. Left out where that
+    run's log was not read (never a neighbouring run's size instead), for another cluster's guest and while it
+    runs."""
+    by_group: dict[str, list[tuple[datetime, int | None]]] = {}
     for run in runs:
-        if run.get("transferred_bytes") is None:
-            continue
         group = f"{'ct' if run['guest_type'] == 'lxc' else 'vm'}/{run['vmid']}"
-        by_group.setdefault(group, []).append((run["started_at"], int(run["transferred_bytes"])))
+        by_group.setdefault(group, []).append((run["started_at"], run.get("transferred_bytes")))
     for bar in real:
         if bar["kind"] != "backup" or bar.get("written") is not None or bar.get("end") is None:
             continue
         if bar.get("guest_cluster") or not bar.get("guest"):
             continue
         near = [(abs(at - bar["start"]), size) for at, size in by_group.get(bar["group"], ())]
-        if near and (best := min(near))[0] <= WRITTEN_MATCH:
-            bar["written"] = best[1]
+        if near and (best := min(near, key=lambda hit: hit[0]))[0] <= WRITTEN_MATCH and best[1] is not None:
+            bar["written"] = int(best[1])
 
 
 def timeline(

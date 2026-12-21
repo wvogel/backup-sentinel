@@ -874,7 +874,10 @@ window.copyText = copyText;
     const left = Math.min(Math.max(8, centre - w / 2), window.innerWidth - w - 8);
     const above = r.top - h - gap;
     tip.style.left = left + "px";
-    tip.style.top = (above >= 8 ? above : r.bottom + gap) + "px";
+    // Above the element; below it where there is no room above; a tall one that fits neither way stays inside
+    // the window (it then covers the element: it takes no pointer).
+    const below = Math.max(8, Math.min(r.bottom + gap, window.innerHeight - h - 8));
+    tip.style.top = (above >= 8 ? above : below) + "px";
   }
 
   function hide() {
