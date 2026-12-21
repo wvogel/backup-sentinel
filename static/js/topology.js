@@ -150,17 +150,54 @@
     }
   }
 
-  // PVE storages running backups write to: the guests' recent backup
-  // storages, for the rows the progress poll marks as running.
+  // PVE storages running backups write to, each with the guests writing ("NAME vm/102"): the guests'
+  // backup storages, for the rows the progress poll marks as running.
   function activeStorages(root) {
-    var result = new Set();
+    var result = new Map();
     var data = root.querySelector(".topology-vm-storages");
     if (!data) return result;
     var byVmid = JSON.parse(data.textContent || "{}");
     document.querySelectorAll("#vm-table tbody tr.is-running[data-vmid]").forEach(function (tr) {
-      (byVmid[tr.dataset.vmid] || []).forEach(function (s) { result.add(s); });
+      var guest = (tr.dataset.vmName ? tr.dataset.vmName + " " : "") + (tr.dataset.guestType === "lxc" ? "ct" : "vm") + "/" + tr.dataset.vmid;
+      (byVmid[tr.dataset.vmid] || []).forEach(function (s) {
+        if (!result.has(s)) result.set(s, []);
+        result.get(s).push(guest);
+      });
     });
     return result;
+  }
+
+  // The datastore that receives right now says so: its row is tinted from the box's left edge, where
+  // the arrow arrives, and names the guest being backed up (several: their number) in place of its
+  // chips. A datastore a running sync pulls into is tinted too; its sync row already says what runs.
+  function markReceivers(root, edges, active) {
+    root.querySelectorAll(".topo-store.is-receiving").forEach(function (el) { el.classList.remove("is-receiving", "has-rx"); });
+    root.querySelectorAll(".topo-store-rx").forEach(function (el) { el.remove(); });
+    var guests = new Map();
+    edges.forEach(function (edge) {
+      var writing = edge.kind === "primary" && active.get(edge.storage_id);
+      if (!writing && edge.state !== "running") return;
+      var store = root.querySelector('.topo-store[data-node="' + edge.to + '"]');
+      if (!store) return;
+      if (!guests.has(store)) guests.set(store, []);
+      (writing || []).forEach(function (guest) { if (guests.get(store).indexOf(guest) === -1) guests.get(store).push(guest); });
+    });
+    guests.forEach(function (list, store) {
+      var box = store.closest(".topo-server"), text = store.querySelector(".topo-store-text");
+      store.classList.add("is-receiving");
+      if (box) {
+        var b = box.getBoundingClientRect(), r = store.getBoundingClientRect();
+        store.style.setProperty("--rx-left", -(r.left - b.left - 1) + "px");
+        store.style.setProperty("--rx-right", -(b.right - r.right - 1) + "px");
+      }
+      if (!list.length || !text) return;
+      store.classList.add("has-rx");
+      var line = document.createElement("div");
+      line.className = "topo-store-rx";
+      line.textContent = list.length === 1 ? list[0] : T("topology.backups_running").replace("{count}", list.length);
+      var name = text.querySelector(".topo-store-name");
+      text.insertBefore(line, name ? name.nextSibling : null);
+    });
   }
 
   // Many columns: narrow the gaps step by step until the diagram fits.
@@ -212,6 +249,7 @@
       gapBefore: function (i) {
         return i > 0 ? (cols[i - 1].right + cols[i].left) / 2 : cols[i].left - GAP;
       },
+      rect: rect,
       anchor: function (id) {
         var el = root.querySelector('[data-node="' + id + '"]');
         if (!el) return null;
@@ -219,6 +257,7 @@
         var b = rect(boxEl);
         var col = el.closest(".topology-col");
         b.box = boxEl;
+        b.store = el.classList.contains("topo-store") ? el : null;
         b.cx = (b.left + b.right) / 2;
         b.cy = (b.top + b.bottom) / 2;
         b.col = cols.findIndex(function (c) { return c.el === col; });
@@ -240,7 +279,7 @@
       var g = byKey[key];
       if (!g) {
         g = byKey[key] = { a: a, b: b, kind: edge.kind, back: edge.back, span: edge.span, state: edge.state, active: false,
-          mbit: edge.mbit, rate: edge.rate, vms: 0 };
+          mbit: edge.mbit, rate: edge.rate, vms: 0, rx: [] };
         groups.push(g);
       }
       // Several datastores between two boxes share one arrow: its slowest line, all their guests.
@@ -248,6 +287,8 @@
       g.vms += edge.vms || 0;
       if ((RANK[edge.state] || 0) > (RANK[g.state] || 0)) g.state = edge.state;
       g.active = g.active || isActive;
+      // The datastores of the target box that receive right now: one alone is what the arrow aims at.
+      if (isActive && b.store && g.rx.indexOf(b.store) === -1) g.rx.push(b.store);
       g.span = Math.max(g.span, edge.span);
     });
     return groups;
@@ -316,6 +357,11 @@
     var top = Math.max(a.top, b.top), bottom = Math.min(a.bottom, b.bottom);
     if (bottom - top >= headHalf(width) * 2) {
       var y = (top + bottom) / 2;
+      if (g.rx.length === 1) {
+        // One datastore receives: the arrow slides to its row, as far as both boxes reach.
+        var row = geo.rect(g.rx[0]), reach = headHalf(width) + 2;
+        y = Math.max(top + reach, Math.min(bottom - reach, (row.top + row.bottom) / 2));
+      }
       return { points: [[a.right, y], [b.left - tip, y]], end: [b.left, y], dir: [1, 0], width: width };
     }
     var mx = (a.right + b.left) / 2;
@@ -386,9 +432,10 @@
     var edges = JSON.parse(data.textContent || "[]");
     var stacked = getComputedStyle(root).flexDirection === "column";
     while (svg.firstChild) svg.removeChild(svg.firstChild);
+    var active = activeStorages(root);
+    markReceivers(root, edges, active);
     fitGaps(root, stacked);
     equalizeHeights(root, stacked);
-    var active = activeStorages(root);
     var geo = measure(root);
     var gap = parseFloat(getComputedStyle(root).columnGap) || 0;
     var lowest = Math.min.apply(null, geo.boxes.map(function (box) { return box.bottom - box.top; }));

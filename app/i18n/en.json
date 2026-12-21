@@ -493,6 +493,7 @@
   "topology.primary_tooltip": "PVE backs up here directly (storage {storage}, namespace {ns})",
   "common.ago": "{span} ago",
   "common.days_short": "{count} d",
+  "topology.backups_running": "{count} backups",
   "topology.backup_current": "Backup current",
   "topology.of": "{done} of {total}",
   "topology.vms_one": "{count} VM",

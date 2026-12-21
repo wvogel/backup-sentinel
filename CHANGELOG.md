@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.59.0] - 2026-12-21
+
+### Added
+
+- **The diagram shows which datastore receives right now.** While a backup runs, the row of the datastore it writes to is tinted in the running colour from the box's left edge, where the arrow arrives, and names the guest being backed up ("NAME vm/102"; several: "3 backups") in place of its chips. Where one datastore of a box receives, the arrow slides to the height of its row; where several do, it stays in the middle and each row is tinted. A datastore a running sync pulls into is tinted as well. Nothing changes while nothing runs.
+
+
 ## [v4.58.0] - 2026-12-21
 
 ### Changed

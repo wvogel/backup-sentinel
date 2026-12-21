@@ -3567,6 +3567,24 @@ html[data-theme="dark"] .node-filter-button.is-active {
   max-width: 100%;
 }
 
+/* The datastore that receives right now (static/js/topology.js): its row is tinted in the running colour
+   from the box's left edge, where the arrow arrives, fading to the right; the guest being backed up
+   stands in place of its chips. */
+.topo-store.is-receiving { position: relative; isolation: isolate; }
+.topo-store.is-receiving::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  top: -5px;
+  bottom: -5px;
+  left: var(--rx-left, -8px);
+  right: var(--rx-right, -8px);
+  background: linear-gradient(90deg, color-mix(in srgb, var(--running) 32%, transparent), color-mix(in srgb, var(--running) 6%, transparent) 78%, transparent);
+  pointer-events: none;
+}
+.topo-store.has-rx .topo-store-chips { display: none; }
+.topo-store-rx { font-size: 0.72rem; font-weight: 600; line-height: 1.5; color: var(--running); white-space: nowrap; }
+
 /* A datastore Backup Sentinel maintains itself: the shield before its name. */
 .topo-name-gear .conducted-shield { margin: 0; flex: none; }
 /* with the shield the name keeps its line (the box grows with it instead of breaking the name letter by letter) */
