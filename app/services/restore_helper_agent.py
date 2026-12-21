@@ -469,6 +469,54 @@ def _ensure_reachable(ip: str, prefix: int = 24) -> None:
         pass
 
 
+_dhcp_ip = ""  # the one address our dnsmasq hands out, while it runs
+
+
+def unused_legs(addrs: list[str], targets: list[str]) -> list[str]:
+    """The addresses of the sandbox leg ("ip/prefix") nobody is reached from any more: a network of ours that
+    holds none of the guest's addresses. A /32 is a source pinned for one guest address and stays; with no
+    address of the guest known, everything stays."""
+    import ipaddress
+
+    known = []
+    for ip in targets:
+        try:
+            known.append(ipaddress.ip_address(ip))
+        except ValueError:
+            continue
+    out = []
+    for addr in addrs if known else []:
+        try:
+            net = ipaddress.ip_interface(addr).network
+        except ValueError:
+            continue
+        if net.prefixlen < 32 and not any(ip in net for ip in known):
+            out.append(addr)
+    return out
+
+
+def _drop_unused_legs(targets: list[str]) -> None:
+    """Once the guest's own addresses are known (its agent named them, or they were heard) and none lies in
+    the fallback network the helper offered it, that network leaves the leg, with the DHCP server handing it
+    out: the guest did not take it, and a second network on the leg only confuses which address the helper
+    speaks from. A guest that took our DHCP address is probed at it, so its network stays. Never raises."""
+    global _dhcp_ip
+    import ipaddress
+
+    try:
+        out = subprocess.run(
+            ["ip", "-4", "-o", "addr", "show", "dev", SBX_IFACE], capture_output=True, text=True, timeout=3
+        ).stdout
+        for addr in unused_legs(re.findall(r"inet (\d+\.\d+\.\d+\.\d+/\d+)", out), targets):
+            subprocess.run(["ip", "addr", "del", addr, "dev", SBX_IFACE], capture_output=True, timeout=3)
+            if _dhcp_ip and ipaddress.ip_address(_dhcp_ip) in ipaddress.ip_interface(addr).network:
+                _stop_dnsmasq()
+                _dhcp_ip = ""
+            _own_ips_cache.pop(SBX_IFACE, None)
+    except OSError, ValueError, subprocess.SubprocessError:
+        pass
+
+
 def _harden_sandbox() -> None:
     """Per-interface ARP/RPF hardening so the helper's two legs (mgmt on the real
     LAN, sbx on the isolated bridge) can share one IP subnet without ARP flux:
@@ -538,6 +586,7 @@ def probe_targets(targets: list[dict], require_icmp: bool) -> dict:
     # would otherwise make the probe crawl; here the slow network checks all run
     # together in phase 2, so the pass costs ~one timeout, not the sum.
     pending: list[tuple[str, list[int]]] = []
+    _drop_unused_legs([str(t.get("ip")) for t in targets if t.get("ip")])
     for t in targets:
         ip = t.get("ip")
         if not ip:
@@ -627,6 +676,8 @@ def apply_dnsmasq(guest_ip: str, netmask: str, aliases: list[dict]) -> dict:
         return {"ok": False, "dnsmasq_error": f"cannot start dnsmasq: {exc}"}
     if r.returncode != 0:
         return {"ok": False, "dnsmasq_error": (r.stderr or r.stdout or "dnsmasq failed to start").strip()[:400]}
+    global _dhcp_ip
+    _dhcp_ip = guest_ip
     return {"ok": True}
 
 

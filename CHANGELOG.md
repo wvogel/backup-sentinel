@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.54.6] - 2026-12-21
+
+### Changed
+
+- **The restore helper takes its fallback network off the test network once the guest is known elsewhere.**
+  When the guest's agent names its addresses, or the helper hears one, and none of them lies in the fallback
+  network the helper offered over DHCP, that network's address and the DHCP server leave the helper's leg:
+  the guest did not take it, and only the address in the guest's own subnet is left to speak from. A guest
+  that took the DHCP address keeps it, and nothing changes while no address is known.
+
 ## [v4.54.5] - 2026-12-21
 
 ### Fixed

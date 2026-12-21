@@ -134,3 +134,24 @@ def test_the_arp_question_on_the_sandbox_leg_comes_from_the_probes_own_source(mo
     assert f"net.ipv4.conf.{agent.SBX_IFACE}.arp_announce=0" in ran
     assert "net.ipv4.conf.all.arp_announce=0" in ran  # the kernel takes the larger of "all" and the interface
     assert "net.ipv4.conf.mgmt.arp_announce=2" in ran
+
+
+def test_the_fallback_network_leaves_the_leg_once_the_guest_is_known_elsewhere(monkeypatch):
+    legs = ["100.64.0.254/24", "10.0.5.1/32"]
+    assert agent.unused_legs(legs, ["10.0.5.37"]) == ["100.64.0.254/24"]  # the guest kept its own address
+    assert agent.unused_legs(legs, ["100.64.0.200"]) == []  # it took our DHCP address: that network stays
+    assert agent.unused_legs(legs, ["10.0.5.37", "100.64.0.200"]) == []
+    assert agent.unused_legs(legs, []) == []  # nothing known yet: nothing leaves
+    assert agent.unused_legs(["10.0.5.1/24", "100.64.0.254/24"], ["10.0.5.37"]) == ["100.64.0.254/24"]
+
+    ran, stopped = [], []
+
+    class Out:
+        stdout = "2: sbx    inet 100.64.0.254/24 scope global sbx\n2: sbx    inet 10.0.5.1/32 scope global sbx\n"
+
+    monkeypatch.setattr(agent.subprocess, "run", lambda cmd, **kw: ran.append(cmd) or Out())
+    monkeypatch.setattr(agent, "_stop_dnsmasq", lambda: stopped.append(1))
+    monkeypatch.setattr(agent, "_dhcp_ip", "100.64.0.200")
+    agent._drop_unused_legs(["10.0.5.37"])
+    assert ["ip", "addr", "del", "100.64.0.254/24", "dev", "sbx"] in ran
+    assert stopped == [1] and agent._dhcp_ip == ""  # the DHCP server handing that network out goes with it
