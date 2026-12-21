@@ -126,7 +126,7 @@
 
   var paintCount = 0;
 
-  // The bandwidth stands inside the arrow, the guests it carries below it. Both only where the stretch
+  // The bandwidth stands inside the arrow, what flows above it, the guests it carries below it. Each only where the stretch
   // is long enough to hold them.
   function label(group, r, g) {
     var at = levelStretch(r.points);
@@ -141,6 +141,12 @@
       text.setAttribute("y", at.y);
       if (text.getComputedTextLength() > at.len + whole - 8) text.remove();
     }
+    // What flows here, above the arrow: a PVE backup or a PBS sync (pull or push).
+    var kind = node("text", "topo-vms topo-flow", group);
+    kind.textContent = T(g.kind === "primary" ? "topology.flow_backup" : g.push ? "topology.flow_push" : "topology.flow_pull");
+    kind.setAttribute("x", at.x);
+    kind.setAttribute("y", at.y - r.width / 2 - 7);
+    if (kind.getComputedTextLength() > at.len - 4) kind.remove();
     if (g.vms) {
       var sub = node("text", "topo-vms", group);
       sub.textContent = T(g.vms === 1 ? "topology.vms_one" : "topology.vms_other").replace("{count}", g.vms);
@@ -290,12 +296,13 @@
       var g = byKey[key];
       if (!g) {
         g = byKey[key] = { a: a, b: b, kind: edge.kind, back: edge.back, span: edge.span, state: edge.state, active: false,
-          mbit: edge.mbit, rate: edge.rate, vms: 0, rx: [] };
+          mbit: edge.mbit, rate: edge.rate, vms: 0, rx: [], push: true };
         groups.push(g);
       }
       // Several datastores between two boxes share one arrow: its slowest line, all their guests.
       if (edge.mbit && edge.mbit < g.mbit) { g.mbit = edge.mbit; g.rate = edge.rate; }
       g.vms += edge.vms || 0;
+      g.push = g.push && edge.push === true; // "push" only where every sync of the arrow pushes
       if ((RANK[edge.state] || 0) > (RANK[g.state] || 0)) g.state = edge.state;
       g.active = g.active || isActive;
       // The datastores of the target box that receive right now: one alone is what the arrow aims at.
@@ -336,7 +343,11 @@
   function reserveLanes(root, groups) {
     var room = { top: 0, bottom: 0 };
     groups.forEach(function (g) {
-      if (g.lane) room[g.low ? "bottom" : "top"] += headHalf(widthOf(g)) * 2 + LANE_GAP;
+      if (!g.lane) return;
+      // The words on the lane's outer side (guests below a low lane, what flows above a high one) reach
+      // further out than a thin arrow's head: they get their room too, or the card's edge cuts them.
+      var w = widthOf(g), words = Math.max(0, w / 2 + 20 - headHalf(w));
+      room[g.low ? "bottom" : "top"] += headHalf(w) * 2 + LANE_GAP + words;
     });
     var top = room.top ? Math.round(room.top + 6) + "px" : "", bottom = room.bottom ? Math.round(room.bottom + 6) + "px" : "";
     var said = top + "|" + bottom, changed = (root.dataset.lanes || "|") !== said;

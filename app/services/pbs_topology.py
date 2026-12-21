@@ -371,6 +371,7 @@ def build_topology(
             "last_run_state": job["last_run_state"],
             "next_run_at": job["next_run_at"],
             "running_since": job.get("running_since"),
+            "push": job.get("direction") == "push",
             "sentinel": bool(job.get("sentinel")),  # a route Backup Sentinel pulls (conductor/route_lines.py)
             # Where to ask for live progress (cluster page poll).
             "pbs_id": job["pbs_id"],
@@ -390,7 +391,7 @@ def build_topology(
     for e, edge in zip(edges, out_edges[len(primary_edges) :], strict=True):
         edge["span"] = layer[e["dst"]] - layer[e["src"]]
     lines = [
-        {k: e.get(k) for k in ("from", "to", "kind", "state", "back", "minor", "span", "storage_id")}
+        {k: e.get(k) for k in ("from", "to", "kind", "state", "back", "minor", "span", "storage_id", "push")}
         | ({"sync_key": f"{e['pbs_id']}:{e['job_id']}"} if e["kind"] == "sync" else {})
         for e in out_edges
     ]

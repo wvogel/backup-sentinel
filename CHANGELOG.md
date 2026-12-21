@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.63.2] - 2026-12-21
+
+### Changed
+
+- **Above each arrow of the diagram stands what flows there:** "PVE Backup" from the cluster to a datastore, "PBS Pull Sync" (or "PBS Push Sync") between datastores. Like the bandwidth, the words stand only where the arrow is long enough to hold them.
+
+### Fixed
+
+- **The guest count below an arrow that runs under the boxes is no longer cut by the card's edge.** A thin arrow reserved only as much room as its head, less than its words need.
+
+
 ## [v4.63.1] - 2026-12-21
 
 ### Changed

@@ -99,3 +99,18 @@ def test_a_line_skipping_a_column_runs_under_the_boxes():
     assert 'else if (!blocked(g.a, -1) && !blocked(g.b, -1)) g.way = "over";' in script
     assert "if (g.lane && !g.back) {" in script
     assert "points: [[sx, from], [sx, lane], [tx, lane], [tx, to + down * tip]]," in script
+
+
+def test_arrows_say_what_flows():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    script = (root / "static/js/topology.js").read_text(encoding="utf-8")
+    for key in ("topology.flow_backup", "topology.flow_pull", "topology.flow_push"):
+        assert key in script
+        for lang in ("de", "en"):
+            assert f'"{key}"' in (root / "app/i18n" / f"{lang}.json").read_text(encoding="utf-8")
+    # The sync's direction reaches the diagram's lines.
+    assert '"storage_id", "push")' in (root / "app/services/pbs_topology.py").read_text(encoding="utf-8")
+    # A lane's outer words get their room.
+    assert "LANE_GAP + words" in script
