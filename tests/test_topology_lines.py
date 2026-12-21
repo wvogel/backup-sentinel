@@ -87,3 +87,15 @@ def test_ago_says_one_unit_and_never_rounds_up():
         assert ago(None, now) == ""
     finally:
         set_language(DEFAULT_LANGUAGE)
+
+
+def test_a_line_skipping_a_column_runs_under_the_boxes():
+    """It leaves and enters through the lower edges (two bends); above where a box stands below; a line running
+    back keeps the way through the gaps."""
+    from pathlib import Path
+
+    script = (Path(__file__).resolve().parents[1] / "static" / "js" / "topology.js").read_text(encoding="utf-8")
+    assert 'if (!blocked(g.a, 1) && !blocked(g.b, 1)) g.way = "under";' in script
+    assert 'else if (!blocked(g.a, -1) && !blocked(g.b, -1)) g.way = "over";' in script
+    assert "if (g.lane && !g.back) {" in script
+    assert "points: [[sx, from], [sx, lane], [tx, lane], [tx, to + down * tip]]," in script

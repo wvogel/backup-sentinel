@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **The maintenance status of a PBS lists its tasks in columns.** Kind, place, start, how long it has run and what stopping it costs stand at the same place in every row, instead of a wrapped sentence and a second line of explanation per task. The cost is a short word in the colour it gives the light (red: the work is lost or fetched again; yellow: cheaply made up); the sentence stands in its tooltip. The dialog is wider.
+- **An arrow that skips a column runs below the boxes.** It leaves its box downward, runs under all boxes and comes up into its target under the usage ring: two soft bends instead of four, and the arrows between neighbours stay among themselves. Where a box stands below the source or the target, it runs above in the same way; a line running back keeps its way through the gaps.
 
 
 ## [v4.62.1] - 2026-12-21

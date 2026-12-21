@@ -305,13 +305,29 @@
     return groups;
   }
 
-  // Lines skipping a column run above the boxes, or below them when their
-  // target is a lower box of its column (then they cross nothing on the way
-  // up). Decided by the boxes alone, so reserving lane space cannot flip it.
+  // A line skipping a column runs round the boxes on a lane of its own. It leaves its box downward, runs
+  // below all boxes and comes up into its target (`g.way` "under"): the main arrows between neighbours stay
+  // among themselves, and the eye meets them first. Where a box stands below the source or the target in its
+  // column, the same above ("over"); where boxes stand both ways, out and in through the gaps between the
+  // columns ("side": below when the target is a lower box of its column, so it crosses nothing on the way
+  // up). A line running back always goes by the side. Decided by the boxes alone, so reserving lane space
+  // cannot flip it.
   function chooseLanes(groups, geo, stacked) {
+    // A box of the same column on that side of `box` (sign 1: below, -1: above).
+    function blocked(box, sign) {
+      return geo.boxes.some(function (other) {
+        var beside = other.left < box.right - 1 && other.right > box.left + 1;
+        return beside && (sign > 0 ? other.top >= box.bottom - 1 : other.bottom <= box.top + 1);
+      });
+    }
     groups.forEach(function (g) {
       g.lane = !stacked && (g.back || g.span > 1);
-      g.low = g.back || (g.span > 1 && g.b.cy > geo.cols[g.b.col].middle + 2);
+      g.way = "side";
+      if (g.lane && !g.back) {
+        if (!blocked(g.a, 1) && !blocked(g.b, 1)) g.way = "under";
+        else if (!blocked(g.a, -1) && !blocked(g.b, -1)) g.way = "over";
+      }
+      g.low = g.way === "under" || (g.way === "side" && (g.back || (g.span > 1 && g.b.cy > geo.cols[g.b.col].middle + 2)));
     });
   }
 
@@ -354,6 +370,22 @@
       var step = headHalf(width) * 2 + LANE_GAP;
       var lane = g.low ? geo.bottom + LANE_GAP + headHalf(width) + lanes.bottom : geo.top - LANE_GAP - headHalf(width) - lanes.top;
       lanes[g.low ? "bottom" : "top"] += step;
+      if (g.way !== "side") {
+        // Straight out of the source's lower (upper) edge and straight into the target's: two bends. It
+        // arrives under the usage ring, beside the lines that say where the datastore syncs from. Several
+        // such lines at one box stand side by side.
+        var nth = lanes.through++, shift = nth * (headHalf(width) * 2 + 6), down = g.low ? 1 : -1;
+        var ring = b.store && b.store.querySelector(".topo-ring");
+        var rr = ring ? geo.rect(ring) : null;
+        var reach = headHalf(width) + 4;
+        var sx = Math.max(a.left + reach, Math.min(a.right - reach, a.cx - shift));
+        var tx = Math.max(b.left + reach, Math.min(b.right - reach, (rr ? (rr.left + rr.right) / 2 : b.cx) + shift));
+        var from = g.low ? a.bottom : a.top, to = g.low ? b.bottom : b.top;
+        return {
+          points: [[sx, from], [sx, lane], [tx, lane], [tx, to + down * tip]],
+          end: [tx, to], dir: [0, -down], width: width,
+        };
+      }
       var xa = geo.gapAfter(a.col), xb = geo.gapBefore(b.col);
       var clear = headHalf(compact ? 30 : 44) + headHalf(width) + 6, sign = g.low ? 1 : -1;
       // Never past the box it leaves or enters, however low that box is.
@@ -460,7 +492,7 @@
       groups = bundle(edges, geo, active);
       chooseLanes(groups, geo, stacked);
     }
-    var lanes = { top: 0, bottom: 0, side: 0 };
+    var lanes = { top: 0, bottom: 0, side: 0, through: 0 };
     groups.forEach(function (g) { render(svg, g, route(g, geo, stacked, lanes), geo); });
     lightEdges(root, geo);
     if (window.syncAnimations) syncAnimations(); // a redraw runs on, not from zero
