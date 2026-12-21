@@ -1151,13 +1151,29 @@ def _light_line(line: light.LightLine, now: datetime, label: Any = None, pbs: st
         reason = restore_timeline.reason_words(line.cost_key, store, pbs)
         return {"text": t("conductor.restore_gate.light_wait", what=what, reason=reason), "since": "", "cost": ""}
     text = t(f"light.line_{kind}", what=what)
+    # The same in columns (`cols`): what kind, where, since when, how long, what stopping it costs - a short
+    # word in the colour of its weight, the sentence behind it.
+    cols = {"kind": t(f"light.kind_{kind.removeprefix('due_')}"), "what": what, "at": "", "duration": ""}
     if kind.startswith("due_"):
-        when = (
-            t("light.due_at", time=_clock(line.since)) if kind == "due_gc" and line.since and line.since > now else ""
-        )
-        return {"text": text, "since": when, "cost": t("light.cost_due")}
-    since = t("light.since", time=_clock(line.since), duration=format_duration(int((now - line.since).total_seconds())))
-    return {"text": text, "since": since, "cost": t(f"light.cost_{line.cost_key}")}
+        due = kind == "due_gc" and line.since and line.since > now
+        when = t("light.due_at", time=_clock(line.since)) if due else ""
+        cols.update(at=_clock(line.since) if due else "", short=t("light.short_due"), tone="ok")
+        return {"text": text, "since": when, "cost": t("light.cost_due"), "cols": cols}
+    duration = format_duration(int((now - line.since).total_seconds()))
+    since = t("light.since", time=_clock(line.since), duration=duration)
+    cols.update(
+        at=_clock(line.since),
+        duration=duration,
+        short=t(f"light.short_{line.cost_key}"),
+        tone=LIGHT_TONE.get(line.cost_key, "ok"),
+    )
+    return {"text": text, "since": since, "cost": t(f"light.cost_{line.cost_key}"), "cols": cols}
+
+
+# What stopping a running task weighs, in the colour it gives the light (`light._RUNNING`): red for work that
+# is lost or fetched again, yellow for what is cheaply made up; what is only due has none.
+LIGHT_TONE = {"gc": "critical", "restore": "critical", "sync": "critical", "pulled": "critical",
+              "verify": "warning", "prune": "warning", "backup": "warning"}  # fmt: skip
 
 
 def _maintenance_free(found: light.Light, running: list[dict[str, str]], now: datetime) -> str:

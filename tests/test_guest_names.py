@@ -2,7 +2,7 @@
 group's place (PBS, datastore, namespace), never from the bare vmid."""
 
 import unittest
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -146,3 +146,19 @@ class Shown(unittest.TestCase):
         self.assertEqual(text, "Verify store-a/one/web-one vm/100")
         self.assertEqual(page._light_line(LightLine("gc", "store-a", NOW, "gc"), NOW, lambda key: "x")["text"],
                          "Garbage Collection auf store-a")  # fmt: skip
+
+    def test_the_light_lays_a_task_out_in_columns(self) -> None:
+        line = LightLine("verify", "store-a/one/vm/100", NOW - timedelta(minutes=7), "verify", A)
+        cols = page._light_line(line, NOW, lambda key: "web-one vm/100", "pbs-a")["cols"]
+        self.assertEqual((cols["kind"], cols["what"]), ("Verify", "pbs-a | store-a/one/web-one vm/100"))
+        self.assertEqual((cols["duration"], cols["tone"]), ("7 min", "warning"))
+        self.assertRegex(cols["at"], r"^\d\d:\d\d$")
+        gc = page._light_line(LightLine("gc", "store-a", NOW, "gc"), NOW)["cols"]
+        self.assertEqual((gc["kind"], gc["tone"]), ("GC", "critical"))
+        due = page._light_line(LightLine("due_sync", "store-a", NOW, "due"), NOW)["cols"]
+        self.assertEqual((due["kind"], due["at"], due["duration"], due["tone"]), ("Sync", "", "", "ok"))
+        template = (Path(__file__).resolve().parents[1] / "templates" / "_conductor_light.html").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn('class="light-rows"', template)
+        self.assertNotIn("light-lines", template)

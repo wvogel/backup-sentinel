@@ -1003,9 +1003,14 @@ class LightPageTests(unittest.TestCase):
             0
         )
         self.assertIn("<legend>Running now</legend>", dialog)
-        self.assertIn("Garbage collection on pbs-a | store-a", dialog)  # never a datastore without its PBS
-        self.assertRegex(dialog, r"since \d\d:\d\d \(25 min\)")
-        self.assertIn("An abort loses everything", dialog)
+        # one row, its values in columns: kind, place (never a datastore without its PBS), start, how long, cost
+        self.assertRegex(
+            dialog, r'<strong role="cell">GC</strong>\s*<span role="cell" class="light-what">pbs-a \| store-a</span>'
+        )
+        self.assertRegex(dialog, r'class="is-num">\d\d:\d\d</span>\s*<span role="cell" class="is-num">25 min</span>')
+        self.assertIn("status-text-critical", dialog)
+        self.assertIn("starts over", dialog)
+        self.assertIn("An abort loses everything", dialog)  # the sentence: the cost's tooltip
         self.assertNotIn("<form", dialog)
         self.assertNotIn('class="topo-gear"', html)
 

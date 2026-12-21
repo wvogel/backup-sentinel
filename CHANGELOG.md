@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.63.0] - 2026-12-21
+
+### Changed
+
+- **The maintenance status of a PBS lists its tasks in columns.** Kind, place, start, how long it has run and what stopping it costs stand at the same place in every row, instead of a wrapped sentence and a second line of explanation per task. The cost is a short word in the colour it gives the light (red: the work is lost or fetched again; yellow: cheaply made up); the sentence stands in its tooltip. The dialog is wider.
+
+
 ## [v4.62.1] - 2026-12-21
 
 ### Fixed

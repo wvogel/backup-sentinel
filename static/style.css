@@ -6104,16 +6104,25 @@ button.topo-light:hover { transform: none; box-shadow: none; background: var(--p
 .topo-light-yellow { --light-color: var(--warn); }
 .topo-light-red { --light-color: var(--critical); }
 .topo-light-unknown { --light-color: var(--muted); }
-.light-dialog { width: min(560px, calc(100vw - 32px)); }
+.light-dialog { width: min(760px, calc(100vw - 32px)); }
 .light-dialog-body { padding: 14px 16px 16px; display: flex; flex-direction: column; gap: 10px; }
 .light-dialog-body p { margin: 0; }
 .light-state { display: flex; align-items: center; gap: 8px; }
 .light-state .topo-light-dot { width: 12px; height: 12px; }
 .light-box { margin: 0; padding: 6px 12px 10px; border: 1px solid var(--line); border-radius: var(--radius-box); min-width: 0; }
 .light-box legend { padding: 0 6px; font-size: 0.8rem; font-weight: 600; }
-.light-lines { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
-.light-lines li { display: flex; flex-direction: column; gap: 1px; overflow-wrap: anywhere; }
-.light-cost, .light-asof { font-size: 0.8rem; }
+/* The tasks of a PBS in columns: the same value at the same place in every row. */
+.light-rows { display: grid; grid-template-columns: max-content minmax(0, 1fr) repeat(3, max-content); gap: 5px 16px; align-items: baseline; font-size: 0.9rem; }
+.light-row { display: contents; }
+.light-row.is-wide > span { grid-column: 1 / -1; }
+.light-row .is-num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.light-row .light-what { overflow-wrap: anywhere; }
+.light-head > span { font-size: 0.72rem; color: var(--muted); }
+.light-cost { white-space: nowrap; cursor: help; }
+.light-cost.status-text-critical { color: var(--critical); }
+.light-cost.status-text-warning { color: var(--warn); }
+.light-cost.status-text-ok { color: var(--muted); }
+.light-asof { font-size: 0.8rem; }
 
 /* — Backup conductor: switching a datastore to active (takeover) and handing it back —
    The box in the datastore dialog and the two confirm boxes; headings in the border. */

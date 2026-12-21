@@ -20,12 +20,29 @@
     {%- for key, lines in (('running', l.running), ('due', l.due)) if lines %}
     <fieldset class="light-box">
       <legend>{{ t('light.' + key) }}</legend>
-      <ul class="light-lines">
+      {#- One row per task, the same columns in every row: kind, place, start, how long, what stopping it
+          costs (a short word in the colour of its weight; the sentence in its tooltip). #}
+      <div class="light-rows" role="table">
+        <div class="light-row light-head" role="row">
+          <span role="columnheader"></span><span role="columnheader"></span>
+          <span role="columnheader" class="is-num">{{ t('light.col_due' if key == 'due' else 'light.col_since') }}</span>
+          <span role="columnheader" class="is-num">{% if key == 'running' %}{{ t('light.col_duration') }}{% endif %}</span>
+          <span role="columnheader">{{ t('light.col_cost') }}</span>
+        </div>
         {%- for line in lines %}
-        <li><span class="light-what">{{ line.text }}{% if line.since %} <span class="muted">· {{ line.since }}</span>{% endif %}</span>
-          <span class="muted light-cost">{{ line.cost }}</span></li>
+        {%- if line.cols %}
+        <div class="light-row" role="row">
+          <strong role="cell">{{ line.cols.kind }}</strong>
+          <span role="cell" class="light-what">{{ line.cols.what }}</span>
+          <span role="cell" class="is-num">{{ line.cols.at }}</span>
+          <span role="cell" class="is-num">{{ line.cols.duration }}</span>
+          <span role="cell" class="light-cost status-text-{{ line.cols.tone }}" tabindex="0" data-tooltip-title="{{ line.cols.kind }}" data-tooltip="{{ line.cost }}">{{ line.cols.short }}</span>
+        </div>
+        {%- else %}
+        <div class="light-row is-wide" role="row"><span role="cell">{{ line.text }}</span></div>
+        {%- endif %}
         {%- endfor %}
-      </ul>
+      </div>
     </fieldset>
     {%- endfor %}
     {%- for note in l.notes %}<p class="muted">{{ note }}</p>{% endfor %}
