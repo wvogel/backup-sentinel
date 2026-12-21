@@ -678,7 +678,13 @@ def _failure_diag(server: Any, plan: RunPlan, agent_note: Any = None) -> str | N
         diag_ips = [ip for ip, _ in (nics or [])]
         if not diag_ips and plan.primary_ip:
             diag_ips = [plan.primary_ip]
-        sbx = server.probe_netdiag(plan.helper_vmid, diag_ips, restore_vmid=plan.restore_vmid, ports=plan.tcp_ports)
+        sbx = server.probe_netdiag(
+            plan.helper_vmid,
+            diag_ips,
+            restore_vmid=plan.restore_vmid,
+            ports=plan.tcp_ports,
+            guest_type=plan.guest_type,
+        )
         if sbx:
             parts.append(sbx)
     except Exception as exc:

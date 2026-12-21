@@ -930,6 +930,35 @@ def test_probe_netdiag_captures_sbx_arp_and_ping_state():
     assert "ICMP       no answer" in out
 
 
+def test_probe_netdiag_asks_a_restored_container_itself():
+    """A container has no `qm config`: its own config, whether it runs and the addresses inside it."""
+    srv = _server({"/nodes": [{"node": "r1", "status": "online"}]})
+    asked = []
+
+    def fake_run(cmd):
+        asked.append(cmd)
+        if "pct config 9000" in cmd:
+            return "net0: name=eth0,bridge=vmbr9,hwaddr=BC:24:11:00:00:01,ip=10.250.10.6/24,tag=900"
+        if "pct status 9000" in cmd:
+            return "status: running"
+        if "pct exec 9000 -- ip -4 -o addr show" in cmd:
+            return "1: lo    inet 127.0.0.1/8 scope host lo\n3: eth0.100    inet 10.250.10.6/24 scope global eth0.100"
+        if "vlan show" in cmd:
+            return "port vlan-id\nveth9000i0 900 PVID Egress Untagged\n 2-899"
+        if "brif" in cmd:
+            return "veth9001i0\nveth9000i0"
+        return ""
+
+    srv.ssh.run = fake_run
+    out = srv.probe_netdiag(9001, ["10.250.10.6"], restore_vmid=9000, guest_type="lxc")
+    assert not any("qm config" in c for c in asked)
+    assert "name=eth0, bridge=vmbr9" in out
+    assert "state      running" in out
+    assert "inside     eth0.100 10.250.10.6/24" in out
+    assert "veth9000i0: 2–899, 900 (PVID, untagged)" in out  # the bridge's own ports, not the host's first 300 lines
+    assert any("master vmbr9" in c for c in asked)
+
+
 def test_probe_netdiag_empty_without_helper():
     srv = _server({})
     assert srv.probe_netdiag(0, ["10.0.0.1"]) == ""

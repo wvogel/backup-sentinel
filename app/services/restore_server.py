@@ -2514,9 +2514,12 @@ class RestoreServer:
         restore_vmid: int | None = None,
         ports: list[int] | None = None,
         iface: str = "sbx",
+        guest_type: str = "qemu",
     ) -> str:
         """Why a probe couldn't reach the guest, captured over host SSH (``pct
-        exec`` / ``qm config`` — no helper credentials), for the run log:
+        exec`` / ``qm config`` — no helper credentials), for the run log. A restored container is asked
+        itself as well: whether it runs and which addresses its interfaces carry inside (an interface
+        named like ``eth0.100`` is a VLAN the container tags itself).
 
         - the isolated **sandbox bridge** state (does it exist/is it up) and the
           NICs attached to it — the helper veth and the restored VM's tap must
@@ -2536,10 +2539,22 @@ class RestoreServer:
         cmds = [
             ("bridge", f"ip -br link show {bridge}"),
             ("bridge ports", f"ls /sys/class/net/{bridge}/brif 2>/dev/null || echo none"),
-            # Compressed ranges, all ports — the formatter keeps only this bridge's.
-            ("bridge vlans", "bridge -c vlan show 2>/dev/null | head -300"),
+            # Compressed ranges, this bridge's ports only: the whole host's table is cut off on a host with
+            # many ports before the sandbox ports are reached.
+            (
+                "bridge vlans",
+                f"for p in $(bridge -o link show master {bridge} | cut -d: -f2 | cut -d@ -f1); do"
+                " bridge -c vlan show dev $p; done 2>/dev/null | head -300",
+            ),
         ]
-        if restore_vmid:
+        if restore_vmid and guest_type == "lxc":
+            g = int(restore_vmid)
+            cmds += [
+                ("vm nic", f"pct config {g} | grep -E '^net[0-9]' || true"),
+                ("guest state", f"pct status {g}"),
+                ("guest addr", f"pct exec {g} -- ip -4 -o addr show"),
+            ]
+        elif restore_vmid:
             cmds.append(("vm nic", f"qm config {int(restore_vmid)} | grep -E '^net[0-9]' || true"))
         cmds += [
             ("sbx addr", f"pct exec {h} -- ip -4 -o addr show dev {shlex.quote(iface)}"),

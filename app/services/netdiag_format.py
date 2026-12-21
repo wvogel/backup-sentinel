@@ -115,6 +115,14 @@ def format_netdiag(parts: list[tuple[str, str]]) -> str:
         for nic in nics or ["no NIC configured"]:
             key, _, rest = nic.partition(": ")
             row(key if rest else "nic", ", ".join(rest.split(",")) if rest else key)
+        if "guest state" in by:
+            v = by["guest state"]
+            row("state", v if _is_err(v) else v.removeprefix("status:").strip() or "unknown")
+        if "guest addr" in by:
+            v = by["guest addr"]
+            # `ip -4 -o addr show`: "2: eth0    inet 10.0.0.5/24 …"; the loopback says nothing
+            inside = [f"{i} {a}" for i, a in re.findall(r"\d+:\s+(\S+)\s+inet (\S+)", v) if i != "lo"]
+            row("inside", ", ".join(inside) if inside else (v if _is_err(v) else "no address on any interface"))
         lines.append("")
 
     if "sbx addr" in by or "routes" in by:

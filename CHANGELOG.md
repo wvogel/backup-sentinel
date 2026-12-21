@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.54.3] - 2026-12-21
+
+### Fixed
+
+- **The network diagnosis of a failed restore test said nothing about a restored container.** It asked the
+  container's NIC with the VM command ("no NIC configured") and read the VLAN table of the whole host, cut
+  off before the test network's ports on a host with many. It now reads the container's own config, whether
+  it runs and which addresses its interfaces carry inside (an interface like `eth0.100` is a VLAN the
+  container tags itself), and the VLAN table of the test network's ports only.
+
 ## [v4.54.2] - 2026-12-21
 
 ### Changed
