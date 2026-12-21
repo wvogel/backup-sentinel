@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.63.5] - 2026-12-21
+
+### Fixed
+
+- **A group's running verify no longer times its later snapshots by the first one.** PBS reads a chunk once per task: the first snapshot it takes (the newest) is read whole, every later one only where it differs. v4.63.4 took the median of all snapshots through, the whole first one included - right after it, that was the first one's time for each of the rest. Measured on 39 verifies (303 later snapshots): a later snapshot takes about a minute whether the first took one minute or ten hours, so it is a time of its own and no share of the first. The end is now: the first snapshot by its volumes, each later one at what the later ones of this task took, else at what the datastore's last verifies showed, else 70 seconds.
+
+
 ## [v4.63.4] - 2026-12-21
 
 ### Fixed

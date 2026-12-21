@@ -296,36 +296,55 @@ def settle_group(task: dict[str, Any], host: str | None, state: Any = None) -> N
 
         done = len(progress.get("history") or [])
         total = done + 1 + sum(1 for snap in snaps if open_(snap))
+        place = (host, str(task["store"]))
+        if took := _later_seconds(progress):  # what a later snapshot costs here: remembered for the next task
+            from statistics import median
+
+            _later_seen[place] = median(took)
         progress["checked"] = {
             "done": done,
             "total": total,
             "skipped": max(0, int(progress.get("total") or 0) - total),
+            "each": _later_seen.get(place),
         }
     except Exception:  # the display never fails for a count
         return
 
 
-def group_eta(progress: dict[str, Any], now: datetime) -> datetime | None:
-    """When a group's verify ends: what the snapshots through took each (their median), for the one being read
-    and each one really still ahead. While none is through, the one being read by its volumes and each later
-    one at `estimates.EXTRA_SHARE` of it, as the planner assumes. None where neither is known."""
-    from statistics import median
+# What each FURTHER snapshot of a group's verify costs. PBS reads a chunk once per task: the first snapshot it
+# takes (the newest) is read whole, every later one only where it differs. Measured on 39 verifies of four
+# clusters (2026-12-21, 303 later snapshots): about a minute each (median 54 to 72 s, some 8 GiB read) whether the
+# first one took one minute or ten hours - a fixed time, not a share of the first (5 % of it was five times too
+# little at the median, 25 % between a quarter and nine times the truth). The task's own later snapshots say
+# it best (the second one alone: 0.35 to 1.5 times the truth); until one is through, what the datastore's
+# last tasks showed, else this.
+LATER_SNAPSHOT_S = 70.0
+_later_seen: dict[tuple[str, str], float] = {}
 
-    from app.services.conductor import estimates
+
+def _later_seconds(progress: dict[str, Any]) -> list[float]:
+    """What the snapshots after the first took in this task (the first is read whole and says nothing here)."""
+    return [float(h["seconds"]) for h in (progress.get("history") or [])[1:] if h.get("seconds")]
+
+
+def group_eta(progress: dict[str, Any], now: datetime) -> datetime | None:
+    """When a group's verify ends: the first snapshot by its volumes, each later one - the one being read and
+    the ones really still ahead - at what the later ones of this task took (their median), else at what the
+    datastore's last tasks showed, else LATER_SNAPSHOT_S. None while the first is read and its end not known."""
+    from statistics import median
 
     checked = progress["checked"]
     ahead = max(0, checked["total"] - checked["done"] - 1)
+    took = _later_seconds(progress)
+    each = median(took) if took else float(checked.get("each") or LATER_SNAPSHOT_S)
+    if not progress.get("history"):  # the first one: read whole
+        view = verify_volumes(progress, now)
+        if view is None or view.get("eta") is None:
+            return None
+        return view["eta"] + timedelta(seconds=ahead * each)
     began = next((v.get("started") for v in progress.get("volumes") or [] if v.get("started")), None)
     spent = max(0.0, (now - began).total_seconds()) if began else 0.0
-    took = [float(h["seconds"]) for h in progress.get("history") or [] if h.get("seconds")]
-    if took:
-        each = median(took)
-        return now + timedelta(seconds=max(0.0, each - spent) + ahead * each)
-    view = verify_volumes(progress, now)
-    if view is None or view.get("eta") is None:
-        return None
-    left = (view["eta"] - now).total_seconds()
-    return view["eta"] + timedelta(seconds=ahead * estimates.EXTRA_SHARE * (spent + left))
+    return now + timedelta(seconds=max(0.0, each - spent) + ahead * each)
 
 
 def _group_lines(progress: dict[str, Any], now: datetime, started: datetime | None) -> list[str]:

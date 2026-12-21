@@ -181,13 +181,31 @@ class VerifyViewTest(unittest.TestCase):
     def test_a_groups_verify_counts_only_what_it_really_checks(self):
         task, started = self._group_task(1)
         progress = task["progress"]
-        self.assertEqual(progress["checked"], {"done": 1, "total": 5, "skipped": 26})
+        self.assertEqual(progress["checked"], {"done": 1, "total": 5, "skipped": 26, "each": None})
         lines = activity.verify_volume_lines(progress, NOW, started)
         self.assertEqual(lines[0], "Gesamt: ⟦20 run⟧ 20 % · 1 von 5 Sicherungen geprüft")
         self.assertIn("Übersprungen: 26 Sicherungen, schon geprüft", lines)
         self.assertEqual(lines[-1], "danach: ⟦0⟧ 3 Sicherungen offen")
-        # 3 min a snapshot: 2 min left of the one being read and 3 ahead - not 30 more as PBS's 1/31 says.
-        self.assertEqual(activity.group_eta(progress, NOW), NOW + timedelta(seconds=120 + 3 * 180))
+        # Only the first is through: it was read whole and says nothing about the later ones. Each of those
+        # (the one being read, 60 s in, and 3 ahead) at the measured default - not 30 more as PBS's 1/31 says.
+        each = activity.LATER_SNAPSHOT_S
+        self.assertEqual(activity.group_eta(progress, NOW), NOW + timedelta(seconds=each - 60 + 3 * each))
+
+    def test_later_snapshots_are_timed_by_the_later_ones_through_not_by_the_first(self):
+        task, _started = self._group_task(3)
+        progress = task["progress"]
+        progress["history"][0]["seconds"] = 3600.0  # the first: read whole
+        progress["history"][1]["seconds"], progress["history"][2]["seconds"] = 40.0, 50.0
+        activity._later_seen.clear()
+        task["progress"].pop("checked")
+        from types import SimpleNamespace as NS
+
+        state = NS(snaps={("pbs", "store-a", "", "vm/100"): self._snaps(task)}, datastores=[])
+        activity.settle_group(task, "pbs", state)
+        self.assertEqual(progress["checked"]["each"], 45.0)  # remembered for the datastore's next task
+        # 45 s each: the one being read is 60 s in (nothing left of it), one more ahead
+        self.assertEqual(activity.group_eta(progress, NOW), NOW + timedelta(seconds=45))
+        activity._later_seen.clear()
 
     def test_an_outdated_verification_counts_as_ahead(self):
         from types import SimpleNamespace as NS
@@ -200,7 +218,9 @@ class VerifyViewTest(unittest.TestCase):
         ]
         state = NS(snaps={key: snaps}, datastores=[NS(key=("pbs", "store-a"), verify_recheck_days=90)])
         activity.settle_group(task, "pbs", state)
-        self.assertEqual(task["progress"]["checked"], {"done": 1, "total": 31, "skipped": 0})
+        self.assertEqual(
+            task["progress"]["checked"] | {"each": None}, {"done": 1, "total": 31, "skipped": 0, "each": None}
+        )
 
     def _snaps(self, task):
         from types import SimpleNamespace as NS
