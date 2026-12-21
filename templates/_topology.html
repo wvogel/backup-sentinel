@@ -122,7 +122,7 @@
             {#- Mark, where it comes from, how long ago: three columns that line up from row to row (the
                 exact time is in the tooltip). #}
             <span class="topo-sync-icon" aria-hidden="true">{{ state_icons[e.state] }}</span>
-            <span class="topo-sync-from"><span class="nowrap">{{ e.source_server }} |</span> <span class="nowrap">{{ e.source_store }}{% if e.from_ns %} | {{ e.from_ns }}{% endif %}</span></span>
+            <span class="topo-sync-from"><span class="nowrap">{{ e.source_server }} |</span> <span class="nowrap">{{ e.source_store }}{% if e.from_ns %} |{% endif %}</span>{% if e.from_ns %} <span class="nowrap">{{ e.from_ns }}</span>{% endif %}</span>
             <span class="topo-sync-when">{% if e.running_since %}{{ t('topology.running_short', when=e.running_since|datetime_local('%H:%M')) }}{% else %}{{ e.last_run_at|ago if e.last_run_at else t('common.never') }}{% endif %}</span>
           </div>
           {%- endfor %}

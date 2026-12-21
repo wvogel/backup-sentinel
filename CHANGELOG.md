@@ -15,6 +15,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Beside PBS's full-date estimate stands Backup Sentinel's own, from the last two weeks.** PBS draws its line through the whole month; a fresh burst or a recent prune tells in the short one first. A datastore's tooltip names both ("Full by PBS", "Full by trend", or "not in sight" where the two weeks do not fill it) and the chart draws both lines, PBS's dotted and the trend dashed in another colour, each named at its end. Warnings still follow PBS's estimate.
 - **An arrow that skips a column runs below the boxes.** It leaves its box downward, runs under all boxes and comes up into its target under the usage ring: two soft bends instead of four, and the arrows between neighbours stay among themselves. Where a box stands below the source or the target, it runs above in the same way; a line running back keeps its way through the gaps.
 
+### Fixed
+
+- **A sync line no longer runs out of a narrow box.** In a diagram of four columns at the page's full width the last box gave way and the source of its sync ("PBS | datastore | namespace") stood out over the right edge; the namespace now wraps on its own.
+
+### Docs
+
+- The screenshots of the README and the user docs are new, taken at the page's content width (1150 px).
+
 
 ## [v4.62.1] - 2026-12-21
 

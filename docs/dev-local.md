@@ -58,8 +58,8 @@ docker compose -f docker-compose.yml -f docker-compose.dev.yml exec -T postgres 
   psql -U backup_reports -d backup_reports < scripts/docs_demo_data.sql
 docker compose -f docker-compose.yml -f docker-compose.dev.yml exec -T backup-sentinel \
   python -c "from app.services import topology_store; topology_store.refresh_all()"
-node scripts/docs_screenshot.mjs http://localhost:8081/ docs/screenshot-overview.png 1280 full en
-node scripts/docs_screenshot.mjs http://localhost:8081/clusters/pve-berlin docs/screenshot-cluster.png 1280 "#vm-table" en
+node scripts/docs_screenshot.mjs http://localhost:8081/ docs/screenshot-overview.png 1150 full en
+node scripts/docs_screenshot.mjs http://localhost:8081/clusters/pve-berlin docs/screenshot-cluster.png 1150 "#vm-table" en
 # German: same with -de file names and "de"
 ```
 
