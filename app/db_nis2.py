@@ -35,7 +35,7 @@ def nis2_guest_rows() -> list[dict[str, Any]]:
                 COALESCE(p.backup_policy_override, v.backup_kind) AS effective_kind,
                 p.backup_policy_override,
                 COALESCE(p.rpo_hours, 24) AS rpo_hours,
-                COALESCE(p.restore_required, TRUE) AS restore_required,
+                (COALESCE(p.restore_required, TRUE) OR COALESCE(p.auto_restore_enabled, FALSE)) AS restore_required,
                 COALESCE(p.restore_cadence, 'half_year') AS restore_cadence
             FROM vms v
             JOIN clusters c ON c.id = v.cluster_id

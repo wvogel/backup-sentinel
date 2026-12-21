@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.55.2] - 2026-12-21
+
+### Fixed
+
+- **A guest that is tested automatically is due by its cadence in the status too.** Two more rules kept such
+  a guest "not overdue" while it stood in the restore queue: the old "no test" restore class (it has had no
+  control since v3.1.0, but its value stayed in the database) and the backup policy "none". The status, the
+  "restore due" count and the NIS2 report now count every guest with the automatic restore test switched on.
+
 ## [v4.55.1] - 2026-12-21
 
 ### Fixed

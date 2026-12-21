@@ -103,7 +103,8 @@ def vm_governance_rows(cluster_id: int | None = None) -> list[dict[str, Any]]:
             COALESCE(p.criticality, 'medium') AS criticality,
             p.backup_policy_override,
             p.restore_interval_days,
-            COALESCE(p.restore_required, TRUE) AS restore_required,
+            -- A guest that is tested automatically wants its test, whatever the old "no test" class says.
+            (COALESCE(p.restore_required, TRUE) OR COALESCE(p.auto_restore_enabled, FALSE)) AS restore_required,
             COALESCE(p.rpo_hours, 24) AS rpo_hours,
             COALESCE(p.notes, '') AS notes,
             COALESCE(p.auto_restore_enabled, FALSE) AS auto_restore_enabled,
@@ -260,7 +261,8 @@ def vm_governance_rows(cluster_id: int | None = None) -> list[dict[str, Any]]:
             key=lambda c: c["name"],
         )
         row["copy_status"], row["verify_status"] = _protection_status(row, now)
-        if row["restore_required"] and status_backup_kind != "none":
+        row["restore_wanted"] = restore_wanted(row)
+        if row["restore_wanted"]:
             # One field governs both: the restore cadence (Turnus) is the due
             # interval — month/quarter/half_year/year → 30/91/182/365 days. The
             # old criticality-based "Restore-Intervall" is gone.
@@ -296,7 +298,7 @@ def vm_governance_rows(cluster_id: int | None = None) -> list[dict[str, Any]]:
             row["restore_due_status"],
             row["restore_age_days"],
             row["restore_interval_days"],
-            required=bool(row["restore_required"]) and status_backup_kind != "none",
+            required=row["restore_wanted"],
         )
     from app.db_restore import active_run_by_vm, latest_run_result_by_vm
 
@@ -338,6 +340,15 @@ def _restore_host_locations() -> set[str]:
         return set(json.loads(raw))
     except ValueError, TypeError:
         return set()
+
+
+def restore_wanted(row: dict[str, Any]) -> bool:
+    """Whether the guest's restore test counts: it is asked for and the guest is backed up — or the guest is
+    tested automatically. The restore queue goes by the automatic switch and the cadence alone, so a guest it
+    tests is never "needs no test" in the status (backup policy "none", a guest that is gone aside)."""
+    if not row["restore_required"]:
+        return False
+    return row["status_backup_kind"] != "none" or (bool(row.get("auto_restore_enabled")) and not row.get("vm_gone"))
 
 
 def is_problem(row: dict[str, Any]) -> bool:
@@ -689,20 +700,10 @@ def vm_backup_sparkline_data(cluster_id: int, days: int = 31) -> dict[int, list[
 def restore_test_coverage(rows: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     if rows is None:
         rows = vm_governance_rows()
-    required = sum(1 for row in rows if row["restore_required"] and row["status_backup_kind"] != "none")
-    tested = sum(
-        1
-        for row in rows
-        if row["restore_required"] and row["status_backup_kind"] != "none" and row["last_restore_tested_at"] is not None
-    )
+    required = sum(1 for row in rows if restore_wanted(row))
+    tested = sum(1 for row in rows if restore_wanted(row) and row["last_restore_tested_at"] is not None)
     overdue = sum(1 for row in rows if row["restore_due_status"] in RESTORE_DUE_STATUSES)
     # A valid test counts: "warning" is only the heads-up before it expires.
-    ok = sum(
-        1
-        for row in rows
-        if row["restore_required"]
-        and row["status_backup_kind"] != "none"
-        and row["restore_due_status"] in ("ok", "warning")
-    )
+    ok = sum(1 for row in rows if restore_wanted(row) and row["restore_due_status"] in ("ok", "warning"))
     pct = (100 * ok) // required if required > 0 else 100  # whole percent, truncated: 100 only when complete
     return {"required": required, "tested": tested, "ok": ok, "overdue": overdue, "pct": pct}

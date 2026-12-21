@@ -202,6 +202,35 @@ class RestoreClassTests(DbTestCase):
         self.assertEqual(row["restore_class"], "none")
         self.assertEqual(row["restore_due_status"], "ok")
 
+    def _set_auto(self) -> None:
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute("UPDATE vm_policies SET auto_restore_enabled = TRUE WHERE vm_id = %s", (self.vm100,))
+            conn.commit()
+
+    def test_weekly_backup_keeps_the_cadence(self) -> None:
+        # The cadence is the due interval for every guest: no longer one for a guest backed up weekly.
+        self._set_cadence("month")
+        db.update_vm_backup_policy(self.vm100, "weekly")
+        db.create_restore_test(self.vm100, (NOW - timedelta(days=40)).date(), "passed", "full", 5)
+        row = self.rows()[100]
+        self.assertEqual((row["restore_interval_days"], row["restore_due_status"]), (30, "critical"))
+
+    def test_automatically_tested_guest_is_due_by_its_cadence(self) -> None:
+        # What the restore queue tests is never "needs no test": neither by the old class nor by backup policy "none".
+        self._set_cadence("month")
+        db.create_restore_test(self.vm100, (NOW - timedelta(days=40)).date(), "passed", "full", 5)
+        for prepare in (
+            lambda: db.update_vm_restore_class(self.vm100, "none"),
+            lambda: (db.update_vm_restore_class(self.vm100, "medium"), db.update_vm_backup_policy(self.vm100, "none")),
+        ):
+            prepare()
+            self.assertEqual(self.rows()[100]["restore_due_status"], "ok")
+            self._set_auto()
+            self.assertEqual(self.rows()[100]["restore_due_status"], "critical")
+            with db.connect() as conn, conn.cursor() as cur:
+                cur.execute("UPDATE vm_policies SET auto_restore_enabled = FALSE WHERE vm_id = %s", (self.vm100,))
+                conn.commit()
+
 
 class ThemeSettingsTests(DbTestCase):
     def test_no_settings_means_no_inline_css(self) -> None:
