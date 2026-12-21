@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.60.1] - 2026-12-21
+
+### Fixed
+
+- **The tint of a receiving datastore ended outside its box.** Its width was measured before the row got its words, so it reached past the box's right edge once the guest's name stood there.
+
+
 ## [v4.60.0] - 2026-12-21
 
 ### Changed

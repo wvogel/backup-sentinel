@@ -183,13 +183,8 @@
       (writing || []).forEach(function (guest) { if (guests.get(store).indexOf(guest) === -1) guests.get(store).push(guest); });
     });
     guests.forEach(function (list, store) {
-      var box = store.closest(".topo-server"), text = store.querySelector(".topo-store-text");
+      var text = store.querySelector(".topo-store-text");
       store.classList.add("is-receiving");
-      if (box) {
-        var b = box.getBoundingClientRect(), r = store.getBoundingClientRect();
-        store.style.setProperty("--rx-left", -(r.left - b.left - 1) + "px");
-        store.style.setProperty("--rx-right", -(b.right - r.right - 1) + "px");
-      }
       if (!list.length || !text) return;
       store.classList.add("has-rx");
       // Behind the chips, in their line (they keep saying how many guests the datastore holds); a
@@ -201,6 +196,18 @@
       var name = text.querySelector(".topo-store-name");
       if (chips) chips.appendChild(line);
       else text.insertBefore(line, name ? name.nextSibling : null);
+    });
+  }
+
+  // The tint of a receiving row reaches from the box's left edge to its right one: measured once the
+  // row has its words and the boxes their final size.
+  function sizeReceivers(root) {
+    root.querySelectorAll(".topo-store.is-receiving").forEach(function (store) {
+      var box = store.closest(".topo-server");
+      if (!box) return;
+      var b = box.getBoundingClientRect(), r = store.getBoundingClientRect();
+      store.style.setProperty("--rx-left", -(r.left - b.left - 1) + "px");
+      store.style.setProperty("--rx-right", -(b.right - r.right - 1) + "px");
     });
   }
 
@@ -440,6 +447,7 @@
     markReceivers(root, edges, active);
     fitGaps(root, stacked);
     equalizeHeights(root, stacked);
+    sizeReceivers(root);
     var geo = measure(root);
     var gap = parseFloat(getComputedStyle(root).columnGap) || 0;
     var lowest = Math.min.apply(null, geo.boxes.map(function (box) { return box.bottom - box.top; }));
