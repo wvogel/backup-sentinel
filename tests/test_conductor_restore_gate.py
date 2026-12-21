@@ -488,6 +488,18 @@ class RunningTasksTest(GateCase):
             with mock.patch.object(restore_gate, "_born", restore_gate._born - restore_gate.REMEMBERED_FOR_S - 1):
                 self.assertIsNone(restore_gate.queue_note(run["id"]))  # long after the start: only real answers
 
+    def test_queue_note_ends_with_the_task_it_names(self):
+        # The queue does not ask while a restore test runs: a waiting test must not go on naming a task
+        # the next tick no longer sees.
+        self.mode("active")
+        self.tick(tasks=[task("gc", ds_key=DSK, upid="UPID:pbs-a:gc")])
+        run = self.queued()
+        restore_gate.check(run, plan_for(), now=NOW)
+        self.assertIsNotNone(restore_gate.queue_note(run["id"]))
+        self.tick(tasks=())
+        restore_gate._tick(engine.last())
+        self.assertIsNone(restore_gate.queue_note(run["id"]))
+
     def test_queue_note_tells_the_last_wait(self):
         self.mode("active")
         self.tick(tasks=self.gc_running())

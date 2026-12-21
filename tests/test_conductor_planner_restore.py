@@ -137,6 +137,17 @@ def test_a_due_gc_on_an_idle_datastore_goes_before_a_waiting_restore_test():
     assert [a.kind for a in plan(st)] == ["start_gc"]
 
 
+def test_a_due_verify_on_a_free_slow_datastore_goes_before_a_waiting_restore_test():
+    open_snaps = {("pbs-a", "store-a", "", "vm/200"): (snap(NOW - timedelta(hours=3)),)}
+    st = state([], datastores=[quiet(slow=True)], snaps=open_snaps, restore_queue=(want(1),))
+    assert restore_verdicts(st)[0].reason == "restore_wait_verify_due"
+    assert [a.kind for a in plan(st)] == ["start_verify"]
+    # nothing to verify: the test starts; a fast datastore runs both side by side
+    assert restore_verdicts(replace(st, snaps={}))[0].reason == "restore_start"
+    fast = replace(st, datastores=(quiet(),))
+    assert restore_verdicts(fast)[0].reason == "restore_start"
+
+
 def test_a_due_gc_on_a_busy_fast_datastore_does_not_hold_the_restore_test():
     # GC due, a backup runs (heavy) -> GC cannot start anyway; the restore test starts beside the backup
     st = state(
@@ -150,14 +161,15 @@ def test_only_the_first_startable_one_occupies():
     assert [(x.run_id, x.reason) for x in v] == [(1, "restore_start"), (2, "restore_wait_busy_slow")]
 
 
-def test_a_chosen_restore_test_keeps_a_slow_verify_back():
+def test_a_due_verify_keeps_its_place_and_a_chosen_restore_test_holds_the_prune():
     snaps = {("pbs-a", "store-a", "", "vm/105"): (vsnap(NOW - timedelta(hours=3), verified=None),)}
     base = state([], datastores=[quiet(slow=True)], snaps=snaps, last_prune={k: NOW for k in snaps})
-    assert kinds(plan(base), "start_verify")  # without the restore test a verify would start
+    assert kinds(plan(base), "start_verify")
     st = replace(base, restore_queue=(want(1),))
-    assert kinds(plan(st), "start_verify") == []
-    # ... and a prune of the restored group waits for it too.
-    pr = replace(base, last_prune={}, restore_queue=(want(1, vmid=105),))
+    assert kinds(plan(st), "start_verify")  # the waiting restore test does not take the verify's place
+    # A chosen restore test (fast datastore: beside the verify) holds the prune of the restored group.
+    pr = replace(base, datastores=(quiet(),), last_prune={}, restore_queue=(want(1, vmid=105),))
+    assert restore_verdicts(pr)[0].reason == "restore_start"
     assert kinds(plan(pr), "prune") == []
 
 

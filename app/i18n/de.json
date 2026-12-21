@@ -2288,6 +2288,7 @@
   "conductor.restore_gate.wait.gc": "GC läuft auf {store}",
   "conductor.restore_gate.wait.prune": "ein Prune dieser Gruppe läuft",
   "conductor.restore_gate.wait.gc_due": "die fällige GC auf {store} geht vor",
+  "conductor.restore_gate.wait.verify_due": "das fällige Verify auf {store} geht vor",
   "conductor.restore_gate.wait.busy_slow": "{store} ist langsam und schon beschäftigt",
   "conductor.restore_gate.wait.conductor_unknown": "der Stand des Ablaufs ist nicht aktuell",
   "conductor.restore_gate.wait.gate_error": "die Prüfung des Ablaufs ist fehlgeschlagen",

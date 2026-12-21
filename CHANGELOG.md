@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.56.0] - 2026-12-21
+
+### Changed
+
+- **Verifies go before restore tests on a slow datastore.** When such a datastore became free, the waiting
+  restore test took it (the queue asks every few seconds, a verify starts once a minute, and the plan judged
+  the test first), so verifies and tests alternated. Now a test waits there while a verify is due and may
+  start ("the due verify on … goes first"); on a fast datastore both still run side by side. A manually
+  started test is not held, as before.
+
+### Fixed
+
+- A waiting restore test no longer names a verify (or another task) as its reason after that task has
+  ended: while a restore test ran, the reasons of the waiting ones stood still.
+
 ## [v4.55.2] - 2026-12-21
 
 ### Fixed

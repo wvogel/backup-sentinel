@@ -1632,6 +1632,7 @@ RESTORE_WAITS = (
     "restore_wait_prune",
     "restore_wait_gc_due",
     "restore_wait_busy_slow",
+    "restore_wait_verify_due",
 )
 
 
@@ -1654,6 +1655,11 @@ def _restore_reason(ctx: _Ctx, want: RestoreWant, d: Datastore) -> str:
         return "restore_wait_gc_due"
     if d.slow and occ.heavy(d.key) and not _restore_waited_long(ctx, want, d):
         return "restore_wait_busy_slow"
+    # A slow datastore that has just become free goes to the verify that is due there, not to the waiting
+    # test: verifies first (the queue asks every few seconds, the tick starts a verify once a minute, so the
+    # test would always win the gap between two verifies). Only while that verify may really start now.
+    if d.slow and _verify_may_start(ctx, d) and _verify_order(ctx, d):
+        return "restore_wait_verify_due"
     return ""
 
 

@@ -186,6 +186,7 @@ _STORE_WIDE = frozenset(
         "restore_wait_gc",
         "restore_wait_gc_due",
         "restore_wait_busy_slow",
+        "restore_wait_verify_due",
     }
 )
 
@@ -616,7 +617,25 @@ def queue_note(run_id: int) -> dict[str, Any] | None:
         kept = _kept_note(run_id)
         if kept is not None:
             return kept
-    return _own_note(run_id)
+    note = _own_note(run_id)
+    if note is not None and _holder_gone(note):
+        return None
+    return note
+
+
+def _holder_gone(note: Mapping[str, Any]) -> bool:
+    """True when the task the note names has ended since: the last tick no longer saw it. The queue asks
+    the gate only while no restore test runs, so during one the answer of a waiting test stands still, and
+    it would go on naming a verify that is long over."""
+    upid = (note.get("holder") or {}).get("upid")
+    with _lock:
+        last = _last_tick
+    if not upid or last is None:
+        return False
+    try:
+        return all(t.upid != upid for t in last[0].state.tasks)
+    except Exception:
+        return False
 
 
 def _own_note(run_id: int) -> dict[str, Any] | None:

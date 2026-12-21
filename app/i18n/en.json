@@ -2288,6 +2288,7 @@
   "conductor.restore_gate.wait.gc": "GC running on {store}",
   "conductor.restore_gate.wait.prune": "a prune of this group is running",
   "conductor.restore_gate.wait.gc_due": "the due GC on {store} goes first",
+  "conductor.restore_gate.wait.verify_due": "the due verify on {store} goes first",
   "conductor.restore_gate.wait.busy_slow": "{store} is slow and already busy",
   "conductor.restore_gate.wait.conductor_unknown": "the conductor's view is not current",
   "conductor.restore_gate.wait.gate_error": "checking with the conductor failed",
