@@ -176,8 +176,8 @@ class RestoreStateTest(unittest.TestCase):
         self.assertEqual(m.restore_state([date(2026, 1, 5), date(2026, 11, 5)], 182, date(2026, 10, 31)), "overdue")
 
     def test_restore_interval(self):
-        self.assertEqual(m.restore_interval_days("half_year", "daily"), 182)
-        self.assertEqual(m.restore_interval_days("month", "weekly"), 365)
+        self.assertEqual(m.restore_interval_days("half_year"), 182)
+        self.assertEqual(m.restore_interval_days("month"), 30)  # the cadence alone, also for a weekly backup
 
 
 class ToneAndVerdictTest(unittest.TestCase):

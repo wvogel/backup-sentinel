@@ -264,9 +264,10 @@ def vm_governance_rows(cluster_id: int | None = None) -> list[dict[str, Any]]:
             # One field governs both: the restore cadence (Turnus) is the due
             # interval — month/quarter/half_year/year → 30/91/182/365 days. The
             # old criticality-based "Restore-Intervall" is gone.
+            # It governs everywhere alike: the restore queue enqueues by the cadence alone, so the status
+            # here must not stretch it (a weekly backed-up guest once counted as due after a year only,
+            # and stood in the queue "not overdue").
             interval_days = cadence_days(row["restore_cadence"])
-            if status_backup_kind == "weekly":
-                interval_days = max(interval_days, 365)
             row["restore_interval_days"] = interval_days
             if row["last_restore_tested_at"] is None:
                 # Never tested: due, but not "critical" — that is reserved for

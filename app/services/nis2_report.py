@@ -107,7 +107,7 @@ def _scope_kpis(
         uncovered += cov.uncovered_seconds
         covs.append((g, cov, ws, we))
         if _in_restore_scope(g, end):
-            interval = m.restore_interval_days(g["restore_cadence"], g["backup_kind"])
+            interval = m.restore_interval_days(g["restore_cadence"])
             state = m.restore_state(tests.get(g["id"], []), interval, ref_date)
             restore[state] += 1
             states[g["id"]] = state
@@ -301,7 +301,7 @@ def _scope_detail(
         state = kpis["restore_states"].get(g["id"])
         if state not in ("overdue", "never"):
             continue
-        interval = m.restore_interval_days(g["restore_cadence"], g["backup_kind"])
+        interval = m.restore_interval_days(g["restore_cadence"])
         past = [d for d in tests.get(g["id"], []) if d <= period.reference_date]
         overdue_days = (period.reference_date - max(past)).days - interval if past else None
         due.append({"vm_name": g["vm_name"], "state": state, "overdue_days": overdue_days})

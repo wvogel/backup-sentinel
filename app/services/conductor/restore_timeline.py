@@ -217,7 +217,8 @@ def shape(
             result = t("conductor.rt_failed") if ok is False else ""
         lines = [f"{t('conductor.restore_gate.what')}: {guest}" + (f" {group}" if group else ""), times]
         if run.get("source_datastore"):
-            lines.append(f"{run.get('source_pbs') or ''}/{run['source_datastore']}".lstrip("/"))
+            host = str(run.get("source_pbs") or "")
+            lines.append(place(names.get(host) or names.get(host.lower()) or host, run["source_datastore"]))
         if result:
             lines.append(result)
         ran.append(

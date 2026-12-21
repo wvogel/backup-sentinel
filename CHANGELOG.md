@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.55.1] - 2026-12-21
+
+### Fixed
+
+- **A guest's restore cadence is its due interval everywhere.** The guests' status and the NIS2 report still
+  stretched it to at least a year for a guest that is backed up weekly, a leftover from the time the
+  interval came from the kind of backup. The restore queue went by the cadence alone, so such a guest stood
+  in the queue as "monthly" and "not overdue" at once. The status, the "restore due" count and the report
+  now reckon with the cadence as set.
+- The tooltip of a restore test in the run diagram names its source as "PBS | datastore" with the PBS's
+  name, not as host/datastore.
+
 ## [v4.55.0] - 2026-12-21
 
 ### Added

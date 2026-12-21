@@ -25,7 +25,6 @@ DEFAULT_RPO_HOURS = 24
 # Weekly-backed-up guests are near stateless: one successful backup in the
 # month is enough. While the month runs, the last one may be this old.
 MONTHLY_GRACE_DAYS = 31
-WEEKLY_MIN_RESTORE_DAYS = 365
 
 # (green from, amber from) — below amber is red. Whole percent.
 RPO_TARGETS = (99, 98)
@@ -81,9 +80,10 @@ def effective_rpo_hours(rpo_hours: int | None, backup_kind: str) -> int:
     return rpo_hours or DEFAULT_RPO_HOURS
 
 
-def restore_interval_days(cadence: str, backup_kind: str) -> int:
-    days = cadence_days(cadence)
-    return max(days, WEEKLY_MIN_RESTORE_DAYS) if backup_kind == "weekly" else days
+def restore_interval_days(cadence: str) -> int:
+    """The days after which a guest's restore test is due again: its cadence alone, as the restore queue and
+    the guests' status reckon (no longer interval for a weekly backed-up guest)."""
+    return cadence_days(cadence)
 
 
 def restore_state(test_dates: list[date], interval_days: int, at: date) -> str:
