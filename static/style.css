@@ -59,6 +59,13 @@
   --accent-ink: #ffffff;
   --sage: #e8edf3;
   --sage-ink: #1e293b;
+  /* One look for every card, ring and bar (see "One look" at the end of this file). */
+  --card-shadow: 0 8px 22px rgb(20 30 60 / 0.07);
+  --card-shine: inset 0 1px 0 rgb(255 255 255 / 0.85);
+  --card-top: color-mix(in srgb, var(--line) 45%, var(--panel));
+  --tile-shadow: 0 3px 10px rgb(20 30 60 / 0.06);
+  --track: color-mix(in srgb, var(--ink) 10%, transparent);
+  --glow: 30%;
 }
 
 html[data-theme="dark"] {
@@ -102,6 +109,11 @@ html[data-theme="dark"] {
   --accent-ink: #1e293b;
   --sage: #444c5a;
   --sage-ink: #eff2f7;
+  --card-shadow: 0 10px 26px rgb(0 0 0 / 0.3);
+  --card-shine: inset 0 1px 0 rgb(255 255 255 / 0.05);
+  --card-top: color-mix(in srgb, var(--line) 72%, var(--ink));
+  --tile-shadow: 0 4px 12px rgb(0 0 0 / 0.26);
+  --glow: 55%;
 }
 
 * {
@@ -2834,9 +2846,16 @@ details[open] > .encryption-alert-summary::before {
 }
 .tooltip-float[data-tone="info"] .tip-icon { font-family: Georgia, "Times New Roman", serif; font-style: italic; }
 .tooltip-float .tip-head:last-child { margin-bottom: -8px; border-bottom: 0; }
-.tooltip-float .tip-grid { display: grid; grid-template-columns: minmax(0, max-content) 1fr; gap: 2px 14px; }
-.tooltip-float .tip-k { color: #94a3b8; }
-.tooltip-float .tip-v { color: #f8fafc; font-weight: 500; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+/* Label, then the value. A section's rows (static/js/common.js) put meter and parts in columns of their own
+   (2 to 6), so they line up from row to row; every other value spans them all. */
+.tooltip-float .tip-grid { display: grid; grid-template-columns: minmax(0, max-content) repeat(4, max-content) 1fr; gap: 2px 14px; }
+.tooltip-float .tip-k { grid-column: 1; color: #94a3b8; }
+.tooltip-float .tip-v { grid-column: 2 / -1; color: #f8fafc; font-weight: 500; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.tooltip-float .tip-v.is-cols { display: contents; }
+.tooltip-float .tip-v.is-cols > .tip-meter { align-self: center; margin-right: 0; }
+.tooltip-float .tip-col { color: #f8fafc; font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tooltip-float .tip-col.is-num { text-align: right; }
+.tooltip-float .tip-col.is-last { grid-column-end: -1; }
 .tooltip-float .tip-section {
   display: flex;
   align-items: baseline;
@@ -2887,6 +2906,7 @@ details[open] > .encryption-alert-summary::before {
 .tip-meter > i { display: block; height: 100%; border-radius: inherit; background: #64748b; }
 .tip-meter[data-state="ok"] > i { background: linear-gradient(90deg, #22c55e, #4ade80); }
 .tip-meter[data-state="bad"] > i { background: linear-gradient(90deg, #ef4444, #f87171); }
+.tip-meter[data-state="warn"] > i { background: linear-gradient(90deg, #f59e0b, #fbbf24); }
 .tip-meter[data-state="run"] > i {
   background: repeating-linear-gradient(115deg, #38bdf8 0 8px, #7dd3fc 8px 16px);
   background-size: 200% 100%;
@@ -3388,12 +3408,9 @@ html[data-theme="dark"] .node-filter-button.is-active {
 
 /* Narrower windows: the arrows give room first (the maintenance light of a PBS has a long German word). */
 @media (min-width: 901px) and (max-width: 1250px) {
-  .topology { gap: 52px; }
+  .topology { gap: 72px; }
 }
 
-/* Room for lines running above or below the boxes. */
-.topology.has-top-lane { padding-top: 22px; }
-.topology.has-bottom-lane { padding-bottom: 22px; }
 
 .topology-lines {
   position: absolute;
@@ -3405,53 +3422,41 @@ html[data-theme="dark"] .node-filter-button.is-active {
   overflow: visible;
 }
 
-/* Lines of the topology (static/js/topology.js). Direct lines are broad
-   pipes, the long way around stays thin. One colour per kind and state for
-   line and arrowhead. At rest a pipe is dimmed and still; while data moves
-   (running backup or sync) it lights up and a soft light streak runs
-   through it, as in a running VM row. */
-/* Each connection is one group (line, arrowhead, moving parts): colour and
-   dimming apply to the group, so line and head never show a seam where
-   they meet. */
-.topo-edge { color: var(--muted); opacity: 0.45; }
-.topo-edge.topo-line-sync.topo-state-ok,
-.topo-edge.topo-line-sync.topo-state-running { color: var(--running); }
+/* Arrows of the topology (static/js/topology.js): outlines only, as thick as their line is fast, the
+   bandwidth standing in the upper line. One colour per kind and state. At rest an arrow is quiet; while
+   data moves (running backup or sync) it takes the running colour and points of light run along it. */
+.topo-edge { color: color-mix(in srgb, var(--muted) 75%, var(--ink)); transition: color 0.18s ease; }
 .topo-edge.topo-line-sync.topo-state-warning { color: var(--warn); }
 .topo-edge.topo-line-sync.topo-state-failed { color: var(--critical); }
-.topo-edge.topo-line-sync.topo-state-never { color: var(--unknown); opacity: 0.3; }
-.topo-edge.topo-lane { opacity: 0.7; }
-.topo-edge.topo-active { color: var(--running); opacity: 1; }
-
-.topo-line {
+.topo-edge.topo-line-sync.topo-state-never { color: var(--unknown); opacity: 0.55; }
+.topo-edge.topo-active,
+.topo-edge.is-lit { color: var(--running); }
+.topo-arrow {
+  fill: color-mix(in srgb, currentColor 8%, transparent);
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linejoin: round;
+}
+.topo-active .topo-arrow { fill: color-mix(in srgb, currentColor 14%, transparent); filter: drop-shadow(0 0 5px color-mix(in srgb, currentColor 45%, transparent)); }
+.topo-rate,
+.topo-vms {
+  text-anchor: middle;
+  font-size: 0.7rem;
+  font-variant-numeric: tabular-nums;
+  fill: var(--muted);
+}
+.topo-rate { dominant-baseline: central; font-weight: 700; fill: var(--ink); }
+/* Points of light, only drawn while data moves. */
+.topo-flow {
   fill: none;
   stroke: currentColor;
-  stroke-linecap: butt;
-  stroke-linejoin: round;
-}
-.topo-head { fill: currentColor; }
-
-/* Moving parts, only drawn while data moves (sized by the script). */
-.topo-sweep {
-  fill: none;
-  stroke: #fff;
-  stroke-linecap: butt;
-  opacity: 0.045;
-  animation: topo-flow var(--sweep-time, 2.4s) linear infinite;
-}
-/* Chevrons of a running backup: cut out of the pipe in the panel colour —
-   dark on the light-blue pipe in dark mode, white on the blue one in light
-   mode — so they read clearly, unlike a faint light streak. */
-.topo-chevron {
-  fill: none;
-  stroke: var(--panel);
   stroke-linecap: round;
-  stroke-linejoin: round;
+  stroke-dasharray: 0.1 16;
+  animation: topo-flow 0.9s linear infinite;
 }
-.topo-active .topo-line.topo-line-sync { animation: topo-flow var(--flow-time, 1s) linear infinite; }
-@keyframes topo-flow { to { stroke-dashoffset: var(--flow-shift, -24px); } }
+@keyframes topo-flow { to { stroke-dashoffset: -16.1; } }
 @media (prefers-reduced-motion: reduce) {
-  .topo-sweep,
-  .topo-active .topo-line.topo-line-sync { animation: none; }
+  .topo-flow { animation: none; }
 }
 
 /* Columns take their content's width; boxes fill their column's width and
@@ -3478,17 +3483,27 @@ html[data-theme="dark"] .node-filter-button.is-active {
 }
 .topology .topo-ring span { background: var(--panel-alt); }
 
-/* Symbol and name in one line, like a PBS's name row. */
+/* The cluster's box: its name row like a PBS's, below it what the arrows start from (label left, figure
+   right, one column each) and how many guests have a current backup as a bar. */
 .topo-cluster {
   display: flex;
-  align-items: center;
+  flex-direction: column;
   justify-content: center;
-  gap: 6px;
-  white-space: nowrap;
+  min-width: 150px;
   padding: var(--pad-box);
   font-size: 0.82rem;
 }
-.topo-cluster strong { font-weight: 600; }
+.topo-facts {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 3px 16px;
+  margin: 0;
+  font-size: 0.76rem;
+}
+.topology.is-fitting .topology-col { flex-shrink: 0; }
+.topo-facts dt { color: var(--muted); white-space: nowrap; }
+.topo-facts dd { margin: 0; text-align: right; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.topo-cluster .bar { margin-top: 6px; }
 
 .topo-server {
   display: flex;
@@ -3644,7 +3659,6 @@ html[data-theme="dark"] .space-dialog {
   .space-bar { grid-column: 1 / -1; order: 3; }
   .space-head > div:nth-child(2) { display: none; }
 }
-}
 
 .topo-ring.ring-warning { --ring: var(--warn); }
 .topo-ring.ring-critical { --ring: var(--critical); }
@@ -3786,11 +3800,13 @@ html[data-theme="dark"] .space-dialog {
 .topo-full.status-text-warning { color: var(--warn); }
 .topo-full.status-text-critical { color: var(--critical); }
 
+/* Mark, source, how long ago: three columns, the same in every row of a datastore. */
 .topo-sync {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: 12px minmax(min-content, 1fr) auto;
+  justify-self: stretch;
   align-items: baseline;
-  gap: 0 5px;
+  gap: 0 6px;
   min-width: 0;
   max-width: 100%;
   font-size: 0.72rem;
@@ -3820,7 +3836,9 @@ html[data-theme="dark"] .space-dialog {
 
 .topo-sync-icon { font-weight: 700; }
 /* A running sync: its progress ring in its line, "running since" on hover. */
-.topo-sync.topo-state-running { align-items: center; flex-wrap: nowrap; }
+.topo-sync.topo-state-running { grid-template-columns: 34px minmax(0, 1fr); align-items: center; }
+.topo-sync-icon { text-align: center; }
+.topo-sync-when { text-align: right; font-variant-numeric: tabular-nums; }
 .topo-state-running .topo-sync-icon,
 .topo-state-running .topo-sync-when { display: none; }
 .topo-sync .topo-ring { width: 34px; height: 34px; }
@@ -6327,3 +6345,117 @@ label.breq-row input[type="text"] { flex: 1 1 220px; min-width: 0; font-weight: 
 .conductor-request-mark svg { width: 13px; height: 13px; }
 .conductor-mini .conductor-request-mark { position: absolute; top: -5px; left: -7px; border-radius: 50%; background: var(--panel); color: var(--running); }
 .conductor-mini .conductor-request-mark svg { width: 12px; height: 12px; }
+
+
+/* — One look for every card, ring and bar —
+   Cards: a soft fall from the panel colour to its darker sister, a lighter upper edge and a shadow that
+   lifts them off the page. Rings: round ends, a faint track, a soft glow. Bars: round, filled with a fall
+   toward their colour. Colours by threshold everywhere: from 80 % the warning colour, from 90 % the
+   critical one. All from the theme's own colours, so a custom theme carries through. */
+.hero-card,
+.summary-card,
+.table-card,
+.dash-section {
+  background: linear-gradient(180deg, var(--panel) 0%, color-mix(in srgb, var(--panel) 55%, var(--panel-alt)) 100%);
+  border-top-color: var(--card-top);
+  box-shadow: var(--card-shadow), var(--card-shine);
+}
+.cluster-stat,
+.topo-cluster,
+.topo-server,
+.store-ring-card,
+.light-box {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--panel-alt) 45%, var(--panel)) 0%, var(--panel-alt) 100%);
+  border-top-color: var(--card-top);
+  box-shadow: var(--tile-shadow), var(--card-shine);
+}
+.topo-cluster,
+.topo-server {
+  border-radius: var(--radius-card);
+  transition: transform 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+}
+.topo-cluster:hover,
+.topo-server:hover {
+  transform: translateY(-2px);
+  border-color: color-mix(in srgb, var(--running) 55%, var(--line));
+  box-shadow: var(--card-shadow), var(--card-shine);
+}
+.topo-server.is-unregistered { background: transparent; box-shadow: none; }
+@media (prefers-reduced-motion: reduce) {
+  .topo-cluster, .topo-server { transition: none; }
+  .topo-cluster:hover, .topo-server:hover { transform: none; }
+}
+
+/* Rings. `--rp` share (0–100), `--rc` colour, `--rt` thickness, `--rr` radius of the line's middle: the
+   arc of a conic gradient with a round cap at its start and its end (none at 0 %). */
+.topo-ring,
+.topo-ring.running-ring::before,
+.store-ring {
+  --rp: var(--p, 0);
+  --rc: var(--ring, var(--ok));
+  --rt: 7px;
+  --rr: 43.3%; /* of the ring's width: half of it less half the line */
+  --cap: calc(var(--rt) / 2 * min(1, var(--rp)));
+  --ra: calc(var(--rp) * 3.6deg);
+  background:
+    radial-gradient(circle at 50% calc(50% - var(--rr)), var(--rc) calc(var(--cap) - 0.6px), transparent var(--cap)),
+    radial-gradient(circle at calc(50% + sin(var(--ra)) * var(--rr)) calc(50% - cos(var(--ra)) * var(--rr)), var(--rc) calc(var(--cap) - 0.6px), transparent var(--cap)),
+    conic-gradient(var(--rc) calc(var(--rp) * 1%), var(--track) 0);
+}
+.topo-ring { box-shadow: 0 0 9px -1px color-mix(in srgb, var(--rc) var(--glow), transparent); }
+.topo-ring.ring-unknown { box-shadow: none; }
+.topo-ring.running-ring { background: none; box-shadow: none; }
+.topo-ring.running-ring::before { --rc: var(--ring, var(--running)); }
+.topo-sync .topo-ring.running-ring::before { --rt: 4px; --rr: 44.1%; }
+.restore-server-card .running-ring { --rt: 7px; }
+.topo-ring.running-ring.is-indeterminate::before { --rp: 25; }
+.store-ring { --rp: var(--pct, 0); --rc: var(--ring-color, var(--ok)); --rt: 11px; --rr: 44%; box-shadow: 0 0 12px -2px color-mix(in srgb, var(--rc) var(--glow), transparent); }
+.store-ring.pl-cpu { --rt: 7px; }
+.store-ring.ring-ctl { box-shadow: none; }
+
+/* Bars. `.bar` is the plain one (a share from 0 to 100 as the width of its span); the others keep their
+   own sizes and take the same track and filling. */
+.bar,
+.store-cap-bar,
+.store-perf-bar,
+.perf-bar,
+.space-bar,
+.pl-bar {
+  --bar: var(--running);
+  border: 0;
+  border-radius: 999px;
+  background: var(--track);
+  overflow: hidden;
+}
+.bar { --bar: var(--ok); height: 7px; }
+.bar.is-warning { --bar: var(--warn); }
+.bar.is-critical { --bar: var(--critical); }
+.store-perf-bar,
+.perf-bar { --bar: var(--accent-fill, var(--accent)); }
+.bar > span,
+.store-cap-bar > span,
+.store-perf-bar > span,
+.perf-bar-fill,
+.space-bar > span,
+.pl-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--bar) 62%, var(--panel)), var(--bar));
+  box-shadow: 0 0 8px color-mix(in srgb, var(--bar) var(--glow), transparent);
+}
+.store-cap-bar.is-warning, .store-cap-bar.is-warn { --bar: var(--warn); }
+.store-cap-bar.is-critical { --bar: var(--critical); }
+
+/* The light of a PBS box: quiet when free, its dot pulsing while the PBS must not be interrupted. */
+.topo-light { border-color: color-mix(in srgb, var(--light-color, var(--line)) 40%, var(--line)); background: color-mix(in srgb, var(--light-color, transparent) 8%, var(--panel)); }
+.topo-light-dot { box-shadow: 0 0 6px color-mix(in srgb, var(--light-color, transparent) var(--glow), transparent); }
+.topo-light-red .topo-light-dot,
+.topo-light-yellow .topo-light-dot { animation: light-pulse 1.8s ease-out infinite; }
+@keyframes light-pulse {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--light-color) 65%, transparent); }
+  100% { box-shadow: 0 0 0 8px transparent; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .topo-light-dot { animation: none; }
+}

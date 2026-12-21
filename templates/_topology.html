@@ -6,14 +6,26 @@
 {% from "_conductor_pbs.html" import dialog as conductor_pbs_dialog with context %}
 {% from "_conductor_light.html" import badge as light_badge, dialog as light_dialog with context %}
 {%- set state_icons = {"ok": "✓", "warning": "!", "failed": "✗", "never": "–", "running": "⟳"} %}
-{%- set top_lane = topology.lines | selectattr("span", "gt", 1) | rejectattr("back") | list %}
-{%- set bottom_lane = topology.lines | selectattr("back") | list %}
-<div class="topology{% if top_lane %} has-top-lane{% endif %}{% if bottom_lane %} has-bottom-lane{% endif %}" data-topology aria-label="{{ t('topology.label') }}">
+<div class="topology" data-topology aria-label="{{ t('topology.label') }}">
   <svg class="topology-lines" aria-hidden="true"></svg>
   <div class="topology-col">
     <div class="topo-cluster" data-node="cluster">
-      {{ dots.pve_icon(cluster) }}
-      <strong>{{ cluster.name }}</strong>
+      <div class="topo-server-name">{{ dots.pve_icon(cluster) }}<span class="topo-name-text">{{ cluster.name }}</span></div>
+      {#- What the arrows start from: how many nodes and guests, and how many of them have a current backup. #}
+      {%- if vm_rows is defined and nodes is defined %}
+      {%- set late = vm_rows | selectattr("backup_severity", "in", ["critical", "warning"]) | list | length %}
+      {%- set bad = vm_rows | selectattr("backup_severity", "equalto", "critical") | list | length %}
+      <dl class="topo-facts">
+        <dt>{{ t('common.nodes') }}</dt><dd>{{ nodes|length }}</dd>
+        <dt>{{ t('common.vms') }}</dt><dd>{{ vm_rows|length }}</dd>
+        {%- if vm_rows %}
+        <dt>{{ t('topology.backup_current') }}</dt><dd>{{ t('topology.of', done=vm_rows|length - late, total=vm_rows|length) }}</dd>
+        {%- endif %}
+      </dl>
+      {%- if vm_rows %}
+      <div class="bar{% if bad %} is-critical{% elif late %} is-warning{% endif %}" role="img" aria-label="{{ t('topology.backup_current') }}: {{ t('topology.of', done=vm_rows|length - late, total=vm_rows|length) }}"><span data-css-width="{{ ((vm_rows|length - late) * 100 // (vm_rows|length)) }}"></span></div>
+      {%- endif %}
+      {%- endif %}
     </div>
   </div>
   {%- for column in topology.columns %}
@@ -38,13 +50,13 @@
       <div class="topo-stores">
         {%- for ds in group.stores %}
         {%- set act = (pbs_activity(group.conn_id, cluster_id=cluster.id) or {}).get('stores', {}).get(ds.store) %}
-        {%- set store_tip %}{% if ds.pct is not none %}{{ t('cluster.datastore_tooltip', store=group.server ~ ' | ' ~ ds.store, used=ds.used_bytes|format_bytes, total=ds.total_bytes|format_bytes, pct=ds.pct) }}{% else %}{{ t('topology.no_usage', store=group.server ~ ' | ' ~ ds.store) }}{% endif %}{% if ds.estimated_full_at %}&#10;{{ t('cluster.datastore_full_at', date=ds.estimated_full_at|datetime_local('%d.%m.%Y')) }}{% endif %}{% set gc = conductor.datastores[ds.id].gc_times if conductor and ds.id in conductor.datastores else none %}{% if gc %}&#10;{% if gc.running %}{{ t('topology.gc_running') }}{% elif gc.last %}{{ t('topology.gc_last', when=gc.last|datetime_local('%d.%m.%Y %H:%M')) }}{% else %}{{ t('topology.gc_last_unknown') }}{% endif %}{% if gc.next %}&#10;{{ t('topology.gc_next', when=gc.next|datetime_local('%d.%m.%Y %H:%M')) }}{% elif gc.hold %}&#10;{{ t('topology.gc_hold', when=gc.hold|datetime_local('%d.%m.%Y %H:%M')) }}{% elif gc.due %}&#10;{{ t('topology.gc_due') }}{% endif %}{% if gc.requested and not gc.running %}&#10;{{ t('topology.gc_requested', when=gc.requested|datetime_local('%d.%m.%Y %H:%M')) }}{% endif %}{% endif %}{% endset %}
+        {%- set store_tip %}{% if ds.pct is not none %}{{ t('cluster.datastore_tooltip', used=ds.used_bytes|format_bytes, total=ds.total_bytes|format_bytes, pct=ds.pct, state=' bad' if ds.pct >= 90 else ' warn' if ds.pct >= 80 else ' ok') }}{% else %}{{ t('topology.no_usage') }}{% endif %}{% if ds.estimated_full_at %}&#10;{{ t('cluster.datastore_full_at', date=ds.estimated_full_at|datetime_local('%d.%m.%Y')) }}{% endif %}{% set gc = conductor.datastores[ds.id].gc_times if conductor and ds.id in conductor.datastores else none %}{% if gc %}&#10;{% if gc.running %}{{ t('topology.gc_running') }}{% elif gc.last %}{{ t('topology.gc_last', when=gc.last|datetime_local('%d.%m.%Y %H:%M')) }}{% else %}{{ t('topology.gc_last_unknown') }}{% endif %}{% if gc.next %}&#10;{{ t('topology.gc_next', when=gc.next|datetime_local('%d.%m.%Y %H:%M')) }}{% elif gc.hold %}&#10;{{ t('topology.gc_hold', when=gc.hold|datetime_local('%d.%m.%Y %H:%M')) }}{% elif gc.due %}&#10;{{ t('topology.gc_due') }}{% endif %}{% if gc.requested and not gc.running %}&#10;{{ t('topology.gc_requested', when=gc.requested|datetime_local('%d.%m.%Y %H:%M')) }}{% endif %}{% endif %}{% endset %}
         <div class="topo-store" data-node="{{ ds.id }}"
-             {%- if group.conn_id %} data-store-activity="{{ group.conn_id }}@{{ cluster.id }}:{{ ds.store }}"{% endif %} data-tooltip-base="{{ store_tip }}"
+             {%- if group.conn_id %} data-store-activity="{{ group.conn_id }}@{{ cluster.id }}:{{ ds.store }}"{% endif %} data-tooltip-title="Datastore {{ group.server }} | {{ ds.store }}" data-tooltip-base="{{ store_tip }}"
              data-tooltip="{{ store_tip }}{% if act %}&#10;{{ act.tooltip }}{% endif %}">
           {#- Verify and garbage collection running on it: a thin ring each
               around the usage ring (verify solid, GC dashed). #}
-          <div class="topo-ring ring-{{ ds.status }}{% if act %}{% for kind, pct in act.kinds.items() %} has-{{ kind }}{% if pct is none %} {{ kind }}-indeterminate{% endif %}{% endfor %}{% endif %}" data-css-p="{{ ds.pct or 0 }}"
+          <div class="topo-ring ring-{{ 'unknown' if ds.pct is none else 'critical' if ds.pct >= 90 else 'warning' if ds.pct >= 80 else 'ok' }}{% if act %}{% for kind, pct in act.kinds.items() %} has-{{ kind }}{% if pct is none %} {{ kind }}-indeterminate{% endif %}{% endfor %}{% endif %}" data-css-p="{{ ds.pct or 0 }}"
                {%- if act %}{% for kind, pct in act.kinds.items() if pct is not none %} data-css-{{ kind }}="{{ pct }}"{% endfor %}{% endif %}
                {#- A click lists what each guest's backups take here (static/js/pbs-space.js). #}
                {%- if group.conn_id %} data-pbs-space="{{ group.conn_id }}" data-pbs-name="{{ group.server }}" data-store="{{ ds.store }}" role="button" tabindex="0"{% else %} role="img"{% endif %}
@@ -98,9 +110,11 @@
               <span class="running-ring-label">{{ (e.running_percent|round|int ~ '%') if e.running_percent is not none else '' }}</span>
             </span>
             {%- endif %}
+            {#- Mark, where it comes from, how long ago: three columns that line up from row to row (the
+                exact time is in the tooltip). #}
             <span class="topo-sync-icon" aria-hidden="true">{{ state_icons[e.state] }}</span>
-            <span class="topo-sync-when">{% if e.running_since %}{{ t('topology.running_short', when=e.running_since|datetime_local('%H:%M')) }}{% else %}{{ e.last_run_at|datetime_local('%d.%m. %H:%M') if e.last_run_at else t('common.never') }}{% endif %}</span>
-            <span class="topo-sync-from">← <span class="nowrap">{{ e.source_server }} |</span> <span class="nowrap">{{ e.source_store }}{% if e.from_ns %} | {{ e.from_ns }}{% endif %}</span></span>
+            <span class="topo-sync-from"><span class="nowrap">{{ e.source_server }} |</span> <span class="nowrap">{{ e.source_store }}{% if e.from_ns %} | {{ e.from_ns }}{% endif %}</span></span>
+            <span class="topo-sync-when">{% if e.running_since %}{{ t('topology.running_short', when=e.running_since|datetime_local('%H:%M')) }}{% else %}{{ e.last_run_at|ago if e.last_run_at else t('common.never') }}{% endif %}</span>
           </div>
           {%- endfor %}
           </div>

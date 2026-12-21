@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.57.0] - 2026-12-21
+
+### Changed
+
+- **The diagram "Backup targets and replication" is drawn anew.** Its arrows are outlines, as thick as their line is fast (three steps: below 1 Gb/s, below 10 Gb/s, from 10 Gb/s). The bandwidth stands in the arrow's upper line and breaks it, the way a box's heading breaks its border; the guests the arrow carries stand below it. A sync runs over the lines of both PBS, so the smaller of the two "Line (Mbit/s)" settings counts. The cluster reaches its near PBS (the first column) inside its own network, shown as 10 Gb/s; a PBS further away it reaches over the near PBS's line and that PBS's own, again the smaller one. While a backup or a pull runs, the arrow takes the running colour and points of light move along it; an arrow too short for its label carries it above. A box under the pointer lifts slightly and lights its arrows.
+- **The cluster's box in the diagram says something:** its nodes, its guests and how many of them have a current backup, with a bar.
+- **Sync sources under a datastore read as three columns** that line up from row to row: mark, source ("PBS | datastore | namespace") and how long ago ("vor 5 h"; the exact time stays in the tooltip).
+- **One look for cards, rings and bars throughout the app.** Cards fall softly from the panel colour to its darker sister, with a lighter upper edge and a shadow. Rings have round ends, a faint track and a soft glow. Bars are round and filled with a fall toward their colour. All of it is derived from the theme's own colours, so a custom theme carries through. The dot of a PBS's light pulses while the PBS must not be interrupted or is busy.
+- **A ring's and a bar's colour follows the share alone:** green below 80 %, the warning colour from 80 %, the critical one from 90 %. A datastore's "full soon" estimate keeps its own warning sign beside the name.
+- **Tooltips: columns instead of running text.** The rows of a section (the volumes of a running verify) put their bar, size, time and pace in columns of their own, so they line up from row to row; a running volume now also names its size first. A datastore's tooltip says its usage and its estimate as label and value, the usage with a bar.
+
+### Fixed
+
+- **A datastore ring in the warning state was drawn green.** A stray closing brace in the stylesheet made browsers drop the rule that colours it; only the critical colour worked.
+
+
 ## [v4.56.1] - 2026-12-21
 
 ### Changed

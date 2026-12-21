@@ -236,13 +236,13 @@ def verify_volume_lines(
         elif v["state"] == "running":
             since = t("activity.vv_since", when=_when(v["started"], now)) if v.get("started") else ""
             pct = v["percent"]
-            said = f"≈ {pct} % · " if pct is not None else ""
+            said = f" · ≈ {pct} %" if pct is not None else ""  # size first, as in every row: one column each
             meter = f"⟦{pct} run⟧" if pct is not None else "⟦? run⟧"
             tail = f" · {since}" if since else ""
             if view["rate"] and v.get("bytes") and v.get("got") is not None and not view["guessed"]:
                 end = now + timedelta(seconds=(int(v["bytes"]) - int(v["got"])) / view["rate"])
                 tail = " · " + t("activity.vv_until", when=_when(end, now))  # its end says more than its start
-            lines.append(f"{_volume(v['name'])}: {meter} {said}{size}{tail}")
+            lines.append(f"{_volume(v['name'])}: {meter} {size}{said}{tail}")
         else:
             tail = t("activity.vv_open")
             if view["rate"] and v.get("bytes") and not view["guessed"]:

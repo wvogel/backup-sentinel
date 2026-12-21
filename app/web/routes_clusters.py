@@ -473,6 +473,7 @@ def cluster_detail(request: Request, cluster_slug: str) -> HTMLResponse:
     restore_tests = db.recent_restore_tests(cluster["id"])
     encryption = db.encryption_audit(cluster["id"])
     topology = topology_store.load(cluster["id"])
+    topology_store.mark_lines(topology)
     admin = getattr(request.state, "role", "admin") == "admin"
     try:
         conductor = conductor_page.build(cluster, vm_rows, topology, admin)

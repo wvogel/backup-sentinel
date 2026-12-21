@@ -554,8 +554,11 @@ window.copyText = copyText;
   // A value: its " · " parts set apart, a status word in its colour.
   // A value may open with a meter, "⟦42 run⟧": a bar filled to that share, in the colour of its state
   // (ok, run, bad; none = not begun).
-  const METER = /^⟦(\d{1,3}|\?)(?: (ok|run|bad))?⟧\s*/;
-  function value(text) {
+  const METER = /^⟦(\d{1,3}|\?)(?: (ok|run|bad|warn))?⟧\s*/;
+  // `cols`: a row of a section - meter and parts each in a column of their own, so the rows line up
+  // (a fourth part and what follows share the last column).
+  const COLS = 3;
+  function value(text, cols) {
     const node = el("tip-v");
     const meter = text.match(METER);
     if (meter) {
@@ -570,7 +573,18 @@ window.copyText = copyText;
       node.append(bar);
       text = text.slice(meter[0].length);
     }
-    text.split(" · ").forEach((part, index) => {
+    const parts = text.split(" · ");
+    if (cols && meter && parts.length > 1) {
+      node.classList.add("is-cols");
+      const cells = parts.slice(0, COLS).concat(parts.length > COLS ? [parts.slice(COLS).join(" · ")] : []);
+      cells.forEach((part, index) => {
+        const cell = el("tip-col" + (index ? "" : " is-num") + (index === cells.length - 1 ? " is-last" : ""));
+        coloured(cell, part);
+        node.append(cell);
+      });
+      return node;
+    }
+    parts.forEach((part, index) => {
       if (index) node.append(el("tip-dot", "·"));
       coloured(node, part);
     });
@@ -662,8 +676,10 @@ window.copyText = copyText;
     const hinted =
       lines.length > 1 && target.closest("a[href], button") && last.length <= 40 && !pairOf(last) && !BULLET.test(last) && !/[.:!]$/.test(last);
     const body = el("tip-grid");
+    let inSection = false;
     lines.slice(0, hinted ? -1 : undefined).forEach((line) => {
       if (line.startsWith("§§ ")) {
+        inSection = false;
         // A running task's headline ("§§ Verify … ‖ since 09:39"): the rows below are its details.
         const [name, note] = line.slice(3).split(" ‖ ");
         const task = el("tip-line tip-task");
@@ -674,6 +690,7 @@ window.copyText = copyText;
       if (line.startsWith("§ ")) {
         // A section inside the content: what the rows below are, and how far ("§ Volumes · 3 of 6").
         const [name, ...rest] = line.slice(2).split(" · ");
+        inSection = true;
         const section = el("tip-line tip-section");
         section.append(el("tip-section-name", name));
         if (rest.length) section.append(el("tip-section-note", rest.join(" · ")));
@@ -681,7 +698,7 @@ window.copyText = copyText;
       }
       const item = line.match(BULLET);
       const pair = !item && pairOf(line, limit);
-      if (pair) return body.append(el("tip-k", pair[1].trim()), value(pair[2]));
+      if (pair) return body.append(el("tip-k", pair[1].trim()), value(pair[2], inSection));
       const row = el(item ? "tip-line tip-item" : ADDRESS.test(line) ? "tip-line tip-url" : "tip-line");
       if (item) row.append(el("tip-mark", "•"), el("", item[1]));
       else if (line.length <= 48 && !ADDRESS.test(line)) coloured(row, line || "\u00a0");

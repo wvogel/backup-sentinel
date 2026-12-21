@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from typing import Any
 
 from app import db
+from app.services.human_format import format_bitrate
 from app.services.pbs_topology import build_topology
 
 logger = logging.getLogger(__name__)
@@ -127,6 +129,65 @@ def mark_full_soon(topology: dict[str, Any], now: datetime) -> None:
                 store["full_soon"] = (
                     ("critical" if days <= FULL_CRITICAL_DAYS else "warning") if soon and days is not None else None
                 )
+
+
+# Inside one network (the cluster to its near PBS, two datastores of one PBS): no line of a PBS in between.
+LOCAL_MBIT = 10_000
+
+
+def line_bandwidths(topology: dict[str, Any], host_of: Mapping[str, str], line_of: Callable[[str | None], int]) -> None:
+    """Give every line of the diagram the bandwidth its arrow is drawn by (`mbit`, said as `rate`) and the
+    guests it carries (`vms`, None where the diagram cannot say).
+
+    A sync runs over the lines of both PBS: the smaller one counts. The cluster reaches its near PBS (the
+    first column) inside its own network; a PBS further away it reaches over the near PBS's line and that
+    PBS's own, again the smaller one. `host_of`: PBS name -> host; `line_of`: host -> its line in Mbit/s."""
+    server_of = {s["id"]: g["server"] for col in topology["columns"] for g in col for s in g["stores"]}
+    synced = {s["id"]: s.get("synced_vms") for col in topology["columns"] for g in col for s in g["stores"]}
+
+    def line(node_id: str) -> int:
+        return line_of(host_of.get(server_of.get(node_id, "")))
+
+    edges = topology["edges"]
+    first = [e["to"] for e in edges if e["kind"] == "primary" and (e.get("span") or 1) <= 1]
+    near = [line(n) for n in first]
+    near_servers = {server_of.get(n) for n in first}
+    sources: dict[str, set[str]] = {}
+    for e in edges:
+        if e["kind"] == "sync":
+            sources.setdefault(e["to"], set()).add(server_of.get(e["from"], ""))
+    counted: set[str] = set()
+    for edge, drawn in zip(edges, topology["lines"], strict=False):
+        if edge["kind"] == "primary":
+            # A further datastore of the near PBS itself is as near as its first one.
+            far = (edge.get("span") or 1) > 1 and server_of.get(edge["to"]) not in near_servers
+            mbit = min([line(edge["to"]), *near]) if far else LOCAL_MBIT
+            vms = edge.get("vms")
+        else:
+            same = server_of.get(edge["from"]) == server_of.get(edge["to"])
+            mbit = LOCAL_MBIT if same else min(line(edge["from"]), line(edge["to"]))
+            # Counted once per datastore, and only where all of it arrives from one PBS.
+            vms = None
+            if len(sources[edge["to"]]) == 1 and edge["to"] not in counted:
+                counted.add(edge["to"])
+                vms = synced.get(edge["to"])
+        drawn["mbit"] = mbit
+        drawn["rate"] = format_bitrate(mbit * 125_000)
+        drawn["vms"] = vms
+
+
+def mark_lines(topology: dict[str, Any]) -> None:
+    """`line_bandwidths` from the stored settings (database only); the diagram stays as it is when they
+    cannot be read: an arrow without a bandwidth is drawn in the middle width."""
+    try:
+        from app.services import job_view
+        from app.services.conductor import settings as chain
+
+        rows = db.list_conductor_pbs()
+        host_of = {str(c.get("name") or ""): job_view.pbs_host(c["api_url"]) for c in db.list_pbs_connections()}
+        line_bandwidths(topology, host_of, lambda host: int(chain.resolve_line(rows.get(host or "")).value))
+    except Exception:
+        logger.exception("Bandwidths of the diagram's lines not read")
 
 
 def load(cluster_id: int) -> dict[str, Any]:

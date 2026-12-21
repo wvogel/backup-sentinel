@@ -391,6 +391,24 @@ def restore_phase_timings(run: dict) -> list[dict]:
 
 
 templates.env.filters["datetime_local"] = datetime_local
+
+
+def ago(value: datetime | None, now: datetime | None = None) -> str:
+    """How long ago, in one unit: "vor 12 min", "vor 7 h", from two days on "vor 3 T" (whole, never rounded
+    up). Empty without a time."""
+    if value is None:
+        return ""
+    seconds = max(0, int(((now or datetime.now(UTC)) - value).total_seconds()))
+    if seconds < 3600:
+        span = f"{seconds // 60} min"
+    elif seconds < 48 * 3600:
+        span = f"{seconds // 3600} h"
+    else:
+        span = t("common.days_short", count=seconds // 86400)
+    return t("common.ago", span=span)
+
+
+templates.env.filters["ago"] = ago
 templates.env.filters["restore_status_tooltip"] = restore_status_tooltip
 templates.env.filters["restore_status_card"] = restore_status_card
 templates.env.filters["restore_eta"] = restore_eta_text

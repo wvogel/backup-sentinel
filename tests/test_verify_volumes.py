@@ -157,7 +157,7 @@ class VerifyViewTest(unittest.TestCase):
         lines = activity.verify_volume_lines(pbs.verify_volumes(LOG) | {"sizes": SIZES}, NOW)
         self.assertRegex(
             next(x for x in lines if x.startswith("scsi1:")),
-            r"^scsi1: ⟦\d+ run⟧ ≈ \d+ % · [\d,]+ \w+ · bis ≈ \d\d:\d\d$",
+            r"^scsi1: ⟦\d+ run⟧ [\d,]+ \w+ · ≈ \d+ % · bis ≈ \d\d:\d\d$",  # size first, as in every row
         )
         self.assertRegex(next(x for x in lines if x.startswith("scsi0:")), r"· offen · ≈ \d+ s$|· offen · ≈ .*min$")
 

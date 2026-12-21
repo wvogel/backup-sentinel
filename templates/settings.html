@@ -314,7 +314,7 @@
               </div>
               <div class="store-meters">
                 <div class="store-meter">
-                  <div class="store-meter-graph"><div class="store-cap-bar"><span data-css-width="{{ (100 * (s.used or 0) / total)|round(1) if total else 0 }}"></span></div></div>
+                  <div class="store-meter-graph">{% set cap_pct = (100 * (s.used or 0) / total) if total else 0 %}<div class="store-cap-bar{% if cap_pct >= 90 %} is-critical{% elif cap_pct >= 80 %} is-warning{% endif %}"><span data-css-width="{{ cap_pct|round(1) }}"></span></div></div>
                   <div class="store-meter-text">
                     {%- if s.used is none and s.free is none %}<span class="muted">–</span>
                     {%- else %}{{ t('restore.st_used_free', used=(s.used | size_coarse if s.used is not none else '–'), free=(s.free | size_coarse if s.free is not none else '–')) }}{% endif -%}
