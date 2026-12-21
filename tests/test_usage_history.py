@@ -47,7 +47,7 @@ class UsageChartTests(unittest.TestCase):
 
     def test_forecast_is_drawn_only_while_near(self) -> None:
         self.assertEqual(topology_store.usage_chart(STORE, 8)["ahead_days"], 8)
-        self.assertIsNone(topology_store.usage_chart(STORE, 400)["ahead_days"])
+        self.assertEqual(topology_store.usage_chart(STORE, 400)["ahead_days"], 400)  # the chart cuts it off
 
     def test_without_series_no_chart(self) -> None:
         self.assertIsNone(topology_store.usage_chart({"total_bytes": 5}, 3))
@@ -64,10 +64,25 @@ class UsageChartTests(unittest.TestCase):
             {"history": points, "history_start": START, "history_delta": 86400, "total_bytes": 1000}, 50, now
         )
         self.assertEqual((chart["ahead_days"], chart["trend_ahead_days"]), (50, 36))
+        self.assertEqual(trend["slope"], 10)  # permille a day: the chart draws the line on by it
+
+    def test_a_far_forecast_still_reaches_the_chart(self) -> None:
+        # Neither forecast is left out for being far off: the chart cuts the line at its right edge.
+        now = START + timedelta(days=30)
+        points = [500 + i for i in range(31)]
+        chart = topology_store.usage_chart(
+            {"history": points, "history_start": START, "history_delta": 86400, "total_bytes": 1000}, 900, now
+        )
+        self.assertEqual(chart["ahead_days"], 900)
+        self.assertGreater(chart["trend_ahead_days"], 60)
+        script = (ROOT / "static/js/common.js").read_text(encoding="utf-8")
+        self.assertIn("slopeText", script)
+        self.assertIn("Math.floor(share * 100)", script)
 
     def test_own_trend_says_when_nothing_fills(self) -> None:
         now = START + timedelta(days=30)
         falling = topology_store.usage_trend([700 - i for i in range(31)], START, 86400, now)
+        self.assertEqual(falling["slope"], -1)
         self.assertEqual((falling["known"], falling["full_at"]), (True, None))
         self.assertFalse(topology_store.usage_trend([500, None, None, 510], START, 86400, now)["known"])
         self.assertFalse(topology_store.usage_trend([500, 501, 502, 503, 504], START, 86400, now)["known"])  # 4 days

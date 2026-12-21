@@ -648,12 +648,15 @@ window.copyText = copyText;
     return node;
   }
   function chart(spec) {
-    const [top, mid, from, today, full, spanText, aheadText, list, full2, ahead2Text, name1, name2] = spec.split("|");
+    const [top, mid, from, today, full, spanText, aheadText, list, full2, ahead2Text, name1, name2, slopeText] = spec.split("|");
     const values = (list || "").split(",").map((v) => (v === "" ? null : Math.min(1, Math.max(0, Number(v) / 1000))));
     const span = Number(spanText) > 0 ? Number(spanText) : 1;
     const ahead1 = full && Number(aheadText) > 0 ? Number(aheadText) : 0;
     const ahead2 = full2 && Number(ahead2Text) > 0 ? Number(ahead2Text) : 0;
-    const ahead = Math.max(ahead1, ahead2);
+    const trend = slopeText !== undefined && slopeText !== "";
+    // The chart reaches to the day PBS expects it full: there the own trend says how full it sees it. Without
+    // a day of PBS it reaches to the trend's own, else a month on; never further than twice the month shown.
+    const ahead = Math.min(ahead1 || ahead2 || (trend ? span : 0), span * 2);
     const W = 344, H = 124, L = 54, R = 8, T = 20, B = 19;
     const x = (day) => L + ((W - L - R) * day) / (span + ahead);
     const y = (share) => T + (H - T - B) * (1 - share);
@@ -668,7 +671,7 @@ window.copyText = copyText;
       svgPart("text", { class: "tip-chart-ax", x: L - 6, y: y(0) + 3.5, "text-anchor": "end" }, "0"),
     );
     // One stretch per run of values: a gap in the series stays a gap.
-    let line = "", run = [], last = null;
+    let line = "", run = [], last = null, lastShare = 0;
     const close = () => {
       if (run.length > 1) {
         const area = run.map(([px, py], i) => `${i ? "L" : "M"}${px.toFixed(1)} ${py.toFixed(1)}`).join("");
@@ -682,41 +685,51 @@ window.copyText = copyText;
       line += `${run.length ? "L" : "M"}${point[0].toFixed(1)} ${point[1].toFixed(1)}`;
       run.push(point);
       last = point;
+      lastShare = share;
     });
     close();
     svg.append(svgPart("path", { class: "tip-chart-line", d: line }));
     if (ahead && last) {
       svg.append(svgPart("line", { class: "tip-chart-grid", x1: x(span), x2: x(span), y1: y(1), y2: y(0) }));
-      // Each forecast: its line to the day it is full, a dot there, its name under the dot and its day on
-      // the axis. The nearer one first: its words win where both meet.
-      const both = ahead1 && ahead2;
-      const lines = [[ahead1, full, name1, "tip-chart-ahead"], [ahead2, full2, name2, "tip-chart-ahead is-own"]]
-        .filter(([days]) => days)
-        .sort((a, b) => a[0] - b[0]);
-      let taken = null;
-      lines.forEach(([days, day, name, cls]) => {
-        const px = x(span + days);
-        svg.append(
-          svgPart("line", { class: cls, x1: last[0], y1: last[1], x2: px, y2: y(1) }),
-          svgPart("circle", { class: "tip-chart-full" + (cls.includes("is-own") ? " is-own" : ""), cx: px, cy: y(1), r: 3.5 }),
-        );
-        // The days on the axis and the names keep clear of each other: the nearer forecast is said first.
-        const free = taken === null || px - taken >= 44;
-        const anchor = px > W - R - 22 ? "end" : "middle";
-        if (free) svg.append(svgPart("text", { class: "tip-chart-ax", x: Math.min(px, W - R), y: H - 4, "text-anchor": anchor }, day));
-        // The name above its dot; the later of two that stand close goes to the right of its own, if it fits.
-        if (both && name && free) {
-          svg.append(svgPart("text", { class: "tip-chart-ax tip-chart-name", x: Math.min(px + 4, W - R), y: y(1) - 8, "text-anchor": "end" }, name));
-        } else if (both && name && px + 44 < W - R) {
-          svg.append(svgPart("text", { class: "tip-chart-ax tip-chart-name", x: px + 7, y: y(1) - 8 }, name));
+      const edge = x(span + ahead);
+      const label = (text, px, py, cls) => svgPart("text", { class: "tip-chart-ax tip-chart-name" + cls, x: Math.min(px + 4, W - R), y: py, "text-anchor": "end" }, text);
+      const day = (text, px) => svgPart("text", { class: "tip-chart-ax", x: Math.min(px, W - R), y: H - 4, "text-anchor": px > W - R - 22 ? "end" : "middle" }, text);
+      let dayAt = null;
+      // PBS's forecast: its line to the day it is full, a dot there and the day on the axis; one further off
+      // than the chart reaches is cut at the right edge.
+      if (ahead1) {
+        const reached = ahead1 <= ahead + 0.01;
+        const py = reached ? y(1) : y(lastShare + ((1 - lastShare) * ahead) / ahead1);
+        svg.append(svgPart("line", { class: "tip-chart-ahead", x1: last[0], y1: last[1], x2: edge, y2: py }));
+        if (reached) {
+          svg.append(svgPart("circle", { class: "tip-chart-full", cx: edge, cy: py, r: 3.5 }), day(full, edge));
+          dayAt = edge;
         }
-        if (free) taken = px;
-      });
+        if (trend && name1) svg.append(label(name1, edge, py - 8, ""));
+      }
+      // The own trend: full before the chart ends, it gets its dot and day like PBS's; else it runs to the
+      // chart's last day and says there how full it sees the datastore.
+      if (trend) {
+        const perDay = ahead2 ? (1 - lastShare) / ahead2 : Math.min(0, Number(slopeText) / 1000);
+        const full2At = ahead2 && ahead2 <= ahead + 0.01 ? ahead2 : 0;
+        const px = full2At ? x(span + full2At) : edge;
+        const share = full2At ? 1 : Math.max(0, lastShare + perDay * ahead);
+        const py = y(share);
+        svg.append(
+          svgPart("line", { class: "tip-chart-ahead is-own", x1: last[0], y1: last[1], x2: px, y2: py }),
+          svgPart("circle", { class: "tip-chart-full is-own", cx: px, cy: py, r: 3.5 }),
+        );
+        if (full2At && (dayAt === null || Math.abs(px - dayAt) >= 44)) svg.append(day(full2, px));
+        // Whole and cut off, like every percentage; under its dot where PBS's words stand right above.
+        const words = full2At ? name2 : `${name2} ${Math.floor(share * 100)} %`;
+        const high = ahead1 && py - y(1) < 24 && Math.abs(px - edge) < 60;
+        svg.append(label(words, px, high ? py + 14 : py - 8, " is-own"));
+      }
     }
     if (last) svg.append(svgPart("circle", { class: "tip-chart-now", cx: last[0], cy: last[1], r: 4 }));
     svg.append(svgPart("text", { class: "tip-chart-ax", x: L, y: H - 4 }, from));
     // Today's label only where it has room beside the full day's.
-    const nearest = Math.min(ahead1 || ahead, ahead2 || ahead);
+    const nearest = Math.min(ahead, ahead2 || ahead);
     if (!ahead || nearest / (span + ahead) >= 0.18) {
       svg.append(svgPart("text", { class: "tip-chart-ax", x: x(span), y: H - 4, "text-anchor": ahead ? "middle" : "end" }, today));
     }

@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.63.1] - 2026-12-21
+
+### Changed
+
+- **The own trend is always a second line in the usage chart.** The chart reaches to the day PBS expects the datastore full; the trend's line runs to that day and says there how full it sees the datastore ("Trend 80 %", whole and cut off). A trend that is full earlier ends at the top with its own dot and day. Without a forecast of PBS the chart reaches to the trend's own day, or a month on where nothing fills. Before, a forecast further off than twice the month was left out of the chart, so the second line was often missing.
+
+
 ## [v4.63.0] - 2026-12-21
 
 ### Changed
