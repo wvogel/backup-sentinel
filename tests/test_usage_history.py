@@ -120,6 +120,12 @@ class BackupWrittenTests(unittest.TestCase):
         self.assertNotIn("written", other)
         self.assertNotIn("written", running)
 
+    def test_what_the_own_task_read_itself_stays(self) -> None:
+        bar = self.bar(written=3 * 1024**3)  # read from the log when the backup was settled
+        runs = [{"guest_type": "qemu", "vmid": 103, "started_at": bar["start"], "transferred_bytes": 9}]
+        dryrun._backups_written([bar], runs)
+        self.assertEqual(bar["written"], 3 * 1024**3)
+
     def test_a_run_without_a_size_never_lends_its_neighbours(self) -> None:
         bar = self.bar()
         runs = [

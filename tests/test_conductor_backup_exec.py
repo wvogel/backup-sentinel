@@ -188,6 +188,40 @@ class StartAndSettle(ExecCase):
         row = self.own()
         assert (row["ok"], row["detail"]) == (True, "") and row["ended_at"] is not None
 
+    def test_an_ended_backup_keeps_what_its_log_says_it_transferred(self) -> None:
+        # lines as the task log API gives them; the amount stands just before the end of a long log
+        log = [f"INFO: {i}% (1.0 GiB of 100.0 GiB) in 1m" for i in range(200)] + [
+            "INFO: backup was done incrementally, reused 108.25 GiB (90%)",
+            "INFO: transferred 12.5 GiB in 300 seconds (42.7 MiB/s)",
+            "INFO: Finished Backup of VM 100 (00:05:05)",
+            "INFO: Backup job finished successfully",
+            "TASK OK",
+        ]
+        self.act(self.action(100))
+        assert self.own()["backup_bytes"] is None  # while it runs
+        self.fake.finish(self.own()["upid"], log=log)
+        self.act(now=NOW + timedelta(minutes=1))
+        assert (self.own()["ok"], self.own()["backup_bytes"]) == (True, int(12.5 * 1024**3))
+        shown = db.list_own_tasks_for_stores([(PBS, STORE)], NOW - timedelta(days=1))[-1]  # as the timeline reads it
+        assert shown["backup_bytes"] == int(12.5 * 1024**3)
+
+    def test_a_log_without_an_amount_or_a_failed_backup_keeps_none(self) -> None:
+        self.act(self.action(100), self.action(101, "pve-node-2"))
+        self.fake.finish(self.own(100)["upid"], log=["INFO: Finished Backup of VM 100 (00:00:05)", "TASK OK"])
+        self.fake.finish(
+            self.own(101)["upid"], "job errors", log=["INFO: transferred 1.0 GiB in 3 seconds (341.3 MiB/s)"]
+        )
+        self.act(now=NOW + timedelta(minutes=1))
+        assert (self.own(100)["ok"], self.own(100)["backup_bytes"]) == (True, None)
+        assert (self.own(101)["ok"], self.own(101)["backup_bytes"]) == (False, None)
+
+    def test_an_unreadable_log_still_settles_the_backup(self) -> None:
+        self.act(self.action(100))
+        self.fake.finish(self.own()["upid"])
+        with mock.patch.object(backup_exec.pve_tasks, "task_log_tail", side_effect=RuntimeError("gone")):
+            self.act(now=NOW + timedelta(minutes=1))
+        assert (self.own()["ok"], self.own()["backup_bytes"]) == (True, None)
+
     def test_warnings_is_a_success_with_a_note(self) -> None:
         self.act(self.action(100))
         self.fake.finish(self.own()["upid"], "WARNINGS: 2")

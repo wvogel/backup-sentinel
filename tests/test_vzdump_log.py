@@ -2,7 +2,13 @@ import unittest
 from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
-from app.services.vzdump_log import START_RE, guest_name_from_notes, parse_size, parse_vzdump_log
+from app.services.vzdump_log import (
+    START_RE,
+    guest_name_from_notes,
+    parse_size,
+    parse_vzdump_log,
+    transferred_bytes,
+)
 
 BERLIN = ZoneInfo("Europe/Berlin")
 
@@ -30,6 +36,14 @@ JOB_LOG = [
 
 
 class ParseVzdumpLogTests(unittest.TestCase):
+    def test_transferred_bytes_of_a_log(self) -> None:
+        self.assertEqual(
+            transferred_bytes(["INFO: transferred 12.77 GiB in 300 seconds (43.6 MiB/s)"]), int(12.77 * 1024**3)
+        )
+        self.assertEqual(transferred_bytes(["INFO: transferred 0 B in 2 seconds"]), 0)
+        self.assertIsNone(transferred_bytes(["INFO: Finished Backup of VM 100 (00:05:05)", "TASK OK"]))
+        self.assertIsNone(transferred_bytes([]))
+
     def test_incremental_run_details(self) -> None:
         run = parse_vzdump_log(JOB_LOG, BERLIN)[0]
         self.assertEqual(run.vmid, 100)

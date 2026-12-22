@@ -35,7 +35,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from app import db
-from app.services import notifications, pve_tasks, task_log_excerpt
+from app.services import notifications, pve_tasks, task_log_excerpt, vzdump_log
 from app.services.api_client import APIError
 from app.services.conductor import backup_request, dryrun, job_options, maintenance, observer, pve_write, readiness
 from app.services.conductor.model import Action, Cluster, DsKey, Guest
@@ -534,6 +534,8 @@ def _settle_one(row: Mapping[str, Any], cluster: Mapping[str, Any], now: datetim
             if reason:
                 detail = f"{detail}: {reason}"[:_DETAIL_MAX]
     db.finish_own_task(row["id"], ended_at=ended, ok=ok, detail=detail)
+    if ok:
+        _keep_transferred(row, cluster, node)
     # the lines of the log that say why (not for a backup that waited for the node's lock: no failure)
     excerpt = task_log_excerpt.excerpt(lines) if lines and (attempt or warned) else ""
     if warned and not task_log_excerpt.error_lines(excerpt):
@@ -557,6 +559,22 @@ def _settle_one(row: Mapping[str, Any], cluster: Mapping[str, Any], now: datetim
         _notify("backup_failed", _subject(cluster, row), f"{row['id']}: {note}", log=log, of=_of(row))
     level = logging.INFO if ok is not False or detail.startswith(LOCK_DETAIL) else logging.WARNING
     logger.log(level, "Conductor: own backup of guest %s on %s ended: %s", row["vmid"], node, exitstatus)
+
+
+TRANSFERRED_TAIL = 60  # log lines read for what a backup transferred: the line stands just before its end
+
+
+def _keep_transferred(row: Mapping[str, Any], cluster: Mapping[str, Any], node: str) -> None:
+    """Keep what an own backup that just ended well transferred, from the end of its vzdump log: the timeline
+    shows it at once (else it comes with the next PVE sync, from the same log). Read-only; a log that cannot be
+    read or names no amount leaves it open."""
+    try:
+        lines, _first = pve_tasks.task_log_tail(cluster, node, row["upid"], TRANSFERRED_TAIL)
+        transferred = vzdump_log.transferred_bytes(lines)
+        if transferred is not None:
+            db.note_backup_bytes(row["id"], transferred)
+    except Exception as exc:
+        logger.info("Conductor: what own backup %s transferred was not read (%s)", row["upid"], exc)
 
 
 def _adopt_or_wait(row: Mapping[str, Any], cluster: Mapping[str, Any], now: datetime) -> None:

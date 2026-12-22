@@ -9,6 +9,7 @@ how much was reused from the previous backup and whether it was a full run.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime, tzinfo
 
@@ -78,6 +79,16 @@ def parse_size(value: str | None) -> int | None:
         return None
     factor = _UNITS.get(match.group("unit").upper())
     return int(float(match.group("num")) * factor) if factor else None
+
+
+def transferred_bytes(lines: Iterable[str]) -> int | None:
+    """What one guest's backup transferred, as its vzdump log counted it (the last `transferred … in … seconds`
+    line); None: the log names none (a failed run, a log cut before its end)."""
+    found = None
+    for line in lines:
+        if match := _TRANSFERRED_RE.search(line):
+            found = parse_size(match.group("size"))
+    return found
 
 
 def parse_vzdump_log(lines: list[str], node_tz: tzinfo) -> list[VmBackupRun]:

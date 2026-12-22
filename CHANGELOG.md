@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.66.1] - 2026-12-22
+
+### Changed
+
+- **A backup's tooltip in the Run timeline says what was written as soon as the backup has ended.** The amount comes from the backup's vzdump log, which only the PVE sync read, once an hour: a backup that ended in between stood without it until then. Backup Sentinel now reads the end of the log when it settles a backup of its own and keeps the amount with the task. A backup someone else ran, a failed one and a log that names no amount are as before: the first gets it with the next PVE sync, the others show none.
+
 ## [v4.66.0] - 2026-12-22
 
 ### Added

@@ -766,6 +766,14 @@ MIGRATIONS: list[tuple[int, str, list[str]]] = [
         # volume's size and counts its end from it. {} = read, nothing found; NULL = not read yet. Additive.
         ["ALTER TABLE conductor_tasks ADD COLUMN IF NOT EXISTS verify_data JSONB"],
     ),
+    (
+        59,
+        "Conductor: what an own backup transferred",
+        # Bytes an ended own backup transferred, as its vzdump log counted it, read when the backup is settled:
+        # the timeline shows it at once, not only after the next PVE sync. NULL = not read, or its log names
+        # none. Additive.
+        ["ALTER TABLE conductor_tasks ADD COLUMN IF NOT EXISTS backup_bytes BIGINT"],
+    ),
 ]
 
 

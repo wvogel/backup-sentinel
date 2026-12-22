@@ -757,6 +757,13 @@ def note_pull_fetched(task_id: int, fetched: list[dict[str, Any]]) -> None:
         conn.commit()
 
 
+def note_backup_bytes(task_id: int, transferred: int) -> None:
+    """What an ended own backup transferred, as its vzdump log counted it (`vzdump_log.transferred_bytes`)."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute("UPDATE conductor_tasks SET backup_bytes = %s WHERE id = %s", (int(transferred), task_id))
+        conn.commit()
+
+
 def note_gc_result(task_id: int, removed: int, pending: int) -> None:
     """What an ended own GC freed, as PBS counted it: bytes removed and bytes pending (`pbs.fetch_gc_result`)."""
     with connect() as conn, conn.cursor() as cur:
@@ -840,6 +847,7 @@ _OWN_TASK_COLUMNS = (
     "id, pbs_host, store, ns, grp, kind, upid, started_at, ended_at, ok, detail, snapshot_time, cluster_id, log_excerpt,"
     " src_host, src_store, src_ns, route_id,"  # a running pull's end: its source snapshot's disks, its route's windows
     " gc_removed_bytes, gc_pending_bytes,"  # what an ended GC freed
+    " backup_bytes,"  # what an ended own backup transferred (NULL: its log was not read or names none)
     # what an ended pull fetched, all volumes together (NULL: its log was not read)
     " CASE WHEN pull_fetched IS NULL THEN NULL ELSE (SELECT COALESCE(SUM((e->>'bytes')::bigint), 0)"
     " FROM jsonb_array_elements(pull_fetched) e) END AS pull_bytes"
