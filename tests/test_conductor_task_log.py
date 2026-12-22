@@ -105,12 +105,16 @@ class SettleKeepsTheExcerpt(ExecutorTestCase):
         self.assertEqual([k for k, _s, _d in self.notified], ["verify_failed"])
         self.assertEqual(self.notified_kw[0]["log"], "")
 
-    def test_ok_and_aborted_tasks_read_no_log_a_gc_with_warnings_keeps_its_lines(self) -> None:
+    def test_an_aborted_task_reads_no_log_an_ok_verify_keeps_its_data_a_gc_with_warnings_its_lines(self) -> None:
         self.snapshot()
         self.act([verify()])
         self.fake.finish(self.fake.tasks[0]["upid"])
         self.act([])
         self.assertIsNone(self.own()[0]["log_excerpt"])
+        # an OK verify's log is read for what it read per archive (the next verify's card), not for an excerpt
+        read = len([c for c in self.fake.calls if c[1].endswith("/log")])
+        self.assertGreater(read, 0)
+        self.assertIsNotNone(db.verify_before_data(self.own()[0]["id"]))
         db.note_own_task(self.own()[0]["id"], "x")  # (no effect: ended)
         self.act([verify("vm/100")], now=NOW + timedelta(minutes=5))
         own = self.own()[-1]
@@ -118,7 +122,7 @@ class SettleKeepsTheExcerpt(ExecutorTestCase):
         self.fake.finish(own["upid"], ok=False, status="abort requested - aborting task")
         self.act([], now=NOW + timedelta(minutes=6))
         self.assertIsNone(self.own()[-1]["ok"])
-        self.assertFalse([c for c in self.fake.calls if c[1].endswith("/log")])
+        self.assertEqual(len([c for c in self.fake.calls if c[1].endswith("/log")]), read)  # the abort: no read
         self.act([GC], now=NOW + timedelta(minutes=7))
         gc = self.own()[-1]
         self.fake.finish(gc["upid"], status="WARNINGS: 1", log=["WARN: unable to access chunk 0123: No such file"])

@@ -3,6 +3,7 @@
 - `pbs_excerpt(conn, upid)`: when an own PBS task (verify, GC, pull) ended failed or with warnings, the excerpt
   of its log (`task_log_excerpt.excerpt`) - one read of the last READ_LINES lines (one GET for the line count, one
   for the window), SHORT_TIMEOUT, no retries. Any failure: None, logged at INFO; it never fails the settle.
+- `verify_data(conn, upid)`: what a verify read per archive of its first snapshot, from its log.
 - `full_log(row)`: the end of an own task's log (at most FULL_LINES lines), read live through the connection
   recorded with it (a PBS task: `pbs_connection_id`; an own backup: its cluster) - never a UPID or host from the
   client. {"lines", "truncated", "first"} or {"error": "gone"} when the PBS/PVE does not have it any more or does
@@ -18,6 +19,7 @@ from typing import Any
 from app import db
 from app.services import pve_tasks, task_log_excerpt
 from app.services.pbs import task_log_window
+from app.services.pbs import verify_data as _parse_verify_data
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +36,19 @@ def pbs_excerpt(conn: Mapping[str, Any], upid: str) -> str | None:
         logger.info("Conductor: log of own task %s unreadable (%s); no excerpt kept", upid, exc)
         return None
     return task_log_excerpt.excerpt(texts) or None
+
+
+def verify_data(conn: Mapping[str, Any], upid: str) -> dict[str, int] | None:
+    """What a verify read per archive of its first snapshot (`pbs.verify_data`), from its log. One read, short
+    timeout. None when the log is unreadable or longer than the window (its start, with the first snapshot,
+    is then not in it); {} when it names no archive."""
+    try:
+        texts, first, _finished = task_log_window(dict(conn), upid, before=None, lines=READ_LINES,
+                                                  timeout=SHORT_TIMEOUT)  # fmt: skip
+    except Exception as exc:
+        logger.info("Conductor: log of verify %s unreadable (%s); the data it read is not kept", upid, exc)
+        return None
+    return _parse_verify_data(texts) if first == 0 else None
 
 
 def _pbs_connection(row: Mapping[str, Any]) -> Mapping[str, Any] | None:

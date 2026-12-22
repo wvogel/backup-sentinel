@@ -2873,6 +2873,8 @@ details[open] > .encryption-alert-summary::before {
 }
 .tooltip-float[hidden] { display: none; }
 .tooltip-float.is-plain { padding: 6px 11px; max-width: min(360px, calc(100vw - 16px)); }
+/* Rows in columns (a verify's volumes: size, data, time, pace) need their width: a cut column says nothing. */
+.tooltip-float:has(.tip-v.is-cols) { max-width: min(620px, calc(100vw - 16px)); }
 .tooltip-float[data-tone="ok"] { --tip-accent: #4ade80; }
 .tooltip-float[data-tone="warn"] { --tip-accent: #fbbf24; }
 .tooltip-float[data-tone="bad"] { --tip-accent: #f87171; }
@@ -2918,6 +2920,8 @@ details[open] > .encryption-alert-summary::before {
 /* Every column of values ends on one edge: sizes, times and paces compare by their right end. */
 .tooltip-float .tip-col { color: #f8fafc; font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; text-align: right; }
 .tooltip-float .tip-col.is-last { grid-column-end: -1; }
+/* What a section's first columns hold ("Size", "Data"), above its rows. */
+.tooltip-float .tip-col.is-head { color: #94a3b8; font-weight: 400; font-size: 0.72rem; }
 .tooltip-float .tip-section {
   display: flex;
   align-items: baseline;

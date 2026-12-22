@@ -480,8 +480,22 @@ def _settle_one(
     else:
         ok, detail = False, exit_text
     db.finish_own_task(row["id"], ended_at=status["ended"] or now, ok=ok, detail=detail[:_DETAIL_MAX])
+    if ok is True and row["kind"] == "verify" and row["grp"]:
+        _keep_verify_data(row, conn)
     if ok is False or (ok is True and str(exit_text).startswith("WARNINGS")):
         _after_end(row, conn, ok, exit_text or "")
+
+
+def _keep_verify_data(row: Mapping[str, Any], conn: Mapping[str, Any]) -> None:
+    """Keep what a verify that ended OK read per archive of its first snapshot: the next verify of the group
+    shows it as the volume's data beside its size. Never fails the settle; unreadable: asked again when the
+    next verify's card needs it (`pbs_activity`)."""
+    try:
+        data = task_log.verify_data(conn, row["upid"])
+        if data is not None:
+            db.note_own_task_verify_data(row["id"], data)
+    except Exception:
+        logger.exception("Conductor: the data read by verify %s was not kept", row["id"])
 
 
 def _group_after_verify(conn: Mapping[str, Any], row: Mapping[str, Any]) -> tuple[list[int] | None, list[int]]:

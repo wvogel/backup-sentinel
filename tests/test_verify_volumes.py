@@ -18,6 +18,8 @@ LOG = [
 MIB = 1024 * 1024
 SIZES = {"drive-scsi2.img.fidx": 2048 * MIB, "drive-scsi1.img.fidx": 4096 * MIB, "drive-scsi0.img.fidx": 1024 * MIB}
 NOW = datetime(2026, 12, 20, 11, 51, 23, tzinfo=UTC)  # 100 s into scsi1
+# what the group's last verify read of the volumes still ahead: less than their size
+HELD = {"drive-scsi1.img.fidx": 3072 * MIB, "drive-scsi0.img.fidx": 512 * MIB}
 
 
 class VerifyLogTest(unittest.TestCase):
@@ -81,7 +83,7 @@ class VerifyViewTest(unittest.TestCase):
             lines.index("§ Volumes · 1 von 3 geprüft"), next(i for i, x in enumerate(lines) if x.startswith("scsi2:"))
         )
         for line in lines:  # a section line, else a "label: value" pair the tooltip lays out in two columns
-            self.assertRegex(line, r"^(§ |[^:·]{1,32}: \S)")
+            self.assertRegex(line, r"^(§ |⟦head⟧ |[^:·]{1,32}: \S)")
 
     def test_no_volume_through_says_no_false_zero(self):
         """One volume, still being read: the log gives no pace - no "0 %", the share is unknown."""
@@ -107,7 +109,7 @@ class VerifyViewTest(unittest.TestCase):
         self.assertIsNone(late["percent"])
 
     def test_an_estimated_amount_is_marked(self):
-        lines = activity.verify_volume_lines(pbs.verify_volumes(LOG) | {"sizes": SIZES}, NOW)
+        lines = activity.verify_volume_lines(pbs.verify_volumes(LOG) | {"sizes": SIZES, "data": HELD}, NOW)
         total = next(line for line in lines if line.startswith("Gesamt:"))
         self.assertRegex(total, r"≈ \d+ % · ≈ ")
 
@@ -303,10 +305,11 @@ class VerifyViewTest(unittest.TestCase):
         self.assertEqual(sum("gelesen ·" in line for line in lines), 5)
 
     def test_a_running_volume_names_its_end_and_an_open_one_its_duration(self):
-        lines = activity.verify_volume_lines(pbs.verify_volumes(LOG) | {"sizes": SIZES}, NOW)
+        lines = activity.verify_volume_lines(pbs.verify_volumes(LOG) | {"sizes": SIZES, "data": HELD}, NOW)
         self.assertRegex(
             next(x for x in lines if x.startswith("scsi1:")),
-            r"^scsi1: ⟦\d+ run⟧ [\d,]+ \w+ · ≈ \d+ % · bis ≈ \d\d:\d\d$",  # size first, as in every row
+            # size and data first, as in every row
+            r"^scsi1: ⟦\d+ run⟧ [\d,]+ \w+ · ≈ [\d,]+ \w+ · ≈ \d+ % · bis ≈ \d\d:\d\d$",
         )
         self.assertRegex(next(x for x in lines if x.startswith("scsi0:")), r"· offen · ≈ \d+ s$|· offen · ≈ .*min$")
 
@@ -375,3 +378,127 @@ def test_how_many_snapshots_a_verify_checks_is_known_before_it_runs() -> None:
     one = Action(kind="start_verify", ds=("pbs", "store-a"), ns="", group="vm/100", snapshots=(day,))
     assert planner.verify_count(one, snaps, store, day) == 1
     assert planner.verify_count(group, None, store, day) is None
+
+
+class SizeAndDataTest(unittest.TestCase):
+    """A volume has two figures: its size (the disk) and the data the PBS reads of it. Seen live: a 15 TiB
+    disk shown as "≈ 29 % · until 11:47" by its size, beside volumes shown by what was read of them."""
+
+    def rows(self, **more):
+        lines = activity.verify_volume_lines(pbs.verify_volumes(LOG) | {"sizes": SIZES} | more, NOW)
+        return lines, {x.split(":")[0]: x for x in lines if x.startswith("scsi")}
+
+    def test_the_log_says_what_was_read_of_each_archive_of_the_first_snapshot(self):
+        log = [
+            "t: verify group store-a:vm/100 (3 snapshots)",
+            *LOG,
+            "t:   verified 100.00/3072.00 MiB in 10.00 seconds, speed 10.00/307.20 MiB/s (0 errors)",
+            "t: verify store-a:vm/100/2026-12-16T18:39:06Z",
+            "t:   check drive-scsi2.img.fidx",
+            "t:   verified 1.00/8.00 MiB in 1.00 seconds, speed 1.00/8.00 MiB/s (0 errors)",
+            "t: SKIPPED: verify store-a:vm/100/2026-12-15T18:39:06Z (recently verified)",
+        ]
+        # the first snapshot only: of the later one just what is new was read
+        self.assertEqual(pbs.verify_data(log), {"drive-scsi2.img.fidx": 2048 * MIB, "drive-scsi1.img.fidx": 3072 * MIB})
+        self.assertEqual(pbs.verify_data(LOG), {"drive-scsi2.img.fidx": 2048 * MIB})  # the one through
+        self.assertEqual(pbs.verify_data(["t: verify group store-a:vm/100 (3 snapshots)"]), {})
+
+    def test_the_columns_are_named_and_every_row_has_both(self):
+        lines, rows = self.rows(data=HELD)
+        at = lines.index("§ Volumes · 1 von 3 geprüft")
+        self.assertEqual(lines[at + 1], "⟦head⟧ Größe · Daten")
+        self.assertTrue(rows["scsi2"].startswith("scsi2: ⟦100 ok⟧ 2 GiB · 2 GiB · "))  # measured: no "about"
+        self.assertTrue(rows["scsi1"].startswith("scsi1: ⟦66 run⟧ 4 GiB · ≈ 3 GiB · ≈ 66 % · bis ≈ "))
+        self.assertTrue(rows["scsi0"].startswith("scsi0: ⟦0⟧ 1 GiB · ≈ 512 MiB · offen · ≈ "))
+
+    def test_share_and_end_go_by_the_data_not_by_the_size(self):
+        view = activity.verify_volumes(pbs.verify_volumes(LOG) | {"sizes": SIZES, "data": HELD}, NOW)
+        self.assertFalse(view["bound"])
+        self.assertEqual(view["bytes_total"], (2048 + 3072 + 512) * MIB)  # read, and to be read
+        running = view["volumes"][1]
+        self.assertEqual((running["size"], running["data"], running["bytes"]), (4096 * MIB, 3072 * MIB, 3072 * MIB))
+        # 1024 MiB of scsi1 and 512 MiB of scsi0 left at 20.48 MiB/s
+        self.assertEqual(view["eta"], NOW + timedelta(seconds=1536 / 20.48))
+
+    def test_without_a_figure_of_its_data_a_volume_says_what_was_read_and_the_latest_end(self):
+        lines, rows = self.rows()
+        self.assertRegex(rows["scsi1"], r"^scsi1: ⟦\? run⟧ 4 GiB · \? · ≈ 2 GiB gelesen · spätestens \d\d:\d\d$")
+        self.assertRegex(rows["scsi0"], r"^scsi0: ⟦0⟧ 1 GiB · \? · offen · ≤ ")
+        self.assertIn("Gesamt: ⟦? run⟧ ≈ 4 GiB gelesen · höchstens 7 GiB", lines)
+        self.assertTrue(any(x.startswith("Fertig: spätestens ") for x in lines), lines)
+        view = activity.verify_volumes(pbs.verify_volumes(LOG) | {"sizes": SIZES}, NOW)
+        self.assertTrue(view["bound"])
+        self.assertEqual(view["percent"], 57)  # the ring keeps its share: the least that is done
+
+    def test_one_volume_without_a_figure_makes_the_whole_a_latest_end(self):
+        lines, rows = self.rows(data={"drive-scsi1.img.fidx": 3072 * MIB})
+        self.assertIn("≈ 66 %", rows["scsi1"])
+        self.assertIn(" · ? · offen · ≤ ", rows["scsi0"])
+        self.assertTrue(any(x.startswith("Fertig: spätestens ") for x in lines), lines)
+
+    def test_a_figure_larger_than_the_volume_is_cut_to_its_size(self):
+        view = activity.verify_volumes(
+            pbs.verify_volumes(LOG) | {"sizes": SIZES, "data": {"drive-scsi0.img.fidx": 9999 * MIB}}, NOW
+        )
+        self.assertEqual(view["volumes"][2]["data"], 1024 * MIB)
+
+    def test_the_last_verifys_figures_say_nothing_about_a_later_snapshot_of_the_task(self):
+        history = [{"snapshot_time": 1795000000, "read_bytes": MIB, "bytes": MIB, "seconds": 60.0, "errors": 0}]
+        progress = pbs.verify_volumes(LOG) | {"sizes": SIZES, "data": HELD, "history": history}
+        view = activity.verify_volumes(progress, NOW)
+        self.assertIsNone(view["volumes"][1]["data"])
+        self.assertTrue(view["bound"])
+
+    def test_a_groups_first_snapshot_says_latest_end_too(self):
+        progress = pbs.verify_volumes(LOG) | {"sizes": SIZES, "unit": "snapshots", "done": 0, "total": 3}
+        progress |= {"percent": 0.0, "checked": {"done": 0, "total": 3, "skipped": 0, "each": 60.0}}
+        lines = activity.verify_volume_lines(progress, NOW, NOW - timedelta(hours=1))
+        self.assertTrue(any(x.startswith("Fertig: spätestens ") for x in lines), lines)
+        known = activity.verify_volume_lines(progress | {"data": HELD}, NOW, NOW - timedelta(hours=1))
+        self.assertTrue(any(x.startswith("Fertig: ≈ ") for x in known), known)
+
+
+class LastVerifyDataTest(unittest.TestCase):
+    """The data figures of a running verify's volumes: stored with the group's last verify, else read once
+    from that task's log and stored then."""
+
+    def setUp(self):
+        from app.services import pbs_activity
+
+        self.mod = pbs_activity
+        pbs_activity._verify_known.clear()
+        self.addCleanup(pbs_activity._verify_known.clear)
+
+    def look(self, before, read=None):
+        from unittest import mock
+
+        from app import db
+        from app.services.conductor import task_log
+
+        kept: list = []
+        with (
+            mock.patch.object(db, "verify_before", return_value=before, create=True),
+            mock.patch.object(
+                db, "note_own_task_verify_data", side_effect=lambda i, d: kept.append((i, d)), create=True
+            ),
+            mock.patch.object(task_log, "verify_data", return_value=read) as asked,
+        ):
+            found = self.mod._verify_data({"id": 1}, {"upid": "UPID:now"})
+            again = self.mod._verify_data({"id": 1}, {"upid": "UPID:now"})
+        self.assertEqual(found, again)
+        return found, kept, asked.call_count
+
+    def test_stored_figures_are_used_without_a_read(self):
+        found, kept, reads = self.look({"id": 7, "upid": "UPID:old", "data": {"a.fidx": 5, "empty.fidx": 0}})
+        self.assertEqual((found, kept, reads), ({"a.fidx": 5}, [], 0))
+
+    def test_a_task_from_before_is_read_once_and_its_figures_kept(self):
+        found, kept, reads = self.look({"id": 7, "upid": "UPID:old", "data": None}, read={"a.fidx": 5})
+        self.assertEqual((found, kept, reads), ({"a.fidx": 5}, [(7, {"a.fidx": 5})], 1))
+
+    def test_an_unreadable_log_keeps_nothing_and_no_verify_before_asks_nothing(self):
+        found, kept, reads = self.look({"id": 7, "upid": "UPID:old", "data": None}, read=None)
+        self.assertEqual((found, kept, reads), ({}, [], 1))
+        self.mod._verify_known.clear()
+        found, kept, reads = self.look(None)
+        self.assertEqual((found, kept, reads), ({}, [], 0))

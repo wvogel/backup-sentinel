@@ -601,6 +601,14 @@ window.copyText = copyText;
   // `cols`: a row of a section - meter and parts each in a column of their own, so the rows line up
   // (a fourth part and what follows share the last column).
   const COLS = 3;
+  // "⟦head⟧ Size · Data": what the first columns of the rows below hold, above them and set back.
+  const HEAD = "⟦head⟧ ";
+  function heads(text) {
+    const node = el("tip-v is-cols");
+    node.append(el("tip-col is-head"));
+    text.split(" · ").forEach((part) => node.append(el("tip-col is-head", part)));
+    return node;
+  }
   function value(text, cols) {
     const node = el("tip-v");
     const meter = text.match(METER);
@@ -843,6 +851,7 @@ window.copyText = copyText;
         if (rest.length) section.append(el("tip-section-note", rest.join(" · ")));
         return body.append(section);
       }
+      if (line.startsWith(HEAD)) return body.append(el("tip-k"), heads(line.slice(HEAD.length)));
       const plot = line.match(CHART);
       if (plot) return body.append(chart(plot[1]));
       const item = line.match(BULLET);

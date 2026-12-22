@@ -201,6 +201,37 @@ def _verify_sizes(conn: dict[str, Any], task: dict[str, Any], progress: dict[str
     return sizes
 
 
+# What the group's last verify read per archive, looked up once per running task.
+_verify_known: dict[str, dict[str, int]] = {}
+
+
+def _verify_data(conn: dict[str, Any], task: dict[str, Any]) -> dict[str, int]:
+    """{archive: bytes of data} as the last own verify of this task's group read it (its first snapshot, read
+    whole): what the volumes of the snapshot being read hold, as against their size. Stored with that task;
+    where it was not (it ended before this was kept), its log is read once and the figures stored. Empty:
+    not an own task, no verify before it, or its log is gone."""
+    from app import db
+    from app.services.conductor import task_log
+
+    upid = task["upid"]
+    if upid in _verify_known:
+        return _verify_known[upid]
+    data: dict[str, int] = {}
+    before = db.verify_before(upid)
+    if before is not None:
+        if before["data"] is None:
+            read = task_log.verify_data(conn, before["upid"])
+            if read is not None:
+                db.note_own_task_verify_data(before["id"], read)
+            before["data"] = read
+        data = {str(k): int(v) for k, v in (before["data"] or {}).items() if v}
+    with _lock:
+        if len(_verify_known) > 200:
+            _verify_known.clear()
+        _verify_known[upid] = data
+    return data
+
+
 def _look(conn: dict[str, Any]) -> None:
     try:
         found = fetch_running_maintenance(conn)
@@ -221,6 +252,10 @@ def _look(conn: dict[str, Any]) -> None:
                     progress["sizes"] = _verify_sizes(conn, task, progress)
                 except Exception as exc:  # the volumes ahead then stay without a size
                     logger.debug("Archive sizes of %s unavailable: %s", task["upid"], exc)
+                try:
+                    progress["data"] = _verify_data(conn, task)
+                except Exception as exc:  # the volumes then show their size only
+                    logger.debug("Data of the last verify for %s unavailable: %s", task["upid"], exc)
                 try:  # what the PBS measures right now: the only figure while a volume is being read
                     progress["measured"] = fetch_measured_io(conn, task["store"])
                 except Exception as exc:

@@ -904,6 +904,44 @@ def own_task_snapshots(upid: str) -> int | None:
     return int(row["est_snapshots"]) if row and row["est_snapshots"] else None
 
 
+def note_own_task_verify_data(task_id: int, data: Mapping[str, int]) -> None:
+    """What an own verify read per archive of its first snapshot (`pbs.verify_data`); {} = read, none found."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "UPDATE conductor_tasks SET verify_data = %s WHERE id = %s",
+            (Jsonb({str(k): int(v) for k, v in data.items()}), task_id),
+        )
+        conn.commit()
+
+
+def verify_before_data(task_id: int) -> dict[str, int] | None:
+    """What `note_own_task_verify_data` stored for this own task; None: nothing stored."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute("SELECT verify_data FROM conductor_tasks WHERE id = %s", (task_id,))
+        row = cur.fetchone()
+    return row["verify_data"] if row else None
+
+
+def verify_before(upid: str) -> dict[str, Any] | None:
+    """The last own verify of the same group that ended OK before the own verify with this UPID:
+    {"id", "upid", "data" ({archive: bytes}, None: not read yet)}. None: not ours, or none before it."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT p.id, p.upid, p.verify_data AS data
+            FROM conductor_tasks c
+            JOIN conductor_tasks p
+              ON p.kind = 'verify' AND p.pbs_host = c.pbs_host AND p.store = c.store AND p.ns = c.ns
+             AND p.grp = c.grp AND p.ok IS TRUE AND p.id < c.id AND p.upid <> ''
+            WHERE c.upid = %s AND c.kind = 'verify' AND c.grp <> ''
+            ORDER BY p.id DESC LIMIT 1
+            """,
+            (upid,),
+        )
+        row = cur.fetchone()
+    return dict(row) if row else None
+
+
 def own_upids(since: datetime) -> set[str]:
     """The UPIDs of own tasks started at or after `since`, plus those of every one still open
     (synchronous tasks have none). The same rows as `list_own_tasks`: one source."""

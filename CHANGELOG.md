@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.64.0] - 2026-12-22
+
+### Added
+
+- **A running verify shows two figures per volume: its size and the data read of it.** The card had one column that held the data read for a volume that was through and the disk's size for one that was not - so a thinly used 15 TiB disk was shown as "≈ 29 % · until 11:47" by its size, far later than it really ends. The rows now have "Size" and "Data" as columns of their own. For a volume not through, the data figure is what the group's last verify read of it (kept with that task when it ends; for a task from before this version its log is read once); share and end are counted from it.
+- **Without a data figure, the card says so instead of guessing.** A volume no verify is known of shows "?" as its data, what was read of it so far, and the latest it can end ("at the latest", counted as if the disk were full); the task's end is then worded the same way.
+
+### Changed
+
+- A card with rows in columns may be wider (620 px instead of 480 px), so no column is cut off.
+
+
 ## [v4.63.10] - 2026-12-22
 
 ### Fixed

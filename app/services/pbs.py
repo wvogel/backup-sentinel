@@ -661,6 +661,33 @@ def verify_volumes(texts: list[str]) -> dict[str, Any]:
     return out
 
 
+def verify_data(texts: list[str]) -> dict[str, int]:
+    """{archive: bytes the PBS decoded for it} of the FIRST snapshot a verify's log shows. A task reads a chunk
+    once, and nothing is read before its first snapshot: that one is read whole, so the figure is the data the
+    archive really holds (one chunk of zeros for all the empty space) - far less than its size where a disk
+    is thinly used. Only archives that are through; blobs are left out. Empty when the log shows none."""
+    out: dict[str, int] = {}
+    name: str | None = None
+    seen = False
+    for text in texts:
+        if _VERIFY_SNAP_RE.search(text):
+            if seen:
+                break
+            seen = True
+            continue
+        if not seen:
+            continue
+        check = _VERIFY_CHECK_RE.search(text)
+        if check:
+            name = None if check.group(1).endswith(".blob") else check.group(1)
+            continue
+        done = _VERIFY_DONE_RE.search(text)
+        if done and name:
+            out[name] = int(float(done.group(2)) * _MIB)
+            name = None
+    return out
+
+
 _GC_PHASE_RE = re.compile(r"Start GC phase(\d)")
 _GC_MARKED_RE = re.compile(r"marked (\d+)% \((\d+) of (\d+) index files\)")
 _GC_PROCESSED_RE = re.compile(r"processed (\d+)% \((\d+) chunks\)")

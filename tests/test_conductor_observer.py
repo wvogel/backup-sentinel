@@ -1047,6 +1047,23 @@ class ObserverTestCase(unittest.TestCase):
         self.assertEqual(db.own_task_snapshots("UPID:pbs:count"), 5)
         self.assertIsNone(db.own_task_snapshots("UPID:pbs:foreign"))  # not ours
 
+    def test_what_a_verify_read_per_archive_is_found_by_the_groups_next_verify(self) -> None:
+        def verify(upid: str, at: datetime, ok: bool | None, grp: str = "vm/100") -> int:
+            return db.record_own_task(pbs_host="pbs-a.example.de", store="store-a", grp=grp, kind="verify", upid=upid,
+                                      started_at=at, ended_at=None if ok is None else at + timedelta(hours=1),
+                                      ok=ok)  # fmt: skip
+
+        first = verify("UPID:pbs:one", NOW - timedelta(days=9), True)
+        verify("UPID:pbs:cut", NOW - timedelta(days=3), False)  # a failed one read nothing to go by
+        verify("UPID:pbs:other", NOW - timedelta(days=2), True, grp="vm/200")
+        verify("UPID:pbs:now", NOW - timedelta(minutes=5), None)
+        found = db.verify_before("UPID:pbs:now")
+        self.assertEqual((found["id"], found["upid"], found["data"]), (first, "UPID:pbs:one", None))  # not read yet
+        db.note_own_task_verify_data(first, {"drive-scsi1.img.fidx": 5 * 1024**4})
+        self.assertEqual(db.verify_before("UPID:pbs:now")["data"], {"drive-scsi1.img.fidx": 5 * 1024**4})
+        self.assertIsNone(db.verify_before("UPID:pbs:one"))  # none before the first
+        self.assertIsNone(db.verify_before("UPID:pbs:foreign"))  # not ours
+
     def test_verify_duration_and_next_window_come_from_the_database_every_tick(self) -> None:
         # What a verify's wait for a write of its group needs (planner.verify_wait): survives a restart.
         _, primary = self.offsite_setup()

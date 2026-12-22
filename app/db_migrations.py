@@ -758,6 +758,14 @@ MIGRATIONS: list[tuple[int, str, list[str]]] = [
         # running verify shows is counted against it. NULL = not known (started before this). Additive.
         ["ALTER TABLE conductor_tasks ADD COLUMN IF NOT EXISTS est_snapshots INTEGER"],
     ),
+    (
+        58,
+        "Conductor: the data a verify read per archive",
+        # {archive: bytes} of the first snapshot an own verify read (`pbs.verify_data`): that one is read whole,
+        # so it is the data the archive holds, not its size. The next verify of the group shows it beside each
+        # volume's size and counts its end from it. {} = read, nothing found; NULL = not read yet. Additive.
+        ["ALTER TABLE conductor_tasks ADD COLUMN IF NOT EXISTS verify_data JSONB"],
+    ),
 ]
 
 

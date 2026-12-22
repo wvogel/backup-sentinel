@@ -105,9 +105,15 @@ def verify_volumes(
 ) -> dict[str, Any] | None:
     """The snapshot a running verify reads, volume by volume (what its log says, `pbs.verify_volumes`, with
     the archive sizes PBS lists for the snapshot): {"volumes": [{"name", "state" ("done"/"running"/"open"),
-    "bytes", "percent", "seconds", "rate", "read_rate", "errors", "started"}], "done", "count", "bytes_done",
-    "bytes_total" (None while a size is unknown), "percent", "rate" (bytes/s of the archives, the last one
-    through), "read_rate" (as read from the datastore), "errors", "eta"}. None when the log names no volume.
+    "size", "data", "bytes", "percent", "seconds", "rate", "read_rate", "errors", "started"}], "done", "count",
+    "bytes_done", "bytes_total" (None while a size is unknown), "percent", "rate" (bytes/s of the archives, the
+    last one through), "read_rate" (as read from the datastore), "errors", "eta", "bound"}. None when the log
+    names no volume.
+    Two figures per volume: "size" is the archive's (the disk as the guest sees it), "data" what the PBS
+    really reads of it - measured for a volume that is through, the figure of the group's last verify
+    (`progress["data"]`) for one that is not, None where no verify of it is known. "bytes" is what the
+    counting goes by: the data, else the size. Where a volume ahead has no data figure the whole is "bound":
+    share and end are then the most it can take (seen live: a 15 TiB disk "until 11:47" that held far less).
     The running volume's share is its time times the pace of the last one through: an estimate, never 100.
     While no volume is through the log gives no pace: then the pace is the one the estimate made at the
     start stands for (`started` to `guess_end` for the snapshot's size; "guessed" True), as long as that
@@ -127,22 +133,40 @@ def verify_volumes(
         span = (guess_end - started).total_seconds()
         if span > 0 and all(v["name"] in sizes for v in logged):
             rate, guessed = sum(sizes.values()) / span, True
+    # What the group's last verify read per volume (its first snapshot, read whole): the data a volume holds.
+    # It says nothing about a later snapshot of this task, of which only what is new is read.
+    held = {} if progress.get("history") else {str(k): int(v) for k, v in (progress.get("data") or {}).items() if v}
+
+    def ahead(name: str) -> dict[str, Any]:
+        """A volume not through: "size" (the archive's), "data" (what it held at the last verify, None: not
+        known), "bytes" (what is counted as to be read: the data, else the whole size - then "bound": the
+        most it can be, since PBS reads the empty space of a disk as one chunk)."""
+        size, data = sizes.get(name), held.get(name)
+        if data and size:
+            data = min(data, size)
+        return {"name": name, "size": size, "data": data, "bytes": data or size, "bound": not data}
+
     volumes: list[dict[str, Any]] = []
     for v in logged:
-        size = v.get("bytes") or sizes.get(v["name"])
         if v.get("ended") is not None:
-            volumes.append({**v, "state": "done", "bytes": size, "percent": 100})
+            size = sizes.get(v["name"])
+            volumes.append(
+                {**v, "state": "done", "size": size, "data": v.get("bytes"), "bytes": v.get("bytes") or size}
+                | {"percent": 100}
+            )
             continue
-        got = None
+        row = ahead(v["name"])
+        size, got = row["bytes"], None
         if size and rate and v.get("started") is not None:
             got = min(int(size * 0.99), int(max(0.0, (now - v["started"]).total_seconds()) * rate))
         volumes.append(
-            {"name": v["name"], "state": "running", "bytes": size, "started": v.get("started"), "got": got}
+            row
+            | {"state": "running", "started": v.get("started"), "got": got}
             | {"percent": int(got * 100 / size) if got is not None and size else None}
         )
     seen = {v["name"] for v in logged}
     for name in sorted(set(sizes) - seen, reverse=True):  # PBS reads them in falling order of their names
-        volumes.append({"name": name, "state": "open", "bytes": sizes[name], "percent": 0})
+        volumes.append(ahead(name) | {"state": "open", "percent": 0})
     known = bool(sizes) and all(v.get("bytes") for v in volumes)
     total = sum(int(v["bytes"]) for v in volumes) if known else None
     done_bytes = sum(int(v.get("bytes") or 0) for v in volumes if v["state"] == "done")
@@ -158,6 +182,7 @@ def verify_volumes(
         "bytes_total": total,
         "percent": int(done_bytes * 100 / total) if total and rate else None,
         "guessed": guessed,
+        "bound": any(v.get("bound") for v in volumes if v["state"] != "done"),
         "rate": rate,
         "read_rate": read_rate,
         "errors": sum(int(v.get("errors") or 0) for v in through),
@@ -203,6 +228,13 @@ def verify_volume_lines(
     label = t("activity.vv_whole")
     if view["bytes_total"] and view["percent"] is None:  # no volume through, no estimate: no share is known
         lines.append(f"{label}: " + t("activity.vv_total_unknown", total=format_size(view["bytes_total"])))
+    elif view["bytes_total"] and view["bound"] and not view["guessed"]:  # the rest counted at its full size
+        said = t(
+            "activity.vv_total_bound",
+            done=format_size(view["bytes_done"]),
+            total=format_size(view["bytes_total"]),
+        )
+        lines.append(f"{label}: {said}")
     elif view["bytes_total"]:
         said = t(
             "activity.vv_total_about" if about else "activity.vv_total",
@@ -220,8 +252,14 @@ def verify_volume_lines(
         lines.append(t("activity.vv_measured_read", rate=_rate(measured["read"])))
     lines.append(t("activity.vv_errors", count=view["errors"]) if view["errors"] else t("activity.vv_no_errors"))
     if view["eta"] is not None:
-        lines.append(t("activity.vv_eta_guess" if view["guessed"] else "activity.vv_eta", when=_when(view["eta"], now)))
+        key = "activity.vv_eta_guess" if view["guessed"] else _eta_key(view)
+        lines.append(t(key, when=_when(view["eta"], now)))
     return lines + _volume_rows(view, now)
+
+
+def _eta_key(view: dict[str, Any] | None) -> str:
+    """The end's wording: "at the latest" where a volume ahead is counted at its full size."""
+    return "activity.vv_eta_bound" if view and view["bound"] and not view["guessed"] else "activity.vv_eta"
 
 
 def _volume_rows(view: dict[str, Any], now: datetime) -> list[str]:
@@ -235,29 +273,43 @@ def _volume_rows(view: dict[str, Any], now: datetime) -> list[str]:
         if count
         else t("activity.vv_count_open", done=view["done"])
     )
+    lines.append(t("activity.vv_cols"))  # two figures per row: the disk's size, and the data read of it
     for v in view["volumes"]:
-        size = format_size(int(v["bytes"])) if v.get("bytes") else "?"
+        size = format_size(int(v["size"])) if v.get("size") else "?"
+        # a figure of the last verify is "about": the volume may have grown since
+        held = ("" if v["state"] == "done" else "≈ ") + format_size(int(v["data"])) if v.get("data") else "?"
+        head = f"{size} · {held}"  # size and data first, in every row: one column each
         if v["state"] == "done":
             took = format_duration(int(v.get("seconds") or 0))
-            tail = f"{size} · {took} · {_rate(v['rate'])}"
+            tail = f"{head} · {took} · {_rate(v['rate'])}"
             if v.get("errors"):
                 tail += " · " + t("activity.vv_errors_short", count=v["errors"])
             lines.append(f"{_volume(v['name'])}: ⟦100 {'bad' if v.get('errors') else 'ok'}⟧ {tail}")
         elif v["state"] == "running":
             since = t("activity.vv_since", when=_when(v["started"], now)) if v.get("started") else ""
             pct = v["percent"]
-            said = f" · ≈ {pct} %" if pct is not None else ""  # size first, as in every row: one column each
+            paced = bool(view["rate"] and v.get("bytes") and v.get("got") is not None and not view["guessed"])
+            if paced and v["bound"]:
+                # No figure of its data: what was read so far is known, how much is left is not. The share
+                # of its size would be a share of mostly empty space; the end by its size is the latest one.
+                end = now + timedelta(seconds=(int(v["bytes"]) - int(v["got"])) / view["rate"])
+                tail = t("activity.vv_got", size=format_size(int(v["got"])))
+                tail += " · " + t("activity.vv_until_latest", when=_when(end, now))
+                lines.append(f"{_volume(v['name'])}: ⟦? run⟧ {head} · {tail}")
+                continue
+            said = f" · ≈ {pct} %" if pct is not None else ""
             meter = f"⟦{pct} run⟧" if pct is not None else "⟦? run⟧"
             tail = f" · {since}" if since else ""
-            if view["rate"] and v.get("bytes") and v.get("got") is not None and not view["guessed"]:
+            if paced:
                 end = now + timedelta(seconds=(int(v["bytes"]) - int(v["got"])) / view["rate"])
                 tail = " · " + t("activity.vv_until", when=_when(end, now))  # its end says more than its start
-            lines.append(f"{_volume(v['name'])}: {meter} {size}{said}{tail}")
+            lines.append(f"{_volume(v['name'])}: {meter} {head}{said}{tail}")
         else:
             tail = t("activity.vv_open")
             if view["rate"] and v.get("bytes") and not view["guessed"]:
-                tail += " · ≈ " + format_duration(int(int(v["bytes"]) / view["rate"]))
-            lines.append(f"{_volume(v['name'])}: ⟦0⟧ {size} · {tail}")
+                # counted at its full size: the most it takes
+                tail += (" · ≤ " if v["bound"] else " · ≈ ") + format_duration(int(int(v["bytes"]) / view["rate"]))
+            lines.append(f"{_volume(v['name'])}: ⟦0⟧ {head} · {tail}")
     return lines
 
 
@@ -419,7 +471,10 @@ def _group_lines(
     lines.append(t("activity.vv_errors", count=errors) if errors else t("activity.vv_no_errors"))
     end = group_eta(progress, now, started, guess_end) if checked else verify_eta(started, progress.get("percent"), now)
     if end is not None:
-        lines.append(t("activity.vv_eta", when=_when(end, now)))
+        # the first snapshot is read whole: its end goes by its volumes, and is the latest one where a volume
+        # ahead is counted at its full size
+        first = verify_volumes(progress, now, started, guess_end) if checked and not history else None
+        lines.append(t(_eta_key(first), when=_when(end, now)))
     lines.append(t("activity.vv_snapshots"))
 
     def day(epoch: int) -> tuple[str, str]:
