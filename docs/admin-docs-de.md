@@ -478,19 +478,20 @@ Jeder Sync liest die Logs der noch nicht gesehenen Backup-Tasks (je ein kurzer A
 
 ## Erscheinungsbild
 
-Standard ist die neutrale Vorlage: Schiefer `#1E293B` (Kopfzeile, Text), Blau `#2563EB` (wichtigste Aktion pro Seite), Petrol `#0D9488` (laufende Backups) und ein heller Grauton `#F5F7FA` als Hintergrund. Der Dark Mode wird aus der Primärfarbe abgeleitet.
+Es gibt zwei Themes, jedes mit einem hellen und einem dunklen Farbsatz. Das Theme gilt für die ganze Installation; ob hell, dunkel oder automatisch, wählt jeder Nutzer selbst mit dem Umschalter in der Kopfzeile.
 
-Unter **Einstellungen → Erscheinungsbild** lassen sich anpassen:
+- **Neutral** (Standard): Schiefer `#1E293B` (Kopfzeile, Text), Blau `#2563EB` (wichtigste Aktion pro Seite), Petrol `#0D9488` (laufende Backups) auf hellem Grau `#F5F7FA`. Nicht veränderbar.
+- **Eigenes:** die Farben der Installation. Unter **Einstellungen → Erscheinungsbild** steht für *Hell* und *Dunkel* je ein Farbsatz mit denselben Feldern, in Gruppen: **Flächen** (Seite, Karte, Kachel, Chip, Info-Fläche), **Linien** (Linie, Chip-Rand), **Text** (Text, Nebentext, Info-Text), **Kopfzeile** (Fläche, Rand, Text, Gedämpft, Aktiv), **Button** (Fläche, Text, Rand) und **Farben** (Akzent, Akzent-Text, Läuft, Inaktiv). Über jedem Farbsatz zeigt eine Vorschau die Wirkung sofort, noch vor dem Speichern.
 
-- **Vorlage:** *Neutral*.
-- **Vier Grundfarben:** Primärfarbe, Akzent (Hauptaktion), Hintergrund und laufende Backups. Alle übrigen Töne (zarte Flächen, Rahmen, Dark Mode) werden daraus berechnet. Eine Vorschau zeigt die Wirkung vor dem Speichern.
-- **Kontrastprüfung:** Beim Speichern wird nach WCAG geprüft (Text ≥ 4,5:1, laufende Backups ≥ 3:1). Bei schlechter Lesbarkeit erscheint eine Warnung mit dem gemessenen Wert; gespeichert wird trotzdem.
-- **Eigenes CSS:** wird nach den Farben eingebunden – für alles, was die vier Grundfarben nicht abdecken, z. B. eigene Rahmen- oder Dark-Mode-Töne (`html[data-theme="dark"] { --bg: …; }`). Höchstens 20 000 Zeichen, ohne `</`. Gilt für die Oberfläche, nicht für den PDF-Report.
-- **Auf Vorlage zurücksetzen** entfernt die eigenen Farben; das eigene CSS bleibt.
+Die Statusfarben (in Ordnung, Warnung, kritisch) gehören zu keinem Theme: „kritisch“ sieht in jeder Installation gleich aus.
 
-Änderungen landen im Einstellungs-Audit. Der PDF-Report übernimmt Primär-, Akzent- und Laufend-Farbe.
+- **Kontrastprüfung:** Neben einem Feld erscheint ⚠ mit dem gemessenen Wert, wenn Text auf seiner Fläche schwer lesbar ist (nach WCAG: Text ≥ 4,5:1, Nebentext, „Läuft“ und der aktive Punkt der Kopfzeile ≥ 3:1). Gespeichert wird trotzdem; die Warnung steht danach über dem Formular.
+- **Neutral übernehmen** setzt alle Felder des eigenen Themes auf die neutralen Werte, als Ausgangspunkt.
+- Solange *Neutral* gewählt ist, bleiben die Farben des eigenen Themes gespeichert.
 
-**Schrift:** die Systemschrift des Geräts (macOS/iOS: San Francisco, Windows: Segoe UI, Android: Roboto). Es wird keine Schrift geladen, daher springt beim Laden nichts.
+Änderungen landen im Einstellungs-Audit, je Farbe ein Eintrag. PDF-Report und Wochenbericht übernehmen aus dem hellen Farbsatz Kopfzeile, Akzent und „Läuft“.
+
+**Von älteren Versionen:** Die frühere Einstellung mit vier Grundfarben wird als eigenes Theme weitergeführt, mit denselben Tönen wie zuvor. Das Feld „Eigenes CSS“ gibt es nicht mehr; was dort stand, wird nicht mehr eingebunden und beim nächsten Speichern des Themes entfernt. Die Töne daraus lassen sich in die Felder des eigenen Themes eintragen.
 
 ---
 

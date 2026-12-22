@@ -44,7 +44,7 @@ from app.services.restore_probe import (
     green_check_labels,
 )
 from app.services.restore_probe import check_chips as restore_check_chips
-from app.services.theme_store import active_theme
+from app.services.theme_store import active
 
 templates = Jinja2Templates(directory="templates")
 APP_TIMEZONE = ZoneInfo(DEFAULT_TIMEZONE)
@@ -537,14 +537,10 @@ def theme_css_version() -> str:
 
 
 def theme_css() -> str:
-    """CSS for a non-default theme (served as /theme.css); '' when the stylesheet defaults apply."""
+    """CSS of the installation's own theme (served as /theme.css); '' when the stylesheet's neutral one applies."""
     try:
-        preset, base = active_theme()
-        css = ""
-        if not (preset is theme.PRESETS[theme.DEFAULT_PRESET] and base == preset.base):
-            css = theme.render_css(theme.derive_tokens(preset, base))  # else style.css already is it
-        custom = theme.normalize_custom_css(db.get_settings_dict("theme_custom_css").get("theme_custom_css"))
-        return css + ("\n" + custom if custom else "")
+        name, sets = active()
+        return theme.render_css(theme.tokens_for(sets)) if name == "own" else ""
     except Exception as exc:
         logger.warning("Theme rendering failed, using stylesheet defaults: %s", exc)
         return ""
@@ -588,7 +584,6 @@ def _restore_queue_state() -> dict | None:
 
 
 def _dry_run_active() -> bool:
-    from app import db
 
     return db.conductor_dry_run_active()
 

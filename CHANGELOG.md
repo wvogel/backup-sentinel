@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.66.0] - 2026-12-22
+
+### Added
+
+- **Two themes, and an editor for the installation's own.** Settings → Appearance now offers *Neutral* (the colours Backup Sentinel ships with) and *Own*. The own theme has one colour set each for light and for dark with the same 22 fields, in groups: surfaces, lines, text, header, button, colours. Above each set a preview built from the interface's own parts follows every change at once. A field whose text is hard to read on its surface carries ⚠ with the measured contrast. *Copy from Neutral* fills the own theme with the neutral values. The theme applies to the whole installation; light, dark or automatic stays each user's choice in the header.
+- Two tones a theme can now set: the header's active item (it was the header's text colour) and the colour of inactive symbols.
+
+### Changed
+
+- **The four base colours became the own theme.** An installation that had changed them keeps its look: they are read as an own theme in the same tones, and stored as one the next time the theme is saved. The dark tones are no longer derived from the primary colour, they are fields of their own.
+- A change of a colour is one entry in the settings audit, named by set and field.
+
+### Removed
+
+- **Custom CSS.** The field under Settings → Appearance is gone, and what it held is no longer served; it is deleted the next time the theme is saved. Its tones belong in the own theme's fields. Check the appearance after the update if you used it.
+
 ## [v4.65.1] - 2026-12-22
 
 ### Added

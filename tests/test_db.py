@@ -8,6 +8,7 @@ They TRUNCATE all tables, so they only run when BSENTINEL_DB_TESTS=1 is set
     BSENTINEL_DB_TESTS=1 BSENTINEL_DATABASE_URL=postgresql://t:t@localhost:55432/t pytest tests/test_db.py
 """
 
+import json
 import os
 import unittest
 from datetime import UTC, datetime, timedelta
@@ -260,79 +261,86 @@ class RestoreClassTests(DbTestCase):
 
 
 class ThemeSettingsTests(DbTestCase):
-    def test_no_settings_means_no_inline_css(self) -> None:
+    def test_no_settings_means_no_theme_css(self) -> None:
         from app.web.common import theme_css
 
         self.assertEqual(theme_css(), "")
 
-    def test_overrides_render_css(self) -> None:
+    def test_the_own_theme_renders_css_and_neutral_does_not(self) -> None:
         from app.web.common import theme_css
 
-        db.save_settings({"theme_preset": "neutral", "theme_primary": "#000000"})
+        db.save_settings({"theme_name": "own", "theme_light": json.dumps({"header": "#000000"})})
         self.assertIn("--header-bg:#000000", theme_css())
-
-    def test_default_preset_without_overrides_needs_no_inline_css(self) -> None:
-        from app.web.common import theme_css
-
-        db.save_settings({"theme_preset": "neutral", "theme_primary": ""})
+        db.save_settings({"theme_name": "neutral"})
         self.assertEqual(theme_css(), "")
 
-    def test_garbage_preset_falls_back(self) -> None:
-        from app.services.theme_store import active_theme
+    def test_old_base_colours_are_read_as_the_own_theme(self) -> None:
+        from app.services.theme_store import active, active_theme
+        from app.web.common import theme_css
 
-        db.save_settings({"theme_preset": "x"})
+        db.save_settings({"theme_preset": "neutral", "theme_primary": "#000000", "theme_custom_css": "a{}"})
+        self.assertEqual(active()[0], "own")
+        self.assertIn("--header-bg:#000000", theme_css())
+        self.assertNotIn("a{}", theme_css())
+        self.assertEqual(active_theme()[1].primary, "#000000")
+
+    def test_old_settings_without_a_colour_stay_neutral(self) -> None:
+        from app.services.theme_store import active, active_theme
+
+        db.save_settings({"theme_preset": "x", "theme_primary": ""})
+        self.assertEqual(active()[0], "neutral")
         self.assertEqual(active_theme()[1].accent, "#2563eb")
 
+    def test_broken_stored_colours_fall_back_to_neutral_ones(self) -> None:
+        from app.services import theme
+        from app.services.theme_store import active
 
-APPEARANCE_FORM = {"preset": "neutral", "primary": "", "accent": "", "background": "", "running": ""}
+        db.save_settings({"theme_name": "own", "theme_light": "{not json", "theme_dark": json.dumps({"bg": "red"})})
+        self.assertEqual(active(), ("own", theme.NEUTRAL))
 
 
 class AppearanceSettingsTests(DbTestCase):
     def save(self, **fields):
         from app.web.routes_settings import save_appearance
 
-        return save_appearance({**APPEARANCE_FORM, **fields}, actor="tester")
+        return save_appearance({"theme": "own", **fields}, actor="tester")
 
-    def test_valid_colours_are_normalised_and_audited(self) -> None:
-        errors, warnings = self.save(primary=" #000 ")
-        self.assertEqual((errors, warnings), ([], []))
-        self.assertEqual(db.get_settings_dict().get("theme_primary", ""), "#000000")
+    def sets(self):
+        from app.services.theme_store import active
+
+        return active()[1]
+
+    def test_valid_colours_are_normalised_and_audited_per_field(self) -> None:
+        self.assertEqual(self.save(light_ink=" #000 ", dark_bg="#0B0F1A"), [])
+        self.assertEqual(self.sets()["light"]["ink"], "#000000")
+        self.assertEqual(self.sets()["dark"]["bg"], "#0b0f1a")
         keys = {entry["key"] for entry in db.list_settings_audit_entries(10)}
-        self.assertIn("theme_primary", keys)
+        self.assertLessEqual({"theme_name", "theme_light.ink", "theme_dark.bg"}, keys)
 
     def test_invalid_hex_saves_nothing(self) -> None:
-        errors, _ = self.save(primary="#000000", accent="red")
-        self.assertEqual(errors, ["accent"])
-        self.assertEqual(db.get_settings_dict().get("theme_primary", ""), "")
+        self.assertEqual(self.save(light_ink="#000000", dark_accent="red"), ["dark_accent"])
+        self.assertEqual(db.get_settings_dict("theme_"), {})
 
-    def test_preset_values_are_not_stored_as_overrides(self) -> None:
-        self.save(primary="#1E293B", accent="#2563EB")
-        self.assertEqual(db.get_settings_dict().get("theme_primary", ""), "")
-        self.assertEqual(db.get_settings_dict().get("theme_accent", ""), "")
+    def test_a_colour_that_is_not_sent_keeps_its_value(self) -> None:
+        from app.web.routes_settings import save_appearance
 
-    def test_custom_css_is_saved_and_rendered(self) -> None:
-        from app.web.common import theme_css
+        self.save(light_ink="#000000")
+        self.assertEqual(save_appearance({"theme": "neutral"}, actor="tester"), [])
+        self.assertEqual(self.sets()["light"]["ink"], "#000000")
+        self.assertEqual(db.get_settings_dict("theme_")["theme_name"], "neutral")
 
-        self.assertEqual(self.save(custom_css="html[data-theme=dark] { --line: #123456; }"), ([], []))
-        self.assertIn("--line: #123456", theme_css())
-        errors, _ = self.save(custom_css="</style>")
-        self.assertEqual(errors, ["custom_css"])
-        self.assertIn("--line: #123456", theme_css())  # nothing saved
+    def test_saving_takes_over_the_old_base_colours_and_drops_them(self) -> None:
+        db.save_settings({"theme_preset": "neutral", "theme_primary": "#000000", "theme_custom_css": "a{}"})
+        self.assertEqual(self.save(light_accent="#ef7b2d"), [])
+        stored = db.get_settings_dict("theme_")
+        self.assertEqual(set(stored), {"theme_name", "theme_light", "theme_dark"})
+        self.assertEqual(self.sets()["light"]["header"], "#000000")
+        self.assertEqual(self.sets()["light"]["accent"], "#ef7b2d")
 
-    def test_reset_clears_overrides(self) -> None:
-        self.save(primary="#000000")
-        self.save(reset="1", primary="#000000")
-        self.assertEqual(db.get_settings_dict().get("theme_primary", ""), "")
+    def test_unknown_theme_is_an_error(self) -> None:
+        from app.web.routes_settings import save_appearance
 
-    def test_poor_contrast_warns_but_saves(self) -> None:
-        errors, warnings = self.save(background="#facc15", running="#ffff66")
-        self.assertEqual(errors, [])
-        self.assertIn("running", {w.key for w in warnings})
-        self.assertEqual(db.get_settings_dict().get("theme_background", ""), "#facc15")
-
-    def test_unknown_preset_is_an_error(self) -> None:
-        errors, _ = self.save(preset="hacker")
-        self.assertEqual(errors, ["preset"])
+        self.assertEqual(save_appearance({"theme": "hacker"}, actor="tester"), ["theme"])
 
 
 class AppearanceHttpTests(DbTestCase):
@@ -348,27 +356,30 @@ class AppearanceHttpTests(DbTestCase):
         self.client = TestClient(app, follow_redirects=False)
 
     def post(self, **fields):
-        return self.client.post("/settings/appearance", data={**APPEARANCE_FORM, **fields})
+        return self.client.post("/settings/appearance", data={"theme": "own", **fields})
 
     def test_invalid_colour_redirects_with_field_error(self) -> None:
-        response = self.post(primary="red")
+        response = self.post(light_ink="red")
         self.assertEqual(response.status_code, 303)
-        self.assertIn("appearance_error=primary", response.headers["location"])
+        self.assertIn("appearance_error=light_ink", response.headers["location"])
         page = self.client.get(response.headers["location"]).text
         self.assertIn("kein gültiger Farbwert", page)
 
-    def test_contrast_warning_round_trip(self) -> None:
-        response = self.post(background="#facc15", running="#ffff66")
-        self.assertIn("warn=running:", response.headers["location"])
+    def test_a_pale_text_is_saved_and_warned_about(self) -> None:
+        response = self.post(light_ink="#eeeeee")
+        self.assertIn("appearance=saved", response.headers["location"])
         page = self.client.get(response.headers["location"]).text
         self.assertIn('class="warn-text"', page)
 
-    def test_forged_warning_values_are_ignored(self) -> None:
-        page = self.client.get("/settings?appearance=saved&warn=running:pwned:3.0,background:1.2:hello").text
-        self.assertNotIn('class="warn-text"', page)
+    def test_forged_error_names_are_ignored(self) -> None:
+        page = self.client.get("/settings?appearance_error=pwned,light_<b>").text
+        self.assertNotIn('class="critical-text"', page)
 
-    def test_hex_field_accepts_pasted_values_with_spaces(self) -> None:
+    def test_the_editor_offers_both_themes_and_no_custom_css(self) -> None:
         page = self.client.get("/settings").text
+        self.assertIn('name="theme" value="own"', page)
+        self.assertIn('name="dark_header_active"', page)
+        self.assertNotIn("custom_css", page)
         self.assertNotIn('maxlength="7"', page)
 
 

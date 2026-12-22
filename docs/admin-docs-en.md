@@ -478,19 +478,20 @@ Each sync reads the logs of the backup tasks not seen yet (one short API call ea
 
 ## Appearance
 
-The default is the neutral preset: slate `#1E293B` (topbar, text), blue `#2563EB` (the one main action per page), teal `#0D9488` (running backups) and a light grey `#F5F7FA` background. Dark mode is derived from the primary colour.
+There are two themes, each with a light and a dark colour set. The theme applies to the whole installation; light, dark or automatic is every user's own choice, with the switch in the header.
 
-Under **Settings → Appearance** you can change:
+- **Neutral** (default): slate `#1E293B` (header, text), blue `#2563EB` (the main action of a page), teal `#0D9488` (running backups) on a light grey `#F5F7FA`. It cannot be changed.
+- **Own:** the installation's colours. Under **Settings → Appearance** there is one colour set each for *Light* and *Dark* with the same fields, in groups: **Surfaces** (page, card, tile, chip, info surface), **Lines** (line, chip border), **Text** (text, secondary, info text), **Header** (surface, border, text, muted, active), **Button** (surface, text, border) and **Colours** (accent, accent text, running, inactive). A preview above each set shows the result at once, before saving.
 
-- **Preset:** *Neutral*.
-- **Four base colours:** primary, accent (main action), background and running backups. All other tones (soft surfaces, borders, dark mode) are derived. A preview shows the result before saving.
-- **Contrast check:** saving checks WCAG contrast (text ≥ 4.5:1, running backups ≥ 3:1). Poor readability shows a warning with the measured ratio; the setting is saved anyway.
-- **Custom CSS:** added after the colours — for anything the four base colours don't cover, e.g. your own border or dark-mode tones (`html[data-theme="dark"] { --bg: …; }`). At most 20,000 characters, no `</`. Applies to the web interface, not the PDF report.
-- **Reset to preset** removes custom colours; the custom CSS stays.
+The status colours (ok, warning, critical) belong to no theme: "critical" looks the same in every installation.
 
-Changes are recorded in the settings audit. The PDF report uses the primary, accent and running colours.
+- **Contrast check:** ⚠ with the measured value appears beside a field when text is hard to read on its surface (WCAG: text ≥ 4.5:1; secondary text, "running" and the header's active item ≥ 3:1). It is saved anyway; the warning then stands above the form.
+- **Copy from Neutral** sets every field of the own theme to the neutral values, as a starting point.
+- While *Neutral* is selected, the own theme's colours stay stored.
 
-**Font:** the device's system font (macOS/iOS: San Francisco, Windows: Segoe UI, Android: Roboto). No font is downloaded, so nothing shifts while the page loads.
+Changes go to the settings audit, one entry per colour. The PDF report and the weekly report take header, accent and "running" from the light set.
+
+**Coming from older versions:** the former setting with four base colours is carried on as the own theme, in the same tones as before. The "Custom CSS" field is gone; what it held is no longer served and is removed the next time the theme is saved. Its tones can be entered in the own theme's fields.
 
 ---
 

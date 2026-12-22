@@ -56,12 +56,11 @@ document.addEventListener("click", (event) => {
   });
 })();
 
-// ── Appearance: colour pickers ↔ hex fields, preset switch, live preview ─────
+// ── Appearance: theme switch, colour pickers ↔ hex fields, live previews, contrast marks ─────
 (function () {
   const form = document.querySelector(".js-theme-form");
   if (!form) return;
-  const presets = JSON.parse(form.dataset.presets || "{}");
-  const preview = form.querySelector(".js-theme-preview");
+  const editor = JSON.parse(form.dataset.editor || "{}");
   const hexOf = (value) => {
     const m = /^#?([0-9a-f]{3}|[0-9a-f]{6})$/i.exec((value || "").trim());
     if (!m) return null;
@@ -77,45 +76,74 @@ document.addEventListener("click", (event) => {
     const [x, y] = [luminance(a), luminance(b)].sort((m, n) => n - m);
     return (x + 0.05) / (y + 0.05);
   };
-  // Same rule as the server: first readable ink, else the better of black/white.
-  const bestInk = (surface, ...candidates) =>
-    candidates.find((ink) => contrast(ink, surface) >= 4.5) ||
-    (contrast("#000000", surface) >= contrast("#ffffff", surface) ? "#000000" : "#ffffff");
-  const value = (key) => hexOf(form.querySelector(`.js-theme-hex[data-key="${key}"]`).value);
+  const rgba = (hex, alpha) =>
+    `rgba(${[1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)).join(", ")}, ${alpha})`;
+  const boxes = [...form.querySelectorAll(".js-theme-mode")];
+  const isOwn = () => form.querySelector(".js-theme-name:checked").value === "own";
+  const field = (box, key) => box.querySelector(`.js-theme-hex[data-key="${key}"]`);
 
-  function updatePreview() {
-    const [primary, accent, background, running] = ["primary", "accent", "background", "running"].map(value);
-    if (!primary || !accent || !background || !running) return;
-    preview.style.setProperty("--p-primary", primary);
-    preview.style.setProperty("--p-accent", accent);
-    preview.style.setProperty("--p-accent-ink", bestInk(accent, primary));
-    preview.style.setProperty("--p-header-ink", bestInk(primary, "#f6f7ff"));
-    preview.style.setProperty("--p-bg", background);
-    preview.style.setProperty("--p-running", running);
+  // The colours a box stands for: its fields for the own theme, else the neutral ones.
+  function colours(box) {
+    if (!isOwn()) return editor.neutral[box.dataset.mode];
+    const set = {};
+    for (const key of Object.keys(editor.vars)) set[key] = hexOf(field(box, key).value);
+    return set;
   }
 
-  function setColor(key, hex) {
-    form.querySelector(`.js-theme-hex[data-key="${key}"]`).value = hex;
-    form.querySelector(`.js-theme-picker[data-key="${key}"]`).value = hex;
+  function paint(box) {
+    const set = colours(box);
+    const preview = box.querySelector(".js-theme-preview");
+    for (const [key, names] of Object.entries(editor.vars)) {
+      if (set[key]) names.forEach((name) => preview.style.setProperty(name, set[key]));
+    }
+    if (set.running) {
+      preview.style.setProperty("--running-soft", rgba(set.running, 0.1));
+      preview.style.setProperty("--running-fill", rgba(set.running, box.dataset.mode === "dark" ? 0.22 : 0.2));
+    }
+    box.querySelectorAll(".js-theme-contrast").forEach((mark) => { mark.textContent = ""; mark.removeAttribute("title"); });
+    for (const [ink, surface, minimum] of editor.pairs) {
+      if (!set[ink] || !set[surface]) continue;
+      const ratio = contrast(set[ink], set[surface]);
+      if (ratio >= minimum) continue;
+      const mark = box.querySelector(`.js-theme-contrast[data-key="${ink}"]`);
+      const on = field(box, surface).getAttribute("aria-label");
+      mark.textContent = `⚠ ${Math.floor(ratio * 10) / 10}`;
+      mark.title = `${form.dataset.contrastTitle}\n${form.dataset.contrastText.replace("{on}", on).replace("{ratio}", ratio.toFixed(1)).replace("{minimum}", minimum)}`;
+    }
+  }
+
+  function setColour(box, key, hex) {
+    field(box, key).value = hex;
+    field(box, key).classList.remove("is-invalid");
+    box.querySelector(`.js-theme-picker[data-key="${key}"]`).value = hex;
   }
 
   form.addEventListener("input", (event) => {
     const el = event.target;
+    const box = el.closest(".js-theme-mode");
+    if (!box) return;
     if (el.classList.contains("js-theme-picker")) {
-      form.querySelector(`.js-theme-hex[data-key="${el.dataset.key}"]`).value = el.value;
+      field(box, el.dataset.key).value = el.value;
+      field(box, el.dataset.key).classList.remove("is-invalid");
     } else if (el.classList.contains("js-theme-hex")) {
       const hex = hexOf(el.value);
       el.classList.toggle("is-invalid", !hex);
-      if (hex) form.querySelector(`.js-theme-picker[data-key="${el.dataset.key}"]`).value = hex;
+      if (hex) box.querySelector(`.js-theme-picker[data-key="${el.dataset.key}"]`).value = hex;
     }
-    updatePreview();
+    paint(box);
   });
-  form.querySelector(".js-theme-preset").addEventListener("change", (event) => {
-    const base = presets[event.target.value];
-    if (!base) return;
-    for (const key of Object.keys(base)) setColor(key, base[key]);
-    updatePreview();
+  form.querySelectorAll(".js-theme-name").forEach((radio) => radio.addEventListener("change", () => {
+    form.querySelectorAll(".js-theme-name").forEach((r) => r.nextElementSibling.classList.toggle("is-active", r.checked));
+    boxes.forEach((box) => { box.disabled = !isOwn(); paint(box); });
+    form.querySelector(".js-theme-copy-neutral").disabled = !isOwn();
+  }));
+  form.querySelector(".js-theme-copy-neutral").addEventListener("click", () => {
+    boxes.forEach((box) => {
+      for (const [key, hex] of Object.entries(editor.neutral[box.dataset.mode])) setColour(box, key, hex);
+      paint(box);
+    });
   });
+  boxes.forEach(paint);
 })();
 
 // ── Result of saving the restore server (rendered by the server as data) ─────

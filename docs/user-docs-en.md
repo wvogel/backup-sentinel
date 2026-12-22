@@ -368,15 +368,14 @@ The same alert is sent at most once per 24 hours. Gotify messages are collected 
 
 ### Appearance
 
-The **Appearance** tab sets the colours of the interface:
+The **Appearance** tab sets the installation's theme:
 
-- **Preset:** *Neutral* (default).
-- **Four base colours:** primary, accent (main action), background and running backups. All other tones, including dark mode, are derived. A preview shows the result before saving.
-- **Contrast check:** saving checks WCAG contrast (text ≥ 4.5:1, running backups ≥ 3:1). Poor readability shows a warning with the measured ratio; the setting is saved anyway.
-- **Custom CSS** for anything the base colours don't cover (e.g. dark-mode tones); not used by the PDF report.
-- **Reset to preset** removes custom colours; the custom CSS stays.
+- **Neutral** (default) or **Own**. The theme applies to everyone; light, dark or automatic is each user's choice, with the switch in the header.
+- **Own** has one colour set each for *Light* and *Dark* (surfaces, lines, text, header, button, colours). The preview above each set shows the result before saving.
+- **Contrast check:** ⚠ beside a field means the text is hard to read on its surface (WCAG); it is saved anyway.
+- **Copy from Neutral** sets the own theme's fields to the neutral values.
 
-Changes are recorded in the settings audit. The PDF report uses the primary, accent and running colours.
+The status colours (ok, warning, critical) are fixed. Changes go to the settings audit. The PDF report and the weekly report take header, accent and "running" from the light set.
 
 ### Governance Panel
 

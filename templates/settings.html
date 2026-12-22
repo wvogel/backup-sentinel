@@ -637,49 +637,85 @@
   <legend>{{ t('settings.appearance_title') }}</legend>
   {% if appearance_saved %}<p class="ok-text">{{ t('settings.theme_saved') }}</p>{% endif %}
   {% for e in appearance_errors %}
-  <p class="critical-text">{{ t('settings.theme_invalid_preset') if e == 'preset' else (t('settings.theme_invalid_custom_css') if e == 'custom_css' else t('settings.theme_invalid_hex', field=t('settings.theme_' ~ e))) }}</p>
+  {% if e == 'theme' %}<p class="critical-text">{{ t('settings.theme_invalid_theme') }}</p>
+  {% else %}{% set mode, _, key = e.partition('_') %}
+  <p class="critical-text">{{ t('settings.theme_invalid_hex', field=t('settings.theme_mode_' ~ mode) ~ ' | ' ~ t('settings.theme_f_' ~ key)) }}</p>{% endif %}
   {% endfor %}
   {% for w in appearance_warnings %}
-  <p class="warn-text">{{ t('settings.theme_contrast_warning', field=t('settings.theme_' ~ w.key), ratio=w.ratio, minimum=w.minimum) }}</p>
+  {% set mode, _, key = w.key.partition('.') %}
+  <p class="warn-text">{{ t('settings.theme_contrast_warning', field=t('settings.theme_mode_' ~ mode) ~ ' | ' ~ t('settings.theme_f_' ~ key), ratio=w.ratio, minimum=w.minimum) }}</p>
   {% endfor %}
   <form action="/settings/appearance" method="post" class="stack settings-form js-theme-form"
-        data-presets='{{ theme_presets_json }}'>
-    <label class="theme-preset-field">
-      <span>{{ t('settings.theme_preset') }}</span>
-      <select name="preset" class="js-theme-preset">
-        {% for name in theme_presets %}
-        <option value="{{ name }}" {% if name == theme_preset_name %}selected{% endif %}>{{ t('settings.theme_preset_' ~ name) }}</option>
-        {% endfor %}
-      </select>
-    </label>
-    <div class="form-row theme-colors">
-      {% for key in theme_keys %}
-      <label class="theme-color">
-        <span>{{ t('settings.theme_' ~ key) }}</span>
-        <span class="theme-color-input">
-          <input type="color" class="js-theme-picker" data-key="{{ key }}" value="{{ theme_base[key] }}" aria-label="{{ t('settings.theme_' ~ key) }}">
-          <input type="text" name="{{ key }}" class="js-theme-hex" data-key="{{ key }}" value="{{ theme_base[key] }}" maxlength="16" spellcheck="false" autocomplete="off">
-        </span>
+        data-editor='{{ theme_editor_json }}' data-contrast-title="{{ t('settings.theme_contrast_title') }}"
+        data-contrast-text="{{ t('settings.theme_contrast_text') }}">
+    <div class="theme-pick" role="radiogroup" aria-label="{{ t('settings.theme_name') }}">
+      {% for name in theme_names %}
+      <label>
+        <input type="radio" name="theme" value="{{ name }}" class="js-theme-name" {% if name == theme_name %}checked{% endif %}>
+        <span class="node-filter-button{% if name == theme_name %} is-active{% endif %}">{{ t('settings.theme_name_' ~ name) }}</span>
       </label>
       {% endfor %}
     </div>
-    <label class="theme-custom-css">
-      <span>{{ t('settings.theme_custom_css') }}</span>
-      <textarea name="custom_css" rows="6" spellcheck="false" placeholder=":root { --line: #dde3ec; }">{{ theme_custom_css }}</textarea>
-      <small class="muted">{{ t('settings.theme_custom_css_hint') }}</small>
-    </label>
-    <div class="theme-preview js-theme-preview" aria-label="{{ t('settings.theme_preview') }}">
-      <div class="theme-preview-bar">Backup Sentinel</div>
-      <div class="theme-preview-body">
-        <span class="theme-preview-action">{{ t('cluster.sync_now') }}</span>
-        <span class="badge ok">{{ t('common.ok') }}</span>
-        <span class="badge critical">{{ t('common.critical') }}</span>
-        <span class="theme-preview-running"><span></span></span>
-      </div>
+    <div class="theme-modes">
+      {% for mode in theme_modes %}
+      <fieldset class="dash-section theme-mode js-theme-mode" data-mode="{{ mode }}" {% if theme_name != 'own' %}disabled{% endif %}>
+        <legend>{{ t('settings.theme_mode_' ~ mode) }}</legend>
+        <div class="theme-preview js-theme-preview" data-theme="{{ mode }}" aria-label="{{ t('settings.theme_preview') }}">
+          <div class="theme-preview-bar">
+            <span class="theme-preview-brand">Backup Sentinel</span>
+            <span class="theme-preview-nav is-active">Backup</span>
+            <span class="theme-preview-nav">Restore</span>
+            <span class="theme-preview-nav is-muted">admin</span>
+          </div>
+          <div class="theme-preview-body">
+            <div class="theme-preview-card">
+              <div class="theme-preview-row">
+                <strong>pve-example</strong>
+                <span class="badge running-badge">1 Backup</span>
+                <span class="badge ok">{{ t('common.ok') }}</span>
+                <span class="badge critical">{{ t('common.critical') }}</span>
+                <span class="theme-preview-action is-end">{{ t('cluster.sync_now') }}</span>
+              </div>
+              <div class="theme-preview-tiles">
+                <div class="cluster-stat"><strong>6</strong><span>Nodes</span></div>
+                <div class="cluster-stat"><strong>54</strong><span>VMs</span></div>
+                <div class="cluster-stat is-warn"><strong>5</strong><span>Restore</span></div>
+              </div>
+              <div class="theme-preview-running"><span></span></div>
+              <div class="theme-preview-row">
+                <span class="check-chip is-ok">ICMP ✓ 32 s</span>
+                <span class="check-chip">TCP 443</span>
+                <span class="theme-preview-sage">PVE</span>
+                <span class="theme-preview-idle" aria-hidden="true">⊘</span>
+                <span class="muted">vm/102</span>
+                <span class="is-end"><button type="button" class="button-secondary" tabindex="-1">Pause</button></span>
+                <span class="theme-preview-btn">{{ t('settings.theme_group_button') }}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="theme-fields">
+          {% for group, keys in theme_groups %}
+          <div class="theme-group">
+            <span class="theme-group-name">{{ t('settings.theme_group_' ~ group) }}</span>
+            {% for key in keys %}
+            {% set label = t('settings.theme_f_' ~ key) %}
+            <label class="theme-field">
+              <input type="color" class="js-theme-picker" data-key="{{ key }}" value="{{ theme_sets[mode][key] }}" aria-label="{{ label }}">
+              <span class="theme-field-name">{{ label }}</span>
+              <span class="theme-contrast js-theme-contrast" data-key="{{ key }}"></span>
+              <input type="text" name="{{ mode }}_{{ key }}" class="js-theme-hex" data-key="{{ key }}" value="{{ theme_sets[mode][key] }}" maxlength="16" spellcheck="false" autocomplete="off" aria-label="{{ label }}">
+            </label>
+            {% endfor %}
+          </div>
+          {% endfor %}
+        </div>
+      </fieldset>
+      {% endfor %}
     </div>
     <div class="form-actions">
       <button type="submit" class="settings-action-btn button-primary">{{ t('settings.save_settings') }}</button>
-      <button type="submit" name="reset" value="1" class="button-secondary">{{ t('settings.theme_reset') }}</button>
+      <button type="button" class="button-secondary js-theme-copy-neutral" {% if theme_name != 'own' %}disabled{% endif %}>{{ t('settings.theme_copy_neutral') }}</button>
     </div>
   </form>
 </fieldset>

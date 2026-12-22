@@ -77,14 +77,19 @@ class StylesheetSyncTests(unittest.TestCase):
         body = css.split(selector + " {", 1)[1].split("\n}", 1)[0]
         return dict(re.findall(r"(--[\w-]+):\s*([^;]+);", body))
 
-    def test_defaults_match_the_default_preset(self):
+    def test_defaults_match_the_neutral_theme(self):
         css = pathlib.Path("static/style.css").read_text()
-        preset = theme.PRESETS["neutral"]
-        tokens = theme.derive_tokens(preset, preset.base)
+        tokens = theme.tokens_for(theme.NEUTRAL)
         for selector, mode in ((":root", "light"), ('html[data-theme="dark"]', "dark")):
             block = self._block(css, selector)
             for key, value in tokens[mode].items():
                 self.assertEqual(block.get(key, "").lower(), value.lower(), f"{mode} {key}")
+
+    def test_the_base_colours_still_derive_the_neutral_theme(self):
+        # Settings from before the own theme are read through derive_tokens: it must still land on the stylesheet.
+        preset = theme.PRESETS["neutral"]
+        sets = theme.sets_from_base(preset, preset.base)
+        self.assertEqual(sets, theme.NEUTRAL)
 
 
 class DarkModeReadabilityTests(unittest.TestCase):
@@ -130,9 +135,38 @@ class ThemeCssFallbackTests(unittest.TestCase):
             self.assertEqual(common.theme_css(), "")
 
 
-class CustomCssTests(unittest.TestCase):
-    def test_custom_css_is_kept_but_cannot_close_the_style_element(self):
-        self.assertEqual(theme.normalize_custom_css("  :root { --line: #eee; }\r\n"), ":root { --line: #eee; }")
-        self.assertEqual(theme.normalize_custom_css(None), "")
-        self.assertIsNone(theme.normalize_custom_css("a{}</style><script>alert(1)</script>"))
-        self.assertIsNone(theme.normalize_custom_css("a" * (theme.CUSTOM_CSS_MAX + 1)))
+class OwnThemeTests(unittest.TestCase):
+    def test_every_field_sets_its_tokens_in_both_modes(self):
+        sets = theme.normalize_sets({"light": {"ink": "#141450", "idle": "#678"}, "dark": {"header_active": "#EF7B2D"}})
+        tokens = theme.tokens_for(sets)
+        self.assertEqual(tokens["light"]["--ink"], "#141450")
+        self.assertEqual(tokens["light"]["--accent"], "#141450")
+        self.assertEqual(tokens["light"]["--unknown"], "#667788")
+        self.assertEqual(tokens["dark"]["--header-active"], "#ef7b2d")
+        self.assertEqual(tokens["dark"]["--bg"], theme.NEUTRAL["dark"]["bg"])
+        self.assertEqual(set(tokens["light"]), set(tokens["dark"]))
+
+    def test_unusable_values_are_the_neutral_ones(self):
+        sets = theme.normalize_sets({"light": {"bg": "red", "panel": 7}, "dark": "nonsense"})
+        self.assertEqual(sets, theme.NEUTRAL)
+        self.assertEqual(theme.normalize_sets(None), theme.NEUTRAL)
+
+    def test_the_running_tints_follow_the_running_colour(self):
+        sets = theme.normalize_sets({"light": {"running": "#4a7eb5"}, "dark": {"running": "#89abcf"}})
+        tokens = theme.tokens_for(sets)
+        self.assertEqual(tokens["light"]["--running-fill"], "rgba(74, 126, 181, 0.2)")
+        self.assertEqual(tokens["dark"]["--running-fill"], "rgba(137, 171, 207, 0.22)")
+
+    def test_neutral_reads_well_and_a_pale_text_is_flagged(self):
+        self.assertEqual(theme.check_sets(theme.NEUTRAL), [])
+        sets = theme.normalize_sets({"light": {"ink": "#eeeeee"}})
+        self.assertIn("light.ink", {w.key for w in theme.check_sets(sets)})
+
+    def test_old_base_colours_become_an_own_theme(self):
+        preset = theme.PRESETS["neutral"]
+        base = theme.BaseColors(primary="#141450", accent="#ef7b2d", background="#f8f5f2", running="#4a7eb5")
+        sets = theme.sets_from_base(preset, base)
+        self.assertEqual(sets["light"]["header"], "#141450")
+        self.assertEqual(sets["light"]["bg"], "#f8f5f2")
+        self.assertRegex(sets["dark"]["header_line"], r"^#[0-9a-f]{6}$")
+        self.assertEqual(theme.base_of(sets), base)

@@ -368,15 +368,14 @@ Dieselbe Meldung geht höchstens einmal in 24 Stunden hinaus. Gotify-Meldungen w
 
 ### Erscheinungsbild
 
-Der Tab **Erscheinungsbild** legt die Farben der Oberfläche fest:
+Der Tab **Erscheinungsbild** legt das Theme der Installation fest:
 
-- **Vorlage:** *Neutral* (Standard).
-- **Vier Grundfarben:** Primärfarbe, Akzent (Hauptaktion), Hintergrund und laufende Backups. Alle übrigen Töne, auch der Dark Mode, werden daraus berechnet. Eine Vorschau zeigt die Wirkung vor dem Speichern.
-- **Kontrastprüfung:** Beim Speichern wird nach WCAG geprüft (Text ≥ 4,5:1, laufende Backups ≥ 3:1). Bei schlechter Lesbarkeit erscheint eine Warnung mit dem gemessenen Wert; gespeichert wird trotzdem.
-- **Eigenes CSS** für alles, was die Grundfarben nicht abdecken (z. B. Dark-Mode-Töne); gilt nicht für den PDF-Bericht.
-- **Auf Vorlage zurücksetzen** entfernt die eigenen Farben; das eigene CSS bleibt.
+- **Neutral** (Standard) oder **Eigenes**. Das Theme gilt für alle; hell, dunkel oder automatisch wählt jeder selbst mit dem Umschalter in der Kopfzeile.
+- **Eigenes** hat je einen Farbsatz für *Hell* und *Dunkel* (Flächen, Linien, Text, Kopfzeile, Button, Farben). Die Vorschau über jedem Farbsatz zeigt die Wirkung vor dem Speichern.
+- **Kontrastprüfung:** ⚠ neben einem Feld heißt, der Text ist auf seiner Fläche schwer lesbar (nach WCAG); gespeichert wird trotzdem.
+- **Neutral übernehmen** setzt die Felder des eigenen Themes auf die neutralen Werte.
 
-Änderungen landen im Einstellungs-Audit. Der PDF-Report übernimmt Primär-, Akzent- und Laufend-Farbe.
+Die Statusfarben (in Ordnung, Warnung, kritisch) sind fest. Änderungen landen im Einstellungs-Audit. PDF-Report und Wochenbericht übernehmen Kopfzeile, Akzent und „Läuft“ aus dem hellen Farbsatz.
 
 ### Governance-Panel
 

@@ -1,4 +1,4 @@
-"""Colour theme: four base colours → light/dark CSS tokens, WCAG checks."""
+"""Colour themes: "neutral" (the stylesheet) and "own" (one colour set each for light and dark), WCAG checks."""
 
 from __future__ import annotations
 
@@ -79,8 +79,9 @@ class Preset:
 
 
 PRESETS: dict[str, Preset] = {
-    # Slate ink, blue main action, teal for running work. An installation's own
-    # brand: base colours below, anything else as custom CSS (Settings → Appearance).
+    # Slate ink, blue main action, teal for running work: the base of the "neutral"
+    # theme. Before the "own" theme an installation changed these four colours; such
+    # settings are still read (app.services.theme_store) and become its own theme.
     "neutral": Preset(
         base=BaseColors(primary="#1e293b", accent="#2563eb", background="#f5f7fa", running="#0d9488"),
         line="#dde3ec",
@@ -192,21 +193,175 @@ def check_contrast(base: BaseColors) -> list[ContrastWarning]:
     return [ContrastWarning(key, round(ratio, 2), minimum) for key, ratio, minimum in checks if ratio < minimum]
 
 
-CUSTOM_CSS_MAX = 20000
-
-
-def normalize_custom_css(value: str | None) -> str | None:
-    """The installation's own CSS (Settings → Appearance), appended after the
-    theme tokens. None when it is unusable: too long, or "</" — it is inlined in
-    a <style> element and must not be able to close it."""
-    css = (value or "").replace("\r\n", "\n").strip()
-    if len(css) > CUSTOM_CSS_MAX or "</" in css:
-        return None
-    return css
-
-
 def render_css(tokens: dict[str, dict[str, str]]) -> str:
     def block(values: dict[str, str]) -> str:
         return "".join(f"{k}:{v};" for k, v in values.items())
 
     return f':root{{{block(tokens["light"])}}}html[data-theme="dark"]{{{block(tokens["dark"])}}}'
+
+
+# ── The two themes ───────────────────────────────────────────────────────────
+# "neutral" is the stylesheet as it ships. "own" is the installation's: one
+# colour per field, for light and for dark, set under Settings → Appearance.
+THEMES = ("neutral", "own")
+MODES = ("light", "dark")
+# field → the CSS tokens it sets, grouped as the editor shows them.
+FIELD_GROUPS: tuple[tuple[str, tuple[tuple[str, tuple[str, ...]], ...]], ...] = (
+    (
+        "surfaces",
+        (
+            ("bg", ("--bg",)),
+            ("panel", ("--panel",)),
+            ("tile", ("--panel-alt",)),
+            ("chip", ("--chip",)),
+            ("sage", ("--sage",)),
+        ),
+    ),
+    ("lines", (("line", ("--line",)), ("chip_border", ("--chip-border",)))),
+    ("text", (("ink", ("--ink", "--accent")), ("muted", ("--muted",)), ("sage_ink", ("--sage-ink",)))),
+    (
+        "header",
+        (
+            ("header", ("--header-bg",)),
+            ("header_line", ("--header-border",)),
+            ("header_ink", ("--header-link",)),
+            ("header_muted", ("--header-link-muted",)),
+            ("header_active", ("--header-active",)),
+        ),
+    ),
+    ("button", (("btn", ("--btn-bg",)), ("btn_ink", ("--btn-text",)), ("btn_line", ("--btn-border",)))),
+    (
+        "colours",
+        (
+            ("accent", ("--accent-fill",)),
+            ("accent_ink", ("--accent-ink",)),
+            ("running", ("--running",)),
+            ("idle", ("--unknown",)),
+        ),
+    ),
+)
+FIELD_VARS: dict[str, tuple[str, ...]] = {key: css for _group, fields in FIELD_GROUPS for key, css in fields}
+FIELD_KEYS = tuple(FIELD_VARS)
+# The stylesheet's own values (tests/test_theme.py keeps the two in step).
+NEUTRAL: dict[str, dict[str, str]] = {
+    "light": {
+        "bg": "#f5f7fa",
+        "panel": "#ffffff",
+        "tile": "#fafbfc",
+        "chip": "#f2f2f3",
+        "sage": "#e8edf3",
+        "line": "#dde3ec",
+        "chip_border": "#d6d8dc",
+        "ink": "#1e293b",
+        "muted": "#78808b",
+        "sage_ink": "#1e293b",
+        "header": "#1e293b",
+        "header_line": "#404958",
+        "header_ink": "#f6f7ff",
+        "header_muted": "#c0c4ce",
+        "header_active": "#f6f7ff",
+        "btn": "#1e293b",
+        "btn_ink": "#f6f7ff",
+        "btn_line": "#505866",
+        "accent": "#2563eb",
+        "accent_ink": "#ffffff",
+        "running": "#0d9488",
+        "idle": "#5b667a",
+    },
+    "dark": {
+        "bg": "#131a25",
+        "panel": "#1b2434",
+        "tile": "#171f2c",
+        "chip": "#161d2a",
+        "sage": "#444c5a",
+        "line": "#2b3b54",
+        "chip_border": "#364968",
+        "ink": "#eeeff1",
+        "muted": "#aeb5c2",
+        "sage_ink": "#eff2f7",
+        "header": "#161d2a",
+        "header_line": "#323844",
+        "header_ink": "#eeeff1",
+        "header_muted": "#b9c0ca",
+        "header_active": "#eeeff1",
+        "btn": "#31425e",
+        "btn_ink": "#eeeff1",
+        "btn_line": "#425980",
+        "accent": "#7d9ee8",
+        "accent_ink": "#1e293b",
+        "running": "#62b9b2",
+        "idle": "#c5ceda",
+    },
+}
+_RGBA_RE = re.compile(r"^rgba\((\d+), (\d+), (\d+), ([\d.]+)\)$")
+
+
+def normalize_sets(raw: dict | None) -> dict[str, dict[str, str]]:
+    """Both colour sets, complete: a missing or unusable value is the neutral one."""
+    sets: dict[str, dict[str, str]] = {}
+    for mode in MODES:
+        given = (raw or {}).get(mode)
+        given = given if isinstance(given, dict) else {}
+        sets[mode] = {
+            key: normalize_hex(given.get(key) if isinstance(given.get(key), str) else None) or NEUTRAL[mode][key]
+            for key in FIELD_KEYS
+        }
+    return sets
+
+
+def sets_from_base(preset: Preset, base: BaseColors) -> dict[str, dict[str, str]]:
+    """The colour sets four base colours used to stand for (settings from before the "own" theme)."""
+    tokens = derive_tokens(preset, base)
+    sets: dict[str, dict[str, str]] = {}
+    for mode in MODES:
+        values = {key: tokens[mode].get(css[0], "") for key, css in FIELD_VARS.items()}
+        if match := _RGBA_RE.match(values["header_line"]):  # a see-through border: as it shows on the header
+            r, g, b, alpha = match.groups()
+            values["header_line"] = mix(values["header"], _hex((int(r), int(g), int(b))), float(alpha))
+        values["header_active"] = values["header_ink"]
+        values["idle"] = NEUTRAL[mode]["idle"]
+        sets[mode] = values
+    return normalize_sets(sets)
+
+
+def base_of(sets: dict[str, dict[str, str]]) -> BaseColors:
+    """The four colours reports and mails are drawn in, from the light set."""
+    light = sets["light"]
+    return BaseColors(primary=light["header"], accent=light["accent"], background=light["bg"], running=light["running"])
+
+
+def tokens_for(sets: dict[str, dict[str, str]]) -> dict[str, dict[str, str]]:
+    """CSS tokens of a pair of colour sets (render_css turns them into a stylesheet)."""
+    tokens: dict[str, dict[str, str]] = {}
+    for mode in MODES:
+        values = {css: sets[mode][key] for key, names in FIELD_VARS.items() for css in names}
+        run = sets[mode]["running"]
+        values["--running-soft"] = rgba(run, 0.10)
+        values["--running-fill"] = rgba(run, 0.20 if mode == "light" else 0.22)
+        tokens[mode] = values
+    return tokens
+
+
+# (text, the surface it stands on, least contrast): what must stay readable.
+CONTRAST_PAIRS: tuple[tuple[str, str, float], ...] = (
+    ("ink", "panel", 4.5),
+    ("ink", "bg", 4.5),
+    ("muted", "panel", 3.0),
+    ("sage_ink", "sage", 4.5),
+    ("header_ink", "header", 4.5),
+    ("header_active", "header", 3.0),
+    ("btn_ink", "btn", 4.5),
+    ("accent_ink", "accent", 4.5),
+    ("running", "panel", 3.0),
+)
+
+
+def check_sets(sets: dict[str, dict[str, str]]) -> list[ContrastWarning]:
+    """Pairs of an own theme that read badly; the key is "<mode>.<field>"."""
+    warnings = []
+    for mode in MODES:
+        for ink, surface, minimum in CONTRAST_PAIRS:
+            ratio = contrast_ratio(sets[mode][ink], sets[mode][surface])
+            if ratio < minimum:
+                warnings.append(ContrastWarning(f"{mode}.{ink}", round(ratio, 2), minimum))
+    return warnings

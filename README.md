@@ -48,7 +48,7 @@ Compliance-focused monitoring for Proxmox backup infrastructure — read-only un
 - **Monitoring** — `/healthz` and Prometheus metrics at `/metrics`
 - **Governance** — NIST CSF 2.0 / NIS2 mapping (Identify, Protect, Detect, Recover), roles (viewer / operator / admin), pinned TLS certificates for PVE/PBS, append-only audit log with a hash chain, SHA-256 checksums on archived reports
 - **Internationalization** — German and English UI with one-click switching
-- **Theme** — Light, dark, and auto (system) modes
+- **Theme** — Light, dark, and auto (system) modes; a neutral theme, or the installation's own colours for light and dark, set in a theme editor with live preview
 
 ## Requirements
 

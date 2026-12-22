@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import logging
-from dataclasses import asdict
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Form, HTTPException, Request
@@ -13,13 +12,12 @@ from starlette import status
 from app import db
 from app.config import APP_BASE_URL
 from app.i18n import t
-from app.services import theme, tls_trust
+from app.services import theme, theme_store, tls_trust
 from app.services.conductor import app_defaults, switch_view, validate
 from app.services.conductor import settings as chain
 from app.services.conductor.prefill import KEEP_KEYS
 from app.services.crypto import encrypt
 from app.services.notifications import test_email_delivery, test_gotify_notification
-from app.services.theme_store import active_theme
 from app.web.common import PREVIEW_CSP, common_context, mask_setting_value, settings_actor, templates
 
 router = APIRouter()
@@ -239,106 +237,75 @@ def _load_restore_test(all_settings: dict[str, str]) -> dict | None:
         return None
 
 
-def save_appearance(form: dict[str, str], actor: str) -> tuple[list[str], list[theme.ContrastWarning]]:
-    """Validate and store the theme settings.
+def save_appearance(form: dict[str, str], actor: str) -> list[str]:
+    """Validate and store the theme and the own theme's colours.
 
-    Returns (invalid field names, contrast warnings). Nothing is saved when a
-    field is invalid; contrast problems only warn. Colours equal to the
-    preset are stored empty so the stylesheet defaults keep applying.
+    `form` holds "theme" and one "<mode>_<field>" per colour. A colour that is
+    not sent (the fields are off while "neutral" is on) keeps its stored value.
+    Returns the invalid field names; nothing is saved when there is one.
     """
-    preset_name = (form.get("preset") or "").strip()
-    if preset_name not in theme.PRESETS:
-        return ["preset"], []
-    preset = theme.PRESETS[preset_name]
-    reset = bool(form.get("reset"))
+    name = (form.get("theme") or "").strip()
+    if name not in theme.THEMES:
+        return ["theme"]
+    _old_name, old_sets = theme_store.active()
     errors: list[str] = []
-    values: dict[str, str] = {}
-    for key in theme.BASE_KEYS:
-        raw = "" if reset else (form.get(key) or "").strip()
-        normalized = theme.normalize_hex(raw) if raw else ""
-        if normalized is None:
-            errors.append(key)
-            continue
-        values[key] = "" if normalized == getattr(preset.base, key) else normalized
-    custom_css = theme.normalize_custom_css(form.get("custom_css"))
-    if custom_css is None:
-        errors.append("custom_css")
+    sets: dict[str, dict[str, str]] = {}
+    for mode in theme.MODES:
+        sets[mode] = {}
+        for key in theme.FIELD_KEYS:
+            raw = (form.get(f"{mode}_{key}") or "").strip()
+            value = theme.normalize_hex(raw) if raw else old_sets[mode][key]
+            if value is None:
+                errors.append(f"{mode}_{key}")
+                continue
+            sets[mode][key] = value
     if errors:
-        return errors, []
+        return errors
 
-    new_settings = {
-        "theme_preset": preset_name,
-        **{f"theme_{key}": value for key, value in values.items()},
-        "theme_custom_css": custom_css,
-    }
     existing = db.get_settings_dict("theme_")
-    audit_entries = [
-        {"actor": actor, "key": key, "old_value": existing.get(key, ""), "new_value": value}
-        for key, value in new_settings.items()
-        if existing.get(key, "") != value
+    audit_entries = []
+    if existing.get("theme_name", "") != name:
+        audit_entries.append(
+            {"actor": actor, "key": "theme_name", "old_value": existing.get("theme_name", ""), "new_value": name}
+        )
+    audit_entries += [
+        {"actor": actor, "key": f"theme_{mode}.{key}", "old_value": old_sets[mode][key], "new_value": value}
+        for mode in theme.MODES
+        for key, value in sets[mode].items()
+        if old_sets[mode][key] != value
     ]
-    db.save_settings(new_settings)
+    db.save_settings({"theme_name": name, **{f"theme_{mode}": json.dumps(sets[mode]) for mode in theme.MODES}})
+    db.delete_settings(list(theme_store.LEGACY_KEYS))  # the base colours of before are now the own theme
     db.append_settings_audit_entries(audit_entries)
-    _, base = theme.resolve(preset_name, values)
-    return [], theme.check_contrast(base)
+    return []
 
 
 @router.post("/settings/appearance")
-def update_appearance(
-    request: Request,
-    preset: str = Form(default=""),
-    primary: str = Form(default=""),
-    accent: str = Form(default=""),
-    background: str = Form(default=""),
-    running: str = Form(default=""),
-    custom_css: str = Form(default=""),
-    reset: str = Form(default=""),
-) -> RedirectResponse:
-    # Plain `def`: FastAPI runs it in the threadpool, so the DB calls don't block the event loop.
-    form = {
-        "preset": preset,
-        "primary": primary,
-        "accent": accent,
-        "background": background,
-        "running": running,
-        "custom_css": custom_css,
-        "reset": reset,
-    }
-    errors, warnings = save_appearance(form, settings_actor(request))
-    if errors:
-        query = "appearance_error=" + ",".join(errors)
-    else:
-        query = "appearance=saved"
-        if warnings:
-            query += "&warn=" + ",".join(f"{w.key}:{w.ratio}:{w.minimum}" for w in warnings)
+async def update_appearance(request: Request) -> RedirectResponse:
+    data = await request.form()
+    form = {key: value for key, value in data.items() if isinstance(value, str)}
+    # The DB calls go to the threadpool so they don't block the event loop.
+    errors = await run_in_threadpool(save_appearance, form, settings_actor(request))
+    query = "appearance_error=" + ",".join(errors) if errors else "appearance=saved"
     return RedirectResponse(url=f"/settings?{query}#appearance", status_code=status.HTTP_303_SEE_OTHER)
 
 
 def _appearance_context(request: Request) -> dict:
-    preset, base = active_theme()
-    preset_name = next((name for name, p in theme.PRESETS.items() if p == preset), theme.DEFAULT_PRESET)
-    warnings = []
-    for item in (request.query_params.get("warn") or "").split(","):
-        # The values come from the URL: accept only numbers so a crafted link
-        # can't put arbitrary text into a warning.
-        parts = item.split(":")
-        if len(parts) != 3 or parts[0] not in theme.BASE_KEYS:
-            continue
-        try:
-            ratio, minimum = float(parts[1]), float(parts[2])
-        except ValueError:
-            continue
-        warnings.append({"key": parts[0], "ratio": f"{ratio:g}", "minimum": f"{minimum:g}"})
-    errors = [e for e in (request.query_params.get("appearance_error") or "").split(",") if e]
+    name, sets = theme_store.active()
+    # The names come from the URL: only known fields are shown.
+    known = {f"{mode}_{key}" for mode in theme.MODES for key in theme.FIELD_KEYS} | {"theme"}
+    errors = [e for e in (request.query_params.get("appearance_error") or "").split(",") if e in known]
     return {
-        "theme_preset_name": preset_name,
-        "theme_base": base,
-        "theme_presets": list(theme.PRESETS),
-        "theme_presets_json": json.dumps({name: asdict(p.base) for name, p in theme.PRESETS.items()}),
-        "theme_keys": theme.BASE_KEYS,
-        "theme_custom_css": db.get_settings_dict("theme_custom_css").get("theme_custom_css", ""),
+        "theme_name": name,
+        "theme_names": theme.THEMES,
+        "theme_sets": sets,
+        "theme_modes": theme.MODES,
+        "theme_groups": [(group, [key for key, _css in fields]) for group, fields in theme.FIELD_GROUPS],
+        "theme_editor_json": json.dumps(
+            {"neutral": theme.NEUTRAL, "vars": theme.FIELD_VARS, "pairs": theme.CONTRAST_PAIRS}
+        ),
         "appearance_saved": request.query_params.get("appearance") == "saved",
-        "appearance_warnings": warnings,
+        "appearance_warnings": theme.check_sets(sets) if name == "own" else [],
         "appearance_errors": errors,
     }
 
