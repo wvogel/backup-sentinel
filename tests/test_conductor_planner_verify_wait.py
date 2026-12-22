@@ -355,6 +355,10 @@ def test_a_cut_verify_keeps_the_groups_turn_and_is_not_counted_as_covered():
     assert len(_verifies(st)) == 1
     cover = ds_health.verify_cover(st, st.datastores[0])
     assert (cover["ok"], cover["all"], cover["pct"]) == (0, 1, 0)
+    # open since the cut run verified its last snapshot (an hour ago) - not since "now", as the cadence counted
+    # from that run would say, and not since the open snapshot's own day (with a cadence that is no delay)
+    assert cover["open"][0]["since"] == st.now - timedelta(hours=1)
+    assert cover["open"][0]["status"] == "open"
     assert planner.verify_holds(st) == {KEY: ("next", None, 0)}
 
 
@@ -370,5 +374,17 @@ def test_the_latest_ended_verify_of_a_group_decides_whether_it_was_cut():
     assert observer.verify_cut([row(t0, t0 + hour, True), row(t0 + 2 * hour, t0 + 3 * hour, False)]) == {KEY}
     assert observer.verify_cut([row(t0, t0 + hour, False), row(t0 + 2 * hour, t0 + 3 * hour, True)]) == frozenset()
     assert observer.verify_cut([row(t0, t0 + hour, None)]) == {KEY}  # aborted: no result
-    assert observer.verify_cut([row(t0, t0 + hour, False), row(t0 + 2 * hour, None, None)]) == frozenset()  # runs again
+    # the next try runs: not covered before it has ended OK
+    assert observer.verify_cut([row(t0, t0 + hour, False), row(t0 + 2 * hour, None, None)]) == {KEY}
+    assert observer.verify_cut([row(t0, None, None)]) == frozenset()  # a first verify, still running
     assert observer.verify_cut([row(t0, t0 + hour, False, group="")]) == frozenset()  # a job run names no group
+
+
+def test_while_the_next_try_of_a_cut_group_runs_it_is_not_started_twice_and_not_covered():
+    from app.services.conductor import ds_health
+    from tests.conductor_factories import task
+
+    st = replace(_cut_state(True), tasks=(task("verify", 101),))
+    assert _verifies(st) == []
+    assert planner.verify_holds(st)[KEY][0] == "running"
+    assert ds_health.verify_cover(st, st.datastores[0])["pct"] == 0

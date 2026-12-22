@@ -2670,16 +2670,18 @@ def prune_job_covers(job: Mapping[str, Any], ns: str) -> bool:
 
 
 def verify_cut(rows: Iterable[Mapping[str, Any]]) -> frozenset[GroupKey]:
-    """The groups whose latest verify (by its start) has ended and did not end OK - see `State.verify_cut`.
-    A verify still running, and a group never verified, are not in it."""
+    """The groups whose latest ENDED verify (by its start) did not end OK - see `State.verify_cut`. A verify
+    still running says nothing yet: while the next try of a cut group runs, the group stays cut (it is not
+    covered before that try has ended OK - seen live 2026-12-22: "Verify 100 %" while the retry was reading).
+    A group never verified is not in it."""
     latest: dict[GroupKey, Mapping[str, Any]] = {}
     for row in rows:
-        if row["kind"] != "verify" or not row["group"]:
+        if row["kind"] != "verify" or not row["group"] or row["ended"] is None:
             continue
         key = (row["host"], row["store"], row["ns"], row["group"])
         if key not in latest or row["started"] >= latest[key]["started"]:
             latest[key] = row
-    return frozenset(k for k, row in latest.items() if row["ended"] is not None and row["ok"] is not True)
+    return frozenset(k for k, row in latest.items() if row["ok"] is not True)
 
 
 def _group_history(

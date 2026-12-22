@@ -69,7 +69,12 @@ def verify_cover(state: State, d: Datastore, places: Collection[Place] | None = 
             last = max((s.verified for s in snaps if s.verified is not None), default=None)
             retry = any(planner._retry_due(s, now) for s in pending)  # then its turn came with the retry
             # its turn came with the cadence, not with the snapshot
-            if last is not None and d.verify_every_days and not retry:
+            if key in state.verify_cut and last is not None:
+                # a cut verify: the rest is open since that run verified its last snapshot - not since the
+                # snapshots' own days (with a cadence they are rightly days old: that is not "late"), and not
+                # since a turn still to come
+                since = max(since, last)
+            elif last is not None and d.verify_every_days and not retry:
                 # the planner's turn comes VERIFY_EVERY_SLACK before the full days (seen live: "open since" a
                 # time twelve hours ahead)
                 since = max(since, last + timedelta(days=d.verify_every_days) - planner.VERIFY_EVERY_SLACK)

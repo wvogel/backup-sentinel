@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.63.10] - 2026-12-22
+
+### Fixed
+
+- **"Open since" of a group whose verify was cut off names when that run stopped.** The datastore chip's list said the present minute for such a group (v4.63.9), a time that moved with every look. It now says when the cut run verified its last snapshot.
+- **While the next try of a cut group runs, the group is not counted as verified.** The chip went back to "Verify 100 %" the moment the retry started; the group stays open until that try has ended OK.
+
+
 ## [v4.63.9] - 2026-12-22
 
 ### Fixed
