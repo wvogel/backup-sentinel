@@ -21,7 +21,7 @@
       <ul class="topo-nodes{% if nodes|length > 8 %} is-many{% endif %}" aria-label="{{ t('common.nodes') }}">
         {%- for node in nodes %}
         {%- set count = vm_rows | selectattr("node_name", "equalto", node.name) | list | length %}
-        <li><button type="button" class="topo-node{% if not count %} is-empty{% endif %}{% if node.status != 'online' %} is-offline{% endif %}" data-node-pick="{{ node.name }}"{% if node.status != 'online' %} data-tooltip-title="{{ node.name }}" data-tooltip="Status: {{ node.status }}"{% endif %}><span class="topo-node-name">{{ node.name }}</span><span class="topo-node-count">{{ count }}</span></button></li>
+        <li><button type="button" class="topo-node{% if not count %} is-empty{% endif %}{% if node.status != 'online' %} is-offline{% endif %}" data-node-pick="{{ node.name }}"{% if node.hw_tip %} data-tooltip-title="{{ node.name }}" data-tooltip="{{ node.hw_tip }}"{% elif node.status != 'online' %} data-tooltip-title="{{ node.name }}" data-tooltip="Status: {{ node.status }}"{% endif %}><span class="topo-node-name">{{ node.name }}</span><span class="topo-node-count">{{ count }}</span></button></li>
         {%- endfor %}
       </ul>
       {%- endif %}

@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.65.0] - 2026-12-22
+
+### Added
+
+- **A node says what it is built of and what its guests are given.** The tooltip at a node - in its row in the diagram and at its button above the guest table, both the same - names the CPU model, sockets × cores per socket, threads and RAM. The generation is added only where the model's name tells it by a fixed rule (AMD EPYC: "Zen 4"; Intel Xeon Scalable: "gen 3"); otherwise the model's name stands alone. Below it, the vCPUs and the RAM of the guests that run, each with a bar and its share of the node; what the guests that do not run would need on top is half transparent in the bar and stands as "+…" beside it. The RAM bar turns yellow at 80 % and red at 90 %, the vCPU bar at 150 % and 200 % (vCPUs are commonly overbooked). Templates do not count, a container without a core limit counts with 0 vCPUs.
+- **A guest's name says what it is given, and a pinned VM carries a pin.** The tooltip at the name gives sockets × cores, vCPUs, CPU type and RAM (with the balloon's floor; for containers cores, CPU limit and swap). A VM bound to fixed host cores (CPU affinity) has a pin behind its name; the tooltip names the cores, plus NUMA and hugepages when set.
+- The PVE sync reads `GET /nodes/<node>/status` once per online node for this (`Sys.Audit`, part of `PVEAuditor`: no new right). What a guest is given comes from the config the sync reads for the disks anyway and from `/cluster/resources`. The figures appear after the first sync on this version; an offline node keeps what was known.
+
+### Changed
+
+- The image is built with pip 26.3.1 (was 26.3); the audit job of the pipeline brings pip up to date before it runs.
+
+### Fixed
+
+- **A node's fleecing setting survives the PVE sync.** Every sync deleted the cluster's node rows and wrote them anew, which took the per-node fleecing setting hanging on them along. A node now keeps its row as long as PVE lists it.
+
 ## [v4.64.0] - 2026-12-22
 
 ### Added

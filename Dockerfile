@@ -36,7 +36,7 @@ RUN apt-get update \
 
 COPY requirements.txt ./
 # pip itself at a fixed, current version: the base image ships the one of its build day.
-RUN pip install --no-cache-dir pip==26.3 \
+RUN pip install --no-cache-dir pip==26.3.1 \
     && pip install --no-cache-dir -r requirements.txt
 
 COPY app ./app

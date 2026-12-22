@@ -34,6 +34,7 @@ class NodeRow(TypedDict):
     cluster_id: int
     name: str
     status: str
+    hw: dict[str, Any] | None
 
 
 class VMRow(TypedDict):

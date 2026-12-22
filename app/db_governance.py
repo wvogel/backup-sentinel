@@ -68,6 +68,10 @@ def vm_governance_rows(cluster_id: int | None = None) -> list[dict[str, Any]]:
             v.missing_since,
             {gone} AS gone,
             v.disk_bytes,
+            v.memory_bytes,
+            v.running AS powered_on,
+            v.vcpus,
+            v.hw,
             (
                 SELECT COALESCE(
                     jsonb_agg(

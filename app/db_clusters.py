@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
+from psycopg.types.json import Jsonb
+
 from app.db_core import connect
 from app.services.crypto import UndecryptableError, decrypt, encrypt, unwrap
 from app.types import ClusterRow, NodeRow, PBSConnectionRow, VMRow
@@ -198,22 +200,33 @@ class InventoryChange:
     unconfirmed: tuple[int, ...] = ()
 
 
-def sync_cluster_inventory(cluster_id: int, nodes: list[dict[str, str]], vms: list[dict[str, Any]]) -> InventoryChange:
+def sync_cluster_inventory(cluster_id: int, nodes: list[dict[str, Any]], vms: list[dict[str, Any]]) -> InventoryChange:
     now = datetime.now(UTC)
     with connect() as conn, conn.cursor() as cur:
-        cur.execute("DELETE FROM nodes WHERE cluster_id = %s", (cluster_id,))
+        # A node keeps its row (and with it what hangs on it, like its fleecing setting) from sync to sync. Of its
+        # hardware only what this sync read replaces what is stored: an offline node keeps what was known.
+        cur.execute(
+            "DELETE FROM nodes WHERE cluster_id = %s AND NOT (name = ANY(%s))",
+            (cluster_id, [node["name"] for node in nodes]),
+        )
         for node in nodes:
             cur.execute(
-                "INSERT INTO nodes (cluster_id, name, status) VALUES (%s, %s, %s) ON CONFLICT DO NOTHING",
-                (cluster_id, node["name"], node["status"]),
+                """
+                INSERT INTO nodes (cluster_id, name, status, hw) VALUES (%s, %s, %s, %s)
+                ON CONFLICT (cluster_id, name) DO UPDATE SET
+                    status = EXCLUDED.status,
+                    hw = COALESCE(nodes.hw, '{}'::jsonb) || COALESCE(EXCLUDED.hw, '{}'::jsonb)
+                """,
+                (cluster_id, node["name"], node["status"], Jsonb(node.get("hw") or {})),
             )
         for vm in vms:
             cur.execute(
                 """
                 INSERT INTO vms (
-                    cluster_id, node_name, vmid, name, guest_type, is_template, backup_storages, backup_kind, last_backup_at, memory_bytes, disk_bytes
+                    cluster_id, node_name, vmid, name, guest_type, is_template, backup_storages, backup_kind, last_backup_at, memory_bytes, disk_bytes,
+                    running, vcpus, hw
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 ON CONFLICT (cluster_id, vmid) DO UPDATE SET
                     node_name = EXCLUDED.node_name,
                     name = EXCLUDED.name,
@@ -224,6 +237,9 @@ def sync_cluster_inventory(cluster_id: int, nodes: list[dict[str, str]], vms: li
                     last_backup_at = COALESCE(EXCLUDED.last_backup_at, vms.last_backup_at),
                     memory_bytes = COALESCE(EXCLUDED.memory_bytes, vms.memory_bytes),
                     disk_bytes = COALESCE(EXCLUDED.disk_bytes, vms.disk_bytes),
+                    running = COALESCE(EXCLUDED.running, vms.running),
+                    vcpus = COALESCE(EXCLUDED.vcpus, vms.vcpus),
+                    hw = COALESCE(EXCLUDED.hw, vms.hw),
                     missing_since = NULL,
                     missing_unconfirmed = FALSE
                 RETURNING id
@@ -240,6 +256,9 @@ def sync_cluster_inventory(cluster_id: int, nodes: list[dict[str, str]], vms: li
                     vm["last_backup_at"],
                     vm.get("memory_bytes"),
                     vm.get("disk_bytes"),
+                    vm.get("running"),
+                    vm.get("vcpus"),
+                    Jsonb(vm["hw"]) if vm.get("hw") is not None else None,
                 ),
             )
             vm_id = cur.fetchone()["id"]

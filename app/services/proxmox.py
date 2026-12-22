@@ -19,6 +19,7 @@ from app.services.api_client import (
     api_get_payload,
 )
 from app.services.backup_location import pbs_location, pve_location
+from app.services.hardware import guest_hardware, guest_vcpus, node_hardware
 from app.services.pve_config import parse_disks, total_disk_bytes
 from app.services.schedule import classify_schedule
 from app.services.vzdump_log import VmBackupRun, guest_name_from_notes, parse_vzdump_log
@@ -32,7 +33,7 @@ class ProxmoxSyncError(APIError):
 
 @dataclass(slots=True)
 class ProxmoxInventory:
-    nodes: list[dict[str, str]]
+    nodes: list[dict[str, Any]]
     vms: list[dict[str, Any]]
     backup_events: list[dict[str, Any]]
     # The cluster's backup jobs as PVE lists them (/cluster/backup).
@@ -115,8 +116,9 @@ def fetch_cluster_inventory(
             job.get("enabled", 1),
         )
 
-    nodes: list[dict[str, str]] = []
+    nodes: list[dict[str, Any]] = []
     vms: list[dict[str, Any]] = []
+    node_rows: dict[str, dict[str, Any]] = {}
 
     for row in resources:
         row_type = row.get("type")
@@ -129,6 +131,7 @@ def fetch_cluster_inventory(
                         "status": "online" if row.get("status") == "online" else str(row.get("status") or "unknown"),
                     }
                 )
+                node_rows[str(node_name)] = row
         elif row_type in {"qemu", "lxc"}:
             vmid = row.get("vmid")
             node_name = row.get("node")
@@ -145,6 +148,10 @@ def fetch_cluster_inventory(
                     "backup_kind": "daily",
                     "last_backup_at": None,
                     "memory_bytes": int(row["maxmem"]) if row.get("maxmem") else None,
+                    # Runs right now (PVE's status): only a running guest takes its node's CPU and RAM.
+                    "running": row.get("status") == "running",
+                    "vcpus": guest_vcpus(str(row_type), row.get("maxcpu"), None),
+                    "hw": None,
                     "disk_bytes": int(row["maxdisk"]) if row.get("maxdisk") else None,
                     "disks": [],
                 }
@@ -153,6 +160,7 @@ def fetch_cluster_inventory(
     logger.info("Found %d nodes, %d VMs", len(nodes), len(vms))
 
     fetch_vm_disks(base_url, auth_header, vms, timeout=timeout)
+    fetch_node_hardware(base_url, auth_header, nodes, node_rows, timeout=timeout)
 
     backup_kind_by_vmid = infer_backup_kind_by_vmid(vms, backup_jobs)
     logger.info("Backup kind by VMID: %s", backup_kind_by_vmid)
@@ -213,6 +221,8 @@ def fetch_vm_disks(
     ``qm config`` / ``pct config``, and refine ``disk_bytes`` to the summed disk
     sizes when the config parses. One GET per guest, run in parallel; a guest
     whose config can't be read keeps its ``maxdisk`` total and an empty breakdown.
+    The same config says what CPU the guest is given and whether it is pinned
+    (``hw``, see app/services/hardware.py); ``vcpus`` is corrected by it.
     """
     if not vms:
         return
@@ -225,6 +235,8 @@ def fetch_vm_disks(
         except ProxmoxSyncError as exc:
             logger.debug("config fetch failed for %s/%s: %s", vm["node_name"], vm["vmid"], exc)
             return
+        vm["hw"] = guest_hardware(kind, config)
+        vm["vcpus"] = guest_vcpus(kind, vm.get("vcpus"), config)
         disks = parse_disks(config)
         vm["disks"] = disks
         total = total_disk_bytes(disks)
@@ -234,6 +246,36 @@ def fetch_vm_disks(
     workers = min(16, len(vms))
     with ThreadPoolExecutor(max_workers=workers) as pool:
         for future in as_completed([pool.submit(_one, vm) for vm in vms]):
+            future.result()
+
+
+def fetch_node_hardware(
+    base_url: str,
+    auth_header: str,
+    nodes: list[dict[str, Any]],
+    rows: Mapping[str, Mapping[str, Any]],
+    timeout: float = API_TIMEOUT,
+) -> None:
+    """Fill each node's ``hw`` (CPU model, sockets, cores, threads, RAM). One GET
+    ``/nodes/{node}/status`` per online node, run in parallel and tried once; a node
+    that does not answer keeps the threads and RAM of its row in ``/cluster/resources``
+    (an offline node has neither: what the last sync stored stays).
+    """
+
+    def _one(node: dict[str, Any]) -> None:
+        status = None
+        if node["status"] == "online":
+            path = f"/api2/json/nodes/{node['name']}/status"
+            try:
+                status = _pve_get_dict(base_url, path, auth_header, timeout=timeout, retries=0)
+            except ProxmoxSyncError as exc:
+                logger.debug("status fetch failed for node %s: %s", node["name"], exc)
+        node["hw"] = node_hardware(rows.get(node["name"]) or {}, status)
+
+    if not nodes:
+        return
+    with ThreadPoolExecutor(max_workers=min(16, len(nodes))) as pool:
+        for future in as_completed([pool.submit(_one, node) for node in nodes]):
             future.result()
 
 
@@ -407,8 +449,8 @@ def pve_storages(storage_config: list[dict[str, Any]], retention: dict[str, str]
     ]
 
 
-def dedupe_nodes(nodes: list[dict[str, str]]) -> list[dict[str, str]]:
-    by_name: dict[str, dict[str, str]] = {}
+def dedupe_nodes(nodes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    by_name: dict[str, dict[str, Any]] = {}
     for node in nodes:
         by_name[node["name"]] = node
     return sorted(by_name.values(), key=lambda item: item["name"])

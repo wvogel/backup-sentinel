@@ -393,3 +393,44 @@ class TabScriptTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HardwareTooltipTest(ClusterPageCase):
+    def test_a_node_says_what_it_is_built_of_at_its_row_and_tab_and_a_pinned_guest_carries_a_pin(self) -> None:
+        gib = 1024**3
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "UPDATE nodes SET hw = %s WHERE cluster_id = %s AND name = 'node-a'",
+                (
+                    '{"model": "AMD EPYC 9354 32-Core Processor", "sockets": 1, "cores": 32, "threads": 64,'
+                    f' "memory_bytes": {256 * gib}}}',
+                    self.cid,
+                ),
+            )
+            cur.execute(
+                "UPDATE vms SET running = (vmid <> 103), vcpus = 8, memory_bytes = %s WHERE cluster_id = %s",
+                (32 * gib, self.cid),
+            )
+            cur.execute(
+                """UPDATE vms SET hw = '{"sockets": 2, "cores": 4, "affinity": "0-7"}' WHERE vmid = 100"""
+                " AND cluster_id = %s",
+                (self.cid,),
+            )
+            conn.commit()
+        html = self.page(ADMIN)
+        tip = (
+            'data-tooltip-title="node-a" data-tooltip="CPU: AMD EPYC 9354 · Zen 4\nCores: 1 × 32 · 64 threads\n'
+            "RAM: 256 GiB\n§ Allocated · 3 on · 1 off\nvCPU: ⟦37+12 ok⟧ 24 of 64 · 37 % · ⟦dim⟧+8\n"
+            'RAM: ⟦37+12 ok⟧ 96 GiB of 256 GiB · 37 % · ⟦dim⟧+32 GiB"'
+        )
+        self.assertEqual(html.count(tip), 2)  # the node's row in the diagram and its tab above the guests
+        self.assertRegex(html, r'class="topo-node[^"]*" data-node-pick="node-a" data-tooltip-title="node-a"')
+        self.assertRegex(html, r'class="node-filter-button" data-node-filter="node-a" data-tooltip-title="node-a"')
+        # node-b: nothing read yet, no tooltip
+        self.assertRegex(html, r'data-node-filter="node-b">')
+        guest = (
+            'data-tooltip-title="vm100 vm/100" data-tooltip="CPU: 2 × 4 · 8 vCPU\nRAM: 32 GiB\n§ Pinning\nCores: 0-7"'
+        )
+        self.assertEqual(html.count(guest), 2)  # at the name and at the pin
+        self.assertEqual(html.count('class="pin-mark"'), 1)
+        self.assertIn('data-tooltip-title="vm101 vm/101" data-tooltip="CPU: 8 vCPU\nRAM: 32 GiB"', html)

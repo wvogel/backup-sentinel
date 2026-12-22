@@ -597,7 +597,10 @@ window.copyText = copyText;
   // A value: its " · " parts set apart, a status word in its colour.
   // A value may open with a meter, "⟦42 run⟧": a bar filled to that share, in the colour of its state
   // (ok, run, bad; none = not begun).
-  const METER = /^⟦(\d{1,3}|\?)(?: (ok|run|bad|warn))?⟧\s*/;
+  // "⟦68+9 ok⟧": a second share on top of the first, dimmed (what would come on top: a node's guests that do not run).
+  const METER = /^⟦(\d{1,3}|\?)(?:\+(\d{1,3}))?(?: (ok|run|bad|warn))?⟧\s*/;
+  // A part "⟦dim⟧+12" stands dimmed, like the dimmed share of its meter.
+  const DIM = "⟦dim⟧";
   // `cols`: a row of a section - meter and parts each in a column of their own, so the rows line up
   // (a fourth part and what follows share the last column).
   const COLS = 3;
@@ -615,11 +618,18 @@ window.copyText = copyText;
     if (meter) {
       const bar = el("tip-meter");
       const fill = document.createElement("i");
-      bar.dataset.state = meter[2] || "open";
+      bar.dataset.state = meter[3] || "open";
       // "?": at work, how far is not known - the whole bar moves, dimmed.
       if (meter[1] === "?") bar.classList.add("is-unknown");
       fill.style.width = meter[1] === "?" ? "100%" : Math.min(100, Number(meter[1])) + "%";
       bar.append(fill);
+      if (meter[2] && meter[1] !== "?") {
+        const more = document.createElement("i");
+        more.className = "is-more";
+        more.style.width = Math.min(100 - Math.min(100, Number(meter[1])), Number(meter[2])) + "%";
+        bar.classList.add("has-more");
+        bar.append(more);
+      }
       node.classList.add("has-meter");
       node.append(bar);
       text = text.slice(meter[0].length);
@@ -629,15 +639,19 @@ window.copyText = copyText;
       node.classList.add("is-cols");
       const cells = parts.slice(0, COLS).concat(parts.length > COLS ? [parts.slice(COLS).join(" · ")] : []);
       cells.forEach((part, index) => {
-        const cell = el("tip-col" + (index ? "" : " is-num") + (index === cells.length - 1 ? " is-last" : ""));
-        coloured(cell, part);
+        const dim = part.startsWith(DIM);
+        const cell = el("tip-col" + (index ? "" : " is-num") + (index === cells.length - 1 ? " is-last" : "") + (dim ? " is-dim" : ""));
+        coloured(cell, dim ? part.slice(DIM.length) : part);
         node.append(cell);
       });
       return node;
     }
     parts.forEach((part, index) => {
       if (index) node.append(el("tip-dot", "·"));
-      coloured(node, part);
+      if (!part.startsWith(DIM)) return coloured(node, part);
+      const dim = el("tip-dim");
+      coloured(dim, part.slice(DIM.length));
+      node.append(dim);
     });
     return node;
   }

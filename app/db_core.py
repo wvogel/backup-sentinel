@@ -102,7 +102,14 @@ def init_db() -> None:
                 );
                 """
             )
+            # What the node is built of: {model, sockets, cores, threads, memory_bytes} (app/services/hardware.py).
+            cur.execute("ALTER TABLE nodes ADD COLUMN IF NOT EXISTS hw JSONB")
             cur.execute("ALTER TABLE vms ADD COLUMN IF NOT EXISTS missing_since TIMESTAMPTZ")
+            # What the guest is given: whether it runs (PVE's status at the last sync), its vCPUs, and of its
+            # config sockets, cores, CPU type and pinning (app/services/hardware.py). NULL: not read yet.
+            cur.execute("ALTER TABLE vms ADD COLUMN IF NOT EXISTS running BOOLEAN")
+            cur.execute("ALTER TABLE vms ADD COLUMN IF NOT EXISTS vcpus INTEGER")
+            cur.execute("ALTER TABLE vms ADD COLUMN IF NOT EXISTS hw JSONB")
             cur.execute("ALTER TABLE vms ADD COLUMN IF NOT EXISTS guest_type TEXT NOT NULL DEFAULT 'qemu'")
             # PVE HA: {state, placement, nodes}; NULL = not HA-managed.
             cur.execute("ALTER TABLE vms ADD COLUMN IF NOT EXISTS ha JSONB")

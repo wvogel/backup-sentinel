@@ -673,6 +673,65 @@ class TemplateTests(unittest.TestCase):
         self.assertEqual({vm["vmid"]: vm["is_template"] for vm in inventory.vms}, {9000: True, 101: False})
 
 
+class HardwareTests(unittest.TestCase):
+    def test_nodes_and_guests_carry_what_they_are_built_of_and_given(self) -> None:
+        gib = 1024**3
+        resources = [
+            {"type": "node", "node": "pve1", "status": "online", "maxcpu": 64, "maxmem": 256 * gib},
+            {"type": "node", "node": "pve2", "status": "offline"},
+            {"type": "qemu", "vmid": 100, "node": "pve1", "name": "db", "status": "running", "maxcpu": 8},
+            {"type": "lxc", "vmid": 101, "node": "pve1", "name": "ct", "status": "stopped", "maxcpu": 64},
+            {"type": "qemu", "vmid": 102, "node": "pve1", "name": "x", "status": "running", "maxcpu": 2},
+        ]
+        asked = []
+
+        def lists(base_url, path, auth_header, **kwargs):
+            return resources if path.endswith("/cluster/resources") else []
+
+        def dicts(base_url, path, auth_header, **kwargs):
+            asked.append(path.removeprefix("/api2/json"))
+            if path.endswith("/nodes/pve1/status"):
+                return {"cpuinfo": {"model": "AMD EPYC 9354 32-Core Processor", "sockets": 1, "cores": 32, "cpus": 64}}
+            if path.endswith("/qemu/100/config"):
+                return {"sockets": 2, "cores": 4, "affinity": "0-7", "cpu": "host"}
+            if path.endswith("/lxc/101/config"):
+                return {"cores": 2}
+            raise proxmox.ProxmoxSyncError("no")
+
+        with (
+            mock.patch.object(proxmox, "_pve_get_json", side_effect=lists),
+            mock.patch.object(proxmox, "_pve_get_dict", side_effect=dicts),
+            mock.patch.object(proxmox, "fetch_storage_config", return_value=[]),
+            mock.patch.object(proxmox, "fetch_backup_details", return_value=({}, [], [])),
+            mock.patch.object(proxmox, "fetch_qdevice", return_value={}),
+            mock.patch.object(proxmox, "fetch_ha", return_value={}),
+        ):
+            inventory = proxmox.fetch_cluster_inventory(
+                {"api_url": "https://pve", "api_user": "u", "token_id": "t", "token_secret": "s"}
+            )
+        # one status call per online node, none for the offline one
+        self.assertEqual([path for path in asked if path.endswith("/status")], ["/nodes/pve1/status"])
+        nodes = {node["name"]: node["hw"] for node in inventory.nodes}
+        self.assertEqual(
+            nodes["pve1"],
+            {
+                "model": "AMD EPYC 9354 32-Core Processor",
+                "sockets": 1,
+                "cores": 32,
+                "threads": 64,
+                "memory_bytes": 256 * gib,
+            },
+        )
+        self.assertEqual(nodes["pve2"], {})
+        vms = {vm["vmid"]: vm for vm in inventory.vms}
+        self.assertEqual((vms[100]["running"], vms[100]["vcpus"]), (True, 8))
+        self.assertEqual(vms[100]["hw"], {"sockets": 2, "cores": 4, "cpu": "host", "affinity": "0-7"})
+        # a container's vCPUs are its config's cores, not the node's CPU count PVE lists
+        self.assertEqual((vms[101]["running"], vms[101]["vcpus"], vms[101]["hw"]), (False, 2, {"cores": 2}))
+        # the config not readable: PVE's figure, nothing known of the rest
+        self.assertEqual((vms[102]["vcpus"], vms[102]["hw"]), (2, None))
+
+
 class HaCallTests(unittest.TestCase):
     def test_pve9_rules_mean_no_groups_call_and_no_retries(self) -> None:
         calls = []

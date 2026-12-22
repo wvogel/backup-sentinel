@@ -63,7 +63,7 @@ audit:
   image: python:3.15-slim
   allow_failure: true
   before_script:
-  - pip install --quiet pip-audit
+  - pip install --quiet --upgrade pip pip-audit
   script:
   - pip-audit -r requirements.txt
 

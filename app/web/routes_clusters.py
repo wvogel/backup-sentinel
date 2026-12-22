@@ -15,7 +15,7 @@ from app import db, db_restore
 from app.config import BACKUP_DAY_OFFSET_HOURS, DEFAULT_TIMEZONE
 from app.i18n import get_language, t
 from app.models import RestoreTestCreate
-from app.services import job_view, report_archive, sync_progress, topology_store
+from app.services import hardware, job_view, report_archive, sync_progress, topology_store
 from app.services import offsite_sync as offsite_sync_service
 from app.services.backup_status import RESTORE_CLASSES, assess_slow_backup, format_duration
 from app.services.bootstrap import slugify_cluster
@@ -469,6 +469,13 @@ def cluster_detail(request: Request, cluster_slug: str) -> HTMLResponse:
         if row["live_backup_progress"] or (row["in_progress_since"] and not live_complete):
             row["running"] = running_backup_info(row["live_backup_progress"], typical.get(row["vmid"]))
             running_backups.append(row)
+    # What each node is built of and gives out, what each guest is given (tooltips at the node's name and tab and at
+    # the guest's name; a pinned guest carries a pin).
+    for node in nodes:
+        node["hw_tip"] = hardware.node_tooltip(node, vm_rows, t)
+    for row in vm_rows:
+        row["hw_tip"] = hardware.guest_tooltip(row, t)
+        row["pinned"] = bool((row.get("hw") or {}).get("affinity"))
     # Compliance counts every documented test (the list itself lives on /restore).
     restore_tests = db.recent_restore_tests(cluster["id"])
     encryption = db.encryption_audit(cluster["id"])

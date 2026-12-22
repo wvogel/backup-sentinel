@@ -173,6 +173,7 @@ The main table lists every VM in the cluster with sortable columns:
 | 🖥 / 📦         | Guest icon: monitor = VM, box = container. The colour is the status: green = all fine and at least 2 backup locations, blue = fine but a single backup location (information, not a problem), yellow = warning, red = critical (worst of backup age and verify); greyed out = VM deleted. The tooltip lists the reasons |
 | HA             | The guest is managed by PVE HA. Outlined when it may only run on certain nodes (or never on some). The tooltip shows the HA state and nodes, e.g. "May only run on: pve1 (2), pve2" (number = priority); taken from node-affinity rules (PVE 9) or the HA group (older PVE) |
 | TPL            | The guest is a PVE template: does not run, used for cloning. Shown quietly greyed out |
+| Pin (symbol)   | The VM is bound to fixed host cores (CPU affinity in PVE). The tooltip says which |
 | VM             | Guest name; a small **w** or **–** marks weekly backups or "no backup expected" |
 | Node           | The Proxmox node the VM runs on                           |
 | VMID           | Proxmox VM ID                                             |
@@ -184,6 +185,8 @@ The main table lists every VM in the cluster with sortable columns:
 Rows are striped. **Clicking a row** (marked by the ▶ before the VM name) opens its details below: the VM's settings, the history of the last 30 days with one bar per day (size, duration, throughput, reused data) and its latest 10 restore tests — automated runs with every outcome (also cancelled or error) with trigger, duration (phases in the tooltip), checks and log, plus manually documented tests. Close them with **Collapse**, a click on free space in the details, or another click on the row.
 
 **Node filter bar** -- Buttons above the table let you filter VMs by node. **Problems (n)** at the end shows only VMs with a problem: backup critical or warning, restore test critically overdue, or verify failed or not verified for over 30 days. A VM never tested ("open") alone does not count; n is the number of such VMs.
+
+**CPU and RAM** -- The tooltip at a node (in its row in the diagram and at its button of the filter bar, both the same) names the CPU model, sockets × cores per socket, threads and RAM. The generation is added only where the model's name tells it by a fixed rule (AMD EPYC: "Zen 4"; Intel Xeon Scalable: "gen 3"); otherwise the model's name stands alone. Below it, *Allocated*: the vCPUs and the RAM of the node's guests that run, each with a bar and the whole, cut-off share of the node. What the guests that do not run would need on top is half transparent in the bar and stands as "+…" beside it. The RAM bar turns yellow at 80 % and red at 90 %; vCPUs are commonly overbooked, their bar turns yellow at 150 % and red at 200 % and ends at 100 %. Templates do not count; a container without a core limit counts with 0 vCPUs. Whether a guest runs is the state of the last PVE sync. The tooltip at a guest's name gives sockets × cores, vCPUs, CPU type and RAM (with the balloon's floor; for containers cores, CPU limit and swap), for a pinned VM its cores, plus NUMA and hugepages when set. A node that is offline shows what was known last.
 
 **Sorting** -- Click any column header to sort ascending/descending.
 

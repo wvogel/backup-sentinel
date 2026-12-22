@@ -2970,6 +2970,15 @@ details[open] > .encryption-alert-summary::before {
   overflow: hidden;
 }
 .tip-meter > i { display: block; height: 100%; border-radius: inherit; background: #64748b; }
+/* A second share on top of the first (a node's guests that do not run): the same colour, half transparent. */
+.tip-meter.has-more { display: flex; }
+.tip-meter.has-more > i { flex: none; border-radius: 0; }
+.tip-meter > i.is-more { opacity: 0.5; }
+.tooltip-float .tip-col.is-dim,
+.tooltip-float .tip-dim { opacity: 0.5; }
+/* A pinned guest (CPU affinity): a pin behind its name. */
+.pin-mark { display: inline-flex; vertical-align: -2px; color: var(--running); }
+.pin-mark svg { width: 13px; height: 13px; }
 .tip-meter[data-state="ok"] > i { background: linear-gradient(90deg, #22c55e, #4ade80); }
 .tip-meter[data-state="bad"] > i { background: linear-gradient(90deg, #ef4444, #f87171); }
 .tip-meter[data-state="warn"] > i { background: linear-gradient(90deg, #f59e0b, #fbbf24); }

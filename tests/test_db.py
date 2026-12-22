@@ -66,6 +66,33 @@ class UnreadSourceTests(DbTestCase):
         self.assertIsNotNone(self.removed()[0])
 
 
+class HardwareSyncTests(DbTestCase):
+    def node(self, name: str) -> dict | None:
+        return next((n for n in db.list_nodes(self.cid) if n["name"] == name), None)
+
+    def test_a_node_keeps_its_row_and_what_was_known_of_it_while_it_is_offline(self) -> None:
+        hw = {"model": "AMD EPYC 9354 32-Core Processor", "sockets": 2, "cores": 64, "threads": 128}
+        db.sync_cluster_inventory(self.cid, [{"name": "pve1", "status": "online", "hw": hw}], [])
+        first = self.node("pve1")
+        db.set_conductor_node(first["id"], "local-zfs")
+        db.sync_cluster_inventory(self.cid, [{"name": "pve1", "status": "offline", "hw": {}}], [])
+        self.assertEqual((self.node("pve1")["id"], self.node("pve1")["status"]), (first["id"], "offline"))
+        self.assertEqual(self.node("pve1")["hw"], hw)
+        self.assertEqual(db.get_conductor_node_fleecing(self.cid), {"pve1": "local-zfs"})
+        # what a sync read replaces what is stored, key by key
+        db.sync_cluster_inventory(self.cid, [{"name": "pve1", "status": "online", "hw": {"threads": 96}}], [])
+        self.assertEqual(self.node("pve1")["hw"], hw | {"threads": 96})
+        db.sync_cluster_inventory(self.cid, [{"name": "pve2", "status": "online"}], [])
+        self.assertIsNone(self.node("pve1"))
+
+    def test_a_guest_keeps_its_config_when_a_sync_could_not_read_it(self) -> None:
+        read = _vm(100, "a") | {"running": True, "vcpus": 8, "hw": {"sockets": 2, "cores": 4, "affinity": "0-7"}}
+        db.sync_cluster_inventory(self.cid, [], [read])
+        db.sync_cluster_inventory(self.cid, [], [_vm(100, "a") | {"running": False, "vcpus": 8, "hw": None}])
+        row = next(r for r in db.vm_governance_rows(self.cid) if r["vmid"] == 100)
+        self.assertEqual((row["powered_on"], row["vcpus"], row["hw"]["affinity"]), (False, 8, "0-7"))
+
+
 class GoneVmTests(DbTestCase):
     def test_missing_vm_is_flagged_and_cleared_when_it_returns(self) -> None:
         db.sync_cluster_inventory(self.cid, [], [_vm(100, "a")])

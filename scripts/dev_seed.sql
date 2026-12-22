@@ -261,3 +261,16 @@ INSERT INTO vms (cluster_id, node_name, vmid, name, backup_kind, last_backup_at)
 INSERT INTO conductor_maintenance (cluster_id, kind, start_at, duration_minutes, reason, created_by)
 VALUES (1, 'once', date_trunc('minute', now()) + interval '3 hours', 120, 'Firmware update of the storage switches',
         'dev-seed');
+
+-- What the nodes are built of and their guests are given (the tooltips at a node's row and tab and at a guest's name):
+-- two generations of hosts, one guest pinned, one switched off, one container.
+UPDATE nodes SET hw = '{"model": "AMD EPYC 9354 32-Core Processor", "sockets": 2, "cores": 64, "threads": 128, "memory_bytes": 1099511627776}'
+ WHERE cluster_id = 1 AND name IN ('pve01-frankfurt', 'pve02-frankfurt', 'pve03-frankfurt');
+UPDATE nodes SET hw = '{"model": "Intel(R) Xeon(R) Gold 6338 CPU @ 2.00GHz", "sockets": 2, "cores": 64, "threads": 128, "memory_bytes": 549755813888}'
+ WHERE cluster_id = 1 AND name IN ('pve04-frankfurt', 'pve05-frankfurt', 'pve06-frankfurt');
+UPDATE vms SET running = TRUE, vcpus = 8, memory_bytes = 34359738368, hw = '{"sockets": 2, "cores": 4, "cpu": "x86-64-v2-AES", "balloon_mib": 16384}'
+ WHERE cluster_id = 1;
+UPDATE vms SET vcpus = 16, memory_bytes = 68719476736,
+               hw = '{"sockets": 2, "cores": 8, "cpu": "host", "affinity": "0-15", "numa": true, "numa_nodes": 2, "numa_policy": "bind", "hugepages": "1024"}'
+ WHERE cluster_id = 1 AND vmid = 112;
+UPDATE vms SET running = FALSE WHERE cluster_id = 1 AND vmid = 113;
