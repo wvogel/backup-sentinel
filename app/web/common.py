@@ -30,6 +30,7 @@ from app.services.human_format import (
     format_rate,
     format_size,
     format_size_coarse,
+    format_size_disk,
 )
 from app.services.restore_probe import (
     ACTIVITY_NOTE,
@@ -428,6 +429,7 @@ templates.env.filters["target_disks"] = restore_target_disks
 templates.env.filters["restore_check_chips"] = restore_check_chips
 templates.env.filters["format_bytes"] = format_size
 templates.env.filters["size_coarse"] = format_size_coarse
+templates.env.filters["size_disk"] = format_size_disk
 templates.env.filters["bitrate"] = format_bitrate
 templates.env.filters["green_checks"] = green_check_labels
 templates.env.filters["restore_phase_timings"] = restore_phase_timings

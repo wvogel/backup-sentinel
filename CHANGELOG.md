@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.66.3] - 2026-12-22
+
+### Fixed
+
+- **A guest's size is rounded to the nearest, so the total reads as its disks add up.** Disk sizes and their total were rounded down to two figures: disks of 150 GB, 1 TB and 250 GB (1,39 TB together) stood as "1,3 TB". The sizes of disks and of a guest's disks together are set values and are now rounded to the nearest ("1,4 TB") in the guest table, the disk bars and the restore tests. Measured and estimated amounts (progress, storage use) are rounded down as before.
+
 ## [v4.66.2] - 2026-12-22
 
 ### Fixed

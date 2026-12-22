@@ -60,7 +60,7 @@
         {%- if run.throughput_bps %} · {{ run.throughput_bps|size_coarse }}/s{% endif %}</span>
       {%- set _eta = run|restore_eta %}
       <span class="run-eta js-run-eta"{% if not _eta %} hidden{% endif %}>{{ _eta }}</span>
-      {%- if run.disk_bytes %}<span class="muted run-size">{{ t('restore.size_label') }} {{ run.disk_bytes|size_coarse }}</span>{% endif %}
+      {%- if run.disk_bytes %}<span class="muted run-size">{{ t('restore.size_label') }} {{ run.disk_bytes|size_disk }}</span>{% endif %}
       {%- if run.disks %}{{ vol.bar(run|target_disks, run.disk_bytes, fills=run|disk_fills) }}{% endif %}
     </div>
   </div>

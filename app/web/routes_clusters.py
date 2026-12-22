@@ -31,7 +31,7 @@ from app.services.conductor import (
 )
 from app.services.conductor import page as conductor_page
 from app.services.conductor import task_log as conductor_task_log
-from app.services.human_format import format_rate, format_size, format_size_coarse
+from app.services.human_format import format_rate, format_size, format_size_disk
 from app.services.proxmox_progress import running_backup_progress_cached, running_backup_progress_peek
 from app.services.reporting import build_compliance_summary
 from app.services.vzdump_log import parse_size
@@ -146,8 +146,8 @@ def running_backup_info(progress: dict | None, typical_seconds: int | None = Non
         "disks": [
             {
                 "dev": d["dev"],
-                "label": f"{d['dev']} · {format_size_coarse(d['size_bytes'])}",
-                "tip": f"{d['dev']} {format_size_coarse(d['size_bytes'])} · {d['storage']}",
+                "label": f"{d['dev']} · {format_size_disk(d['size_bytes'])}",
+                "tip": f"{d['dev']} {format_size_disk(d['size_bytes'])} · {d['storage']}",
                 "cls": vol_seg_class(d["storage"]),
                 "flex": max(1, d["size_bytes"] // 1_000_000),
                 "fill": d["fill"],

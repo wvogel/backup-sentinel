@@ -7,6 +7,7 @@ from app.services.human_format import (
     format_rate,
     format_size,
     format_size_coarse,
+    format_size_disk,
     short_number,
 )
 
@@ -65,6 +66,14 @@ class FormatSizeCoarseTests(unittest.TestCase):
         set_language("en")
         self.assertEqual(format_size_coarse(int(1.92 * TIB)), "1.9 TB")
         set_language("de")
+
+    def test_disk_sizes_round_to_the_nearest_so_the_total_reads_as_its_parts(self) -> None:
+        parts = (150 * GIB, 1024 * GIB, 250 * GIB)
+        self.assertEqual([format_size_disk(p, "de") for p in parts], ["150 GB", "1 TB", "250 GB"])
+        self.assertEqual(format_size_disk(sum(parts), "de"), "1,4 TB")  # 1,39: rounded down it read 1,3
+        self.assertEqual(format_size_disk(sum(parts), "en"), "1.4 TB")
+        self.assertEqual(format_size_disk(48 * GIB, "de"), "48 GB")
+        self.assertEqual(format_size_disk(None), "–")
 
     def test_unknown_is_dash(self) -> None:
         self.assertEqual(format_size_coarse(None), "–")

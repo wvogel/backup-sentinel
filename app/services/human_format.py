@@ -33,8 +33,9 @@ def short_number(value: float, *, grouping: bool = True) -> str:
     return f"{rounded:,}" if grouping else str(rounded)
 
 
-def format_size(value: object, lang: str | None = None) -> str:
+def format_size(value: object, lang: str | None = None, units: tuple[str, ...] | None = None) -> str:
     """Bytes as "5,3 TiB" / "5.3 TiB"; "–" when unknown."""
+    units = units or _SIZE_UNITS
     try:
         v = float(value)  # type: ignore[arg-type]
     except TypeError, ValueError:
@@ -44,11 +45,11 @@ def format_size(value: object, lang: str | None = None) -> str:
     sign, v = ("-", -v) if v < 0 else ("", v)
     unit = 0
     # Scale on the rounded value so 999.6 GiB becomes "1 TiB", not "1.000 GiB".
-    while unit < len(_SIZE_UNITS) - 1 and v >= 999.5:
+    while unit < len(units) - 1 and v >= 999.5:
         v /= 1024
         unit += 1
     number = f"{int(v + 0.5):,}" if unit == 0 else short_number(v)
-    return f"{sign}{_localize(number, lang)} {_SIZE_UNITS[unit]}"
+    return f"{sign}{_localize(number, lang)} {units[unit]}"
 
 
 _SIZE_UNITS_SHORT = ("B", "KB", "MB", "GB", "TB", "PB", "EB")
@@ -80,6 +81,13 @@ def format_size_coarse(value: object, lang: str | None = None, units: tuple[str,
     f = _floor_2sig(v)
     number = str(int(f)) if f == int(f) else f"{f:.1f}"
     return f"{_localize(number, lang)} {units[unit]}"
+
+
+def format_size_disk(value: object, lang: str | None = None) -> str:
+    """A provisioned size (a disk, a guest's disks together) with the short labels, rounded to the nearest:
+    "150 GB", "1 TB", "1,4 TB". These are set values, not measurements - rounded down, the total would read
+    less than its parts add up to (150 GB + 1 TB + 250 GB is 1,4 TB, not 1,3)."""
+    return format_size(value, lang, _SIZE_UNITS_SHORT)
 
 
 def format_size_about(value: object, lang: str | None = None) -> str:
