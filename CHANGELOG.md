@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.66.2] - 2026-12-22
+
+### Fixed
+
+- **The Restore tests box on the overview is as high as a cluster row while no restore test runs.** The queue's symbol stood above its state ("44 waiting", "Queue ready") and made the box nearly twice as high as the rows below it. Symbol and state now stand side by side, no higher than the tiles next to them.
+
 ## [v4.66.1] - 2026-12-22
 
 ### Changed
