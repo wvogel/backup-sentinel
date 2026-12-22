@@ -12,7 +12,7 @@ import re
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
-from app.services.human_format import format_size
+from app.services.human_format import _localize, format_size, short_number
 
 MIB = 1024 * 1024
 
@@ -49,6 +49,17 @@ def cpu_generation(model: str | None) -> str | int | None:
     if xeon and "Xeon" in text:
         return int(xeon.group(1))
     return None
+
+
+def cpu_clock(model: str | None, lang: str | None = None) -> str | None:
+    """The base clock where the model's name carries it ("… @ 2.20GHz" is "2.2 GHz": Intel names it, AMD does not).
+    PVE reports no base clock of its own and no turbo clock at all, only the clock of the moment: nothing is made
+    up for those."""
+    named = re.search(r"@\s*(\d+(?:\.\d+)?)\s*([GM])Hz", str(model or ""))
+    if not named:
+        return None
+    ghz = float(named.group(1)) / (1000 if named.group(2) == "M" else 1)
+    return f"{_localize(short_number(ghz), lang)} GHz" if ghz > 0 else None
 
 
 def _int(value: Any) -> int | None:
@@ -159,7 +170,8 @@ def node_tooltip(
     if hw.get("model"):
         generation = cpu_generation(hw["model"])
         shown = t("hardware.generation", n=generation) if isinstance(generation, int) else generation
-        lines.append("CPU: " + " · ".join(part for part in (cpu_name(hw["model"]), shown) if part))
+        parts = (cpu_name(hw["model"]), shown, cpu_clock(hw["model"], lang))
+        lines.append("CPU: " + " · ".join(part for part in parts if part))
     threads = hw.get("threads")
     if hw.get("sockets") and hw.get("cores"):
         # PVE counts a node's cores over all its sockets: "2 × 32" is two sockets of 32 cores each.

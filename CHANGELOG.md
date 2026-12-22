@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.65.1] - 2026-12-22
+
+### Added
+
+- **A node's tooltip names the CPU's base clock where PVE reports it.** Intel carries it in the model's name ("@ 2.20GHz"), shown as "2.2 GHz" behind model and generation. AMD names none, and PVE reports no turbo clock at all (only the clock of the moment): nothing is shown for those rather than a guess.
+
 ## [v4.65.0] - 2026-12-22
 
 ### Added

@@ -20,6 +20,14 @@ class CpuNameTests(unittest.TestCase):
         self.assertEqual(hardware.cpu_name("13th Gen Intel(R) Core(TM) i7-13700K"), "Intel Core i7-13700K")
         self.assertEqual(hardware.cpu_name(None), "")
 
+    def test_the_base_clock_only_where_the_name_carries_it(self) -> None:
+        self.assertEqual(hardware.cpu_clock("Intel(R) Xeon(R) Gold 5220R CPU @ 2.20GHz", "en"), "2.2 GHz")
+        self.assertEqual(hardware.cpu_clock("Intel(R) Xeon(R) Gold 5220R CPU @ 2.20GHz", "de"), "2,2 GHz")
+        self.assertEqual(hardware.cpu_clock("Intel(R) Xeon(R) Gold 6338 CPU @ 2.00GHz", "en"), "2 GHz")
+        self.assertEqual(hardware.cpu_clock("Intel(R) Pentium(R) CPU @ 800MHz", "en"), "0.8 GHz")
+        self.assertIsNone(hardware.cpu_clock("AMD EPYC 9354 32-Core Processor"))
+        self.assertIsNone(hardware.cpu_clock(None))
+
     def test_a_generation_only_where_the_name_says_it(self) -> None:
         self.assertEqual(hardware.cpu_generation("AMD EPYC 9354 32-Core Processor"), "Zen 4")
         self.assertEqual(hardware.cpu_generation("AMD EPYC 7543P 32-Core Processor"), "Zen 3")
@@ -161,7 +169,7 @@ class NodeTooltipTests(unittest.TestCase):
 
     def test_an_intel_generation_is_a_number(self) -> None:
         hw = self.node["hw"] | {"model": "Intel(R) Xeon(R) Gold 6338 CPU @ 2.00GHz"}
-        self.assertEqual(self.tip([], hw=hw)[0], "CPU: Intel Xeon Gold 6338 · gen 3")
+        self.assertEqual(self.tip([], hw=hw)[0], "CPU: Intel Xeon Gold 6338 · gen 3 · 2 GHz")
 
 
 class GuestTooltipTests(unittest.TestCase):
