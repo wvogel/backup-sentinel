@@ -236,7 +236,7 @@
       <th>{{ colfilter('f_cluster', t('restore.col_cluster'), cluster_options, runs_filter) }}</th>
       <th>{{ colfilter('f_status', t('restore.col_status'), _statuses, runs_filter) }}</th>
       <th>{{ colfilter('f_trigger', t('restore.col_trigger'), _triggers, runs_filter) }}</th>
-      <th>{{ t('restore.col_started') }}</th><th class="col-right">{{ t('restore.col_size') }}</th><th>{{ t('restore.col_duration') }}</th><th></th>
+      <th>{{ t('restore.col_started') }}</th><th class="col-right">{{ t('restore.col_size') }}</th><th class="col-right">{{ t('restore.col_duration') }}</th><th></th>
     </tr></thead>
     <tbody data-reorder data-reorder-url="/restore/queue/reorder">
     {% if not runs %}<tr><td colspan="9" class="muted runs-nomatch">{{ t('restore.no_runs_filtered') }}</td></tr>{% endif %}
@@ -253,8 +253,10 @@
             {#- The icon is the bucket; the hover spells out every probed IP with
                 ICMP + each port individually, so "limited" shows exactly what
                 worked and what didn't (restore_status_tooltip, multi-line). -#}
-            {%- set _icon = {'passed': '✓', 'failed': '✗', 'error': '!', 'limited': '◐', 'held': '‖', 'queued': '…', 'planned': '…', 'cancelled': '⊘'}.get(run.status, '•') -%}
-            <span class="status-icon status-{{ run.status }}" data-tooltip="{{ run|restore_status_tooltip }}" aria-label="{{ run.status }}">{{ _icon }}{% with card = run|restore_status_card %}{% include "_run_tip.html" %}{% endwith %}</span>
+            {#- A test that has not run yet has no result to draw: its state is said in a word. -#}
+            {%- set _word = run.status in ('queued', 'planned') -%}
+            {%- set _icon = t('restore.status_word_' ~ run.status) if _word else {'passed': '✓', 'failed': '✗', 'error': '!', 'limited': '◐', 'held': '‖', 'cancelled': '⊘'}.get(run.status, '•') -%}
+            <span class="status-icon status-{{ run.status }}{{ ' status-word' if _word }}" data-tooltip="{{ run|restore_status_tooltip }}" aria-label="{{ run.status }}">{{ _icon }}{% with card = run|restore_status_card %}{% include "_run_tip.html" %}{% endwith %}</span>
           {%- endif -%}
         </td>
         <td>
@@ -267,7 +269,7 @@
         <td>{{ run.started_at|datetime_local('%d.%m. %H:%M') if run.started_at else '–' }}</td>
         <td class="col-right">{{ vol.total(run.disk_bytes, run.disks) }}</td>
         {%- set _pt = run|restore_phase_timings -%}
-        <td{% if _pt %} data-tooltip="{% for p in _pt %}{{ t('restore.phase_' ~ p.phase) }} {{ p.text }}{% if p.rate_text %} · {{ p.rate_text }}{% endif %}{% if not loop.last %}&#10;{% endif %}{% endfor %}"{% endif %}>{% if run.duration_seconds %}<span{% if _pt %} class="phase-timings-cue"{% endif %}>{{ run.duration_seconds // 3600 }}:{{ '%02d'|format((run.duration_seconds % 3600) // 60) }}</span>{% else %}–{% endif %}</td>
+        <td class="col-right"{% if _pt %} data-tooltip="{% for p in _pt %}{{ t('restore.phase_' ~ p.phase) }} {{ p.text }}{% if p.rate_text %} · {{ p.rate_text }}{% endif %}{% if not loop.last %}&#10;{% endif %}{% endfor %}"{% endif %}>{% if run.duration_seconds %}<span{% if _pt %} class="phase-timings-cue"{% endif %}>{{ run.duration_seconds // 3600 }}:{{ '%02d'|format((run.duration_seconds % 3600) // 60) }}</span>{% else %}–{% endif %}</td>
         <td class="run-actions">{% if run.status == 'queued' %}<form action="/restore/runs/{{ run.id }}/delete" method="post" class="inline-form"><button type="submit" class="icon-button" title="{{ t('restore.delete_run') }}" aria-label="{{ t('restore.delete_run') }}">✕</button></form>{% elif run.status == 'running' %}<form action="/restore/runs/{{ run.id }}/cancel" method="post" class="inline-form js-confirm-form" data-confirm-title="{{ t('restore.cancel_confirm_title') }}" data-confirm-body="{{ t('restore.cancel_confirm') }}" data-confirm-ok="{{ t('restore.cancel_run') }}"><button type="submit" class="icon-button icon-cancel" title="{{ t('restore.cancel_run') }}" aria-label="{{ t('restore.cancel_run') }}">⏹</button></form>{% elif run.status not in ('held',) and run.result in ('failed', 'error', 'limited', 'cancelled') %}<form action="/restore/vm/{{ run.vm_id }}/test" method="post" class="inline-form"><button type="submit" class="icon-button icon-retry" title="{{ t('restore.retry_test') }}" aria-label="{{ t('restore.retry_test') }}">↻</button></form>{% endif %}{% if run.id in screens and run.status != 'running' %}<a class="icon-button" href="/restore/runs/{{ run.id }}/screen.png" target="_blank" rel="noopener" data-tooltip="{{ t('restore.console_last' if screens[run.id].text else 'restore.screen_last') }}" aria-label="{{ t('restore.console_last' if screens[run.id].text else 'restore.screen_last') }}">▣</a>{% endif %}{% if is_admin and (run.id in superseded or run.id in repeated) %}{% set _tip = t('restore.discard_run') if run.id in superseded else t('restore.discard_passed') %}<form action="/restore/runs/{{ run.id }}/discard" method="post" class="inline-form"><button type="submit" class="icon-button" data-tooltip="{{ _tip }}" aria-label="{{ _tip }}">✕</button></form>{% endif %}</td>
       </tr>
       {% if run.log %}

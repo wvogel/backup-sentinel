@@ -7,9 +7,10 @@
 {%- for d in disks %}{{ d.dev }} {{ d.size_bytes|size_disk }}{% if d.storage %} ({{ d.storage }}){% endif %}{% if not loop.last %} · {% endif %}{% endfor -%}
 {%- endmacro -%}
 
-{# Compact total for dense tables: "48 GB ·3", per-disk list on hover. #}
+{# Compact total for dense tables: "3· 48 GB", per-disk list on hover. The number of disks stands before
+   the size, so the sizes of a right-aligned column end flush whether a guest has one disk or several. #}
 {%- macro total(total_bytes, disks=None) -%}
-{%- if total_bytes %}<span class="vol-total"{% if disks %} data-tooltip="{{ _disk_title(disks) }}"{% endif %}>{{ total_bytes|size_disk }}{% if disks and disks|length > 1 %} <span class="muted">·{{ disks|length }}</span>{% endif %}</span>
+{%- if total_bytes %}<span class="vol-total"{% if disks %} data-tooltip="{{ _disk_title(disks) }}"{% endif %}>{% if disks and disks|length > 1 %}<span class="muted vol-count">{{ disks|length }}·</span> {% endif %}{{ total_bytes|size_disk }}</span>
 {%- else %}<span class="muted">–</span>{% endif -%}
 {%- endmacro -%}
 

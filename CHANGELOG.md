@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.67.5] - 2026-12-23
+
+### Changed
+
+- **The number of disks stands before a guest's size.** In the guest list of a cluster, the restore tests' tables and the dashboard the count followed the size ("1,4 TB ·3"), which pushed the sizes of guests with several disks out of line. It now reads "3· 1,4 TB", and the sizes of the column end flush.
+- **A restore test that has not run yet says so in a word.** The status column showed "…" for a waiting and for a planned test; it now reads "queued" and "planned".
+- **The duration of a restore test stands right-aligned,** as the size beside it, so the dash of a test without one lines up with the times.
+- **The Restore entry of the menu is marked like every other active entry.** On the Restore pages its word and line took the colour of the queue's state instead of the active colour. Now only its icon keeps that colour.
+
 ## [v4.67.4] - 2026-12-23
 
 ### Fixed

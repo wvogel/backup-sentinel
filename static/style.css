@@ -318,6 +318,15 @@ aside {
 .header-nav-area.queue-running:hover { color: #89abcf; }
 .header-nav-link[class*="queue-"] .queue-icon,
 .header-nav-area[class*="queue-"] .queue-icon { stroke-width: 2.8; }
+/* On the Restore pages themselves the entry is the active one like every other: its word and line in the
+   active colour, and only the icon keeps saying the queue's state. */
+.header-nav-area.is-active.queue-idle { --queue-ink: #7dd0a8; }
+.header-nav-area.is-active.queue-paused { --queue-ink: #e8c17a; }
+.header-nav-area.is-active.queue-down { --queue-ink: #ff5148; }
+.header-nav-area.is-active.queue-running { --queue-ink: #89abcf; }
+.header-nav-area.is-active[class*="queue-"],
+.header-nav-area.is-active[class*="queue-"]:hover { color: var(--header-active); }
+.header-nav-area.is-active[class*="queue-"] .queue-icon { color: var(--queue-ink, currentColor); }
 /* Conductor state on the Backup area: the dry run is a small muted ring at the
    icon (planning only, nothing runs), in both themes the header's muted ink. */
 .header-nav-area.conductor-dry_run::after {
@@ -1987,6 +1996,7 @@ button.log-dialog-btn svg { width: 18px; height: 18px; }
   cursor: default;
 }
 .status-icon .js-row-pct { font-size: 0.82rem; font-weight: 600; }
+.status-icon.status-word { font-size: 0.86rem; font-weight: 600; }
 .trigger-icon {
   display: inline-flex;
   align-items: center;
