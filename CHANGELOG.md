@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.68.1] - 2026-12-23
+
+### Fixed
+
+- **A waiting restore test no longer says that the run's state is not current.** Right after an app start, before the first pass, every waiting test carried that line, and kept it for as long as a restore test ran. It told nothing: the row says that the test waits, and a reason stands there only when there is one.
+
 ## [v4.68.0] - 2026-12-23
 
 ### Added

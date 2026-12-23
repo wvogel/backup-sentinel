@@ -189,6 +189,14 @@ class GateTest(GateCase):
         answer = restore_gate.check(self.queued(), plan_for(), now=NOW)
         self.assertEqual((answer.hold, answer.reason), (True, "restore_wait_conductor_unknown"))
 
+    def test_a_test_held_for_want_of_a_current_state_shows_no_reason(self):
+        # "The state is not current" tells the reader nothing: the test waits, and its row says so.
+        self.mode("active")
+        engine.reset()
+        answer = restore_gate.check(self.queued(), plan_for(), now=NOW)
+        self.assertEqual((answer.hold, answer.reason), (True, "restore_wait_conductor_unknown"))
+        self.assertIsNone(restore_gate.queue_note(100))
+
     def test_the_fresh_mode_counts_not_the_ticks(self):
         # The tick saw the datastore in dry run; it is active now: the run is held.
         self.mode("active")

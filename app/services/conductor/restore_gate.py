@@ -663,6 +663,10 @@ def _own_note(run_id: int) -> dict[str, Any] | None:
         return None
     if answer.reason in (planner.RESTORE_START, planner.RESTORE_NOT_CONDUCTED, ""):
         return None
+    if answer.reason == WAIT_UNKNOWN:
+        # The gate does not know yet what the datastore is doing (no tick since the app start, or a stale
+        # one): that is no reason to tell. The test is listed as waiting, and that is all there is to say.
+        return None
     note: dict[str, Any] = {
         "reason": answer.reason,
         "mode": answer.mode,
