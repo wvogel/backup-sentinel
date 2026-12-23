@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.67.3] - 2026-12-23
+
+### Fixed
+
+- **A reason kept over an app start is not shown once its task has ended.** For five minutes after a start the waiting restore tests show the reason kept from before it, and that path did not check the task it named: after an update the queue named a verify that had ended half an hour before. A kept reason that names a task is now shown only while a tick of the running app still sees that task; until the first tick it is not shown at all.
+
 ## [v4.67.2] - 2026-12-23
 
 ### Fixed

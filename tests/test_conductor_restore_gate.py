@@ -466,7 +466,7 @@ class RunningTasksTest(GateCase):
     def test_the_reason_is_kept_over_an_app_start(self):
         """Right after a start the gate was not asked yet: the page shows the reason kept before it."""
         self.mode("active")
-        self.tick(tasks=self.gc_running())
+        self.tick(tasks=[task("gc", ds_key=DSK, upid="UPID:pbs-a:gc")])
         run = self.queued()
         restore_gate.check(run, plan_for(), now=NOW)
         before = restore_gate.queue_note(run["id"])
@@ -483,10 +483,15 @@ class RunningTasksTest(GateCase):
             mock.patch.object(restore_gate.db, "get_settings_dict", return_value=saved),
             mock.patch.object(restore_gate, "_remembered", None),
         ):
-            self.assertEqual(restore_gate.queue_note(run["id"]), before)
+            # the kept reason names a task: no tick of this app run yet, so nobody knows whether it still runs
+            with mock.patch.object(engine, "last", return_value=None):
+                self.assertIsNone(restore_gate.queue_note(run["id"]))
+            self.assertEqual(restore_gate.queue_note(run["id"]), before)  # a tick sees the task: said
             self.assertIsNone(restore_gate.queue_note(run["id"] + 1))
             with mock.patch.object(restore_gate, "_born", restore_gate._born - restore_gate.REMEMBERED_FOR_S - 1):
                 self.assertIsNone(restore_gate.queue_note(run["id"]))  # long after the start: only real answers
+            self.tick(tasks=())  # the task ended while the app was down or since
+            self.assertIsNone(restore_gate.queue_note(run["id"]))
 
     def test_queue_note_ends_with_the_task_it_names(self):
         # The queue does not ask while a restore test runs: a waiting test must not go on naming a task

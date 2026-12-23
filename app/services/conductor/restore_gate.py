@@ -616,17 +616,19 @@ def queue_note(run_id: int) -> dict[str, Any] | None:
     if answer is None or answer.reason in GATE_WAITS:
         kept = _kept_note(run_id)
         if kept is not None:
-            return kept
+            # A kept reason is from before the start: one that names a task is shown only while a tick of
+            # this app run still sees that task (none yet: not known, so not said).
+            return None if _holder_gone(kept, unknown=True) else kept
     note = _own_note(run_id)
     if note is not None and _holder_gone(note):
         return None
     return note
 
 
-def _holder_gone(note: Mapping[str, Any]) -> bool:
+def _holder_gone(note: Mapping[str, Any], unknown: bool = False) -> bool:
     """True when the task the note names has ended since: the last tick no longer saw it. The queue asks
     the gate only while no restore test runs, so during one the answer of a waiting test stands still, and
-    it would go on naming a verify that is long over."""
+    it would go on naming a verify that is long over. `unknown`: the answer while there is no tick to tell."""
     upid = (note.get("holder") or {}).get("upid")
     if not upid:
         return False
@@ -637,13 +639,13 @@ def _holder_gone(note: Mapping[str, Any]) -> bool:
         # for as long as the answer does (seen live: a verify of two minutes named for a quarter of an hour).
         last = _tick(engine.last())
     except Exception:
-        return False
+        return unknown
     if last is None:
-        return False
+        return unknown
     try:
         return all(t.upid != upid for t in last[0].state.tasks)
     except Exception:
-        return False
+        return unknown
 
 
 def _own_note(run_id: int) -> dict[str, Any] | None:
