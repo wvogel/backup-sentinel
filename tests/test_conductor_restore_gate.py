@@ -496,8 +496,7 @@ class RunningTasksTest(GateCase):
         run = self.queued()
         restore_gate.check(run, plan_for(), now=NOW)
         self.assertIsNotNone(restore_gate.queue_note(run["id"]))
-        self.tick(tasks=())
-        restore_gate._tick(engine.last())
+        self.tick(tasks=())  # nothing asks the gate now (a restore test runs): the page reads the tick itself
         self.assertIsNone(restore_gate.queue_note(run["id"]))
 
     def test_queue_note_tells_the_last_wait(self):

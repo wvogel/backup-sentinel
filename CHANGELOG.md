@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.67.2] - 2026-12-23
+
+### Fixed
+
+- **A waiting restore test drops its reason as soon as the reason is gone.** While a restore test ran, the tests behind it went on naming the task they had waited for before, a verify that had ended a quarter of an hour ago. The check whether that task still runs looked at the state the queue had seen when it last asked, and the queue does not ask while a test runs. It now reads the current state.
+
 ## [v4.67.1] - 2026-12-23
 
 ### Changed

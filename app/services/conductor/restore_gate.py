@@ -628,9 +628,17 @@ def _holder_gone(note: Mapping[str, Any]) -> bool:
     the gate only while no restore test runs, so during one the answer of a waiting test stands still, and
     it would go on naming a verify that is long over."""
     upid = (note.get("holder") or {}).get("upid")
-    with _lock:
-        last = _last_tick
-    if not upid or last is None:
+    if not upid:
+        return False
+    try:
+        from app.services.conductor import engine  # engine imports observer, observer imports this module
+
+        # The engine's own last tick, not the one the gate saw when it was last asked: that one stands still
+        # for as long as the answer does (seen live: a verify of two minutes named for a quarter of an hour).
+        last = _tick(engine.last())
+    except Exception:
+        return False
+    if last is None:
         return False
     try:
         return all(t.upid != upid for t in last[0].state.tasks)
