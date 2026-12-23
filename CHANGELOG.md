@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.67.6] - 2026-12-23
+
+### Changed
+
+- **The active Restore entry of the menu is in the active colour as a whole.** Since v4.67.5 its word and line were, while the icon kept the colour of the queue's state. The icon follows now; a running queue is still told by its turning.
+
 ## [v4.67.5] - 2026-12-23
 
 ### Changed
