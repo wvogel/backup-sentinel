@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.67.1] - 2026-12-23
+
+### Changed
+
+- **A verify reads with four threads unless set otherwise.** On a RAID 5 of four HDDs behind 10 GbE one reader kept the disks 46 % busy, two 69 %, three 82 %, and verifies read from the datastore at 97, 116, 131 and 174 MiB/s with one to four readers (different groups, so a tendency, not a benchmark). An empty *Verify: read threads* now means 4. The minimum of 2 that v4.67.0 brought is gone again: the field takes 1 to 32, for whoever wants a single reader (a 1 stored before v4.67.0 was set to empty by that release and has to be entered again). The rule of thumb behind the *?* is now: start at 4 and adjust it until the disks are about 90 % busy during a verify.
+- **The verify chip lists the open groups in the order they are verified.** Its text named the overdue groups first and then the ones open the longest, which said nothing about what comes next. It now starts with the group being verified and goes on in the planner's own order: the longest verify first, by the group's last successful one. What may hold a group back at a given moment (a write into it, the night's backups, a pull's window) is not in the list. The order itself came with v4.67.0; this release adds its test.
+
 ## [v4.67.0] - 2026-12-23
 
 ### Changed

@@ -512,7 +512,7 @@ def test_verify_aborted_on_slow_store_is_planned_again_when_idle():
     assert plan(maint(snaps, datastores=slow, last_prune=lp, tasks=[backup])) == []
     # Cycle 3: idle again: the same group's verify is planned again.
     assert plan(maint(snaps, datastores=slow, last_prune=lp)) == [
-        Action(kind="start_verify", ds=DS_A, ns="", group="vm/200", outdated_after_days=30, read_threads=2)
+        Action(kind="start_verify", ds=DS_A, ns="", group="vm/200", outdated_after_days=30, read_threads=4)
     ]
 
 
@@ -525,7 +525,7 @@ def test_due_gc_holds_verify_only_while_datastore_is_free():
     due_gc = [ds(last_gc_end=None)]
     foreign = backup_task(900, "pve-node-9", ours=False, cluster_id=None)
     busy = plan(maint(snaps, datastores=due_gc, last_prune=lp, tasks=[foreign]))
-    assert busy == [Action(kind="start_verify", ds=DS_A, ns="", group="vm/200", outdated_after_days=30, read_threads=2)]
+    assert busy == [Action(kind="start_verify", ds=DS_A, ns="", group="vm/200", outdated_after_days=30, read_threads=4)]
     assert plan(maint(snaps, datastores=due_gc, last_prune=lp)) == [Action(kind="start_gc", ds=DS_A)]
     sync = task("sync", 300, ds_key=DS_B, src=DS_A)
     dss = [ds(last_gc_end=None), ds(DS_B, last_gc_end=RECENT_GC)]
@@ -628,7 +628,7 @@ def test_verify_on_a_pull_namespace_with_several_open_snapshots_is_one_group_tas
             group="vm/100",
             snapshots=(),
             ignore_verified=False,
-            read_threads=2,
+            read_threads=4,
         )
     ]  # one task for the group: every chunk read once, never one task per snapshot
     # An outdated snapshot counts as open too.
@@ -643,22 +643,22 @@ def test_verify_on_a_backup_namespace_uses_outdated_after():
     dss = [ds(last_gc_end=RECENT_GC, recheck_days=21, pull_namespaces=("elsewhere",))]
     (action,) = verifies(plan(maint(snaps, datastores=dss, last_prune=pruned_now(snaps))))
     assert (action.snapshots, action.ignore_verified, action.outdated_after_days) == ((), True, 21)
-    assert action.read_threads == 2  # empty: two, slow or not
+    assert action.read_threads == 4  # empty: four, slow or not
     # One open snapshot on a backup namespace: still the whole group (PBS skips what is fresh).
     one = {key(100): (unverified(times[0]), vsnap(times[1]))}
     (action,) = verifies(plan(maint(one, datastores=dss, last_prune=pruned_now(one))))
     assert (action.snapshots, action.ignore_verified, action.outdated_after_days) == ((), True, 21)
 
 
-def test_a_verify_never_reads_with_one_thread():
+def test_a_verify_reads_with_four_threads_unless_set():
     snaps = {key(100): (unverified(NOW - timedelta(days=2)),)}
     slow = [ds(slow=True, last_gc_end=RECENT_GC)]
     (action,) = verifies(plan(maint(snaps, datastores=slow, last_prune=pruned_now(snaps))))
-    assert action.read_threads == 2
+    assert action.read_threads == 4
     copies = {copy_key(100): (unverified(NOW - timedelta(days=2)),)}
     (action,) = verifies(plan(maint(copies, datastores=pull_store(slow=True), last_prune=pruned_now(copies))))
-    assert (action.read_threads, action.ignore_verified) == (2, False)
-    for stored, want in ((1, 2), (2, 2), (6, 6)):  # a stored 1 (before the minimum) is lifted
+    assert (action.read_threads, action.ignore_verified) == (4, False)
+    for stored, want in ((1, 1), (2, 2), (6, 6)):  # what is set is sent, a single reader too
         dss = [ds(slow=True, last_gc_end=RECENT_GC, verify_read_threads=stored)]
         (action,) = verifies(plan(maint(snaps, datastores=dss, last_prune=pruned_now(snaps))))
         assert action.read_threads == want
@@ -672,7 +672,7 @@ def test_the_datastores_read_threads_go_into_the_verify():
     for kw, want in (
         ({"verify_read_threads": 4}, 4),
         ({"verify_read_threads": 4, "slow": True}, 4),  # slow or not
-        ({"verify_read_threads": 1}, 2),  # a stored 1 is lifted to the minimum
+        ({"verify_read_threads": 1}, 1),
     ):
         dss = [ds(last_gc_end=RECENT_GC, **kw)]
         (action,) = verifies(plan(maint(snaps, datastores=dss, last_prune=pruned_now(snaps))))
@@ -681,7 +681,7 @@ def test_the_datastores_read_threads_go_into_the_verify():
 
 def test_a_pbs_that_does_not_take_read_threads_is_never_sent_any():
     # PBS older than 4.1 (or its version unread): the parameter would be refused, so none goes out,
-    # neither the setting nor the minimum.
+    # neither the setting nor the default.
     snaps = {key(100): (unverified(NOW - timedelta(days=2)),)}
     for kw in ({"verify_read_threads": 4}, {"slow": True}, {"verify_read_threads": 8, "slow": True}):
         dss = [ds(last_gc_end=RECENT_GC, read_threads_known=False, **kw)]

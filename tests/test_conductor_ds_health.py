@@ -53,6 +53,21 @@ def test_a_failed_verification_is_not_covered_and_the_share_is_truncated() -> No
     assert cover["open"] == [{"ns": "", "group": "vm/7", "since": NOW - timedelta(hours=5), "status": "failed"}]
 
 
+def test_the_open_groups_stand_in_the_order_they_are_verified() -> None:
+    d = ds()
+    hours = {1: 30, 2: 3, 3: 12, 4: 12, 5: 1}  # each group's open snapshot is that old
+    snaps = {group(i): (snap(NOW - timedelta(hours=h)),) for i, h in hours.items()}
+    est = {group(1): 600, group(2): 7200, group(5): 60}  # 3 and 4: no verify on record, an hour assumed
+    s = state([], datastores=[d], snaps=snaps, verify_est_s=est)
+    order = [r["group"] for r in ds_health.verify_cover(s, d)["open"]]
+    # the planner's order: the longest first, a tie by the group - not the one open the longest (vm/1)
+    assert order == ["vm/2", "vm/3", "vm/4", "vm/1", "vm/5"]
+    # the group being verified right now leads
+    s = state([], datastores=[d], snaps=snaps, verify_est_s=est, tasks=[task("verify", 5)])
+    assert [r["group"] for r in ds_health.verify_cover(s, d)["open"]][:2] == ["vm/5", "vm/2"]
+    assert set(ds_health.verify_cover(s, d)["open"][0]) == {"ns", "group", "since", "status"}
+
+
 def test_only_the_clusters_namespaces_count_on_a_shared_datastore() -> None:
     d = ds()
     snaps = {group(1, "ours"): (snap(NOW - DAY, verified=NOW),), group(1, "theirs"): (snap(NOW - 9 * DAY),)}

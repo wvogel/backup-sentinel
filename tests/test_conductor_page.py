@@ -157,17 +157,17 @@ class ConductorPageTestCase(unittest.TestCase):
         tag = field()  # the release not read yet: open (the planner sends nothing until it is known)
         self.assertIn('name="verify_read_threads"', tag)
         self.assertIn('value="4"', tag)
-        self.assertIn('placeholder="2"', tag)
-        self.assertIn('min="2"', tag)
+        self.assertIn('placeholder="4"', tag)
+        self.assertIn('min="1"', tag)
         self.assertNotIn("disabled", tag)
-        self.assertIn("HDD RAID of 6 disks or more, also as a NAS over 10 GbE: 3–4", self.page(ADMIN))
+        self.assertIn("until the disks are about 90 % busy", self.page(ADMIN))
         with mock.patch.object(pbs_release, "peek", return_value=(4, 0)):
             tag = field()
         self.assertIn("disabled", tag)
         self.assertNotIn("name=", tag)  # not posted: the stored value stays
         self.assertIn('title="From PBS 4.1 on (this PBS: 4.0)"', tag)
         db.set_conductor_datastore("pbs-a.example.de", "store-a", verify_read_threads=None, slow=True)
-        self.assertIn('placeholder="2"', field())
+        self.assertIn('placeholder="4"', field())
 
     def test_the_header_and_row_cells_line_up(self) -> None:
         for headers, extra in ((ADMIN, 1), (VIEWER, 0)):

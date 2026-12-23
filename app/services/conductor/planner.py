@@ -1373,7 +1373,7 @@ def _night_still_due(ctx: _Ctx, d: Datastore) -> bool:
     return due and (aborted_tonight or _backups_flowing(ctx, d))
 
 
-MIN_READ_THREADS = 2  # a verify's readers at least, and what an empty setting means
+DEFAULT_READ_THREADS = 4  # a verify's readers where the datastore's setting is empty
 
 
 def _verify_action(ctx: _Ctx, d: Datastore, key: GroupKey) -> Action:
@@ -1383,8 +1383,9 @@ def _verify_action(ctx: _Ctx, d: Datastore, key: GroupKey) -> Action:
     would skip. On a namespace a sync writes into the filter cannot be trusted
     at all. With the filter off exactly one open snapshot is named, two or more
     make one group task that re-verifies the group (never one task per snapshot)."""
-    # Never one reader: a single reader leaves even a small HDD RAID half idle (measured: 4 disks, 46 % busy).
-    read_threads = max(MIN_READ_THREADS, d.verify_read_threads or 0) if d.read_threads_known else None
+    # Four readers unless set otherwise: measured on a RAID 5 of four HDDs behind 10 GbE, one reader kept the
+    # disks 46 % busy, two 69 %, three 82 %, and whole verifies read faster with each reader up to four.
+    read_threads = (d.verify_read_threads or DEFAULT_READ_THREADS) if d.read_threads_known else None
     now = ctx.state.now
     open_snaps = [s for s in finished(ctx.state.snaps.get(key)) if _needs_verify(s, d, now)]
     if key[2] not in d.pull_namespaces and not any(_retry_due(s, now) for s in open_snaps):

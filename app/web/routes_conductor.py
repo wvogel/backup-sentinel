@@ -479,8 +479,8 @@ async def update_datastore(request: Request) -> RedirectResponse:
             fields["verify_recheck_days"] = _optional_number(form, "verify_recheck_days", 1, 365)
         if "verify_every_days" in form:
             fields["verify_every_days"] = _optional_number(form, "verify_every_days", 1, 90)
-        if "verify_read_threads" in form:  # empty = two
-            fields["verify_read_threads"] = _optional_number(form, "verify_read_threads", 2, 32)
+        if "verify_read_threads" in form:  # empty = four
+            fields["verify_read_threads"] = _optional_number(form, "verify_read_threads", 1, 32)
         grids = _grids(form, only=(host, store))
         pulled = proposal_store.pull_targets()
         for g_host, g_store, g_ns, keep, _no_prune in grids:

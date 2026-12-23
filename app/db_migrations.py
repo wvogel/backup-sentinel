@@ -785,8 +785,8 @@ MIGRATIONS: list[tuple[int, str, list[str]]] = [
     (
         61,
         "Conductor: a verify reads with two threads at least",
-        # A stored 1 becomes the empty setting, which now means two (NULL was: one on a slow datastore, else
-        # the PBS's own, which is one too).
+        # v4.67.0 made two the minimum and lifted a stored 1 to the empty setting. Since v4.67.1 the field
+        # takes 1 again and empty means four; this stays as it ran.
         ["UPDATE conductor_datastore SET verify_read_threads = NULL WHERE verify_read_threads < 2"],
     ),
 ]

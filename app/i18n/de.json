@@ -1237,7 +1237,7 @@
   "conductor.ds_open": "Ablauf-Einstellungen",
   "conductor.ds_title": "Ablauf – {pbs} | {store}",
   "conductor.read_threads": "Verify: Lese-Threads",
-  "conductor.read_threads_help": "Wie viele Chunks ein Verify zugleich liest (PBS ab {need}), mindestens 2. Leer: 2. Gilt ab dem nächsten Verify; ein laufender bleibt, wie er ist.\nRichtwerte:\n• SSD- oder NVMe-RAID: 4–8\n• HDD-RAID ab 6 Platten, auch als NAS über 10 GbE: 3–4\n• wenige HDDs: 2\nEin einzelner Leser lässt auch ein kleines HDD-RAID halb unbeschäftigt. Mehr als 8 bringt selten etwas: dann begrenzt das Prüfen auf dem PBS. In Schritten erhöhen und die Verify-Dauer vergleichen.",
+  "conductor.read_threads_help": "Wie viele Chunks ein Verify zugleich liest (PBS ab {need}), 1 bis 32. Leer: 4. Gilt ab dem nächsten Verify; ein laufender bleibt, wie er ist.\nRichtwert: bei 4 anfangen und anpassen, bis die Platten während eines Verify zu etwa 90 % ausgelastet sind.\n• Beispiel, 4 HDDs im RAID 5 über 10 GbE: 1 Leser 46 %, 2 Leser 69 %, 3 Leser 82 % Auslastung; gelesen mit 1 bis 4 Lesern 97, 116, 131 und 174 MiB/s\n• SSD- oder NVMe-RAID: 4–8\nJeder weitere Leser bringt weniger. Mehr als 8 bringt selten etwas: dann begrenzt das Prüfen auf dem PBS.",
   "conductor.read_threads_old": "Erst ab PBS {need} (dieser PBS: {have})",
   "conductor.slow": "Langsamer Datastore (nur 1 schwerer Vorgang gleichzeitig)",
   "conductor.slow_tip": "Schwere Vorgänge: 1 zur Zeit\nBackups: 2 nebeneinander, neben einem Verify 1\nPull: 1 auch neben einem Verify",
