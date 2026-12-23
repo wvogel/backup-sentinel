@@ -49,10 +49,21 @@ def _failed_since(snaps: Collection[Snap]) -> datetime | None:
 def verify_cover(state: State, d: Datastore, places: Collection[Place] | None = None) -> dict[str, Any] | None:
     """{"all", "ok", "pct" (whole, truncated), "open": [{"ns", "group", "since", "status"}], "level"} of the
     datastore's groups in `places` (None: all of them); None when it has no group with a finished snapshot.
-    status: open | late | failed; level: "" | warn (a late group) | critical (a failed one)."""
+    status: open | late | failed; level: "" | warn (a late group) | critical (a failed one).
+
+    "open" stands in the order the verifies are worked off: the group being verified now, then the planner's
+    own order (`planner._verify_order`: the longest first by its last successful verify, then the oldest open
+    snapshot, then the group). What may hold a group back at a given moment (a write into it, the night's
+    backups, a pull's window) is not in it."""
     now = state.now
     count = ok = 0
     rest: list[dict[str, Any]] = []
+    running = {(t.ds[0], t.ds[1], t.ns, t.group) for t in state.tasks if t.kind == "verify" and t.group}
+
+    def turn(key: Any, pending: Collection[Snap], since: datetime) -> tuple[Any, ...]:
+        est = state.verify_est_s.get(key) or planner.VERIFY_DEFAULT_S
+        return (key not in running, -est, min((s.time for s in pending), default=since), key)
+
     for key, all_snaps in state.snaps.items():
         if (key[0], key[1]) != d.key or (places is not None and key[:3] not in places):
             continue
@@ -63,7 +74,9 @@ def verify_cover(state: State, d: Datastore, places: Collection[Place] | None = 
         failed = _failed_since(snaps)
         pending = [s for s in snaps if planner._needs_verify(s, d, now)]
         if failed is not None:
-            rest.append({"ns": key[2], "group": key[3], "since": failed, "status": "failed"})
+            rest.append(
+                {"ns": key[2], "group": key[3], "since": failed, "status": "failed", "turn": turn(key, pending, failed)}
+            )
         elif pending and planner._verify_turn(d, snaps, now, key in state.verify_cut):
             since = min(_open_since(s, d) for s in pending)
             last = max((s.verified for s in snaps if s.verified is not None), default=None)
@@ -80,12 +93,15 @@ def verify_cover(state: State, d: Datastore, places: Collection[Place] | None = 
                 since = max(since, last + timedelta(days=d.verify_every_days) - planner.VERIFY_EVERY_SLACK)
             since = min(since, now)
             late = now - since > timedelta(days=LATE_DAYS)
-            rest.append({"ns": key[2], "group": key[3], "since": since, "status": "late" if late else "open"})
+            status = "late" if late else "open"
+            rest.append(
+                {"ns": key[2], "group": key[3], "since": since, "status": status, "turn": turn(key, pending, since)}
+            )
         else:
             ok += 1
     if not count:
         return None
-    rest.sort(key=lambda r: (r["status"] != "failed", r["status"] != "late", r["since"], r["ns"], r["group"]))
+    rest.sort(key=lambda r: r.pop("turn"))
     statuses = {r["status"] for r in rest}
     level = "critical" if "failed" in statuses else "warn" if "late" in statuses else ""
     return {"all": count, "ok": ok, "pct": ok * 100 // count, "open": rest, "level": level}

@@ -782,6 +782,13 @@ MIGRATIONS: list[tuple[int, str, list[str]]] = [
         # showing them after the end. NULL = not read; {} = read, its log shows no snapshot. Additive.
         ["ALTER TABLE conductor_tasks ADD COLUMN IF NOT EXISTS verify_result JSONB"],
     ),
+    (
+        61,
+        "Conductor: a verify reads with two threads at least",
+        # A stored 1 becomes the empty setting, which now means two (NULL was: one on a slow datastore, else
+        # the PBS's own, which is one too).
+        ["UPDATE conductor_datastore SET verify_read_threads = NULL WHERE verify_read_threads < 2"],
+    ),
 ]
 
 

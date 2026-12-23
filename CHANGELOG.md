@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.67.0] - 2026-12-23
+
+### Changed
+
+- **A verify reads with two threads at least.** With one reader a verify fetches chunk after chunk, and even a RAID of four HDDs behind 10 GbE stood at under half its load while the verify crawled. *Verify: read threads* of a datastore now starts at 2, an empty setting means 2 (it was 1 on a slow datastore and the PBS's own single reader elsewhere), and a stored 1 becomes the empty setting. As before only on a PBS from 4.1 on, and from the next verify on.
+
 ## [v4.66.5] - 2026-12-23
 
 ### Fixed

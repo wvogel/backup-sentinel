@@ -1237,7 +1237,7 @@
   "conductor.ds_open": "Run settings",
   "conductor.ds_title": "Run – {pbs} | {store}",
   "conductor.read_threads": "Verify: read threads",
-  "conductor.read_threads_help": "How many chunks a verify reads at once (PBS {need} or newer). Empty: 1 on a slow datastore, else the PBS's own setting (default 1). Applies from the next verify on; a running one stays as it is.\nRule of thumb:\n• SSD or NVMe RAID: 4–8\n• HDD RAID of 6 disks or more, also as a NAS over 10 GbE: 2–4\n• few HDDs or a busy HDD RAID: 1\nMore than 8 rarely helps: the checking on the PBS is the limit then. Raise it in steps and compare the verify's duration.",
+  "conductor.read_threads_help": "How many chunks a verify reads at once (PBS {need} or newer), 2 at least. Empty: 2. Applies from the next verify on; a running one stays as it is.\nRule of thumb:\n• SSD or NVMe RAID: 4–8\n• HDD RAID of 6 disks or more, also as a NAS over 10 GbE: 3–4\n• few HDDs: 2\nA single reader leaves even a small HDD RAID half idle. More than 8 rarely helps: the checking on the PBS is the limit then. Raise it in steps and compare the verify's duration.",
   "conductor.read_threads_old": "From PBS {need} on (this PBS: {have})",
   "conductor.slow": "Slow datastore (only 1 heavy task at a time)",
   "conductor.slow_tip": "Heavy tasks: 1 at a time\nBackups: 2 side by side, 1 beside a verify\nPull: 1, also beside a verify",
