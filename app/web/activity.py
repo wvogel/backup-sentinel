@@ -257,6 +257,50 @@ def verify_volume_lines(
     return lines + _volume_rows(view, now)
 
 
+def verify_done_lines(result: dict[str, Any] | None, data: dict[str, Any] | None = None) -> list[str]:
+    """The lines of an ENDED verify for a tooltip, as far as what was kept says them - the same rows a running
+    one shows: the snapshot, the whole (size and data), the pace, the errors, then one row per volume. From
+    `result` (`pbs.verify_result` with "sizes"); without it from `data` alone ({archive: bytes}, kept by
+    earlier versions: the data per volume, no time or pace). Empty when neither names a volume."""
+    result = result or {}
+    volumes = [dict(v) for v in result.get("volumes") or []]
+    if not volumes and data:
+        volumes = [{"name": str(k), "bytes": int(v)} for k, v in sorted(data.items(), reverse=True) if v]
+    if not volumes:
+        return []
+    sizes = {str(k): int(v) for k, v in (result.get("sizes") or {}).items() if v}
+    lines = []
+    if result.get("snapshot_time"):
+        at = datetime.fromtimestamp(int(result["snapshot_time"]), UTC)
+        lines.append(t("activity.vv_snapshot", when=at.astimezone(APP_TIMEZONE).strftime("%d.%m.%Y %H:%M")))
+    held = sum(int(v.get("bytes") or 0) for v in volumes)
+    errors = sum(int(v.get("errors") or 0) for v in volumes)
+    whole = sum(sizes.get(v["name"], 0) for v in volumes) if all(v["name"] in sizes for v in volumes) else None
+    said = f"{format_size(whole) if whole else '?'} · {format_size(held)}"
+    lines.append(f"{t('activity.vv_whole')}: ⟦100 {'bad' if errors else 'ok'}⟧ {said}")
+    seconds = sum(float(v.get("seconds") or 0) for v in volumes)
+    if seconds > 0:
+        read = sum(int(v.get("read_bytes") or 0) for v in volumes)
+        lines.append(t("activity.vv_rate", rate=_rate(held / seconds), read=_rate(read / seconds)))
+    if "errors" in volumes[0]:
+        lines.append(t("activity.vv_errors", count=errors) if errors else t("activity.vv_no_errors"))
+    more = result.get("more") or {}
+    if count := int(more.get("count") or 0):
+        key = "activity.vv_done_more_one" if count == 1 else "activity.vv_done_more"
+        lines.append(t(key, count=count, size=format_size(int(more.get("read_bytes") or 0))))
+    lines.append(t("activity.vv_count", done=len(volumes), total=len(volumes)))
+    lines.append(t("activity.vv_cols"))
+    for v in volumes:
+        size = format_size(sizes[v["name"]]) if v["name"] in sizes else "?"
+        tail = f"{size} · {format_size(int(v['bytes']))}"
+        if v.get("seconds") is not None:
+            tail += f" · {format_duration(int(v['seconds']))} · {_rate(v.get('rate') or 0)}"
+        if v.get("errors"):
+            tail += " · " + t("activity.vv_errors_short", count=v["errors"])
+        lines.append(f"{_volume(v['name'])}: ⟦100 {'bad' if v.get('errors') else 'ok'}⟧ {tail}")
+    return lines
+
+
 def _eta_key(view: dict[str, Any] | None) -> str:
     """The end's wording: "at the latest" where a volume ahead is counted at its full size."""
     return "activity.vv_eta_bound" if view and view["bound"] and not view["guessed"] else "activity.vv_eta"

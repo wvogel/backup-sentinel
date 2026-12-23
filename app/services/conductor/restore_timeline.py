@@ -6,8 +6,8 @@
 - "planned": one bar per wait — from a gate row saying "wait" to the run's next gate row, its start, its
   end (dequeued) or now; a row saying "may start" is an instant tick.
 - "ran": one bar per restore run of the cluster's guests in the window (running ones until now).
-- "rows": the gate's rows in the shape `timeline_view._table` takes; a held row of an active datastore is
-  `outcome "held"` (never cut from the table).
+- "rows": the gate's rows in the shape `timeline_view._table` takes, without the scheduled tests that wait
+  (dozens at a time for one datastore; what waits its turn is listed for no other task either).
 """
 
 from __future__ import annotations
@@ -154,7 +154,10 @@ def shape(
             tip = "\n".join([f"{what}: {guest}" + (f" {group}" if group else ""), times, where, state, reason])
             if wait and over and run is None:
                 tip += "\n" + t("conductor.restore_gate.run_gone")
-            if since <= row["decided_at"] < until:
+            # A scheduled test that waits is no row: dozens of them wait for one datastore at a time, and the
+            # backups and verifies waiting their turn are not listed either. The restore page names each one's
+            # reason; a manual test that would have waited stays (someone started it against the advice).
+            if since <= row["decided_at"] < until and not wait:
                 held = wait and row["mode"] == "active"
                 table.append(
                     {

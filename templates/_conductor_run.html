@@ -135,7 +135,7 @@
         <div class="rt-track{% if loop.first %} is-first{% endif %}">
           {#- One tab stop for the whole chart (static/js/run-box.js: arrow keys move between bars); the text of a bar is its data-tooltip, the script derives its accessible name from it. -#}
           <svg class="rt-svg" width="100%" height="{{ row.height }}" role="group" aria-label="{{ row.label }}">
-            {%- for band in lane.bands %}<rect class="rt-window is-{{ band.cls }}" x="{{ band.x }}%" y="{{ band.y }}%" width="{{ band.w }}%" height="{{ band.h }}%" role="img" aria-label="{{ band.tip }}" data-tooltip="{{ band.tip }}"/>{% endfor %}
+            {%- for band in lane.bands %}<rect class="rt-window is-{{ band.cls }}" x="{{ band.x }}%" y="{{ band.y }}%" width="{{ band.w }}%" height="{{ band.h }}%" role="img" aria-label="{{ band.title }}: {{ band.tip|replace('\n', ' · ') }}" data-tooltip-title="{{ band.title }}" data-tooltip="{{ band.tip }}"/>{% endfor %}
             {%- if lane.kind == 'node' %}{% for band in run.maint_bands %}<rect class="rt-maint" x="{{ band.x }}%" y="0" width="{{ band.w }}%" height="100%" role="img" aria-label="{{ band.tip }}" data-tooltip="{{ band.tip }}"/>{% endfor %}{% endif %}
             <use href="#rt-grid"/>
             {#- A tick is a few pixels wide: an unseen, wider line below everything else catches the pointer

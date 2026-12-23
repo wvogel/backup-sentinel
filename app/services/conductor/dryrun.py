@@ -932,6 +932,10 @@ def timeline(
                 "gc_removed": own.get("gc_removed_bytes"),  # what an ended GC freed (None: not read)
                 "gc_pending": own.get("gc_pending_bytes"),
                 "pull_bytes": own.get("pull_bytes"),  # what an ended pull fetched (None: not read)
+                # what an ended verify read volume by volume (None: its log was not read; then at least the
+                # data per volume where the settle kept it)
+                "verify_result": own.get("verify_result"),
+                "verify_data": own.get("verify_data"),
                 # what an ended own backup transferred, read when it was settled (None: `_backups_written` asks
                 # the run the PVE sync stored)
                 "written": own.get("backup_bytes") if own["kind"] == "backup" else None,

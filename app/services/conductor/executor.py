@@ -309,6 +309,10 @@ def settle(obs: Observation, now: datetime, conns: list[Mapping[str, Any]] | Non
         keep_gc_results(by_id, now)
     except Exception:
         logger.exception("Conductor: reading what ended GCs freed failed")
+    try:
+        keep_verify_results(by_id, now)
+    except Exception:
+        logger.exception("Conductor: reading what ended verifies read failed")
 
 
 PULL_FETCHED_DAYS = 14  # as long as the destination's GC waits for an interrupted pull (planner)
@@ -480,22 +484,55 @@ def _settle_one(
     else:
         ok, detail = False, exit_text
     db.finish_own_task(row["id"], ended_at=status["ended"] or now, ok=ok, detail=detail[:_DETAIL_MAX])
-    if ok is True and row["kind"] == "verify" and row["grp"]:
-        _keep_verify_data(row, conn)
+    if ok is not None and row["kind"] == "verify" and row["grp"]:
+        _keep_verify_data(row, conn, ok=ok)
     if ok is False or (ok is True and str(exit_text).startswith("WARNINGS")):
         _after_end(row, conn, ok, exit_text or "")
 
 
-def _keep_verify_data(row: Mapping[str, Any], conn: Mapping[str, Any]) -> None:
-    """Keep what a verify that ended OK read per archive of its first snapshot: the next verify of the group
-    shows it as the volume's data beside its size. Never fails the settle; unreadable: asked again when the
-    next verify's card needs it (`pbs_activity`)."""
+def _keep_verify_data(row: Mapping[str, Any], conn: Mapping[str, Any], ok: bool = True) -> bool:
+    """Keep what an ended verify read, from one read of its log: per archive of its first snapshot (only of one
+    that ended OK: the next verify of the group shows it as the volume's data beside its size) and volume by
+    volume with time, pace and errors (`verify_result`, with the archives' sizes as PBS lists them: the
+    timeline's tooltip of the ended verify). Never fails the settle; False: the log could not be read (the data
+    is asked again when the next verify's card needs it, the result by `keep_verify_results`)."""
     try:
-        data = task_log.verify_data(conn, row["upid"])
-        if data is not None:
+        read = task_log.verify_end(conn, row["upid"])
+        if read is None:
+            return False
+        data, result = read
+        if ok:
             db.note_own_task_verify_data(row["id"], data)
+        if result.get("snapshot_time") is not None:
+            try:  # the archives' sizes: one call, and without them the volumes show their data only
+                for snap in fetch_group_snapshots(dict(conn), row["store"], row["ns"] or "", row["grp"]):
+                    if snap["backup_time"] == result["snapshot_time"]:
+                        result["sizes"] = dict(snap.get("archive_sizes") or {})
+            except Exception as exc:
+                logger.info("Conductor: archive sizes for verify %s unavailable (%s)", row["upid"], exc)
+        db.note_own_task_verify_result(row["id"], result)
+        return True
     except Exception:
-        logger.exception("Conductor: the data read by verify %s was not kept", row["id"])
+        logger.exception("Conductor: what verify %s read was not kept", row["id"])
+        return False
+
+
+VERIFY_RESULT_DAYS = 8  # as far back as the timeline's widest span shows
+VERIFY_RESULT_PER_TICK = 3
+_result_unreadable: set[int] = set()  # ended verifies whose log could not be read in this process
+
+
+def keep_verify_results(by_id: Mapping[int, Mapping[str, Any]], now: datetime) -> None:
+    """Keep what the ended own verifies read volume by volume, for those settled without it (before this was
+    kept, or their log was unreadable then): a few per tick, the newest first, as long as PBS still has their
+    logs. Read-only; a log that cannot be read is left out for this process."""
+    rows = db.verifies_without_result(
+        now - timedelta(days=VERIFY_RESULT_DAYS), VERIFY_RESULT_PER_TICK + len(_result_unreadable)
+    )
+    for row in [r for r in rows if r["id"] not in _result_unreadable][:VERIFY_RESULT_PER_TICK]:
+        conn = by_id.get(row["pbs_connection_id"])
+        if conn is None or not _keep_verify_data(row, conn, ok=False):
+            _result_unreadable.add(row["id"])
 
 
 def _group_after_verify(conn: Mapping[str, Any], row: Mapping[str, Any]) -> tuple[list[int] | None, list[int]]:

@@ -563,6 +563,33 @@ class CrashAndAbortTests(ExecutorTestCase):
         self.assertIn("abort", row["detail"])
         self.assertEqual(self.notified, [])
 
+    VERIFY_LOG = (
+        "2026-12-20T09:41:48+01:00: verify store-a:vm/100/2026-12-17T18:39:06Z",
+        "2026-12-20T09:41:48+01:00:   check qemu-server.conf.blob",
+        "2026-12-20T09:41:48+01:00:   check drive-scsi0.img.fidx",
+        "2026-12-20T09:43:28+01:00:   verified 1024.00/2048.00 MiB in 100.00 seconds, speed 10.24/20.48 MiB/s (0 errors)",
+    )
+
+    def test_an_ended_verify_keeps_what_it_read_and_an_earlier_one_is_read_later(self) -> None:
+        self.snapshot()
+        self.act([verify()])
+        upid = self.fake.tasks[-1]["upid"]
+        self.fake.finish(upid, log=list(self.VERIFY_LOG))
+        self.act([])
+        row = next(t for t in self.own() if t["upid"] == upid)
+        (volume,) = row["verify_result"]["volumes"]
+        self.assertEqual(
+            (volume["name"], volume["bytes"], volume["seconds"]), ("drive-scsi0.img.fidx", 2048 * 1024**2, 100.0)
+        )
+        self.assertEqual(row["verify_data"], {"drive-scsi0.img.fidx": 2048 * 1024**2})
+        # one settled before this was kept: its log is read on a later tick, as long as PBS has it
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute("UPDATE conductor_tasks SET verify_result = NULL")
+            conn.commit()
+        self.act([])
+        row = next(t for t in self.own() if t["upid"] == upid)
+        self.assertEqual(row["verify_result"]["volumes"][0]["name"], "drive-scsi0.img.fidx")
+
     def test_abort_goes_through_the_connection_that_started_the_task(self) -> None:
         self.snapshot()
         self.act([verify()])

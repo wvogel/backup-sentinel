@@ -99,6 +99,7 @@ class Info:
     not_ready: Collection[tuple[str, str]] = ()  # observer.verify_not_ready()
     active_since: datetime | None = None  # the earliest switch to active among the shown datastores
     night: Mapping[str, int] | None = None  # an active cluster's night so far (`night_counts`)
+    night_span: tuple[datetime, datetime | None] | None = None  # from when until when (`night_span`)
     night_lists: list[dict[str, Any]] = field(default_factory=list)  # its open and failed guests (`night_lists`)
     day: Mapping[str, int] | None = None  # stage 3 (D1): today's hourly runs (`day_counts`)
     # The datastores whose offsite routes into them are all active (Backup Sentinel pulls them): a sync there that is
@@ -638,6 +639,10 @@ def _real_tip(
         lines.append(place)
     if end is not None and (freed := task_yield(kind, bar)):
         lines += freed["lines"]
+    if kind == "verify" and end is not None and (bar.get("verify_result") or bar.get("verify_data")):
+        from app.web.activity import verify_done_lines  # what it read, as its tooltip said while it ran
+
+        lines += verify_done_lines(bar.get("verify_result"), bar.get("verify_data"))
     if kind == "backup" and end is not None and bar.get("written") is not None:  # as its vzdump log counted it
         lines.append(t("conductor.rt_backup_written", size=format_size(int(bar["written"]))))
     if kind == "backup" and bar.get("node"):  # a datastore's lane has a line per node: say which
@@ -1467,8 +1472,36 @@ def night_counts(due: Collection[int], rows: Iterable[Mapping[str, Any]]) -> dic
     return counts
 
 
-def night_text(counts: Mapping[str, int]) -> str:
-    return t("conductor.rt_night", **{k: counts.get(k, 0) for k in NIGHT_KEYS})
+def night_text(
+    counts: Mapping[str, int], span: tuple[datetime, datetime | None] | None = None, tz: tzinfo | None = None
+) -> str:
+    """The night in one line: when (`night_span`: from its start until the last backup ended, "since" while
+    guests run or are open), how many of the due guests are backed up, and only the states that have a guest."""
+    when = t("conductor.rt_night_when")
+    if span and tz is not None:
+        start, end = span
+        if end is None:
+            when = t("conductor.rt_night_when_since", start=_clock(start, tz, True))
+        else:
+            other_day = end.astimezone(tz).date() != start.astimezone(tz).date()
+            when = t("conductor.rt_night_when_span", start=_clock(start, tz, True), end=_clock(end, tz, other_day))
+    parts = [t("conductor.rt_night", when=when, done=counts.get("done", 0), due=counts.get("due", 0))]
+    for key in ("running", "open", "failed"):
+        if n := counts.get(key, 0):
+            parts.append(t(f"conductor.rt_night_n_{key}{'_one' if key == 'running' and n == 1 else ''}", n=n))
+    return ", ".join(parts) + "."
+
+
+def night_span(
+    start: datetime, night_end: datetime | None, counts: Mapping[str, int], rows: Iterable[Mapping[str, Any]],
+    now: datetime,
+) -> tuple[datetime, datetime | None]:  # fmt: skip
+    """From when until when the night's backups ran: its start, and the end of the last own backup once no
+    guest runs or is open; with guests still to come the night's end once it has passed, else no end yet."""
+    ended = [r["ended_at"] for r in rows if r["ended_at"] is not None]
+    if not counts.get("running") and not counts.get("open") and ended:
+        return start, max(ended)
+    return start, night_end if night_end is not None and now >= night_end else None
 
 
 def _sentence(text: str) -> str:
@@ -1651,6 +1684,7 @@ def load_night_detail(cluster_id: int, settings: Mapping[str, Any], now: datetim
         "open": open_list,
         "failed": failed_list,
         "day_start": cluster.day_start,
+        "span": night_span(cluster.day_start, cluster.night_end, counts, rows, now),
         "day": day_counts(vm_rows, plans, effective, own_rows, tz, now),
     }
 
@@ -1962,11 +1996,12 @@ def build(
         if pulled:
             lane_bands = []
             for i, entry in enumerate(pulled):
-                sources = ", ".join(
-                    f"{names.get(h, h)} | {store}" + (f" → {ns}" if ns else "") for h, store, ns in entry["routes"]
-                )
-                label = f"{t('conductor.rt_band_pull')} {sources}"
-                for band in window_bands(entry["spans"], since, until, tz, "pull", label):
+                sources = [  # one route a line: the place it pulls from, as everywhere "PBS | datastore | namespace"
+                    " | ".join(x for x in (names.get(h, h), store, ns) if x) for h, store, ns in entry["routes"]
+                ]
+                for band in window_bands(
+                    entry["spans"], since, until, tz, "pull", t("conductor.rt_band_pull"), sources
+                ):
                     lane_bands.append(band | {"y": _num(100 * i / len(pulled)), "h": _num(100 / len(pulled))})
         elif lane["kind"] == "datastore" and key in info.pull_targets:
             lane_bands = []  # pulled into by a route that is off: no window of Backup Sentinel's, and no night
@@ -2058,7 +2093,9 @@ def build(
         "show_state": show_active,
         "decisions": table,
         "decisions_more": t("conductor.rt_more_not_shown", count=table_more) if table_more else "",
-        "night": night_text(info.night) if info.night is not None and info.cluster_mode == "active" else "",
+        "night": night_text(info.night, info.night_span, tz)
+        if info.night is not None and info.cluster_mode == "active"
+        else "",
         "night_lists": info.night_lists if info.night is not None and info.cluster_mode == "active" else [],
         "day": day_text(info.day) if info.cluster_mode == "active" else "",  # stage 3 (D1)
         "has_bars": bool(used_kinds),
@@ -2139,10 +2176,13 @@ def pull_windows(
 
 
 def window_bands(
-    spans: Iterable[tuple[datetime, datetime]], since: datetime, until: datetime, tz: tzinfo, cls: str, label: str
-) -> list[dict[str, Any]]:
+    spans: Iterable[tuple[datetime, datetime]], since: datetime, until: datetime, tz: tzinfo, cls: str, label: str,
+    lines: Iterable[str] = (),
+) -> list[dict[str, Any]]:  # fmt: skip
     """Open stretches as bands behind a lane's bars (x and width in percent, like the bars): the cluster's
-    nights (`cls` "night") or a route's pull windows ("pull"), each with "<label> · <from> – <until>"."""
+    nights (`cls` "night") or a route's pull windows ("pull"). The tooltip: `label` as its headline (`title`),
+    below it "<from> – <until>" and `lines`, one each (a pull window's routes)."""
+    lines = list(lines)
     out = []
     for begin, end in spans:
         start, stop = max(begin, since), min(end, until)
@@ -2150,8 +2190,8 @@ def window_bands(
             continue
         x = _pct(start, since, until)
         same_day = begin.astimezone(tz).date() == end.astimezone(tz).date()
-        tip = f"{label} · {_clock(begin, tz, True)} – {_clock(end, tz, not same_day)}"
-        out.append({"x": _num(x), "w": _num(_pct(stop, since, until) - x), "cls": cls, "tip": tip})
+        tip = "\n".join([f"{_clock(begin, tz, True)} – {_clock(end, tz, not same_day)}", *lines])
+        out.append({"x": _num(x), "w": _num(_pct(stop, since, until) - x), "cls": cls, "title": label, "tip": tip})
     return out
 
 
@@ -2177,8 +2217,8 @@ def maintenance_bands(spans: Iterable[Any], since: datetime, until: datetime, tz
 def _restore_lane(restore: Mapping[str, Any], since: datetime, until: datetime, now: datetime) -> dict[str, Any] | None:
     """The "Restore-Tests" lane (restore_timeline.shape's bar sources): the tests that ran; None when it has
     no bar in the window. A test held back is not drawn: dozens of them wait for one datastore at a time,
-    which says nothing here and hides what runs. The restore page names each one's reason, the table below
-    the diagram lists the decisions."""
+    which says nothing here and hides what runs. The restore page names each one's reason; the table below
+    the diagram lists no waiting test either."""
     rows = []
     any_bar = False
     order = 0
@@ -2286,6 +2326,7 @@ def load(cluster: Mapping[str, Any], now: datetime | None = None, back: timedelt
         not_ready=observer.verify_not_ready(),
         active_since=min(active_marks) if active_marks else None,
         night=night["counts"] if night else None,
+        night_span=night.get("span") if night else None,
         night_lists=night_lists(night),
         day=night.get("day") if night else None,
         sync_active={k for k, modes in route_modes.items() if all(m == "active" for m in modes)},

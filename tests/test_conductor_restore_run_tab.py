@@ -62,8 +62,7 @@ class RestoreLaneRunTabTest(ClusterPageCase):
         box = response.text
         self.assertTrue(box.lstrip().startswith('<fieldset class="dash-section rt-box" id="dryrun">'), box[:200])
         self.assertNotIn('data-lane="restore"', box)  # a held test is not drawn: only what ran has a lane
-        self.assertIn("Restore test waits", box)  # its decision row in the same box
-        self.assertIn("Held", box)
+        self.assertNotIn("Restore test waits", box)  # and no row: what waits its turn is not listed
 
 
 if __name__ == "__main__":

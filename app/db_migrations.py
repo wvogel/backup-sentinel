@@ -774,6 +774,14 @@ MIGRATIONS: list[tuple[int, str, list[str]]] = [
         # none. Additive.
         ["ALTER TABLE conductor_tasks ADD COLUMN IF NOT EXISTS backup_bytes BIGINT"],
     ),
+    (
+        60,
+        "Conductor: what an ended verify read, volume by volume",
+        # `pbs.verify_result` of an ended own verify (its first snapshot's volumes with data, time, pace and
+        # errors, the snapshots after it together) plus the archives' sizes: the timeline's tooltip keeps
+        # showing them after the end. NULL = not read; {} = read, its log shows no snapshot. Additive.
+        ["ALTER TABLE conductor_tasks ADD COLUMN IF NOT EXISTS verify_result JSONB"],
+    ),
 ]
 
 

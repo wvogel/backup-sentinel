@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.66.4] - 2026-12-23
+
+### Added
+
+- **An ended verify keeps in its tooltip what the running one showed.** While a verify ran, its tooltip in the Run timeline named the snapshot, the whole, the pace, the errors and every volume with size, data, time and pace; once it had ended, only its time and result were left. Backup Sentinel now keeps these figures when it settles a verify of its own (one more read of its log, and the archives' sizes from PBS), and the tooltip of the ended verify shows them in the same rows. A verify of several snapshots shows the first one volume by volume and the later ones together, since PBS reads only what is new of those. Verifies of the last eight days that ended before this release are read from their PBS logs a few per minute, as long as PBS still has them; where a log is gone, the tooltip shows the data per volume that was kept earlier, without time or pace. Verifies that Backup Sentinel did not start are as before.
+
+### Changed
+
+- **The night's line under the Run timeline says when, and names no state without a guest.** It read "Tonight: 24 of 24 due guests backed up, 0 running, 0 open, 0 failed." at any hour, also long after the last backup. It now names the span - from the night's start until the last backup of Backup Sentinel ended ("Night 22.12. 18:30 – 19:51: 24 of 24 due guests backed up."), "since" its start while guests run or are open - and lists running, open and failed guests only where there are any.
+- **Restore tests that wait are no rows of the Run tab's list any more.** Every scheduled test held back by a busy datastore or a due verify got a row of its own ("Restore test waits: …"), dozens at a time and each naming the datastore twice. Backups and verifies that wait their turn are not listed either. The list shows a restore test when it may start; the restore page still names each waiting test's reason.
+- **A window's tooltip in the Run timeline has a headline and one line per route.** A pull window listed all its routes and its time in one running text. The headline is now "Pull window" (or the night's), below it stands when, then each route on a line of its own as "PBS | datastore | namespace".
+
 ## [v4.66.3] - 2026-12-22
 
 ### Fixed

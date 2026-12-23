@@ -403,6 +403,55 @@ class SizeAndDataTest(unittest.TestCase):
         self.assertEqual(pbs.verify_data(LOG), {"drive-scsi2.img.fidx": 2048 * MIB})  # the one through
         self.assertEqual(pbs.verify_data(["t: verify group store-a:vm/100 (3 snapshots)"]), {})
 
+    GROUP_LOG = (
+        "t: verify group store-a:vm/100 (3 snapshots)",
+        *LOG,
+        "t:   verified 100.00/3072.00 MiB in 10.00 seconds, speed 10.00/307.20 MiB/s (2 errors)",
+        "t: verify store-a:vm/100/2026-12-16T18:39:06Z",
+        "t:   check drive-scsi2.img.fidx",
+        "t:   verified 1.00/8.00 MiB in 1.00 seconds, speed 1.00/8.00 MiB/s (0 errors)",
+        "t: SKIPPED: verify store-a:vm/100/2026-12-15T18:39:06Z (recently verified)",
+    )
+
+    def test_an_ended_verify_keeps_what_it_read_volume_by_volume(self):
+        result = pbs.verify_result(self.GROUP_LOG)
+        self.assertEqual(result["snapshot_time"], int(datetime(2026, 12, 17, 18, 39, 6, tzinfo=UTC).timestamp()))
+        self.assertEqual(
+            [(v["name"], v["bytes"], v["read_bytes"], v["seconds"], v["errors"]) for v in result["volumes"]],
+            [("drive-scsi2.img.fidx", 2048 * MIB, 1024 * MIB, 100.0, 0), ("drive-scsi1.img.fidx", 3072 * MIB, 100 * MIB, 10.0, 2)],
+        )  # fmt: skip
+        self.assertEqual(result["more"], {"count": 1, "read_bytes": MIB, "seconds": 1.0, "errors": 0})
+        self.assertNotIn("more", pbs.verify_result(LOG))  # one snapshot, its second volume not through
+        self.assertEqual(pbs.verify_result(["t: verify group store-a:vm/100 (3 snapshots)"]), {})
+
+    def test_the_tooltip_of_an_ended_verify_says_what_the_running_one_said(self):
+        from app.i18n import set_language
+
+        set_language("en")
+        self.addCleanup(set_language, "de")
+        lines = activity.verify_done_lines(pbs.verify_result(self.GROUP_LOG) | {"sizes": SIZES})
+        self.assertEqual(lines[0], "Snapshot: 17.12.2026 19:39")
+        self.assertEqual(lines[1], "Total: ⟦100 bad⟧ 6 GiB · 5 GiB")  # size, then data: as the columns below
+        self.assertTrue(lines[2].startswith("Pace: "), lines[2])
+        self.assertIn("2", lines[3])  # the errors
+        self.assertEqual(lines[4], "after it: ⟦100 ok⟧ 1 snapshot verified · 1 MiB read")
+        rows = {x.split(":")[0]: x for x in lines if x.startswith("scsi")}
+        self.assertEqual(rows["scsi2"], "scsi2: ⟦100 ok⟧ 2 GiB · 2 GiB · 2 min · 20 MiB/s")
+        self.assertIn("⟦100 bad⟧ 4 GiB · 3 GiB", rows["scsi1"])
+        self.assertTrue(rows["scsi1"].endswith("2 errors"), rows["scsi1"])
+
+    def test_an_earlier_verify_shows_the_data_that_was_kept_of_it(self):
+        from app.i18n import set_language
+
+        set_language("en")
+        self.addCleanup(set_language, "de")
+        lines = activity.verify_done_lines(None, {"drive-scsi1.img.fidx": 3072 * MIB, "drive-scsi0.img.fidx": 0})
+        self.assertEqual(lines[0], "Total: ⟦100 ok⟧ ? · 3 GiB")  # no size, time or pace was kept: none is claimed
+        self.assertEqual(lines[-1], "scsi1: ⟦100 ok⟧ ? · 3 GiB")
+        self.assertFalse(any(x.startswith(("Pace", "Errors")) for x in lines))
+        self.assertEqual(activity.verify_done_lines(None, None), [])
+        self.assertEqual(activity.verify_done_lines({}, {}), [])
+
     def test_the_columns_are_named_and_every_row_has_both(self):
         lines, rows = self.rows(data=HELD)
         at = lines.index("§ Volumes · 1 von 3 geprüft")

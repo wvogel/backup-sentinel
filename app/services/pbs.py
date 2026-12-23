@@ -688,6 +688,59 @@ def verify_data(texts: list[str]) -> dict[str, int]:
     return out
 
 
+def verify_result(texts: list[str]) -> dict[str, Any]:
+    """What a whole verify log says the task read, for the tooltip of an ended verify: the first snapshot volume
+    by volume (that one is read whole: {"name", "bytes" (decoded), "read_bytes" (as stored), "seconds", "rate",
+    "read_rate", "errors"}, blobs left out) with its "snapshot_time" (epoch), and the snapshots after it
+    together ("more": {"count", "read_bytes", "seconds", "errors"} - of those only what is new is read). Empty
+    when the log shows no snapshot."""
+    first: dict[str, Any] | None = None
+    more = {"count": 0, "read_bytes": 0, "seconds": 0.0, "errors": 0}
+    name: str | None = None
+    for text in texts:
+        head = _VERIFY_SNAP_RE.search(text)
+        if head:
+            name = None
+            if first is None:
+                try:
+                    when = int(datetime.fromisoformat(head.group(2).replace("Z", "+00:00")).timestamp())
+                except ValueError:
+                    return {}
+                first = {"snapshot_time": when, "volumes": []}
+            else:
+                more["count"] += 1
+            continue
+        if first is None:
+            continue
+        check = _VERIFY_CHECK_RE.search(text)
+        if check:
+            name = None if check.group(1).endswith(".blob") else check.group(1)
+            continue
+        done = _VERIFY_DONE_RE.search(text)
+        if not done:
+            continue
+        if more["count"]:
+            more["read_bytes"] += int(float(done.group(1)) * _MIB)
+            more["seconds"] += float(done.group(3))
+            more["errors"] += int(done.group(6))
+        elif name:
+            first["volumes"].append(
+                {
+                    "name": name,
+                    "read_bytes": int(float(done.group(1)) * _MIB),
+                    "bytes": int(float(done.group(2)) * _MIB),
+                    "seconds": float(done.group(3)),
+                    "read_rate": float(done.group(4)) * _MIB,
+                    "rate": float(done.group(5)) * _MIB,
+                    "errors": int(done.group(6)),
+                }
+            )
+        name = None
+    if first is None:
+        return {}
+    return first | ({"more": more} if more["count"] else {})
+
+
 _GC_PHASE_RE = re.compile(r"Start GC phase(\d)")
 _GC_MARKED_RE = re.compile(r"marked (\d+)% \((\d+) of (\d+) index files\)")
 _GC_PROCESSED_RE = re.compile(r"processed (\d+)% \((\d+) chunks\)")

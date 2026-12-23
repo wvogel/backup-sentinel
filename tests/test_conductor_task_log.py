@@ -73,9 +73,10 @@ class SettleKeepsTheExcerpt(ExecutorTestCase):
         self.assertIn(CHUNK, log)
         self.assertLessEqual(len(log), 5)
         self.assertEqual(self.notified_kw[0]["task"], str(task["id"]))
-        # the log was read once: the line count, then the window
+        # the log was read twice, each the line count and then the window: for what it read volume by volume
+        # (the ended verify's tooltip) and for the excerpt
         logs = [c for c in self.fake.calls if c[1].endswith("/log")]
-        self.assertEqual(len(logs), 2)
+        self.assertEqual(len(logs), 4)
 
     def test_a_flagged_snapshot_gives_the_corrupt_alarm_instead_with_the_lines(self) -> None:
         when = NOW - timedelta(days=1)

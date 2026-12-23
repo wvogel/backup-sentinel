@@ -1514,16 +1514,61 @@ class NightSummaryTests(unittest.TestCase):
         ]
         counts = tv.night_counts([100, 101, 102, 103, 104, 105], rows)
         self.assertEqual(counts, {"due": 7, "done": 3, "running": 1, "open": 2, "failed": 1})
-        self.assertEqual(tv.night_text(counts),
-                         "Tonight: 3 of 7 due guests backed up, 1 running, 2 open, 1 failed.")  # fmt: skip
+        self.assertEqual(tv.night_text(counts), "Night: 3 of 7 due guests backed up, 1 running, 2 open, 1 failed.")
         set_language("de")
-        self.assertEqual(tv.night_text(counts), "Heute Nacht: 3 von 7 fälligen Gästen gesichert, 1 laufen, 2 offen,"
+        self.assertEqual(tv.night_text(counts), "Nacht: 3 von 7 fälligen Gästen gesichert, 1 läuft, 2 offen,"
                          " 1 fehlgeschlagen.")  # fmt: skip
+
+    def test_an_ended_verify_keeps_its_volumes_in_the_tooltip(self) -> None:
+        start = NOW - timedelta(hours=3)
+        result = {
+            "snapshot_time": int((NOW - timedelta(days=1)).timestamp()),
+            "sizes": {"drive-scsi0.img.fidx": 4 * 1024**3},
+            "volumes": [{"name": "drive-scsi0.img.fidx", "bytes": 2 * 1024**3, "read_bytes": 1024**3,
+                         "seconds": 100.0, "rate": 20.48 * 1024**2, "read_rate": 10.24 * 1024**2, "errors": 0}],
+        }  # fmt: skip
+        ended = real("verify", start, start + timedelta(hours=1)) | {"verify_result": result}
+        running = real("verify", start, None) | {"verify_result": result}
+        plain = real("verify", start, start + timedelta(hours=1))
+        tips = [bar["tip"] for bar in row_bars(build(data(real=[ended, running, plain])), DS, False)]
+        self.assertIn("scsi0: ⟦100 ok⟧ 4 GiB · 2 GiB · 2 min · 20 MiB/s", tips[0].splitlines())
+        self.assertIn("Errors: none", tips[0])
+        self.assertNotIn("scsi0", tips[1])  # a running one says what its log says now
+        self.assertNotIn("scsi0", tips[2])  # nothing kept: nothing claimed
+
+    def test_the_night_line_says_when_and_names_no_state_without_a_guest(self) -> None:
+        set_language("de")
+        tz = ZoneInfo("Europe/Berlin")
+        start = datetime(2026, 12, 22, 17, 30, tzinfo=UTC)  # 18:30 local
+        last = datetime(2026, 12, 22, 18, 51, tzinfo=UTC)
+        night_end = datetime(2026, 12, 23, 6, 0, tzinfo=UTC)
+        rows = [
+            own_backup_row(1, 100, start, last, True),
+            own_backup_row(2, 101, start, start + timedelta(minutes=9), True),
+        ]
+        done = {"due": 24, "done": 24, "running": 0, "open": 0, "failed": 0}
+        span = tv.night_span(start, night_end, done, rows, last + timedelta(hours=7))
+        self.assertEqual(span, (start, last))  # all backed up: until the last backup ended, at any later hour
+        self.assertEqual(
+            tv.night_text(done, span, tz), "Nacht 22.12. 18:30 – 19:51: 24 von 24 fälligen Gästen gesichert."
+        )
+        going = {"due": 24, "done": 20, "running": 2, "open": 2, "failed": 0}
+        span = tv.night_span(start, night_end, going, rows, last)
+        self.assertEqual(
+            tv.night_text(going, span, tz),
+            "Nacht seit 22.12. 18:30: 20 von 24 fälligen Gästen gesichert, 2 laufen, 2 offen.",
+        )
+        left = {"due": 24, "done": 22, "running": 0, "open": 2, "failed": 0}  # the night is over, two never ran
+        span = tv.night_span(start, night_end, left, rows, night_end + timedelta(hours=1))
+        self.assertEqual(
+            tv.night_text(left, span, tz),
+            "Nacht 22.12. 18:30 – 23.12. 07:00: 22 von 24 fälligen Gästen gesichert, 2 offen.",
+        )
 
     def test_the_summary_line_is_shown_for_an_active_cluster_only(self) -> None:
         night = {"due": 2, "done": 1, "running": 1, "open": 0, "failed": 0}
         active = build(data(), cluster_mode="active", ds_modes={(HOST, "store-a"): "active"}, night=night)
-        self.assertEqual(active["night"], "Tonight: 1 of 2 due guests backed up, 1 running, 0 open, 0 failed.")
+        self.assertEqual(active["night"], "Night: 1 of 2 due guests backed up, 1 running.")
         dry = build(data(), cluster_mode="dry_run", night=night)
         self.assertEqual(dry["night"], "")
 

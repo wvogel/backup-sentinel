@@ -848,6 +848,7 @@ _OWN_TASK_COLUMNS = (
     " src_host, src_store, src_ns, route_id,"  # a running pull's end: its source snapshot's disks, its route's windows
     " gc_removed_bytes, gc_pending_bytes,"  # what an ended GC freed
     " backup_bytes,"  # what an ended own backup transferred (NULL: its log was not read or names none)
+    " verify_result, verify_data,"  # what an ended verify read, volume by volume (NULL: its log was not read)
     # what an ended pull fetched, all volumes together (NULL: its log was not read)
     " CASE WHEN pull_fetched IS NULL THEN NULL ELSE (SELECT COALESCE(SUM((e->>'bytes')::bigint), 0)"
     " FROM jsonb_array_elements(pull_fetched) e) END AS pull_bytes"
@@ -910,6 +911,26 @@ def own_task_snapshots(upid: str) -> int | None:
         cur.execute("SELECT est_snapshots FROM conductor_tasks WHERE upid = %s ORDER BY id DESC LIMIT 1", (upid,))
         row = cur.fetchone()
     return int(row["est_snapshots"]) if row and row["est_snapshots"] else None
+
+
+def note_own_task_verify_result(task_id: int, result: Mapping[str, Any]) -> None:
+    """What an ended own verify read, volume by volume (`pbs.verify_result` plus "sizes"); {} = read, none."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute("UPDATE conductor_tasks SET verify_result = %s WHERE id = %s", (Jsonb(dict(result)), task_id))
+        conn.commit()
+
+
+def verifies_without_result(since: datetime, limit: int) -> list[dict[str, Any]]:
+    """Ended own verifies of one group started at or after `since` whose log was not read for what they read
+    volume by volume: the newest first."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT id, upid, pbs_host, pbs_connection_id, store, ns, grp FROM conductor_tasks"
+            " WHERE kind = 'verify' AND grp <> '' AND upid IS NOT NULL AND upid <> '' AND ended_at IS NOT NULL"
+            " AND ok IS NOT NULL AND verify_result IS NULL AND started_at >= %s ORDER BY id DESC LIMIT %s",
+            (since, limit),
+        )
+        return [dict(row) for row in cur.fetchall()]
 
 
 def note_own_task_verify_data(task_id: int, data: Mapping[str, int]) -> None:

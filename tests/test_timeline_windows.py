@@ -56,7 +56,10 @@ def test_bands_sit_at_their_share_of_the_window_and_say_from_when_until_when() -
                            "night", "Nacht")[0]  # fmt: skip
     assert (band["cls"], band["x"]) == ("night", tv._num(100 / 36))  # an hour after the left edge
     assert band["w"] == tv._num(1000 / 36)
-    assert band["tip"].startswith("Nacht · ") and "20:00" in band["tip"] and "06:00" in band["tip"]
+    assert (band["title"], band["tip"]) == ("Nacht", "27.11. 20:00 – 28.11. 06:00")
+    routes = tv.window_bands([(local(27, 20), local(28, 6))], SINCE, UNTIL, BERLIN, "pull", "Pull-Fenster",
+                             ["pbs-a | store-a | ns", "pbs-b | store-b"])[0]  # fmt: skip
+    assert routes["tip"].splitlines() == ["27.11. 20:00 – 28.11. 06:00", "pbs-a | store-a | ns", "pbs-b | store-b"]
 
 
 def test_the_night_lies_behind_the_lanes_backups_run_on_and_the_pull_windows_behind_their_target() -> None:
@@ -71,7 +74,8 @@ def test_the_night_lies_behind_the_lanes_backups_run_on_and_the_pull_windows_beh
     off = lanes[OFF_LANE["id"]]["bands"]
     assert {b["cls"] for b in off} == {"pull"}
     assert {(b["y"], b["h"]) for b in off} == {("0", "50"), ("50", "50")}  # two routes, two halves of the lane
-    assert off[0]["tip"].startswith("Pull-Fenster pbs-main | store-a · 27.11. 18:00 – 30.11. 07:00")
+    assert off[0]["title"] == "Pull-Fenster"  # the headline; below it when, then one route a line
+    assert off[0]["tip"].splitlines() == ["27.11. 18:00 – 30.11. 07:00", "pbs-main | store-a"]
     assert box["legend_night"] and box["legend_pull"]
     # a datastore a route that is off pulls into has neither, and a cluster without a night no band at all
     quiet = tv.Info(cluster_id=1, cluster_mode="active", ds_modes=info.ds_modes, pull_targets={(OFF, "store-off")})

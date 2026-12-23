@@ -1,5 +1,6 @@
 """The dry-run box in the Run tab and on the start page (gated: database tests truncate tables)."""
 
+import html
 import os
 import re
 import unittest
@@ -484,7 +485,11 @@ class RunBoxTest(ClusterPageCase):
                              ns="", grp="vm/990", upid="UPID:a", started_at=at - timedelta(minutes=1))  # fmt: skip
         night = timeline_view.load_night(self.cid, settings, at)
         self.assertEqual((night["due"], night["running"]), (due + 1, 1))
-        self.assertIn(timeline_view.night_text(timeline_view.load_night(self.cid, settings, self.now)), self.box())
+        detail = timeline_view.load_night_detail(self.cid, settings, self.now)
+        self.assertIn(
+            timeline_view.night_text(detail["counts"], detail["span"], ZoneInfo(timeline_view.DEFAULT_TIMEZONE)),
+            html.unescape(self.box()),
+        )
         db.set_conductor_cluster(self.cid, mode="dry_run")
         self.assertIsNone(timeline_view.load_night(self.cid, db.get_conductor_cluster(self.cid), self.now))
 

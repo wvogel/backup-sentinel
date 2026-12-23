@@ -122,12 +122,15 @@ class RestoreLaneTests(Texts):
         self.assertNotIn("wartet noch", out["planned"][0]["tip"])
         self.assertNotIn("Lauf gelöscht", out["planned"][0]["tip"])
 
-    def test_decision_row_says_why_it_waits(self):
-        (row,) = shape([gate_row(1, NOW - timedelta(hours=1), "restore_wait_gc")], [run()])["rows"]
-        self.assertEqual(row["reason"], "Restore-Test wartet: GC läuft auf pbs-a | store-a")
-        self.assertEqual(
-            (row["state"], row["outcome"], row["mode"], row["kind"]), ("Zurückgehalten", "held", "active", "restore")
-        )
+    def test_a_scheduled_test_that_waits_is_no_row(self):
+        # dozens wait for one datastore at a time; the backups and verifies waiting their turn are no rows either
+        out = shape([gate_row(1, NOW - timedelta(hours=1), "restore_wait_gc")], [run()])
+        self.assertEqual(out["rows"], [])
+        self.assertEqual(len(out["planned"]), 1)  # the restore page and the light still learn why it waits
+
+    def test_a_released_row_says_where_and_whom(self):
+        (row,) = shape([gate_row(1, NOW - timedelta(hours=1), "restore_start")], [run()])["rows"]
+        self.assertEqual((row["mode"], row["kind"]), ("active", "restore"))
         self.assertEqual(row["where"], ["pbs-a | store-a"])
         self.assertEqual((row["guest"], row["group"]), ("web", "vm/100"))
 
@@ -144,7 +147,7 @@ class RestoreLaneTests(Texts):
             [run()],
         )
         states = [r["state"] for r in out["rows"]]
-        self.assertEqual(states, ["Dry-Run: würde warten", "Dry-Run: würde starten"])
+        self.assertEqual(states, ["Dry-Run: würde starten"])  # the wait is no row
         self.assertEqual({r["mode"] for r in out["rows"]}, {"virtual"})
         self.assertEqual({r["outcome"] for r in out["rows"]}, {""})
         texts = " ".join(str(v) for r in out["rows"] for v in r.values()) + " ".join(p["tip"] for p in out["planned"])
@@ -178,7 +181,7 @@ class RestoreLaneTests(Texts):
         old = shape([gate_row(1, SINCE - timedelta(hours=30), "restore_start")], [run()])
         self.assertNotIn("restore", [lane["id"] for lane in box(old)["lanes"]])
 
-    def test_held_rows_are_never_cut_from_the_table(self):
+    def test_a_waiting_test_takes_no_place_in_the_table(self):
         start = NOW - timedelta(hours=20)
         ordinary = [
             {
@@ -206,7 +209,7 @@ class RestoreLaneTests(Texts):
         held = shape([gate_row(1, NOW - timedelta(hours=23), "restore_wait_gc")], [run()])
         view = box(held, decisions=ordinary)
         ids = [r["id"] for r in view["decisions"]]
-        self.assertIn(1, ids)
+        self.assertNotIn(1, ids)
         self.assertEqual(len(ids), tv.LATEST_DECISIONS)
 
     def test_a_finished_run_shows_its_result(self):
@@ -350,6 +353,6 @@ class LoadTests(Texts):
                 ]
             )
         out = rt.load(mine, now - tv.BACK, now + tv.AHEAD, now, NAMES, BERLIN)
-        self.assertEqual([r["guest"] for r in out["rows"]], ["web-pve-berlin"])
+        self.assertEqual(out["rows"], [])  # a wait is no row
         self.assertEqual([b["guest"] for b in out["ran"]], ["web-pve-berlin"])
         self.assertEqual(len(out["planned"]), 1)

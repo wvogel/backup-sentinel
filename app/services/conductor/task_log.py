@@ -20,6 +20,7 @@ from app import db
 from app.services import pve_tasks, task_log_excerpt
 from app.services.pbs import task_log_window
 from app.services.pbs import verify_data as _parse_verify_data
+from app.services.pbs import verify_result as _parse_verify_result
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +37,18 @@ def pbs_excerpt(conn: Mapping[str, Any], upid: str) -> str | None:
         logger.info("Conductor: log of own task %s unreadable (%s); no excerpt kept", upid, exc)
         return None
     return task_log_excerpt.excerpt(texts) or None
+
+
+def verify_end(conn: Mapping[str, Any], upid: str) -> tuple[dict[str, int], dict[str, Any]] | None:
+    """(`pbs.verify_data`, `pbs.verify_result`) of an ended verify from one read of its log, short timeout.
+    None when the log is unreadable or longer than the window (its start is then not in it)."""
+    try:
+        texts, first, _finished = task_log_window(dict(conn), upid, before=None, lines=READ_LINES,
+                                                  timeout=SHORT_TIMEOUT)  # fmt: skip
+    except Exception as exc:
+        logger.info("Conductor: log of verify %s unreadable (%s); what it read is not kept", upid, exc)
+        return None
+    return (_parse_verify_data(texts), _parse_verify_result(texts)) if first == 0 else None
 
 
 def verify_data(conn: Mapping[str, Any], upid: str) -> dict[str, int] | None:
