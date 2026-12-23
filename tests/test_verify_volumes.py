@@ -440,6 +440,15 @@ class SizeAndDataTest(unittest.TestCase):
         self.assertIn("⟦100 bad⟧ 4 GiB · 3 GiB", rows["scsi1"])
         self.assertTrue(rows["scsi1"].endswith("2 errors"), rows["scsi1"])
 
+    def test_a_volume_read_in_seconds_says_seconds(self):
+        self.assertEqual(
+            [activity._took(x) for x in (0.06, 1.0, 42.7, 59.4, 59.6, 100.0, 3700.0)],
+            ["< 1 s", "1 s", "42 s", "59 s", "1 min", "2 min", "1 h 02 min"],
+        )
+        result = {"volumes": [{"name": "drive-scsi1.img.fidx", "bytes": 140 * MIB, "read_bytes": MIB, "seconds": 0.06,
+                               "rate": 2253 * MIB, "read_rate": 16 * MIB, "errors": 0}]}  # fmt: skip
+        self.assertIn("· < 1 s ·", activity.verify_done_lines(result)[-1])  # was "1 min": 140 MiB at 2.2 GiB/s
+
     def test_an_earlier_verify_shows_the_data_that_was_kept_of_it(self):
         from app.i18n import set_language
 

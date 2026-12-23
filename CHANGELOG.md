@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.66.5] - 2026-12-23
+
+### Fixed
+
+- **A verify's volume that was read in seconds says seconds.** In a verify's tooltip every volume or snapshot through in under a minute stood with "1 min", beside a pace that made it a second (140 MiB at 2,2 GiB/s). It now reads "42 s", and "< 1 s" below a second; from a minute on as before.
+
 ## [v4.66.4] - 2026-12-23
 
 ### Added

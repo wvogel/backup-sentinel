@@ -196,6 +196,14 @@ def _volume(name: str) -> str:
     return short.removeprefix("drive-") or name
 
 
+def _took(seconds: float) -> str:
+    """How long a volume or a snapshot took, as PBS measured it: seconds below a minute ("42 s", "< 1 s"),
+    else as everywhere (`format_duration`, whose shortest is "1 min" - a volume read in a second is not one)."""
+    if seconds < 1:
+        return "< 1 s"
+    return f"{int(seconds)} s" if seconds < 59.5 else format_duration(round(seconds))
+
+
 def _rate(value: float) -> str:
     return format_rate(int(value))
 
@@ -294,7 +302,7 @@ def verify_done_lines(result: dict[str, Any] | None, data: dict[str, Any] | None
         size = format_size(sizes[v["name"]]) if v["name"] in sizes else "?"
         tail = f"{size} · {format_size(int(v['bytes']))}"
         if v.get("seconds") is not None:
-            tail += f" · {format_duration(int(v['seconds']))} · {_rate(v.get('rate') or 0)}"
+            tail += f" · {_took(float(v['seconds']))} · {_rate(v.get('rate') or 0)}"
         if v.get("errors"):
             tail += " · " + t("activity.vv_errors_short", count=v["errors"])
         lines.append(f"{_volume(v['name'])}: ⟦100 {'bad' if v.get('errors') else 'ok'}⟧ {tail}")
@@ -324,7 +332,7 @@ def _volume_rows(view: dict[str, Any], now: datetime) -> list[str]:
         held = ("" if v["state"] == "done" else "≈ ") + format_size(int(v["data"])) if v.get("data") else "?"
         head = f"{size} · {held}"  # size and data first, in every row: one column each
         if v["state"] == "done":
-            took = format_duration(int(v.get("seconds") or 0))
+            took = _took(float(v.get("seconds") or 0))
             tail = f"{head} · {took} · {_rate(v['rate'])}"
             if v.get("errors"):
                 tail += " · " + t("activity.vv_errors_short", count=v["errors"])
@@ -530,7 +538,7 @@ def _group_lines(
         lines.append(_counted("activity.vv_before", done - len(shown)))
     for h in shown:
         date, clock = day(h["snapshot_time"])
-        tail = t("activity.vv_read", size=format_size(h["read_bytes"]), took=format_duration(int(h["seconds"])))
+        tail = t("activity.vv_read", size=format_size(h["read_bytes"]), took=_took(float(h["seconds"])))
         if h["errors"]:
             tail += " · " + t("activity.vv_errors_short", count=h["errors"])
         lines.append(f"{date}: ⟦100 {'bad' if h['errors'] else 'ok'}⟧ {clock} · {tail}")
