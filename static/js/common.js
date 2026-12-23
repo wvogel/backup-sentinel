@@ -770,7 +770,8 @@ window.copyText = copyText;
   function words(node) {
     if (!node) return "";
     const copy = node.cloneNode(true);
-    copy.querySelectorAll("[data-tooltip], [title], input, select, textarea, svg, template, .muted, .help-dot").forEach((n) => n.remove());
+    // (a column heading's filter menu is a <details>: its words are not the heading's - "VMFiltern")
+    copy.querySelectorAll("[data-tooltip], [title], input, select, textarea, svg, template, details, .muted, .help-dot").forEach((n) => n.remove());
     return short(copy.textContent);
   }
   function around(target, text) {

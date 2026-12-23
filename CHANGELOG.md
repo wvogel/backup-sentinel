@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.67.4] - 2026-12-23
+
+### Fixed
+
+- **A waiting restore test stops naming a task that had only just been started.** When the gate answered in the very pass that started a verify, the answer carried no task id, and the check whether the named task still runs gave up on it: every waiting test went on naming that verify for as long as tests ran, also over an app start (the two releases before this one did not cover it). Such a task is now told by what it is and what it works on.
+- **The waiting restore test's reason has no tooltip any more.** It repeated the chips of the row in a sentence, under the headline "VMFilter": the column heading's words with those of its filter menu. A tooltip's headline taken from a column heading leaves the filter menu out now.
+
 ## [v4.67.3] - 2026-12-23
 
 ### Fixed

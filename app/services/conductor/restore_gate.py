@@ -629,9 +629,10 @@ def _holder_gone(note: Mapping[str, Any], unknown: bool = False) -> bool:
     """True when the task the note names has ended since: the last tick no longer saw it. The queue asks
     the gate only while no restore test runs, so during one the answer of a waiting test stands still, and
     it would go on naming a verify that is long over. `unknown`: the answer while there is no tick to tell."""
-    upid = (note.get("holder") or {}).get("upid")
-    if not upid:
+    holder = note.get("holder")
+    if not holder:
         return False
+    upid = holder.get("upid")
     try:
         from app.services.conductor import engine  # engine imports observer, observer imports this module
 
@@ -643,7 +644,14 @@ def _holder_gone(note: Mapping[str, Any], unknown: bool = False) -> bool:
     if last is None:
         return unknown
     try:
-        return all(t.upid != upid for t in last[0].state.tasks)
+        tasks = last[0].state.tasks
+        if upid:
+            return all(t.upid != upid for t in tasks)
+        # A task the plan had only just started when the gate answered has no id in the answer (seen live:
+        # every waiting test named such a verify for as long as tests ran): told by what it is and works on.
+        key = (note.get("pbs"), note.get("store"))
+        what = (holder.get("kind"), holder.get("ns") or "", holder.get("group") or "")
+        return not any((t.kind, t.ns, t.group) == what and key in (t.ds, t.src) for t in tasks)
     except Exception:
         return unknown
 

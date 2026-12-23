@@ -504,6 +504,23 @@ class RunningTasksTest(GateCase):
         self.tick(tasks=())  # nothing asks the gate now (a restore test runs): the page reads the tick itself
         self.assertIsNone(restore_gate.queue_note(run["id"]))
 
+    def test_a_note_of_a_task_just_started_ends_with_that_task_too(self):
+        # The plan had only just started the verify when the gate answered: the answer has no task id.
+        note = {
+            "reason": "restore_wait_busy_slow",
+            "mode": "active",
+            "pbs": DSK[0],
+            "store": DSK[1],
+            "holder": {"kind": "verify", "ns": "", "group": "vm/200", "started": None, "upid": ""},
+        }
+        self.tick(tasks=[task("verify", 200, ds_key=DSK, upid="UPID:pbs-a:verify")])
+        self.assertFalse(restore_gate._holder_gone(note))  # it runs
+        self.tick(tasks=[task("verify", 201, ds_key=DSK, upid="UPID:pbs-a:other")])
+        self.assertTrue(restore_gate._holder_gone(note))  # another group's verify is not it
+        self.tick(tasks=())
+        self.assertTrue(restore_gate._holder_gone(note))
+        self.assertFalse(restore_gate._holder_gone({**note, "holder": None}))  # a reason without a task stays
+
     def test_queue_note_tells_the_last_wait(self):
         self.mode("active")
         self.tick(tasks=self.gc_running())

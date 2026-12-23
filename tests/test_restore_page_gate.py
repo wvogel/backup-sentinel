@@ -81,6 +81,8 @@ class RestorePageGate(unittest.TestCase):
                     restore_gate._answers[run_id] = answer
                 page = self.client.get("/restore", headers=VIEWER).text
                 self.assertIn("run-queue-note", page)
+                # the chips say it all: no tooltip repeating them (it was headed by the column's filter menu)
+                self.assertNotIn('run-queue-note is-task" data-tooltip', page)
                 self.assertIn('data-metric="store" data-name="restore-a"', page)
                 self.assertIn('data-metric="net"', page)
 
