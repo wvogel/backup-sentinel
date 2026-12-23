@@ -4764,6 +4764,18 @@ fieldset.rhost-box > legend {
 .rhost-pct { flex: none; font-variant-numeric: tabular-nums; }
 .rhost-pct:empty { display: none; }
 .rhost-surf { position: absolute; inset: 0; width: 100%; height: 100%; }
+/* Under the pointer: a line at the sample, its time beside the line. */
+fieldset.rhost-graph { cursor: crosshair; }
+.rhost-line {
+  position: absolute; top: 0; bottom: 0; width: 1px; margin-left: -0.5px;
+  background: var(--ink); opacity: 0.55; pointer-events: none;
+}
+.rhost-time {
+  position: absolute; top: 1px; padding: 0 3px; border-radius: 3px; pointer-events: none;
+  font-size: 0.62rem; line-height: 1.35; font-variant-numeric: tabular-nums; white-space: nowrap;
+  color: var(--ink); background: var(--panel);
+}
+.rhost-line[hidden], .rhost-time[hidden] { display: none; }
 /* The value line now sits BELOW the box (its own row in the cell), not over the
    graph. Fixed, compact height so every cell is box + caption = one KPI-tile. */
 .rhost-ov {

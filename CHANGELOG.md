@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.68.0] - 2026-12-23
+
+### Added
+
+- **The restore host's small graphs say what was measured when.** Under the pointer a vertical line marks the sample, with its time beside it; the caption and the headline of every tile show the values of that moment instead of the current ones, and the line stands in all tiles at once. A curve kept from before this version starts anew, as it carries no times.
+
 ## [v4.67.6] - 2026-12-23
 
 ### Changed
