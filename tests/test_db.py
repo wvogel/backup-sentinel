@@ -991,6 +991,22 @@ class ClusterPageTests(DbTestCase):
         db.save_cluster_topology(self.cid, '{"columns": [], "edges": [], "lines": []}')
         self.assertEqual(topology_store.sync_target_namespaces(self.cid), {pbs_id: {"nas-off": {"dresden"}}})
 
+    def test_a_guest_whose_backup_is_switched_off_has_no_stale_copy(self) -> None:
+        """A retired guest: its backup is off on purpose, so its copies age without anything being wrong."""
+        now = datetime.now(UTC).replace(second=0, microsecond=0)
+        events = [
+            {**_event(100, now - timedelta(days=9)), "storage": "a", "location": "pbs:mgm-pbs-dresden/nas"},
+            {**_event(100, now - timedelta(days=13)), "storage": "b", "location": "pbs:pbs-berlin/nas-off/dresden"},
+        ]
+        db.sync_backup_events_for_source(self.cid, "pbs", events)
+        db.update_backup_event_storages(self.cid, events)
+        row = {r["vmid"]: r for r in db.vm_governance_rows(self.cid)}[100]
+        self.assertEqual((row["copy_current"], row["copy_status"]), (0, "warning"))
+        db.update_vm_backup_policy(row["id"], "none")
+        row = {r["vmid"]: r for r in db.vm_governance_rows(self.cid)}[100]
+        self.assertEqual((row["copy_count"], row["copy_current"], row["copy_status"]), (2, 2, "ok"))
+        self.assertEqual([c["current"] for c in row["copy_history"]], [True, True])
+
     def test_weekly_sync_keeps_its_copy_counted_longer(self) -> None:
         db.upsert_pbs_connection(self.cid, {**PBS_HAMBURG, "name": "pbs-berlin", "api_url": "https://berlin:8007"})
         pbs_id = db.list_pbs_connections(self.cid)[0]["id"]

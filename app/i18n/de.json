@@ -1392,7 +1392,7 @@
   "conductor.rt_basis_shared": "Leitung geteilt (weitere Pulls: {n}): + {more}",
   "conductor.rt_basis_no_room": "Rest passt nicht in die bekannten Fenster",
   "conductor.rt_verify_cover": "Verify {pct} %",
-  "conductor.rt_verify_cover_tip": "Verify aktuell: {ok} von {all} Gruppen",
+  "conductor.rt_verify_cover_fig": "{ok} von {all} Gruppen aktuell",
   "conductor.rt_verify_open": "{guest} · offen seit {since}",
   "conductor.rt_verify_late": "{guest} · überfällig seit {since}",
   "conductor.rt_verify_failed": "{guest} · fehlgeschlagen am {since}",

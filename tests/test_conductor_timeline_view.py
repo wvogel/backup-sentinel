@@ -1618,9 +1618,9 @@ class OneTableTests(unittest.TestCase):
         rows, _ = tv._rows([aborted, self.row(id=2, kind="abort", task_id=None)], [])
         (row,) = rows
         self.assertEqual((row["kind"], row["key"], row["text"]), ("sync", "aborted", ""))
-        self.assertEqual(row["tip"], "Abort sent\nEnd of the sync window")
+        self.assertEqual(row["tip"], "Sync · g vm/1 ‖ a | b ‖ \nAbort sent\nEnd of the sync window")
         (manual,) = tv._rows([self.row(outcome="aborted", detail="abort requested - aborting task")], [])[0]
-        self.assertEqual(manual["tip"], "aborted")
+        self.assertEqual(manual["tip"], "Sync · g vm/1 ‖ a | b ‖ \naborted")
 
     def test_a_held_row_says_why_and_is_never_cut(self) -> None:
         held = self.row(id=0, outcome="held", reason="The window is closed.", state="not started", task_id=None,
@@ -1631,7 +1631,7 @@ class OneTableTests(unittest.TestCase):
         self.assertEqual(more, 5)
         self.assertEqual(
             (rows[-1]["key"], rows[-1]["text"], rows[-1]["tip"]),
-            ("held", "The window is closed.", "not started\nThe window is closed."),
+            ("held", "The window is closed.", "Sync · g vm/1 ‖ a | b ‖ \nnot started\nThe window is closed."),
         )
 
 

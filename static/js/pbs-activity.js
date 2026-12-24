@@ -25,7 +25,7 @@
 
   // data-tooltip-base always shows, data-tooltip-busy only heads the details.
   function setTooltip(el, details) {
-    const lines = [el.dataset.tooltipBase, details && el.dataset.tooltipBusy, details].filter(Boolean);
+    const lines = [el.dataset.tooltipBase, details && el.dataset.tooltipBusy, details, el.dataset.tooltipHint].filter(Boolean);
     if (lines.length) el.dataset.tooltip = lines.join("\n");
     else delete el.dataset.tooltip;
   }

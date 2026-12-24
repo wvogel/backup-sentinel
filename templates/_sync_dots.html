@@ -26,10 +26,12 @@
 {% if pbs.last_sync_ok is none %}{{ t('dashboard.pbs_sync_never', name=pbs.name) }}{% elif pbs.last_sync_ok %}{{ t('dashboard.pbs_sync_ok', name=pbs.name, time=pbs.last_sync_at|datetime_local) }}{% else %}{{ t('dashboard.pbs_sync_failed', name=pbs.name, time=pbs.last_sync_at|datetime_local) }}{% endif %}
 {%- endset %}
 {%- set act = pbs_activity(pbs.id, cluster_id=cluster_id) %}
-{%- set base %}{% if prefix %}{{ prefix }}&#10;{% endif %}{{ line }}&#10;{{ t('cluster.show_pbs_sync_log') }}{% endset %}
+{#- The headline names the PBS: the line below says only its sync. The click hint is the tooltip's last line,
+    after what runs on the PBS (static/js/pbs-activity.js appends it again). -#}
+{%- set base %}{% if prefix %}{{ prefix }}&#10;{% endif %}{{ line.split(': ', 1)[-1] }}{% endset %}
 <button type="button" class="sync-icon-btn sync-fresh-{{ state }}{% for kind in act.kinds if act %} is-{{ kind }}{% endfor %}"
-  data-pbs-activity="{{ act_key }}" data-tooltip-base="{{ base }}" data-tooltip-title="{{ pbs.name }} ‖ PBS ‖ "
-  data-tooltip="{{ base }}{% if act %}&#10;{{ act.tooltip }}{% endif %}"
+  data-pbs-activity="{{ act_key }}" data-tooltip-base="{{ base }}" data-tooltip-hint="{{ t('cluster.show_pbs_sync_log') }}" data-tooltip-title="{{ pbs.name }} ‖ PBS ‖ "
+  data-tooltip="{{ base }}{% if act %}&#10;{{ act.tooltip }}{% endif %}&#10;{{ t('cluster.show_pbs_sync_log') }}"
   data-log-title="{{ t('cluster.pbs_sync_log_title', name=pbs.name) }}"
   data-log="{{ pbs.last_sync_log or t('common.no_log') }}"
   aria-label="{{ line }} – {{ t('cluster.show_pbs_sync_log') }}">

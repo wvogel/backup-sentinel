@@ -705,7 +705,10 @@ def _health_chips(
     chips = []
     named = data.get("guest_name")
     if (cover := health.get("verify")) is not None:
-        lines = [t("conductor.rt_verify_cover_tip", ok=cover["ok"], all=cover["all"])]
+        # the headline in parts: what, and at the right how many of the groups are current
+        lines = [
+            f"{t('conductor.rt_kind_verify')} ‖  ‖ {t('conductor.rt_verify_cover_fig', ok=cover['ok'], all=cover['all'])}"
+        ]
         for row in cover["open"][:HEALTH_LIST_MAX]:
             name = named((key[0], key[1], row["ns"]), row["group"]) if named else None
             lines.append(
@@ -727,7 +730,8 @@ def _health_chips(
     if (gc := health.get("gc")) is not None:
         days = max(0, (now - gc["last"]).days)
         lines = [
-            t("conductor.rt_gc_overdue_tip", last=_clock(gc["last"], tz, True), days=days, every=gc["interval_days"])
+            f"{t('conductor.rt_kind_gc')} ‖  ‖ ",
+            t("conductor.rt_gc_overdue_tip", last=_clock(gc["last"], tz, True), days=days, every=gc["interval_days"]),
         ]
         if gc["retry"] is not None:
             lines.append(t("conductor.rt_gc_retry", when=_clock(gc["retry"], tz, True)))
@@ -1399,6 +1403,10 @@ def _rows(
         if retry := d.get("retry"):  # the group's latest verify did not end well: when the next try comes
             text = f"{text} · {retry}" if text else retry
             tip = f"{tip}\n{retry}" if tip else retry
+        if tip:  # the headline in parts: what and whom, and where (the symbol's cell names neither)
+            whom = _guest(d["group"], d["guest"]) if d.get("group") else ""
+            head = (f"{d['what']} · {whom}" if whom else d["what"], " → ".join(d["where"] or ()), "")
+            tip = " ‖ ".join(head) + "\n" + tip
         out.append(
             {
                 "uid": f"d{d['id']}", "id": d["id"], "mode": d["mode"], "at": d["decided_at"], "when": d["when"],

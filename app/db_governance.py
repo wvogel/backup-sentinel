@@ -248,6 +248,10 @@ def vm_governance_rows(cluster_id: int | None = None) -> list[dict[str, Any]]:
             for srv, latest in latest_by_server.items()
             if latest >= now - timedelta(days=windows.get(srv, COPY_WINDOW_DAYS))
         }
+        if status_backup_kind == "none":
+            # Backup switched off on purpose (a retired guest), or the guest is gone: no copy is fed any more,
+            # and none has to be. What the servers hold stays what it is: not stale, no warning.
+            current = set(latest_by_server)
         row["copy_servers"] = sorted(current)
         row["copy_count"] = len(latest_by_server)
         row["copy_current"] = len(current)

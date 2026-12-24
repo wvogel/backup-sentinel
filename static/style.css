@@ -2943,8 +2943,9 @@ html[data-theme="light"] .tooltip-float.has-colour { --tip-accent: color-mix(in 
    (the look of the restore result card). */
 .tooltip-float .tip-head {
   display: flex;
+  flex-wrap: wrap; /* a long place takes the next line whole, instead of breaking in a narrow column */
   align-items: center;
-  gap: 8px;
+  gap: 0 8px;
   margin: -8px -12px 8px;
   padding: 7px 14px 7px 10px;
   font-size: 0.86rem;

@@ -128,11 +128,12 @@ def test_the_chips_name_the_share_the_open_groups_with_their_guests_and_the_over
     verify, gc = tv._health_chips(health, data, DS_A, "active", ZoneInfo("Europe/Berlin"), NOW)
     assert (verify["text"], verify["cls"]) == ("Verify 50 %", "")  # yellow: a late group
     assert verify["tip"].splitlines() == [
-        "Verify aktuell: 1 von 2 Gruppen",
+        "Verify ‖  ‖ 1 von 2 Gruppen aktuell",
         "app-server vm/3 · überfällig seit 24.11. 09:00",
     ]
     assert (gc["text"], gc["cls"]) == ("⚠ GC", "is-critical")
     assert gc["tip"].splitlines() == [
+        "GC ‖  ‖ ",
         "Letzter erfolgreicher GC: 06.11. 21:00 (vor 22 Tagen, Intervall 7 Tage)",
         "Backup Sentinel startet ihn, sobald der Datastore frei ist.",
     ]

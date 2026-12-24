@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.73.0] - 2026-12-24
+
+### Fixed
+
+- **A guest whose backup is switched off has no stale copy.** With the backup off on purpose (a retired guest), no server is fed any more: the copies it has count as they are, the protection mark stays green and the guest is no problem for it.
+
+### Changed
+
+- **More tooltips with the headline in parts.** In the run tab: the status symbol of a row names what, whom and where; the verify mark at a datastore's lane carries "1 of 2 groups current" at the right, the GC mark its own headline.
+- **The PBS mark's tooltip** no longer repeats the PBS's name under the headline, and the hint to click for the log is its last line, after what runs on the PBS.
+- **A long place in a tooltip's headline takes the next line whole** instead of breaking in a narrow column beside the subject.
+
 ## [v4.72.0] - 2026-12-24
 
 ### Fixed
