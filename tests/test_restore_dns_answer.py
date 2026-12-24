@@ -273,3 +273,13 @@ def test_the_hover_card_names_the_guest_its_cluster_and_the_whole_restore_in_its
     ]
     failed = restore_status_card(dict(run, result="failed"))
     assert failed["word"] == "fehlgeschlagen"
+
+
+def test_no_colour_of_the_stylesheet_is_defined_as_itself():
+    """`--x: var(--x)` leaves the colour empty: text set in it falls back to black (v4.69.0, the tooltip's muted text)."""
+    import re
+    from pathlib import Path
+
+    css = (Path(__file__).resolve().parent.parent / "static" / "style.css").read_text()
+    own = re.findall(r"(--[\w-]+):\s*var\(\1\)\s*;", css)
+    assert own == []

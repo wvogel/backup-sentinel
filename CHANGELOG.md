@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.72.0] - 2026-12-24
+
+### Fixed
+
+- **Muted text in a dark tooltip is readable again.** Since v4.69.0 two of the dark tooltip's colours (muted text and the fainter step) were empty: a chart's labels were black, and the place in the headline took the headline's colour. A test now refuses a colour defined as itself.
+
+### Changed
+
+- **The node filter above the guests looks like the page's tabs**: words on a line, the chosen one in the accent colour with a bar under it.
+- **More tooltips with the headline in parts.** In the guest list: the guest's state, the 30-day bars, the protection mark, the plan, the restore marks and the row of a running backup name the guest and its node. A restore test's duration names the guest, its cluster and the size, with the phases as pairs below; the restore test's bar in the run tab names what and whom, the datastore and how long it took.
+
 ## [v4.71.0] - 2026-12-24
 
 ### Changed

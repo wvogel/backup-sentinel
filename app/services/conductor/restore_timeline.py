@@ -20,6 +20,7 @@ from zoneinfo import ZoneInfo
 from app import db_conductor_restore
 from app.config import DEFAULT_TIMEZONE
 from app.i18n import t
+from app.services.backup_status import format_duration
 from app.services.conductor import planner
 
 KIND = "restore_test"
@@ -151,7 +152,9 @@ def shape(
             else:
                 other_day = end.astimezone(tz).date() != start.astimezone(tz).date()
                 times = f"{_clock(start, tz, True)} – {_clock(end, tz, other_day)}"
-            tip = "\n".join([f"{what}: {guest}" + (f" {group}" if group else ""), times, where, state, reason])
+            # the headline in parts (static/js/common.js): what and whom, from which datastore
+            head = " ‖ ".join((f"{what} · {guest}" + (f" {group}" if group else ""), where, ""))
+            tip = "\n".join([head, times, state, reason])
             if wait and over and run is None:
                 tip += "\n" + t("conductor.restore_gate.run_gone")
             # A scheduled test that waits is no row: dozens of them wait for one datastore at a time, and the
@@ -218,10 +221,13 @@ def shape(
             same = finished.astimezone(tz).date() == started.astimezone(tz).date()
             times = f"{_clock(started, tz, True)} – {_clock(finished, tz, not same)}"
             result = t("conductor.rt_failed") if ok is False else ""
-        lines = [f"{t('conductor.restore_gate.what')}: {guest}" + (f" {group}" if group else ""), times]
+        where = ""
         if run.get("source_datastore"):
             host = str(run.get("source_pbs") or "")
-            lines.append(place(names.get(host) or names.get(host.lower()) or host, run["source_datastore"]))
+            where = place(names.get(host) or names.get(host.lower()) or host, run["source_datastore"])
+        took = format_duration(max(0, int((finished - started).total_seconds()))) if finished is not None else ""
+        subject = f"{t('conductor.restore_gate.what')} · {guest}" + (f" {group}" if group else "")
+        lines = [" ‖ ".join((subject, where, took)), times]
         if result:
             lines.append(result)
         ran.append(

@@ -213,7 +213,8 @@
         {% for row in vm_rows %}
         {% set row_tags %}{% if row.backup_severity == 'critical' %}backup-critical {% endif %}{% if row.backup_severity == 'warning' %}backup-warning {% endif %}{% if row.restore_due_status in ['open', 'critical'] %}restore-overdue {% endif %}{% if row.vm_gone %}vm-gone{% endif %}{% if row.is_problem %} problem{% endif %}{% endset %}
         {%- set osync = offsite_sync.get(row.vmid|string) %}
-        <tr id="vm-row-{{ row.vmid }}" class="{% if row.vm_gone %}vm-gone-row{% endif %}{% if row.running %} is-running{% endif %}{% if osync %} is-offsite-sync{% endif %}"{% if osync %} data-offsite="{{ osync|tojson|forceescape }}"{% endif %}{% if row.running and row.running.percent is not none %} data-css-pct="{{ row.running.percent }}"{% endif %} data-node-name="{{ row.node_name }}" data-tags="{{ row_tags.strip() }}" data-vmid="{{ row.vmid }}" data-vm-id="{{ row.id }}" aria-expanded="false" data-vm-name="{{ row.vm_name }}" data-guest-type="{{ row.guest_type }}"{% if row.live_backup_progress %} data-live="1"{% endif %}{% if row.running %} data-running-warning="{{ row.running.warning }}" data-running-details="{{ row.running.details|join('\n') }}" data-running-disks="{{ row.running.disks|tojson|forceescape }}" title="{{ row.running.line }}{% if row.running.warning %}&#10;{{ row.running.warning }}{% endif %}{% if row.running.title %}&#10;{{ row.running.title }}{% elif row.in_progress_since %}&#10;{{ t('progress.start', time=row.in_progress_since|datetime_local) }}{% endif %}"{% endif %}>
+        {%- set guest_title = row.vm_name ~ ' ' ~ ('ct' if row.guest_type == 'lxc' else 'vm') ~ '/' ~ row.vmid %}
+        <tr id="vm-row-{{ row.vmid }}" class="{% if row.vm_gone %}vm-gone-row{% endif %}{% if row.running %} is-running{% endif %}{% if osync %} is-offsite-sync{% endif %}"{% if osync %} data-offsite="{{ osync|tojson|forceescape }}"{% endif %}{% if row.running and row.running.percent is not none %} data-css-pct="{{ row.running.percent }}"{% endif %} data-node-name="{{ row.node_name }}" data-tags="{{ row_tags.strip() }}" data-vmid="{{ row.vmid }}" data-vm-id="{{ row.id }}" aria-expanded="false" data-vm-name="{{ row.vm_name }}" data-guest-type="{{ row.guest_type }}"{% if row.live_backup_progress %} data-live="1"{% endif %}{% if row.running %} data-tooltip-title="{{ guest_title }} ‖ {{ row.node_name }} ‖ " data-running-warning="{{ row.running.warning }}" data-running-details="{{ row.running.details|join('\n') }}" data-running-disks="{{ row.running.disks|tojson|forceescape }}" title="{{ row.running.line }}{% if row.running.warning %}&#10;{{ row.running.warning }}{% endif %}{% if row.running.title %}&#10;{{ row.running.title }}{% elif row.in_progress_since %}&#10;{{ t('progress.start', time=row.in_progress_since|datetime_local) }}{% endif %}"{% endif %}>
           {%- set protect_lines = [] -%}
           {%- if row.copy_count -%}
             {%- set _ = protect_lines.append(t('cluster.copies_tooltip_one' if row.copy_count == 1 else 'cluster.copies_tooltip_other', count=row.copy_count)) -%}
@@ -227,7 +228,7 @@
           <td class="status-cell" data-label="{{ t('cluster.th_status') }}" data-sort-value="{{ {'critical': 0, 'warning': 1, 'info': 2, 'ok': 3, 'gone': 4}[row.status_level] }}">
             {%- set guest_label = t('cluster.guest_ct') if row.guest_type == 'lxc' else t('cluster.guest_vm') %}
             <span class="guest-icon status-{{ row.status_level }}" role="img" aria-label="{{ guest_label }} · {{ t('cluster.vm_gone') if row.vm_gone else severity_labels.get(row.status_level) }}"
-                  data-tooltip="{% if row.vm_gone %}{{ t('cluster.vm_gone_tooltip', date=row.missing_since|datetime_local('%d.%m.%Y')) }}{% if row.remaining_storages %}&#10;{{ t('cluster.vm_gone_storages', storages=row.remaining_storages|join(', ')) }}{% endif %}{% else %}{{ t('cluster.status_backup', status=severity_labels.get(row.backup_severity, row.backup_severity)) }}{% if row.backup_age_days %} ({{ t('cluster.age_days', days=row.backup_age_days) }}){% endif %}&#10;{{ t('cluster.backup_frequency') }}: {{ row.backup_kind_label }}{% if protect_tip %}&#10;{{ protect_tip }}{% endif %}{% endif %}">
+                  data-tooltip-title="{{ guest_title }} ‖ {{ row.node_name }} ‖ " data-tooltip="{% if row.vm_gone %}{{ t('cluster.vm_gone_tooltip', date=row.missing_since|datetime_local('%d.%m.%Y')) }}{% if row.remaining_storages %}&#10;{{ t('cluster.vm_gone_storages', storages=row.remaining_storages|join(', ')) }}{% endif %}{% else %}{{ t('cluster.status_backup', status=severity_labels.get(row.backup_severity, row.backup_severity)) }}{% if row.backup_age_days %} ({{ t('cluster.age_days', days=row.backup_age_days) }}){% endif %}&#10;{{ t('cluster.backup_frequency') }}: {{ row.backup_kind_label }}{% if protect_tip %}&#10;{{ protect_tip }}{% endif %}{% endif %}">
               {%- if row.guest_type == 'lxc' %}<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg>
               {%- else %}<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>{% endif -%}
             </span>
@@ -258,19 +259,19 @@
             {%- set spark = sparklines.get(row.id, []) -%}
             <div class="sparkline" role="img" aria-label="{{ t('cluster.backup_trend') }}">
               {%- for day in spark -%}
-              <span class="spark-day spark-{{ day.status }}" data-tooltip="{{ day|spark_tooltip }}"></span>
+              <span class="spark-day spark-{{ day.status }}" data-tooltip-title="{{ guest_title }} ‖ {{ row.node_name }} ‖ " data-tooltip="{{ day|spark_tooltip }}"></span>
               {%- endfor -%}
             </div>
           </td>
           {%- set protect_level = 'critical' if 'critical' in [row.copy_status, row.verify_status] else ('warning' if 'warning' in [row.copy_status, row.verify_status] else ('single' if row.copy_status == 'single' else 'ok')) %}
           <td class="protect-cell" data-label="{{ t('cluster.th_protection') }}" data-sort-value="{{ {'critical': 0, 'warning': 1, 'single': 2, 'ok': 3}[protect_level] }} {{ row.last_backup_source or 'z' }} {{ row.copy_count }}">
             {%- if row.last_backup_source == 'pbs' %}
-            <span class="protect-pill protect-{{ protect_level }}" data-tooltip="{{ t('cluster.pbs_tooltip') }}{% if protect_tip %}&#10;{{ protect_tip }}{% endif %}">PBS
+            <span class="protect-pill protect-{{ protect_level }}" data-tooltip-title="{{ guest_title }} ‖ {{ row.node_name }} ‖ " data-tooltip="{{ t('cluster.pbs_tooltip') }}{% if protect_tip %}&#10;{{ protect_tip }}{% endif %}">PBS
               {%- if row.copy_count %} ×{{ row.copy_count }}{% endif %}
               {%- if row.verify_status == 'ok' %} ✓{% elif row.verify_status == 'critical' %} ✗{% elif row.verify_status == 'warning' %} ?{% endif -%}
             </span>
             {%- elif row.last_backup_source == 'pve' %}
-            <span class="protect-pill protect-{{ protect_level }}" data-tooltip="{{ t('cluster.local_tooltip') }}{% if protect_tip %}&#10;{{ protect_tip }}{% endif %}">{{ t('cluster.local') }}{% if row.copy_count > 1 %} ×{{ row.copy_count }}{% endif %}</span>
+            <span class="protect-pill protect-{{ protect_level }}" data-tooltip-title="{{ guest_title }} ‖ {{ row.node_name }} ‖ " data-tooltip="{{ t('cluster.local_tooltip') }}{% if protect_tip %}&#10;{{ protect_tip }}{% endif %}">{{ t('cluster.local') }}{% if row.copy_count > 1 %} ×{{ row.copy_count }}{% endif %}</span>
             {%- else %}<span class="muted">–</span>{% endif -%}
           </td>
           {%- if conductor %}
@@ -298,7 +299,7 @@
               {{ off.line(osync) }}
             </span>
             {#- Compact form: no backup = crossed circle, offsite copy = arrow into a target, else the plain target. #}
-            <span class="conductor-mini{% if not plan.backup %} is-none{% endif %}{% if osync %} is-offsite-sync{% endif %}"{% if osync %} role="img" aria-label="{{ plan_aria }}"{% endif %} data-base-tip="{{ plan_tip }}" data-tooltip="{{ plan_tip }}{% if osync %}&#10;{{ osync.tip }}{% endif %}"><svg class="conductor-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <span class="conductor-mini{% if not plan.backup %} is-none{% endif %}{% if osync %} is-offsite-sync{% endif %}"{% if osync %} role="img" aria-label="{{ plan_aria }}"{% endif %} data-base-tip="{{ plan_tip }}" data-tooltip-title="{{ guest_title }} ‖ {{ row.node_name }} ‖ " data-tooltip="{{ plan_tip }}{% if osync %}&#10;{{ osync.tip }}{% endif %}"><svg class="conductor-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               {%- if not plan.backup %}<circle cx="12" cy="12" r="8"/><path d="M6.5 17.5 17.5 6.5"/>
               {%- elif plan.offsite %}<path d="M3 12h9M9 8l4 4-4 4"/><circle cx="18" cy="12" r="3.5"/>
               {%- else %}<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/>{% endif -%}
@@ -328,7 +329,7 @@
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
             </span>
             {%- else %}
-            <span class="restore-symbols{% if row.restore_due_status == 'critical' %} is-overdue{% endif %}" data-tooltip="{{ restore_tip|trim }}">
+            <span class="restore-symbols{% if row.restore_due_status == 'critical' %} is-overdue{% endif %}" data-tooltip-title="{{ guest_title }} ‖ {{ row.node_name }} ‖ " data-tooltip="{{ restore_tip|trim }}">
               {#- auto = clock (like "scheduled" on /restore); the circular arrow is
                   the live state: still = queued, spinning = restoring now. The
                   state slot is always there, so the columns stay aligned. -#}

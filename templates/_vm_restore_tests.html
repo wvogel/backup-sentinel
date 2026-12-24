@@ -23,7 +23,7 @@
       {%- else %}<span class="trigger-icon" data-tooltip="{{ t('restore.trigger_manual') }}" aria-label="{{ t('restore.trigger_manual') }}"><svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor"><path d="M5 2.5l6.6 16.8 2.3-6.7 6.7-2.3z"/></svg></span>{% endif %}
       {{ e.at|datetime_local('%d.%m.%Y %H:%M') if e.at else '–' }}</td>
     <td>{{ e.finished_at|datetime_local('%d.%m. %H:%M') if e.finished_at else '–' }}</td>
-    <td{% if _pt %} data-tooltip="{% for p in _pt %}{{ t('restore.phase_' ~ p.phase) }} {{ p.text }}{% if p.rate_text %} · {{ p.rate_text }}{% endif %}{% if not loop.last %}&#10;{% endif %}{% endfor %}"{% endif %}>{% if e.duration_seconds %}<span{% if _pt %} class="phase-timings-cue"{% endif %}>{{ e.duration_seconds // 3600 }}:{{ '%02d'|format((e.duration_seconds % 3600) // 60) }}</span>{% else %}–{% endif %}</td>
+    <td{% if _pt %} data-tooltip-title="{{ t('restore.col_duration') }}" data-tooltip="{% for p in _pt %}{{ t('restore.phase_' ~ p.phase) }}: {{ p.text }}{% if p.rate_text %} · {{ p.rate_text }}{% endif %}{% if not loop.last %}&#10;{% endif %}{% endfor %}"{% endif %}>{% if e.duration_seconds %}<span{% if _pt %} class="phase-timings-cue"{% endif %}>{{ e.duration_seconds // 3600 }}:{{ '%02d'|format((e.duration_seconds % 3600) // 60) }}</span>{% else %}–{% endif %}</td>
     <td>
       {%- if e.status == 'running' %}<span class="status-icon status-running">⟳</span> {{ t('restore.state_running', pct=e.percent or 0) }}
       {%- else %}<span class="status-icon status-{{ _st }}" data-tooltip="{{ e|restore_status_tooltip }}">{{ icons.get(_st, '•') }}{% with card = e|restore_status_card %}{% include "_run_tip.html" %}{% endwith %}</span> {{ result_labels.get(_st, _st) }}
