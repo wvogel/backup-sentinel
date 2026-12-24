@@ -581,7 +581,8 @@ class RunBoxTest(ClusterPageCase):
         chart = run[run.index('class="rt-chart"') : run.index('class="rt-legend"')]
         (bar,) = re.findall(r'<rect class="rt-bar[^"]*is-verify[^>]*>', chart)
         self.assertIn("is-foreign", bar)
-        self.assertIn('data-tooltip="Not started by Backup Sentinel\nVerify', bar)
+        self.assertIn('data-tooltip="Verify · vm100 vm/100 ‖ foreign ‖', bar)
+        self.assertIn("\nNot started by Backup Sentinel", bar)
         legend = run[run.index('class="rt-legend"') :]
         self.assertIn("lined: not started by Backup Sentinel", legend)
         self.assertIn("rt-swatch is-real is-ink is-foreign", legend)

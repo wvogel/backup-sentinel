@@ -2909,7 +2909,7 @@ details[open] > .encryption-alert-summary::before {
   color: var(--tip-ink);
   background: var(--tip-bg);
   border: 1px solid var(--tip-line);
-  border-radius: 10px;
+  border-radius: 8px;
   padding: 8px 12px;
   box-shadow: 0 8px 24px rgb(2 6 23 / 0.18);
   overflow: hidden;
@@ -2954,6 +2954,9 @@ html[data-theme="light"] .tooltip-float.has-colour { --tip-accent: color-mix(in 
 }
 .tooltip-float .tip-icon,
 .tipc-icon { flex: none; display: grid; place-items: center; color: var(--tip-accent); }
+/* The headline's parts: the subject in the tone's colour, its place beside it, the figures at the right end. */
+.tooltip-float .tip-place { font-size: 0.75rem; font-weight: 400; color: var(--tip-muted); }
+.tooltip-float .tip-meta { margin-left: auto; padding-left: 18px; font-size: 0.75rem; font-weight: 400; color: var(--tip-strong); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .tip-icon svg,
 .tipc-icon svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .tooltip-float .tip-head:last-child { margin-bottom: -8px; border-bottom: 0; }
@@ -3010,12 +3013,13 @@ html[data-theme="light"] .tooltip-float.has-colour { --tip-accent: color-mix(in 
 .tip-meter {
   flex: none;
   width: 92px;
-  height: 8px;
+  height: 6px;
   margin-right: 8px;
+  border-radius: 999px;
   background: var(--tip-track);
   overflow: hidden;
 }
-.tip-meter > i { display: block; height: 100%; background: var(--tip-dim); }
+.tip-meter > i { display: block; height: 100%; border-radius: inherit; background: var(--tip-dim); }
 /* A second share on top of the first (a node's guests that do not run): the same colour, half transparent. */
 .tip-meter.has-more { display: flex; }
 .tip-meter.has-more > i { flex: none; border-radius: 0; }
@@ -3079,7 +3083,7 @@ html[data-theme="light"] .tooltip-float.has-colour { --tip-accent: color-mix(in 
   padding: 0;
   white-space: normal;
   max-width: min(520px, calc(100vw - 16px));
-  font-size: 0.76rem;
+  font-size: 0.75rem;
   overflow: hidden;
 }
 .tipc { --tip-accent: var(--tip-muted); }
@@ -6590,11 +6594,11 @@ label.breq-row input[type="text"] { flex: 1 1 220px; min-width: 0; font-weight: 
 
 
 /* — One look for every ring and bar —
-   Flat: rings and bars are one colour on a faint track, with straight ends, no fall of colour and no glow.
+   Flat: rings and bars are one colour on a faint track, with round ends, no fall of colour and no glow.
    Colours by threshold everywhere: from 80 % the warning colour, from 90 % the critical one. All from the
    theme's own colours, so a custom theme carries through. */
 /* Rings. `--rp` share (0–100), `--rc` colour, `--rt` thickness, `--rr` radius of the line's middle: the
-   arc of a conic gradient. */
+   arc of a conic gradient with a round cap at its start and its end (none at 0 %). */
 .topo-ring,
 .topo-ring.running-ring::before,
 .store-ring {
@@ -6602,7 +6606,12 @@ label.breq-row input[type="text"] { flex: 1 1 220px; min-width: 0; font-weight: 
   --rc: var(--ring, var(--ok));
   --rt: 7px;
   --rr: 43.3%; /* of the ring's width: half of it less half the line */
-  background: conic-gradient(var(--rc) calc(var(--rp) * 1%), var(--track) 0);
+  --cap: calc(var(--rt) / 2 * min(1, var(--rp)));
+  --ra: calc(var(--rp) * 3.6deg);
+  background:
+    radial-gradient(circle at 50% calc(50% - var(--rr)), var(--rc) calc(var(--cap) - 0.6px), transparent var(--cap)),
+    radial-gradient(circle at calc(50% + sin(var(--ra)) * var(--rr)) calc(50% - cos(var(--ra)) * var(--rr)), var(--rc) calc(var(--cap) - 0.6px), transparent var(--cap)),
+    conic-gradient(var(--rc) calc(var(--rp) * 1%), var(--track) 0);
 }
 .topo-ring.running-ring { background: none; }
 .topo-ring.running-ring::before { --rc: var(--ring, var(--running)); }
@@ -6622,7 +6631,7 @@ label.breq-row input[type="text"] { flex: 1 1 220px; min-width: 0; font-weight: 
 .pl-bar {
   --bar: var(--running);
   border: 0;
-  border-radius: 0;
+  border-radius: 999px;
   background: var(--track);
   overflow: hidden;
 }
@@ -6639,6 +6648,7 @@ label.breq-row input[type="text"] { flex: 1 1 220px; min-width: 0; font-weight: 
 .pl-bar > span {
   display: block;
   height: 100%;
+  border-radius: 999px;
   background: var(--bar);
 }
 .store-cap-bar.is-warning, .store-cap-bar.is-warn { --bar: var(--warn); }

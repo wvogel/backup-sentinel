@@ -419,18 +419,20 @@ class HardwareTooltipTest(ClusterPageCase):
             conn.commit()
         html = self.page(ADMIN)
         tip = (
-            'data-tooltip-title="node-a" data-tooltip="CPU: AMD EPYC 9354 · Zen 4\nCores: 1 × 32 · 64 threads\n'
+            ' ‖ " data-tooltip="CPU: AMD EPYC 9354 · Zen 4\nCores: 1 × 32 · 64 threads\n'
             "RAM: 256 GiB\n§ Allocated · 3 on · 1 off\nvCPU: ⟦37+12 ok⟧ 24 of 64 · 37 % · ⟦dim⟧+8\n"
             'RAM: ⟦37+12 ok⟧ 96 GiB of 256 GiB · 37 % · ⟦dim⟧+32 GiB"'
         )
         self.assertEqual(html.count(tip), 2)  # the node's row in the diagram and its tab above the guests
-        self.assertRegex(html, r'class="topo-node[^"]*" data-node-pick="node-a" data-tooltip-title="node-a"')
-        self.assertRegex(html, r'class="node-filter-button" data-node-filter="node-a" data-tooltip-title="node-a"')
+        self.assertRegex(
+            html, r'class="topo-node[^"]*" data-node-pick="node-a" data-tooltip-title="node-a ‖ [^"‖]+ ‖ "'
+        )
+        self.assertRegex(
+            html, r'class="node-filter-button" data-node-filter="node-a" data-tooltip-title="node-a ‖ [^"‖]+ ‖ "'
+        )
         # node-b: nothing read yet, no tooltip
         self.assertRegex(html, r'data-node-filter="node-b">')
-        guest = (
-            'data-tooltip-title="vm100 vm/100" data-tooltip="CPU: 2 × 4 · 8 vCPU\nRAM: 32 GiB\n§ Pinning\nCores: 0-7"'
-        )
+        guest = 'data-tooltip-title="vm100 vm/100 ‖ node-a ‖ " data-tooltip="CPU: 2 × 4 · 8 vCPU\nRAM: 32 GiB\n§ Pinning\nCores: 0-7"'
         self.assertEqual(html.count(guest), 2)  # at the name and at the pin
         self.assertEqual(html.count('class="pin-mark"'), 1)
-        self.assertIn('data-tooltip-title="vm101 vm/101" data-tooltip="CPU: 8 vCPU\nRAM: 32 GiB"', html)
+        self.assertRegex(html, r'data-tooltip-title="vm101 vm/101 ‖ [^"‖]+ ‖ " data-tooltip="CPU: 8 vCPU\nRAM: 32 GiB"')

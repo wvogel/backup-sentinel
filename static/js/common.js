@@ -834,10 +834,21 @@ window.copyText = copyText;
     // is one (short, no pair, no list item, no address); the subject of a first line "subject: value" (a
     // place, a long name), whose value then opens the content; else what stands around the element. A
     // headline is short: a sentence never is one. One short line needs none.
-    let title = short(target.dataset.tooltipTitle);
-    const first = lines[0];
+    // A headline in parts, "subject ‖ place ‖ figures" (the title given with the element, or the text's first
+    // line): the subject at the left, the place beside it, the figures at the right end. No limit of length.
+    const given = target.dataset.tooltipTitle || "";
+    let parts = given.includes("‖") ? given.split("‖").map((x) => x.trim()) : null;
+    if (!parts && lines[0].includes("‖") && !lines[0].startsWith("§")) {
+      parts = lines[0].split("‖").map((x) => x.trim());
+      lines = lines.slice(1);
+    }
+    // (what the headline's figures already say is left out of the text: it may then open with an empty line)
+    while (parts && lines.length > 1 && !lines[0].trim()) lines = lines.slice(1);
+    let title = parts ? parts[0] : short(given);
+    const first = lines[0] || "";
     const subject = !title && lines.length > 1 && !ADDRESS.test(first) && first.match(/^([^:]{3,80}):\s+(\S.*)$/);
-    if (title && short(first) === title) lines = lines.slice(1);
+    if (parts) lines = [...lines];
+    else if (title && short(first) === title) lines = lines.slice(1);
     else if (title) lines = [...lines];
     else if (subject && short(subject[1]) && (subject[1].includes(" | ") || subject[1].length > 24 || /( \| | → )/.test(subject[2]))) {
       title = subject[1];
@@ -896,6 +907,8 @@ window.copyText = copyText;
     if (title) {
       const band = el("tip-head");
       band.append(sign(tone), el("tip-title", title));
+      if (parts && parts[1]) band.append(el("tip-place", parts[1]));
+      if (parts && parts[2]) band.append(el("tip-meta", parts[2]));
       tip.append(band);
     }
     if (body.childNodes.length) tip.append(body);

@@ -189,7 +189,7 @@ class PositionTests(ViewTestCase):
         run = real("verify", NOW - timedelta(hours=3), NOW - timedelta(hours=2)) | {
             "guest": "db-two", "guest_cluster": "pve-two"}  # fmt: skip
         (bar,) = row_bars(build(data(real=[run])), DS, False)
-        self.assertIn("Verify: db-two vm/100 · pve-two", bar["tip"])
+        self.assertIn("Verify · db-two vm/100 · pve-two ‖", bar["tip"])
 
     def test_another_clusters_task_is_drawn_as_an_outline(self) -> None:
         mine = real("verify", NOW - timedelta(hours=5), NOW - timedelta(hours=4))
@@ -371,30 +371,32 @@ class WordsTests(ViewTestCase):
         self.assertEqual(
             tips[1].split("\n"),
             [
-                "Backup: vm100 vm/100",
+                # the headline in parts: what and whom, from where to where, the estimated duration
+                "Backup · vm100 vm/100 ‖ pve1 → pbs-main | store-a ‖ ≈ 1 h 15 min",
                 "28.11. 15:00 – 16:15 (estimated) · 1 h 15 min",
-                "pve1 → pbs-main | store-a",
                 "Dry run, nothing is started: The daily backup is due.",
             ],
         )
         self.assertIn("pbs-main | store-b → pbs-main | store-a | berlin", tips[2])
         self.assertIn("The sync is due in this cycle.", tips[2])
-        self.assertIn("Verify: vm100 vm/100", tips[3])
-        self.assertTrue(tips[4].startswith("GC\n"))
+        self.assertIn("Verify · vm100 vm/100 ‖", tips[3])
+        self.assertTrue(tips[4].startswith("GC ‖"))
         self.assertIn("The garbage collection is due.", tips[4])
         self.assertIn("Prune after a new snapshot.", tips[5])
         self.assertNotIn("(estimated)", tips[5])
 
     def test_a_guest_of_no_known_name_shows_its_group(self) -> None:
         view = build(data(decisions=[decision(1, "verify", NOW, NOW + timedelta(hours=1), guest=None, reason="")]))
-        self.assertTrue(view["decisions"][0]["tip"].startswith("Verify: vm/100\n"))
+        self.assertTrue(view["decisions"][0]["tip"].startswith("Verify · vm/100 ‖"))
         self.assertEqual((view["decisions"][0]["guest"], view["decisions"][0]["group"]), ("vm/100", ""))
 
     def test_real_tooltips_say_when_a_task_failed(self) -> None:
         start = NOW - timedelta(hours=2)
         view = build(data(real=[real("verify", start, start + timedelta(minutes=10), ok=False)]))
         (bar,) = row_bars(view, DS, False)
-        self.assertEqual(bar["tip"].split("\n"), ["Verify: vm100 vm/100", "28.11. 17:00 – 17:10 · 10 min", "failed"])
+        self.assertEqual(
+            bar["tip"].split("\n"), ["Verify · vm100 vm/100 ‖  ‖ 10 min", "28.11. 17:00 – 17:10", "failed"]
+        )
         self.assertIn("is-failed", bar["cls"])
 
     def test_the_headline_counts_what_would_run_now(self) -> None:
@@ -581,7 +583,7 @@ class KindTests(ViewTestCase):
         view = build(data(real=[real("reader-xyz", start, start + timedelta(minutes=10))]))
         (bar,) = row_bars(view, DS, False)
         self.assertIn("is-other", bar["cls"])
-        self.assertTrue(bar["tip"].startswith("Other: "))
+        self.assertTrue(bar["tip"].startswith("Other · "))
         self.assertNotIn("conductor.", bar["tip"])
         self.assertIn("other", [item["kind"] for item in view["legend"]])
         self.assertEqual(view["jobs"][0]["what"], "Other")
@@ -679,7 +681,10 @@ class EmptyStateTests(ViewTestCase):
         at_root = real("gc", start, start + timedelta(hours=1), group="") | {"host": HOST, "store": "store-a", "ns": ""}
         view = build(data(real=[at_ns, at_root]))
         tips = [bar["tip"] for bar in row_bars(view, DS, False)]
-        self.assertIn("pbs-main | store-a | b", next(tip for tip in tips if tip.startswith("Verify")).split("\n"))
+        # the place stands in the headline, beside what and whom
+        self.assertIn(
+            "‖ pbs-main | store-a | b ‖", next(tip for tip in tips if tip.startswith("Verify")).split("\n")[0]
+        )
         self.assertFalse(any("pbs-main/store-a" in tip for tip in tips if tip.startswith("GC")), tips)
         where = {job["what"]: job["where"] for job in view["jobs"]}
         self.assertEqual(where, {"Verify": ["pbs-main", "store-a", "b"], "GC": ["pbs-main", "store-a"]})
@@ -1390,7 +1395,9 @@ class NormTests(ViewTestCase):
         verify, gc = sorted(row_bars(view, DS, False), key=lambda b: b["kind"], reverse=True)
         self.assertIn("is-foreign", verify["cls"])
         self.assertTrue(verify["foreign"])
-        self.assertTrue(verify["tip"].startswith("Not started by Backup Sentinel\nVerify"), verify["tip"])
+        # what and whom stay the headline; "foreign" stands beside it, the sentence below
+        self.assertTrue(verify["tip"].startswith("Verify · vm100 vm/100 ‖ foreign ‖"), verify["tip"])
+        self.assertIn("\nNot started by Backup Sentinel", verify["tip"])
         self.assertNotIn("is-foreign", gc["cls"])
         self.assertNotIn("Backup Sentinel", gc["tip"])
         self.assertTrue(view["legend_foreign"])

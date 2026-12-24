@@ -3,7 +3,7 @@
     hover, click opens the log. -#}
 {% macro pve_icon(cluster, prefix='') -%}
 {%- set state = pve_sync_state(cluster) %}
-<button type="button" class="sync-icon-btn sync-fresh-{{ state }}" data-tooltip-title="PVE {{ cluster.name }}"
+<button type="button" class="sync-icon-btn sync-fresh-{{ state }}" data-tooltip-title="{{ cluster.name }} ‖ PVE ‖ "
   data-tooltip="{% if prefix %}{{ prefix }}&#10;{% endif %}{{ t('dashboard.pve_sync', status=t('dashboard.sync_fresh_' ~ state)) }}&#10;{{ t('dashboard.last_sync_success') }} {{ cluster.last_pve_sync_success_at|datetime_local if cluster.last_pve_sync_success_at else t('dashboard.never_synced_short') }}{% if cluster.last_pve_sync_failure_started_at %}&#10;{{ t('dashboard.error_since') }} {{ cluster.last_pve_sync_failure_started_at|datetime_local }}{% endif %}&#10;{{ t('cluster.show_sync_log') }}"
   data-log-title="{{ t('cluster.pve_sync_log_title', name=cluster.name) }}"
   data-log="{{ cluster.last_pve_sync_log or t('common.no_log') }}"
@@ -28,7 +28,7 @@
 {%- set act = pbs_activity(pbs.id, cluster_id=cluster_id) %}
 {%- set base %}{% if prefix %}{{ prefix }}&#10;{% endif %}{{ line }}&#10;{{ t('cluster.show_pbs_sync_log') }}{% endset %}
 <button type="button" class="sync-icon-btn sync-fresh-{{ state }}{% for kind in act.kinds if act %} is-{{ kind }}{% endfor %}"
-  data-pbs-activity="{{ act_key }}" data-tooltip-base="{{ base }}" data-tooltip-title="PBS {{ pbs.name }}"
+  data-pbs-activity="{{ act_key }}" data-tooltip-base="{{ base }}" data-tooltip-title="{{ pbs.name }} ‖ PBS ‖ "
   data-tooltip="{{ base }}{% if act %}&#10;{{ act.tooltip }}{% endif %}"
   data-log-title="{{ t('cluster.pbs_sync_log_title', name=pbs.name) }}"
   data-log="{{ pbs.last_sync_log or t('common.no_log') }}"

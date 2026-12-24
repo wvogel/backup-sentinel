@@ -1897,6 +1897,7 @@
   "conductor.rt_gc_freed": "Freigegeben: {size}",
   "conductor.rt_gc_pending": "Noch nicht löschbar (24-Stunden-Frist des PBS): {size}",
   "conductor.rt_gc_short_pending": "{removed} · {pending} nach 24 h",
+  "conductor.rt_foreign_word": "fremd",
   "conductor.rt_foreign_tip": "Nicht von Backup Sentinel gestartet",
   "conductor.rt_foreign_mark": "fremd",
   "conductor.rt_zoom_label": "Ausschnitt",

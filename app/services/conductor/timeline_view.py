@@ -334,11 +334,11 @@ def _decision(d: Mapping[str, Any], tz: tzinfo, words: _Names) -> dict[str, Any]
             if d["abort_reason"]
             else t("conductor.rt_aborted", time=stopped)
         )
-    lines = [f"{what}: {guest}" if guest else what, times]
+    # The headline in parts: what and whom, from where to where, and at the right how long it is estimated to take.
+    head = (f"{what} · {guest}" if guest else what, " → ".join(where), "≈ " + _duration(d["start"], d["end"]))
+    lines = [" ‖ ".join(head), times]
     if d.get("snapshot_time") is not None and not note:  # protect / unprotect: which snapshot (under the reason)
         note = t("conductor.rt_snapshot", time=_clock(d["snapshot_time"], tz, True))
-    if where:
-        lines.append(" → ".join(where))
     lines.append(t("conductor.rt_tip_virtual", reason=reason))
     if note:
         lines.append(note)
@@ -528,7 +528,7 @@ def _active_decision(
         state = _outcome_text(outcome, (log or {}).get("reason") or detail)
     else:
         state = t("conductor.rt_state_done", result=_outcome_text(outcome, detail))
-    lines = [f"{what}: {guest}" if guest else what]
+    lines = [" ‖ ".join((f"{what} · {guest}" if guest else what, " → ".join(where), ""))]
     if task is not None and not held and kind not in INSTANT:
         end = task["end"]
         if end is None:
@@ -544,8 +544,6 @@ def _active_decision(
             )
     else:
         lines.append(_clock(d["decided_at"], tz, True))
-    if where:
-        lines.append(" → ".join(where))
     freed = task_yield(kind, task) if not held and (kind == "gc" or (task or {}).get("end") is not None) else None
     if freed:
         lines += freed["lines"]
@@ -600,9 +598,21 @@ def _real_tip(
     guest = _guest(bar["group"], bar["guest"])
     if guest and bar.get("guest_cluster"):  # another cluster's guest on a shared datastore: say whose
         guest = f"{guest} · {bar['guest_cluster']}"
-    lines = [t("conductor.rt_foreign_tip")] if foreign else []
-    lines.append(f"{what}: {guest}" if guest else what)
     start, end = bar["start"], bar["end"]
+    # The headline in parts (static/js/common.js): what and whom, where (a foreign task says so there), and at
+    # the right what it wrote and how long it took.
+    where = " · ".join(x for x in (place, t("conductor.rt_foreign_word") if foreign else "") if x)
+    figures = []
+    if kind == "backup" and end is not None and bar.get("written") is not None:  # as its vzdump log counted it
+        figures.append(format_size(int(bar["written"])))
+    timed = (
+        end is not None
+        and not bar.get("end_unknown")
+        and not (kind in INSTANT and (end - start) < timedelta(minutes=2))
+    )
+    if timed:
+        figures.append(_duration(start, end))
+    lines = [" ‖ ".join((f"{what} · {guest}" if guest else what, where, " · ".join(figures)))]
     if end is None:
         lines.append(t("conductor.rt_range_running", start=_clock(start, tz, True)))
         if bar.get("live"):
@@ -627,24 +637,15 @@ def _real_tip(
         if kind in INSTANT and (end - start) < timedelta(minutes=2):
             lines.append(_clock(start, tz, True))
         else:
-            lines.append(
-                t(
-                    "conductor.rt_range",
-                    start=_clock(start, tz, True),
-                    end=_clock(end, tz, not same_day),
-                    duration=_duration(start, end),
-                )
-            )
-    if place:
-        lines.append(place)
+            lines.append(f"{_clock(start, tz, True)} – {_clock(end, tz, not same_day)}")
+    if foreign:
+        lines.append(t("conductor.rt_foreign_tip"))
     if end is not None and (freed := task_yield(kind, bar)):
         lines += freed["lines"]
     if kind == "verify" and end is not None and (bar.get("verify_result") or bar.get("verify_data")):
         from app.web.activity import verify_done_lines  # what it read, as its tooltip said while it ran
 
         lines += verify_done_lines(bar.get("verify_result"), bar.get("verify_data"))
-    if kind == "backup" and end is not None and bar.get("written") is not None:  # as its vzdump log counted it
-        lines.append(t("conductor.rt_backup_written", size=format_size(int(bar["written"]))))
     if kind == "backup" and bar.get("node"):  # a datastore's lane has a line per node: say which
         lines.append(t("conductor.rt_node", node=bar["node"]))
     if bar.get("ours"):

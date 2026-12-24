@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.71.0] - 2026-12-24
+
+### Changed
+
+- **A tooltip's headline has three parts.** The subject at the left in the tone's colour, its place beside it, and the figures at the right end; a long headline is no longer dropped. So far: the bars of the run tab (what and whom, where, what a backup wrote and how long the task took; a planned one says from where to where and its estimated duration), a datastore (its PBS, used of total and the share; the tone follows the fill), a node (its cluster), a guest's name (its node), a route or sync job (from where to where) and the PVE and PBS marks. What the headline says is no longer repeated below it.
+- **A task not started by Backup Sentinel keeps its subject as the headline.** "foreign" stands beside it; the sentence follows below.
+- **Tooltips have 8 px corners; bars and rings have round ends again.** Bars in a tooltip are 6 px high. All of them stay one colour, without a fall of colour or a glow.
+
 ## [v4.70.0] - 2026-12-24
 
 ### Changed
