@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.75.0] - 2026-12-24
+
+### Changed
+
+- **A running task in a tooltip stands in columns.** Under the task's head, the details are pairs in two columns instead of a list of sentences: total (with its bar), now, done, last run; for a garbage collection the phase ("1 of 3") and its state.
+- **A running verify's counter stands in the task's head**, at the right before "since": "5 of 12 groups", or "3 of 4 snapshots" as PBS really counts a group's verify. The total's row below keeps the bar and the share.
+- A task's head says "since 04:10 · 1 h 24 min" instead of "running since 04:10 (1 h 24 min)".
+
 ## [v4.74.0] - 2026-12-24
 
 ### Changed

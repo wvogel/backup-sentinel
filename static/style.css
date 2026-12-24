@@ -2987,8 +2987,10 @@ html[data-theme="light"] .tooltip-float.has-colour { --tip-accent: color-mix(in 
 /* A running task's headline: the rows under it are its details. */
 .tooltip-float .tip-task {
   display: flex;
-  flex-direction: column;
-  gap: 1px;
+  flex-wrap: wrap; /* the note (counter, since when) at the right; under the name where both do not fit */
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 1px 18px;
   margin: 8px 0 3px;
   padding: 7px 0 0 10px;
   border-top: 1px solid var(--tip-line);
@@ -3007,7 +3009,7 @@ html[data-theme="light"] .tooltip-float.has-colour { --tip-accent: color-mix(in 
 .tooltip-float .tip-grid > .tip-task:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
 .tooltip-float .tip-grid > .tip-task:first-child::before { top: 2px; }
 .tip-task-name { font-size: 0.92rem; font-weight: 500; color: var(--tip-strong); overflow-wrap: anywhere; }
-.tip-task-note { font-size: 0.8rem; color: var(--tip-ink); }
+.tip-task-note { font-size: 0.75rem; color: var(--tip-ink); font-variant-numeric: tabular-nums; }
 .tip-section-name { font-size: 0.72rem; font-weight: 500; color: var(--tip-muted); }
 .tip-section-note { font-size: 0.8rem; color: var(--tip-ink); }
 /* A meter in a value: a volume's share, the whole task's share. */

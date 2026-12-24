@@ -145,11 +145,11 @@ def test_a_running_verify_without_a_pace_in_its_log_shows_the_guess_by_size(monk
     task = {"kind": "verify", "store": DS_A[1], "worker_type": "verify", "target": "vm/100",
             "started": NOW - timedelta(minutes=30), "progress": {}}  # fmt: skip
     lines = activity.task_lines(task, NOW, False, guess=activity._guesser(5))
-    assert lines[1:] == [" • ≈ done 22:30"]  # 720 GB at 10 s per GB = 2 h after its start (20:30 local)
+    assert lines[1:] == ["Done: ≈ 22:30 (estimated)"]  # 720 GB at 10 s per GB = 2 h after its start (20:30 local)
     one = task | {"target": f"vm/100/{int(at.timestamp()):08X}"}
-    assert activity.task_lines(one, NOW, False, guess=activity._guesser(5))[1:] == [" • ≈ done 21:30"]
+    assert activity.task_lines(one, NOW, False, guess=activity._guesser(5))[1:] == ["Done: ≈ 21:30 (estimated)"]
     late = task | {"started": NOW - timedelta(hours=3)}
-    assert "takes longer than estimated" in activity.task_lines(late, NOW, False, guess=activity._guesser(5))[1]
+    assert "later than estimated" in activity.task_lines(late, NOW, False, guess=activity._guesser(5))[1]
     assert activity.task_lines(task, NOW, False)[1:] == []  # nothing to guess from
 
 
@@ -587,3 +587,15 @@ def test_a_resumed_pull_takes_its_pace_from_the_volumes_the_runs_before_fetched_
     set_language("de")
     text = "\n".join(tv.pull_basis_lines(basis) + tv.pull_live_lines(live, UTC, NOW))
     assert "zieht scsi3 · seit " in text and "gleicht ab" not in text and "nicht aktuell" not in text
+
+
+def test_a_running_verifys_head_carries_its_counter_as_pbs_counts_it() -> None:
+    """At the right of the task's head: what the task really checks, else the count of its log; none for a GC."""
+    task = {"kind": "verify", "store": "s", "worker_type": "verify", "target": "vm/100",
+            "started": NOW - timedelta(minutes=30)}  # fmt: skip
+    counted = task | {"progress": {"unit": "snapshots", "done": 1, "total": 9, "checked": {"done": 3, "total": 4}}}
+    assert activity._task_head(counted, NOW, False).split(" ‖ ")[1].startswith("3 von 4 Sicherungen · seit ")
+    logged = task | {"progress": {"done": 5, "total": 12}}
+    assert activity._task_head(logged, NOW, False).split(" ‖ ")[1].startswith("5 von 12 Gruppen · seit ")
+    assert " ‖ seit " in activity._task_head(task | {"progress": {}}, NOW, False)
+    assert " ‖ seit " in activity._task_head(task | {"kind": "gc", "progress": {"done": 1, "total": 2}}, NOW, False)

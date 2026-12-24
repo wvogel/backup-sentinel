@@ -164,13 +164,16 @@ class ViewTests(unittest.TestCase):
         self.assertEqual(view["stores"]["store-a"]["kinds"], {"verify": 42, "gc": 18})
         self.assertEqual(view["stores"]["store-b"]["kinds"], {"verify": None})
         lines = view["stores"]["store-a"]["tooltip"].split("\n")
-        self.assertTrue(lines[0].startswith("§§ Verify job v-daily ‖ running since "))  # the task's headline
-        self.assertIn("(1 h 24 min)", lines[0])
-        self.assertEqual(lines[1], " • 42 % · 5 of 12 groups")
-        self.assertEqual(lines[2], " • now: vm/104")
-        self.assertIn("expected to finish around", lines[3])
-        self.assertEqual(lines[4], " • last run took 2 h 10 min")
-        self.assertEqual(lines[6], " • Phase 1 (mark used chunks) · 18 % · 2,160 of 12,000 index files")
+        # the task's headline: what, and at the right its counter and since when
+        self.assertTrue(lines[0].startswith("§§ Verify job v-daily ‖ 5 of 12 groups · since "))
+        self.assertTrue(lines[0].endswith(" · 1 h 24 min"))
+        self.assertEqual(lines[1], "Total: ⟦42 run⟧ 42 %")  # pairs: keys and values in two columns
+        self.assertEqual(lines[2], "Now: vm/104")
+        self.assertTrue(lines[3].startswith("Done: ≈ "))
+        self.assertEqual(lines[4], "Last run: 2 h 10 min")
+        self.assertEqual(
+            lines[6:8], ["Phase: 1 of 3 · mark used chunks", "State: ⟦18 run⟧ 18 % · 2,160 of 12,000 index files"]
+        )
         self.assertIn("§§ Verify job v-daily · store-a ‖ ", view["tooltip"])
         self.assertNotIn("no progress", view["stores"]["store-b"]["tooltip"])  # nothing known: no line for it
 
@@ -190,8 +193,8 @@ class ViewTests(unittest.TestCase):
         sweeping = self.gc(phase=2, percent=23.0, chunks=585534, phase_started=began, at=NOW)
         self.assertEqual(pbs_activity.gc_eta(sweeping), began + timedelta(seconds=506) * (100 / 23.0))
         lines = self.view([sweeping])["stores"]["store-a"]["tooltip"].split("\n")
-        self.assertEqual(lines[1], " • Phase 2 (remove unused chunks) · 23 %")  # the share, no chunk count
-        self.assertIn("expected to finish around 04:52", lines[2])
+        self.assertEqual(lines[1:3], ["Phase: 2 of 3 · remove unused chunks", "State: ⟦23 run⟧ 23 %"])  # no chunk count
+        self.assertIn("≈ 04:52", lines[3])
         # Too little of the phase done, or a log without times: no estimate.
         self.assertIsNone(pbs_activity.gc_eta(self.gc(phase=2, percent=2.0, phase_started=began, at=NOW)))
         self.assertIsNone(pbs_activity.gc_eta(self.gc(phase=2, percent=23.0, chunks=1)))

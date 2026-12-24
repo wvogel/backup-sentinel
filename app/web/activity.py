@@ -13,7 +13,7 @@ from app.i18n import t
 from app.services import pbs_activity
 from app.services.backup_status import format_duration
 from app.services.conductor.estimates import LATER_SNAPSHOT_S  # what each further snapshot of a group takes
-from app.services.human_format import format_rate, format_size, format_size_about
+from app.services.human_format import format_count, format_rate, format_size, format_size_about
 from app.web.common import APP_TIMEZONE, templates
 
 # Below this the share done says too little to extrapolate from.
@@ -214,6 +214,7 @@ def verify_volume_lines(
     started: datetime | None = None,
     guess_end: datetime | None = None,
     snapshot_line: bool = False,
+    counted: bool = False,
 ) -> list[str]:
     """The lines of a running verify for a tooltip, from what its log says. One snapshot: the whole first,
     then one line per volume with a meter ("⟦42 run⟧", drawn as a bar by static/js/common.js) under a
@@ -223,7 +224,7 @@ def verify_volume_lines(
     if view is None:
         return []
     if progress.get("unit") == "snapshots" and int(progress.get("total") or 0) > 1:
-        lines = _group_lines(progress, now, started, guess_end)
+        lines = _group_lines(progress, now, started, guess_end, counted)
         if not progress.get("history"):  # the first snapshot is read whole: its volumes say how far it is
             lines += _volume_rows(view, now)
         return lines
@@ -501,9 +502,13 @@ def group_eta(
 
 
 def _group_lines(
-    progress: dict[str, Any], now: datetime, started: datetime | None, guess_end: datetime | None = None
+    progress: dict[str, Any],
+    now: datetime,
+    started: datetime | None,
+    guess_end: datetime | None = None,
+    counted: bool = False,
 ) -> list[str]:
-    """A verify of a group with several snapshots. The whole is what the task really checks (`settle_group`:
+    """A verify of a group with several snapshots (`counted`: the line above already says "3 of 4"). The whole is what the task really checks (`settle_group`:
     PBS skips the snapshots verified recently, and counts them all the same), else the group's snapshots as
     PBS counts them. PBS reads a chunk once per task: only the first snapshot is read in full, every later one
     costs what is new in it - so a snapshot's size says nothing about how long it takes, and no share of it is
@@ -514,7 +519,10 @@ def _group_lines(
     history = list(progress.get("history") or [])
     if checked:
         done, total = int(checked["done"]), int(checked["total"])
-    lines = [t("activity.vv_total_snapshots", pct=done * 100 // total, done=done, total=total)]
+    if counted:  # the counter stands in the task's head
+        lines = [t("activity.vv_total_pct", pct=done * 100 // total)]
+    else:
+        lines = [t("activity.vv_total_snapshots", pct=done * 100 // total, done=done, total=total)]
     if checked and checked["skipped"]:
         lines.append(_counted("activity.vv_skipped", checked["skipped"]))
     if history and history[-1]["seconds"] > 0:
@@ -615,10 +623,26 @@ def _task_head(task: dict[str, Any], now: datetime, with_store: bool, name: Name
     # "§§ what ‖ since when": the headline of the task's block in the tooltip (static/js/common.js) - the
     # lines under it are this task's details, so it must not read as one more thin line among them.
     head = TASK_MARK + _what(task, name) + (f" · {task['store']}" if with_store else "")
+    # at the right: how far by PBS's own count ("3 of 4 snapshots"), then since when
+    note = [_count(task)] if _count(task) else []
     if started := task.get("started"):
         duration = format_duration(max(0, int((now - started).total_seconds())))
-        head += TASK_SPLIT + t("activity.since", when=_when(started, now), duration=duration)
-    return head
+        note.append(t("activity.since", when=_when(started, now), duration=duration))
+    return head + (TASK_SPLIT + " · ".join(note) if note else "")
+
+
+def _count(task: dict[str, Any]) -> str:
+    """A verify's counter as PBS counts it: the snapshots it really checks (`settle_group`), else the groups
+    or snapshots of its log. Empty where the log names no whole."""
+    progress = task.get("progress") or {}
+    if task["kind"] != "verify":
+        return ""
+    if checked := progress.get("checked"):
+        return t("activity.count_snapshots", done=int(checked["done"]), total=int(checked["total"]))
+    if not progress.get("total"):
+        return ""
+    key = "activity.count_snapshots" if progress.get("unit") == "snapshots" else "activity.count_groups"
+    return t(key, done=progress.get("done") or 0, total=progress["total"])
 
 
 def _task_body(task: dict[str, Any], now: datetime, name: Namer | None = None, guess: Guess | None = None) -> list[str]:
@@ -628,30 +652,34 @@ def _task_body(task: dict[str, Any], now: datetime, name: Namer | None = None, g
     percent = _percent(progress)
     if task["kind"] == "verify":
         if percent is not None:
-            key = "activity.verify_snapshots" if progress.get("unit") == "snapshots" else "activity.verify_groups"
-            details.append(t(key, pct=percent, done=progress["done"], total=progress["total"]))
+            details.append(t("activity.verify_groups", pct=percent))
         if progress.get("group"):
             details.append(t("activity.current", group=_guest_path(progress["group"], task["store"], name)))
         guess_end = guess(task) if guess is not None else None
-        volumes = verify_volume_lines(progress, now, started, guess_end)
+        volumes = verify_volume_lines(progress, now, started, guess_end, counted=True)
         eta = verify_eta(started, progress.get("percent"), now)
         if volumes:
             return volumes
         if eta:
-            details.append(t("activity.eta", when=_when(eta, now)))
+            details.append(t("activity.vv_eta", when=_when(eta, now)))
         elif (end := guess_end) is not None:  # no pace in the log yet: by size
-            details.append(t("activity.eta_guess_late" if end <= now else "activity.eta_guess", when=_when(end, now)))
+            details.append(
+                t("activity.eta_guess_late" if end <= now else "activity.vv_eta_guess", when=_when(end, now))
+            )
     else:
-        from app.services.conductor.timeline_view import gc_live_line
-
-        if line := gc_live_line(progress):
-            details.append(line)
+        if progress.get("phase") in (1, 2, 3):
+            details.append(t(f"activity.gc_step_{progress['phase']}"))
+        if percent is not None and "total" in progress:
+            marked = {"done": format_count(progress["done"]), "total": format_count(progress["total"])}
+            details.append(t("activity.gc_state_marked", pct=percent, **marked))
+        elif percent is not None:
+            details.append(t("activity.gc_state", pct=percent))
         eta = pbs_activity.gc_eta(task)
         if eta:
-            details.append(t("activity.eta", when=_when(eta, now)))
+            details.append(t("activity.vv_eta", when=_when(eta, now)))
     if task.get("last_seconds"):
         details.append(t("activity.last_duration", duration=format_duration(task["last_seconds"])))
-    return [f" • {line}" for line in details]
+    return details  # pairs "Key: value": the tooltip sets keys and values in two columns
 
 
 def _namer(pbs_id: int) -> Namer:
