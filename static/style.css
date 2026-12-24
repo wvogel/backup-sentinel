@@ -3064,6 +3064,8 @@ html[data-theme="light"] .tooltip-float.has-colour { --tip-accent: color-mix(in 
 .tooltip-float .tip-chart-full.is-own { fill: var(--tip-info); }
 .tooltip-float .tip-chart-now { fill: var(--tip-ok); stroke: var(--tip-bg); stroke-width: 2; }
 .tooltip-float .tip-chart-full { fill: var(--tip-bad); stroke: var(--tip-bg); stroke-width: 2; }
+/* A run's kept screen in its tooltip (`data-tooltip-image`): small, whole, on black like the screen itself. */
+.tooltip-float .tip-shot { display: block; width: 320px; max-width: 100%; aspect-ratio: 4 / 3; margin-top: 7px; object-fit: contain; background: #000; border-radius: 4px; }
 .tooltip-float .tip-url { font-family: var(--font-mono, ui-monospace, monospace); font-size: 0.95em; color: var(--tip-muted); overflow-wrap: anywhere; }
 .tooltip-float .tip-item { display: flex; gap: 0.5em; }
 .tooltip-float .tip-mark { color: var(--tip-accent); }

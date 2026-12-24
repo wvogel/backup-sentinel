@@ -59,7 +59,7 @@ class RestoreStatusTooltipTests(unittest.TestCase):
     def test_no_checks_is_just_the_word(self):
         from app.web.common import restore_status_tooltip
 
-        assert restore_status_tooltip({"status": "queued", "checks": None}) == "queued"
+        assert restore_status_tooltip({"status": "queued", "checks": None}) == ""
 
 
 def test_restore_check_chips_union_across_ips():
@@ -105,3 +105,23 @@ def test_restore_tooltip_and_chips_show_when_a_check_first_answered_and_what_the
     tip = restore_status_tooltip({"result": "limited", "checks": checks})
     assert "⏱ ICMP 48 s · ARP 46 s · TCP 445 1:36" in tip
     assert "Gast-Agent: meldete 10.0.0.5 40 s nach dem Start (Abfrage 3)" in tip
+
+
+def test_a_kept_screens_tooltip_says_when_it_was_taken_and_how_long_after_the_start():
+    from app.web.common import restore_screen_tip
+
+    tip = restore_screen_tip({"t": 1798106752, "since_boot": 130, "text": False})
+    assert tip.startswith("Aufgenommen: 24.12.2026 ")
+    assert tip.endswith(" · 2:10 nach Start")
+    assert " · " not in restore_screen_tip({"t": 1798106752, "since_boot": None, "text": False})
+
+
+def test_the_tooltip_draws_the_picture_an_element_names():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    assert "target.dataset.tooltipImage" in (root / "static/js/common.js").read_text()
+    for name in ("restore.html", "_vm_restore_tests.html"):
+        page = (root / "templates" / name).read_text()
+        assert 'data-tooltip-image="/restore/runs/' in page  # the picture in the tooltip ...
+        assert '/screen.png" target="_blank"' in page  # ... and a click opens it

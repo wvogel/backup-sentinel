@@ -93,6 +93,8 @@ def restore_status_tooltip(run: dict) -> str:
         head = t(f"cluster.result_{head}")
     elif head in ("error", "cancelled", "held"):
         head = t(f"restore.result_{head}")
+    elif head in ("queued", "planned"):
+        return ""  # not run yet: the cell says so in a word, nothing more to tell
     checks = run.get("checks")
     if not isinstance(checks, dict):
         return head
@@ -131,6 +133,19 @@ def restore_status_tooltip(run: dict) -> str:
 
 
 _CARD_ICONS = {"passed": "✓", "failed": "✗", "error": "!", "limited": "◐", "held": "‖", "cancelled": "⊘"}
+
+
+def restore_screen_tip(stamp: dict) -> str:
+    """The text beside a run's kept screen in its tooltip: when it was taken, and how long after the guest's
+    start ("Taken: 24.12.2026 08:13 · 2:10 after start"). `stamp`: one of `db_restore.screen_stamps`."""
+    from app.i18n import t
+
+    taken = datetime.fromtimestamp(int(stamp["t"]), UTC)
+    text = t("restore.screen_taken", when=datetime_local(taken))
+    since = stamp.get("since_boot")
+    if since is None:
+        return text
+    return f"{text} · {t('restore.screen_since_boot', since=f'{int(since) // 60}:{int(since) % 60:02d}')}"
 
 
 def restore_status_card(run: dict) -> dict | None:
@@ -494,6 +509,7 @@ def ago(value: datetime | None, now: datetime | None = None) -> str:
 templates.env.filters["ago"] = ago
 templates.env.filters["restore_status_tooltip"] = restore_status_tooltip
 templates.env.filters["restore_status_card"] = restore_status_card
+templates.env.filters["restore_screen_tip"] = restore_screen_tip
 templates.env.filters["restore_eta"] = restore_eta_text
 
 

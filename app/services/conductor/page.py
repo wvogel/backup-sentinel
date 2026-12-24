@@ -196,13 +196,15 @@ def _guest_plans(
             conflict = proposed["conflict"] or [proposed["storage"] or "–"]
         offsite = _side(names, route["dst_host"], route["dst_store"], route["dst_ns"]) if route else None
         # A retention of the guest's own is marked as such, also when it equals the default (operator's decision).
-        keep_tip = keep_offsite_tip = None
+        keep_tip = keep_offsite_tip = keep_mark = keep_offsite_mark = None
         if plan.backup and plan.retention_override:
             default = ((keep or {}).get(plan.storage or "") or {}).get(plan.cadence)
             keep_tip = _keep_tip("conductor.keep_tip", plan.retention_override, default)
+            keep_mark = _keep_mark(plan.retention_override, default)
         if plan.backup and route and plan.retention_offsite_override:
             default = ((keep_offsite or {}).get(str(route["id"])) or {}).get(plan.storage or "")
             keep_offsite_tip = _keep_tip("conductor.keep_tip_offsite", plan.retention_offsite_override, default)
+            keep_offsite_mark = _keep_mark(plan.retention_offsite_override, default)
         shared_tip = (shared or {}).get(row["vmid"]) if plan.backup else None
         plans[row["vmid"]] = {
             "backup": plan.backup,
@@ -216,8 +218,8 @@ def _guest_plans(
             "tip": "\n".join(
                 x for x in (_plan_tip(plan, offsite, conflict), keep_tip, keep_offsite_tip, shared_tip) if x
             ),
-            "keep_tip": keep_tip,
-            "keep_offsite_tip": keep_offsite_tip,
+            "keep_mark": keep_mark,
+            "keep_offsite_mark": keep_offsite_mark,
             "shared_tip": shared_tip,
         }
     return plans
@@ -621,6 +623,17 @@ def _keep_tip(key: str, own: Mapping[str, int], default: Mapping[str, Any] | Non
     if default["no_prune"]:
         return f"{first}\n{t('conductor.keep_tip_no_prune', place=default['place'])}"
     return f"{first}\n{t('conductor.keep_tip_default', place=default['place'], keep=keep_words(default['keep']))}"
+
+
+def _keep_mark(own: Mapping[str, int], default: Mapping[str, Any] | None) -> dict[str, str]:
+    """The same for the mark itself, in parts: `place` for the tooltip's headline ("PBS | datastore |
+    namespace", "" when no default is known), `text` as rows "name: value" (own, then the default)."""
+    rows = [t("conductor.keep_own", own=keep_words(own))]
+    if default and default["no_prune"]:
+        rows.append(t("conductor.keep_no_prune"))
+    elif default:
+        rows.append(t("conductor.keep_default", keep=keep_words(default["keep"])))
+    return {"place": default["place"] if default else "", "text": "\n".join(rows)}
 
 
 def keep_resolver(cluster_id: int) -> Callable[[str | None, Mapping[str, int] | None], dict[str, int]]:

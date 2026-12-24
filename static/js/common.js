@@ -912,6 +912,15 @@ window.copyText = copyText;
       tip.append(band);
     }
     if (body.childNodes.length) tip.append(body);
+    // A picture the element names (`data-tooltip-image`, a run's kept screen): shown small below the text, in a
+    // place of fixed size, so the tooltip stands right before the picture has loaded.
+    if (target.dataset.tooltipImage) {
+      const shot = document.createElement("img");
+      shot.className = "tip-shot";
+      shot.alt = "";
+      shot.src = target.dataset.tooltipImage;
+      tip.append(shot);
+    }
     if (hinted) tip.append(el("tip-hint", last));
     tip.classList.toggle("is-plain", !title && lines.length === 1);
   }

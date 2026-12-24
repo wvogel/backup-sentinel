@@ -477,37 +477,37 @@ class ConductorPageTestCase(unittest.TestCase):
         db.upsert_guest_conductor(self.ids[100], c_retention={"keep-daily": 7, "keep-monthly": 2})
         html = self.page(ADMIN)
         tip = "Own retention: 7 daily · 2 monthly\nDefault pbs-a | store-a: 14 daily"
-        self.assertEqual(self.marks(html, 100), [tip])
+        # the mark: the guest and the place in the headline, own and default as rows below
+        self.assertEqual(self.marks(html, 100), ["Own: 7 daily · 2 monthly\nDefault: 14 daily"])
         row = self.row(html, 100)
+        self.assertRegex(row, r'data-tooltip-title="[^"‖]+ vm/100 ‖ pbs-a \| store-a ‖ "')
         self.assertIn(
             '<span class="conductor-keep-mark" aria-hidden="true">', row
         )  # compact: the symbol at the icon ...
         self.assertIn(f'data-base-tip="Backup: pbs-a\n{tip}"', row)  # ... and the same words in its tooltip
         # marked as the guest's own also when it equals the default (operator's decision)
         db.upsert_guest_conductor(self.ids[100], c_retention={"keep-daily": 14})
-        self.assertEqual(
-            self.marks(self.page(ADMIN), 100), ["Own retention: 14 daily\nDefault pbs-a | store-a: 14 daily"]
-        )
+        self.assertEqual(self.marks(self.page(ADMIN), 100), ["Own: 14 daily\nDefault: 14 daily"])
         # under "do not prune" the mark says that the values have no effect
         db.set_conductor_namespace("pbs-a.example.de", "store-a", "", {"keep-daily": 14}, None, no_prune=True)
         self.assertEqual(
             self.marks(self.page(ADMIN), 100),
-            ["Own retention: 14 daily\nNo effect: pbs-a | store-a is set to “do not prune”"],
+            ["Own: 14 daily\nNo effect: “do not prune” applies there"],
         )
 
     def test_the_offsite_copys_own_retention_has_its_own_mark_behind_the_offsite_place(self) -> None:
         db.set_conductor_namespace("pbs-c.example.de", "store-c", "", {"keep-last": 4}, None)
         db.upsert_guest_conductor(self.ids[101], c_retention_offsite={"keep-last": 2})
         html = self.page(ADMIN)
-        tip = "Own retention offsite: 2 last\nDefault pbs-c.example.de | store-c: 4 last"
-        self.assertEqual(self.marks(html, 101), [tip])
+        self.assertEqual(self.marks(html, 101), ["Own: 2 last\nDefault: 4 last"])
+        self.assertIn("‖ pbs-c.example.de | store-c ‖ ", self.row(html, 101))
         self.assertRegex(
             self.row(html, 101), r"→&nbsp;pbs-c\.example\.de \| store-c&nbsp;<span class=\"conductor-keep-mark\""
         )
         # both: the backup target's first
         db.upsert_guest_conductor(self.ids[101], c_retention={"keep-weekly": 9})
         both = self.marks(self.page(ADMIN), 101)
-        self.assertEqual([m.split("\n")[0] for m in both], ["Own retention: 9 weekly", "Own retention offsite: 2 last"])
+        self.assertEqual([m.split("\n")[0] for m in both], ["Own: 9 weekly", "Own: 2 last"])
         # a guest that is not copied any more: its stored offsite retention marks nothing
         db.upsert_guest_conductor(self.ids[101], c_offsite="none", c_route_id=None, c_retention=None)
         self.assertEqual(self.marks(self.page(ADMIN), 101), [])

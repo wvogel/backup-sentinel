@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.76.0] - 2026-12-24
+
+### Changed
+- **A run's kept screen shows in the tooltip.** Hovering the screen symbol of a restore test shows the
+  picture small, with the guest, the cluster, when it was taken and how long after the guest's start; a
+  click opens it in full size as before.
+- **The retention mark at a guest's plan has the headline in parts.** The guest and the place the
+  retention applies to stand in the headline; the guest's own values and the default they replace stand
+  below as two rows.
+
+### Fixed
+- **A waiting restore test no longer has a tooltip that says "queued".** The cell already says that the
+  test waits; the same for a planned one.
+
 ## [v4.75.1] - 2026-12-24
 
 ### Fixed

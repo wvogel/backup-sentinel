@@ -26,8 +26,8 @@
     <td{% if _pt %} data-tooltip-title="{{ t('restore.col_duration') }}" data-tooltip="{% for p in _pt %}{{ t('restore.phase_' ~ p.phase) }}: {{ p.text }}{% if p.rate_text %} · {{ p.rate_text }}{% endif %}{% if not loop.last %}&#10;{% endif %}{% endfor %}"{% endif %}>{% if e.duration_seconds %}<span{% if _pt %} class="phase-timings-cue"{% endif %}>{{ e.duration_seconds // 3600 }}:{{ '%02d'|format((e.duration_seconds % 3600) // 60) }}</span>{% else %}–{% endif %}</td>
     <td>
       {%- if e.status == 'running' %}<span class="status-icon status-running">⟳</span> {{ t('restore.state_running', pct=e.percent or 0) }}
-      {%- else %}<span class="status-icon status-{{ _st }}" data-tooltip="{{ e|restore_status_tooltip }}">{{ icons.get(_st, '•') }}{% with card = e|restore_status_card %}{% include "_run_tip.html" %}{% endwith %}</span> {{ result_labels.get(_st, _st) }}
-      {%- if e.id in screens %} <a class="icon-button" href="/restore/runs/{{ e.id }}/screen.png" target="_blank" rel="noopener" data-tooltip="{{ t('restore.console_last' if screens[e.id].text else 'restore.screen_last') }}" aria-label="{{ t('restore.console_last' if screens[e.id].text else 'restore.screen_last') }}">▣</a>{% endif %}{% endif -%}
+      {%- else %}{%- set _tip = e|restore_status_tooltip %}<span class="status-icon status-{{ _st }}"{% if _tip %} data-tooltip="{{ _tip }}"{% endif %}>{{ icons.get(_st, '•') }}{% with card = e|restore_status_card %}{% include "_run_tip.html" %}{% endwith %}</span> {{ result_labels.get(_st, _st) }}
+      {%- if e.id in screens %} <a class="icon-button" href="/restore/runs/{{ e.id }}/screen.png" target="_blank" rel="noopener" data-tooltip-title="{{ 'Log' if screens[e.id].text else 'Screen' }} ‖  ‖ " data-tooltip-image="/restore/runs/{{ e.id }}/screen.png?t={{ screens[e.id].t }}" data-tooltip="{{ screens[e.id]|restore_screen_tip }}" aria-label="{{ t('restore.console_last' if screens[e.id].text else 'restore.screen_last') }}">▣</a>{% endif %}{% endif -%}
     </td>
     <td>
       {%- set _chips = e.checks|restore_check_chips %}
