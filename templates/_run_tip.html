@@ -2,12 +2,17 @@
     [data-tooltip] element in place of the plain text). `card`: restore_status_card(run), may be none. -#}
 {%- if card -%}
 <template class="tip-card"><div class="tipc tipc-{{ card.status }}">
-  <div class="tipc-head"><span class="tipc-icon">{{ card.icon }}</span><span>{{ card.head }}</span></div>
+  {%- set _signs = {'passed': 'M8.4 12.3l2.4 2.4 4.8-5.2', 'failed': 'M9 9l6 6M15 9l-6 6', 'error': 'M12 7.6v5.6M12 16.2v.2', 'limited': 'M7.5 12h9', 'held': 'M10 8.5v7M14 8.5v7', 'cancelled': 'M5.8 18.2L18.2 5.8'} %}
+  <div class="tipc-head"><span class="tipc-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="{{ _signs[card.status] }}"/></svg></span>
+    {%- if card.name %}<span class="tipc-name">{{ card.name }}</span>{% if card.word %}<span>{{ card.word }}</span>{% endif %}{% if card.cluster %}<span class="tipc-sub">{{ card.cluster }}</span>{% endif %}
+    {%- else %}<span class="tipc-name">{{ card.head }}</span>{% endif %}
+    {%- if card.meta %}<span class="tipc-meta">{% for m in card.meta %}<span{% if loop.first and card.meta|length > 1 %} class="tipc-sub"{% endif %}>{{ m }}</span>{% endfor %}</span>{% endif -%}
+  </div>
   <div class="tipc-body">
     {%- if card.error %}<div class="tipc-reason">{{ card.error }}</div>{% endif -%}
     {%- for row in card.rows %}
     <div class="tipc-row{% if not row.alive %} is-dead{% endif %}">
-      <span class="tipc-ip">{{ row.ip }}</span>
+      {% if row.show_ip %}<span class="tipc-ip">{{ row.ip }}</span>{% endif %}
       <span class="tipc-chips">
         {%- for ch in row.chips -%}
         <span class="tipc-chip {{ 'is-none' if ch.ok is none else ('is-ok' if ch.ok else 'is-bad') }}"><b>{{ ch.label }}</b>{% if ch.since %}<i>{{ ch.since }}</i>{% endif %}</span>
@@ -19,7 +24,7 @@
     <dl class="tipc-notes">
       {%- for note in card.notes %}
       <dt{% if note.warn %} class="is-warn"{% endif %}>{{ note.label }}</dt>
-      <dd{% if note.warn %} class="is-warn"{% endif %}>{% for line in note.lines %}<span>{{ line }}</span>{% endfor %}</dd>
+      <dd{% if note.warn %} class="is-warn"{% endif %}>{% for line in note.lines %}<span{% if note.mono and loop.first %} class="tipc-ip"{% elif note.mono %} class="tipc-sub"{% endif %}>{{ line }}</span>{% endfor %}</dd>
       {%- endfor %}
     </dl>
     {%- endif %}

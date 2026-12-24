@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.69.0] - 2026-12-24
+
+### Changed
+
+- **Tooltips are flat and quiet, and light in the light theme.** No fall of colour in the background or the headline, no inner shadow, two weights of type (400 and 500) in place of bold, and the headline's mark is an outlined circle with its sign. In the dark theme the tooltip stays dark; in the light theme it takes the theme's own panel, line, text and state colours, so a custom theme carries through. Section names are no longer in capitals.
+- **Rings and bars are one colour, with straight ends.** The fill of a datastore's ring, the "backup current" bar and every other ring and bar lose their fall of colour, their glow and their round ends; the light of a PBS box loses its glow.
+- **A finished restore test's card names the guest in its headline.** Name and number, the cluster, and at the right the size, the pace of the copy (the average over the whole restore) and how long the whole test took; the result word stands there only when the test did not pass. The checks are in the order they answered. Where the address came from is a note of its own, in the order of time: heard on the test network (ARP), then reported by the guest agent; one address from both is said once.
+
 ## [v4.68.1] - 2026-12-23
 
 ### Fixed

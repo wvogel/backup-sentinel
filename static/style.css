@@ -64,7 +64,6 @@
   --sage-ink: #1e293b;
   /* Rings and bars (see "One look" at the end of this file). */
   --track: color-mix(in srgb, var(--ink) 10%, transparent);
-  --glow: 30%;
 }
 
 .theme-preview[data-theme="dark"],
@@ -110,7 +109,6 @@ html[data-theme="dark"] {
   --accent-ink: #1e293b;
   --sage: #444c5a;
   --sage-ink: #eff2f7;
-  --glow: 55%;
 }
 
 * {
@@ -2865,30 +2863,56 @@ details[open] > .encryption-alert-summary::before {
    Dark in both themes, so its colours are fixed. The text is laid out by the
    script: headline, aligned "label: value" pairs, list items, a click hint. */
 .tooltip-float {
-  --tip-accent: #7dd3fc;
+  --tip-bg: #1c2536;
+  --tip-line: #33415a;
+  --tip-ink: #cfd6e1;
+  --tip-strong: #e6eaf0;
+  --tip-muted: var(--tip-muted);
+  --tip-dim: var(--tip-dim);
+  --tip-track: rgb(255 255 255 / 0.1);
+  --tip-ok: #5fd08a;
+  --tip-warn: #e5b454;
+  --tip-bad: #f08080;
+  --tip-info: #7cc4f0;
+  --tip-accent: var(--tip-info);
   position: fixed;
   z-index: 1000;
   max-width: min(480px, calc(100vw - 16px));
   font-size: 0.75rem;
   font-weight: 400;
   line-height: 1.45;
-  color: #e2e8f0;
-  background: linear-gradient(180deg, #223047, #1b2638);
-  border: 1px solid #3b4a63;
+  color: var(--tip-ink);
+  background: var(--tip-bg);
+  border: 1px solid var(--tip-line);
   border-radius: 10px;
   padding: 8px 12px;
-  box-shadow: 0 10px 30px rgba(2, 6, 23, 0.45), 0 1px 0 rgba(255, 255, 255, 0.04) inset;
+  box-shadow: 0 8px 24px rgb(2 6 23 / 0.18);
   overflow: hidden;
   pointer-events: none;
 }
+/* The light theme's tooltip: the page's own colours, so a custom theme carries through. */
+html[data-theme="light"] .tooltip-float {
+  --tip-bg: var(--panel);
+  --tip-line: color-mix(in srgb, var(--ink) 18%, var(--panel));
+  --tip-ink: var(--ink);
+  --tip-strong: var(--ink);
+  --tip-muted: var(--muted);
+  --tip-dim: color-mix(in srgb, var(--muted) 60%, var(--panel));
+  --tip-track: color-mix(in srgb, var(--ink) 11%, transparent);
+  --tip-ok: var(--ok);
+  --tip-warn: var(--warn);
+  --tip-bad: var(--critical);
+  --tip-info: var(--running);
+}
+html[data-theme="light"] .tooltip-float.has-colour { --tip-accent: color-mix(in srgb, var(--tip-head-bg) 70%, var(--ink)); }
 .tooltip-float[hidden] { display: none; }
 .tooltip-float.is-plain { padding: 6px 11px; max-width: min(360px, calc(100vw - 16px)); }
 /* Rows in columns (a verify's volumes: size, data, time, pace) need their width: a cut column says nothing. */
 .tooltip-float:has(.tip-v.is-cols) { max-width: min(620px, calc(100vw - 16px)); }
-.tooltip-float[data-tone="ok"] { --tip-accent: #4ade80; }
-.tooltip-float[data-tone="warn"] { --tip-accent: #fbbf24; }
-.tooltip-float[data-tone="bad"] { --tip-accent: #f87171; }
-.tooltip-float.has-colour { --tip-accent: color-mix(in srgb, var(--tip-head-bg) 65%, #fff); border-color: var(--tip-head-bg); }
+.tooltip-float[data-tone="ok"] { --tip-accent: var(--tip-ok); }
+.tooltip-float[data-tone="warn"] { --tip-accent: var(--tip-warn); }
+.tooltip-float[data-tone="bad"] { --tip-accent: var(--tip-bad); }
+.tooltip-float.has-colour { --tip-accent: color-mix(in srgb, var(--tip-head-bg) 62%, var(--tip-strong)); }
 /* The headline: a round mark in the tone's colour and a short title on a band that fades out to the right
    (the look of the restore result card). */
 .tooltip-float .tip-head {
@@ -2897,41 +2921,30 @@ details[open] > .encryption-alert-summary::before {
   gap: 8px;
   margin: -8px -12px 8px;
   padding: 7px 14px 7px 10px;
-  font-size: 0.84rem;
-  font-weight: 700;
-  letter-spacing: 0.01em;
-  color: color-mix(in srgb, var(--tip-accent) 80%, #fff);
-  background: linear-gradient(90deg, color-mix(in srgb, var(--tip-accent) 26%, transparent), transparent 85%);
-  border-bottom: 1px solid #3b4a63;
+  font-size: 0.86rem;
+  font-weight: 500;
+  color: var(--tip-accent);
+  background: color-mix(in srgb, var(--tip-accent) 14%, var(--tip-bg));
+  border-bottom: 1px solid var(--tip-line);
 }
-.tooltip-float .tip-icon {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 18px;
-  height: 18px;
-  border-radius: 50%;
-  background: var(--tip-accent);
-  color: #0f172a;
-  font-size: 0.7rem;
-  font-weight: 800;
-  line-height: 1;
-}
-.tooltip-float[data-tone="info"] .tip-icon { font-family: Georgia, "Times New Roman", serif; font-style: italic; }
+.tooltip-float .tip-icon,
+.tipc-icon { flex: none; display: grid; place-items: center; color: var(--tip-accent); }
+.tip-icon svg,
+.tipc-icon svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .tooltip-float .tip-head:last-child { margin-bottom: -8px; border-bottom: 0; }
 /* Label, then the value. A section's rows (static/js/common.js) put meter and parts in columns of their own
    (2 to 6), so they line up from row to row; every other value spans them all. */
 /* The names keep to one line: a wrapped first column makes the whole card taller than its values need. */
 .tooltip-float .tip-grid { display: grid; grid-template-columns: max-content repeat(4, max-content) 1fr; gap: 2px 14px; }
-.tooltip-float .tip-k { grid-column: 1; color: #94a3b8; white-space: nowrap; }
-.tooltip-float .tip-v { grid-column: 2 / -1; color: #f8fafc; font-weight: 500; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.tooltip-float .tip-k { grid-column: 1; color: var(--tip-muted); white-space: nowrap; }
+.tooltip-float .tip-v { grid-column: 2 / -1; color: var(--tip-strong); font-weight: 400; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .tooltip-float .tip-v.is-cols { display: contents; }
 .tooltip-float .tip-v.is-cols > .tip-meter { align-self: center; margin-right: 0; }
 /* Every column of values ends on one edge: sizes, times and paces compare by their right end. */
-.tooltip-float .tip-col { color: #f8fafc; font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; text-align: right; }
+.tooltip-float .tip-col { color: var(--tip-strong); font-weight: 400; font-variant-numeric: tabular-nums; white-space: nowrap; text-align: right; }
 .tooltip-float .tip-col.is-last { grid-column-end: -1; }
 /* What a section's first columns hold ("Size", "Data"), above its rows. */
-.tooltip-float .tip-col.is-head { color: #94a3b8; font-weight: 400; font-size: 0.72rem; }
+.tooltip-float .tip-col.is-head { color: var(--tip-muted); font-weight: 400; font-size: 0.72rem; }
 .tooltip-float .tip-section {
   display: flex;
   align-items: baseline;
@@ -2939,7 +2952,7 @@ details[open] > .encryption-alert-summary::before {
   gap: 16px;
   margin-top: 7px;
   padding-top: 7px;
-  border-top: 1px solid rgb(255 255 255 / 0.1);
+  border-top: 1px solid var(--tip-line);
 }
 /* A running task's headline: the rows under it are its details. */
 .tooltip-float .tip-task {
@@ -2948,7 +2961,7 @@ details[open] > .encryption-alert-summary::before {
   gap: 1px;
   margin: 8px 0 3px;
   padding: 7px 0 0 10px;
-  border-top: 1px solid rgb(255 255 255 / 0.1);
+  border-top: 1px solid var(--tip-line);
   position: relative;
 }
 .tooltip-float .tip-task::before {
@@ -2963,10 +2976,10 @@ details[open] > .encryption-alert-summary::before {
 }
 .tooltip-float .tip-grid > .tip-task:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
 .tooltip-float .tip-grid > .tip-task:first-child::before { top: 2px; }
-.tip-task-name { font-size: 0.98rem; font-weight: 700; color: #f8fafc; overflow-wrap: anywhere; }
-.tip-task-note { font-size: 0.8rem; color: #cbd5e1; }
-.tip-section-name { font-size: 0.72rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--tip-accent); }
-.tip-section-note { font-size: 0.8rem; color: #cbd5e1; }
+.tip-task-name { font-size: 0.92rem; font-weight: 500; color: var(--tip-strong); overflow-wrap: anywhere; }
+.tip-task-note { font-size: 0.8rem; color: var(--tip-ink); }
+.tip-section-name { font-size: 0.72rem; font-weight: 500; color: var(--tip-muted); }
+.tip-section-note { font-size: 0.8rem; color: var(--tip-ink); }
 /* A meter in a value: a volume's share, the whole task's share. */
 .tip-v.has-meter { display: flex; align-items: center; flex-wrap: wrap; gap: 0 2px; }
 .tip-meter {
@@ -2974,12 +2987,10 @@ details[open] > .encryption-alert-summary::before {
   width: 92px;
   height: 8px;
   margin-right: 8px;
-  border-radius: 999px;
-  background: rgb(255 255 255 / 0.1);
-  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.08);
+  background: var(--tip-track);
   overflow: hidden;
 }
-.tip-meter > i { display: block; height: 100%; border-radius: inherit; background: #64748b; }
+.tip-meter > i { display: block; height: 100%; background: var(--tip-dim); }
 /* A second share on top of the first (a node's guests that do not run): the same colour, half transparent. */
 .tip-meter.has-more { display: flex; }
 .tip-meter.has-more > i { flex: none; border-radius: 0; }
@@ -2989,11 +3000,11 @@ details[open] > .encryption-alert-summary::before {
 /* A pinned guest (CPU affinity): a pin behind its name. */
 .pin-mark { display: inline-flex; vertical-align: -2px; color: var(--running); }
 .pin-mark svg { width: 13px; height: 13px; }
-.tip-meter[data-state="ok"] > i { background: linear-gradient(90deg, #22c55e, #4ade80); }
-.tip-meter[data-state="bad"] > i { background: linear-gradient(90deg, #ef4444, #f87171); }
-.tip-meter[data-state="warn"] > i { background: linear-gradient(90deg, #f59e0b, #fbbf24); }
+.tip-meter[data-state="ok"] > i { background: var(--tip-ok); }
+.tip-meter[data-state="bad"] > i { background: var(--tip-bad); }
+.tip-meter[data-state="warn"] > i { background: var(--tip-warn); }
 .tip-meter[data-state="run"] > i {
-  background: repeating-linear-gradient(115deg, #38bdf8 0 8px, #7dd3fc 8px 16px);
+  background: repeating-linear-gradient(115deg, var(--tip-info) 0 8px, color-mix(in srgb, var(--tip-info) 70%, var(--tip-bg)) 8px 16px);
   background-size: 200% 100%;
   animation: tip-meter-run 1.2s linear infinite;
 }
@@ -3004,36 +3015,36 @@ details[open] > .encryption-alert-summary::before {
 @media (prefers-reduced-motion: reduce) {
   .tip-meter[data-state="run"] > i { animation: none; }
 }
-.tip-dot { margin: 0 0.45em; color: #64748b; }
+.tip-dot { margin: 0 0.45em; color: var(--tip-dim); }
 .tooltip-float .tip-line { grid-column: 1 / -1; overflow-wrap: anywhere; }
 /* A share over time in a tooltip (`chart` in common.js): axis from 0 to the whole, the forecast dotted. */
 .tooltip-float .tip-chart { margin: 6px 0 2px; }
 .tooltip-float .tip-chart-plot { display: block; max-width: 100%; height: auto; }
-.tooltip-float .tip-chart-ax { font-size: 10.5px; fill: #94a3b8; font-variant-numeric: tabular-nums; }
-.tooltip-float .tip-chart-grid { stroke: rgba(255, 255, 255, 0.14); stroke-width: 1; }
+.tooltip-float .tip-chart-ax { font-size: 10.5px; fill: var(--tip-muted); font-variant-numeric: tabular-nums; }
+.tooltip-float .tip-chart-grid { stroke: var(--tip-line); stroke-width: 1; }
 .tooltip-float .tip-chart-grid.is-mid { stroke-dasharray: 2 4; }
-.tooltip-float .tip-chart-cap { stroke: #f87171; stroke-width: 1.5; opacity: 0.85; }
-.tooltip-float .tip-chart-area { fill: #86efac; opacity: 0.18; }
-.tooltip-float .tip-chart-line { fill: none; stroke: #86efac; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
-.tooltip-float .tip-chart-ahead { stroke: #86efac; stroke-width: 2; stroke-dasharray: 2 5; stroke-linecap: round; }
-.tooltip-float .tip-chart-ahead.is-own { stroke: #7dd3fc; stroke-dasharray: 7 5; }
-.tooltip-float .tip-chart-full.is-own { fill: #7dd3fc; }
-.tooltip-float .tip-chart-now { fill: #86efac; stroke: #1f2a40; stroke-width: 2; }
-.tooltip-float .tip-chart-full { fill: #f87171; stroke: #1f2a40; stroke-width: 2; }
-.tooltip-float .tip-url { font-family: var(--font-mono, ui-monospace, monospace); font-size: 0.95em; color: #94a3b8; overflow-wrap: anywhere; }
+.tooltip-float .tip-chart-cap { stroke: var(--tip-bad); stroke-width: 1.5; opacity: 0.85; }
+.tooltip-float .tip-chart-area { fill: var(--tip-ok); opacity: 0.18; }
+.tooltip-float .tip-chart-line { fill: none; stroke: var(--tip-ok); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.tooltip-float .tip-chart-ahead { stroke: var(--tip-ok); stroke-width: 2; stroke-dasharray: 2 5; stroke-linecap: round; }
+.tooltip-float .tip-chart-ahead.is-own { stroke: var(--tip-info); stroke-dasharray: 7 5; }
+.tooltip-float .tip-chart-full.is-own { fill: var(--tip-info); }
+.tooltip-float .tip-chart-now { fill: var(--tip-ok); stroke: var(--tip-bg); stroke-width: 2; }
+.tooltip-float .tip-chart-full { fill: var(--tip-bad); stroke: var(--tip-bg); stroke-width: 2; }
+.tooltip-float .tip-url { font-family: var(--font-mono, ui-monospace, monospace); font-size: 0.95em; color: var(--tip-muted); overflow-wrap: anywhere; }
 .tooltip-float .tip-item { display: flex; gap: 0.5em; }
 .tooltip-float .tip-mark { color: var(--tip-accent); }
-.tooltip-float .tip-ok { color: #86efac; font-weight: 600; }
-.tooltip-float .tip-warn { color: #fde68a; font-weight: 600; }
-.tooltip-float .tip-bad { color: #fca5a5; font-weight: 600; }
+.tooltip-float .tip-ok { color: var(--tip-ok); font-weight: 500; }
+.tooltip-float .tip-warn { color: var(--tip-warn); font-weight: 500; }
+.tooltip-float .tip-bad { color: var(--tip-bad); font-weight: 500; }
 .tooltip-float .tip-hint {
   display: block;
   margin: 7px -12px -8px;
   padding: 5px 12px;
   font-size: 0.7rem;
-  color: #94a3b8;
-  background: rgba(15, 23, 42, 0.45);
-  border-top: 1px solid #3b4a63;
+  color: var(--tip-muted);
+  background: color-mix(in srgb, var(--tip-ink) 6%, var(--tip-bg));
+  border-top: 1px solid var(--tip-line);
 }
 .tooltip-float .tip-hint::before { content: "\2197\00a0"; color: var(--tip-accent); }
 
@@ -3046,53 +3057,49 @@ details[open] > .encryption-alert-summary::before {
   font-size: 0.76rem;
   overflow: hidden;
 }
-.tipc { --tipc: #94a3b8; }
-.tipc-passed { --tipc: #4ade80; }
-.tipc-limited, .tipc-held { --tipc: #fbbf24; }
-.tipc-failed, .tipc-error { --tipc: #f87171; }
+.tipc { --tip-accent: var(--tip-muted); }
+.tipc-passed { --tip-accent: var(--tip-ok); }
+.tipc-limited, .tipc-held { --tip-accent: var(--tip-warn); }
+.tipc-failed, .tipc-error { --tip-accent: var(--tip-bad); }
 .tipc-head {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 8px 12px;
-  font-size: 0.86rem;
-  font-weight: 700;
-  color: var(--tipc);
-  background: linear-gradient(90deg, color-mix(in srgb, var(--tipc) 24%, transparent), transparent 75%);
-  border-bottom: 1px solid #334155;
+  gap: 9px;
+  padding: 8px 13px 8px 11px;
+  font-size: 0.82rem;
+  color: var(--tip-strong);
+  background: color-mix(in srgb, var(--tip-accent) 14%, var(--tip-bg));
+  border-bottom: 1px solid var(--tip-line);
+  font-variant-numeric: tabular-nums;
 }
-.tipc-icon {
-  display: grid;
-  place-items: center;
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  background: var(--tipc);
-  color: #0f172a;
-  font-size: 0.78rem;
-  line-height: 1;
-}
+.tipc-name { font-size: 0.9rem; font-weight: 500; color: var(--tip-accent); }
+.tipc-sub { color: var(--tip-muted); }
+.tipc-meta { margin-left: auto; padding-left: 18px; white-space: nowrap; }
+.tipc-meta .tipc-sub + span::before,
+.tipc-meta span + span::before { content: "\00a0·\00a0"; color: var(--tip-dim); }
 .tipc-body { display: grid; gap: 6px; padding: 10px 12px; }
 .tipc-row { display: grid; grid-template-columns: 9em 1fr; align-items: center; gap: 10px; }
-.tipc-ip { font-family: var(--font-mono, ui-monospace, monospace); font-weight: 600; color: #f1f5f9; }
+.tipc-row:not(:has(.tipc-ip)) { grid-template-columns: 1fr; }
+.tipc-notes .tipc-sub { color: var(--tip-muted); }
+.tipc-ip { font-family: var(--font-mono, ui-monospace, monospace); color: var(--tip-strong); }
 .tipc-chips { display: flex; flex-wrap: wrap; gap: 4px; }
 .tipc-chip {
   display: inline-flex;
   align-items: baseline;
   gap: 5px;
   padding: 1px 8px;
-  border: 1px solid #334155;
+  border: 1px solid var(--tip-line);
   border-radius: 999px;
   font-variant-numeric: tabular-nums;
-  color: #94a3b8;
+  color: var(--tip-muted);
 }
-.tipc-chip b { font-weight: 600; }
-.tipc-chip i { font-style: normal; font-size: 0.92em; color: #e2e8f0; }
-.tipc-chip.is-ok { color: #86efac; border-color: #166534; background: rgba(22, 101, 52, 0.35); }
-.tipc-chip.is-bad { color: #fca5a5; border-color: #7f1d1d; background: rgba(127, 29, 29, 0.3); }
+.tipc-chip b { font-weight: 500; }
+.tipc-chip i { font-style: normal; font-size: 0.92em; color: var(--tip-muted); }
+.tipc-chip.is-ok { color: var(--tip-ok); border-color: color-mix(in srgb, var(--tip-ok) 40%, var(--tip-bg)); background: color-mix(in srgb, var(--tip-ok) 13%, var(--tip-bg)); }
+.tipc-chip.is-bad { color: var(--tip-bad); border-color: color-mix(in srgb, var(--tip-bad) 40%, var(--tip-bg)); background: color-mix(in srgb, var(--tip-bad) 13%, var(--tip-bg)); }
 /* an address nothing answered on (the sandbox's fallback address beside the guest's real one): quiet */
-.tipc-row.is-dead .tipc-ip { font-weight: 400; color: #64748b; }
-.tipc-row.is-dead .tipc-chip { color: #64748b; border-color: #334155; background: none; }
+.tipc-row.is-dead .tipc-ip { font-weight: 400; color: var(--tip-dim); }
+.tipc-row.is-dead .tipc-chip { color: var(--tip-dim); border-color: var(--tip-line); background: none; }
 .tipc-row.is-dead .tipc-chip b { font-weight: 400; }
 .tipc-notes {
   display: grid;
@@ -3100,25 +3107,22 @@ details[open] > .encryption-alert-summary::before {
   gap: 4px 12px;
   margin: 4px 0 0;
   padding-top: 8px;
-  border-top: 1px solid #334155;
+  border-top: 1px solid var(--tip-line);
 }
 .tipc-notes dt {
   padding-top: 0.15em;
-  font-size: 0.66rem;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: #94a3b8;
+  font-size: 0.72rem;
+  color: var(--tip-muted);
 }
-.tipc-notes dd { margin: 0; color: #e2e8f0; }
+.tipc-notes dd { margin: 0; color: var(--tip-ink); }
 .tipc-notes dd span { display: block; }
-.tipc-notes dt.is-warn { color: #fbbf24; }
-.tipc-notes dd.is-warn { color: #fde68a; }
+.tipc-notes dt.is-warn { color: var(--tip-warn); }
+.tipc-notes dd.is-warn { color: var(--tip-warn); }
 .tipc-reason {
   padding: 6px 8px;
-  border-left: 3px solid #f87171;
-  background: rgba(127, 29, 29, 0.3);
-  color: #fecaca;
+  border-left: 3px solid var(--tip-bad);
+  background: color-mix(in srgb, var(--tip-bad) 12%, var(--tip-bg));
+  color: var(--tip-strong);
   font-family: var(--font-mono, ui-monospace, monospace);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -6564,11 +6568,11 @@ label.breq-row input[type="text"] { flex: 1 1 220px; min-width: 0; font-weight: 
 
 
 /* — One look for every ring and bar —
-   Rings: round ends, a faint track, a soft glow. Bars: round, filled with a fall toward their colour.
+   Flat: rings and bars are one colour on a faint track, with straight ends, no fall of colour and no glow.
    Colours by threshold everywhere: from 80 % the warning colour, from 90 % the critical one. All from the
    theme's own colours, so a custom theme carries through. */
 /* Rings. `--rp` share (0–100), `--rc` colour, `--rt` thickness, `--rr` radius of the line's middle: the
-   arc of a conic gradient with a round cap at its start and its end (none at 0 %). */
+   arc of a conic gradient. */
 .topo-ring,
 .topo-ring.running-ring::before,
 .store-ring {
@@ -6576,23 +6580,15 @@ label.breq-row input[type="text"] { flex: 1 1 220px; min-width: 0; font-weight: 
   --rc: var(--ring, var(--ok));
   --rt: 7px;
   --rr: 43.3%; /* of the ring's width: half of it less half the line */
-  --cap: calc(var(--rt) / 2 * min(1, var(--rp)));
-  --ra: calc(var(--rp) * 3.6deg);
-  background:
-    radial-gradient(circle at 50% calc(50% - var(--rr)), var(--rc) calc(var(--cap) - 0.6px), transparent var(--cap)),
-    radial-gradient(circle at calc(50% + sin(var(--ra)) * var(--rr)) calc(50% - cos(var(--ra)) * var(--rr)), var(--rc) calc(var(--cap) - 0.6px), transparent var(--cap)),
-    conic-gradient(var(--rc) calc(var(--rp) * 1%), var(--track) 0);
+  background: conic-gradient(var(--rc) calc(var(--rp) * 1%), var(--track) 0);
 }
-.topo-ring { box-shadow: 0 0 9px -1px color-mix(in srgb, var(--rc) var(--glow), transparent); }
-.topo-ring.ring-unknown { box-shadow: none; }
-.topo-ring.running-ring { background: none; box-shadow: none; }
+.topo-ring.running-ring { background: none; }
 .topo-ring.running-ring::before { --rc: var(--ring, var(--running)); }
 .topo-sync .topo-ring.running-ring::before { --rt: 4px; --rr: 44.1%; }
 .restore-server-card .running-ring { --rt: 7px; }
 .topo-ring.running-ring.is-indeterminate::before { --rp: 25; }
-.store-ring { --rp: var(--pct, 0); --rc: var(--ring-color, var(--ok)); --rt: 11px; --rr: 44%; box-shadow: 0 0 12px -2px color-mix(in srgb, var(--rc) var(--glow), transparent); }
+.store-ring { --rp: var(--pct, 0); --rc: var(--ring-color, var(--ok)); --rt: 11px; --rr: 44%; }
 .store-ring.pl-cpu { --rt: 7px; }
-.store-ring.ring-ctl { box-shadow: none; }
 
 /* Bars. `.bar` is the plain one (a share from 0 to 100 as the width of its span); the others keep their
    own sizes and take the same track and filling. */
@@ -6604,7 +6600,7 @@ label.breq-row input[type="text"] { flex: 1 1 220px; min-width: 0; font-weight: 
 .pl-bar {
   --bar: var(--running);
   border: 0;
-  border-radius: 999px;
+  border-radius: 0;
   background: var(--track);
   overflow: hidden;
 }
@@ -6621,16 +6617,13 @@ label.breq-row input[type="text"] { flex: 1 1 220px; min-width: 0; font-weight: 
 .pl-bar > span {
   display: block;
   height: 100%;
-  border-radius: 999px;
-  background: linear-gradient(90deg, color-mix(in srgb, var(--bar) 62%, var(--panel)), var(--bar));
-  box-shadow: 0 0 8px color-mix(in srgb, var(--bar) var(--glow), transparent);
+  background: var(--bar);
 }
 .store-cap-bar.is-warning, .store-cap-bar.is-warn { --bar: var(--warn); }
 .store-cap-bar.is-critical { --bar: var(--critical); }
 
 /* The light of a PBS box: quiet when free, its dot pulsing while the PBS must not be interrupted. */
 .topo-light { border-color: color-mix(in srgb, var(--light-color, var(--line)) 40%, var(--line)); background: color-mix(in srgb, var(--light-color, transparent) 8%, var(--panel)); }
-.topo-light-dot { box-shadow: 0 0 6px color-mix(in srgb, var(--light-color, transparent) var(--glow), transparent); }
 .topo-light-red .topo-light-dot,
 .topo-light-yellow .topo-light-dot { animation: light-pulse 1.8s ease-out infinite; }
 @keyframes light-pulse {

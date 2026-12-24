@@ -192,17 +192,23 @@ def test_the_hover_card_of_a_run_has_its_checks_per_address_and_its_notes():
         '{"data":null,"message":"QEMU guest agent is not running\\n"}; '
         "address heard on the sandbox network (ARP): 10.0.8.14 28 s after the start"
     )
-    lines = restore_status_card({"result": "passed", "checks": {"agent": down}})["notes"][0]["lines"]
-    assert lines == [
-        "keine Adresse in 31 Abfragen bis 2:49 nach dem Start",
-        "der Gast-Agent läuft in der VM nicht",
-        "Adresse im Testnetz gehört (ARP): 10.0.8.14 28 s nach dem Start",
+    notes = restore_status_card({"result": "passed", "checks": {"agent": down}})["notes"]
+    # Where the address came from stands first, as a note of its own; the agent's note keeps the rest.
+    assert [(n["label"], n["lines"]) for n in notes] == [
+        ("Adresse", ["10.0.8.14", "ARP 28 s"]),
+        (
+            "Gast-Agent",
+            ["keine Adresse in 31 Abfragen bis 2:49 nach dem Start", "der Gast-Agent läuft in der VM nicht"],
+        ),
     ]
-    assert [(n["label"], n["warn"], len(n["lines"])) for n in card["notes"]] == [
-        ("Gast-Agent", False, 2),
-        ("CPU", True, 1),
+    assert [(n["label"], n["warn"], n["lines"]) for n in card["notes"]] == [
+        ("Adresse", False, ["10.0.8.14", "Gast-Agent 36 s (Abfrage 5)"]),
+        ("Gast-Agent", False, ["letzte Antwort: x"]),
+        ("CPU", True, card["notes"][2]["lines"]),
     ]
+    assert not card["rows"][0]["show_ip"]  # one address, named by the note: the chips stand alone
     html = templates.env.get_template("_run_tip.html").render(card=card)
+    assert "erfolgreich" in html  # a run without a name keeps the result word as its headline
     assert '<template class="tip-card">' in html and "tipc-passed" in html and "x86-64-v3-win" in html
     failed = restore_status_card({"result": "error", "checks": {"error": "boom <b>"}})
     assert failed["error"] == "boom <b>" and not failed["rows"]
@@ -222,3 +228,48 @@ def test_the_recognised_places_name_the_cluster_once_and_the_place_in_parts():
         ("", ["bare"]),
     ]
     assert diag_by_cluster([]) == []
+
+
+def test_the_hover_card_names_the_guest_its_cluster_and_the_whole_restore_in_its_headline():
+    from app.web.common import restore_status_card, templates
+
+    run = {
+        "result": "passed",
+        "vm_name": "db01",
+        "vmid_src": 102,
+        "cluster_name": "cluster-a",
+        "disk_bytes": 200 * 2**30,
+        "bytes_done": 100 * 2**30,
+        "duration_seconds": 877,
+        "phase_timings": {"restoring": 500, "booting": 60},
+        "checks": {
+            "10.0.8.14": {"icmp": True, "arp": True, "ports": {"445": True, "3389": True}},
+            "since_boot": {"ICMP": 29, "ARP": 29, "TCP 445": 52, "TCP 3389": 49},
+            "agent": (
+                "reported 10.0.8.14 52 s after the start (query 8); "
+                "address heard on the sandbox network (ARP): 10.0.8.14 29 s after the start"
+            ),
+        },
+    }
+    card = restore_status_card(run)
+    assert (card["name"], card["word"], card["cluster"]) == ("db01 (102)", "", "cluster-a")
+    assert card["meta"] == ["200 GB", "205 MiB/s", "14:37"]  # size, bytes copied by the copy's seconds, the whole test
+    assert [ch["label"] for ch in card["rows"][0]["chips"]] == ["ICMP", "ARP", ":3389", ":445"]  # as they answered
+    # What was heard first stands first; one address from both, so it is said once.
+    assert card["notes"][0] == {
+        "label": "Adresse",
+        "warn": False,
+        "lines": ["10.0.8.14", "ARP 29 s · Gast-Agent 52 s (Abfrage 8)"],
+        "mono": True,
+    }
+    html = templates.env.get_template("_run_tip.html").render(card=card)
+    assert "db01 (102)" in html and "erfolgreich" not in html and html.count("10.0.8.14") == 1
+    other = dict(
+        run, checks=dict(run["checks"], agent=run["checks"]["agent"].replace("ARP): 10.0.8.14", "ARP): 10.0.8.99"))
+    )
+    assert restore_status_card(other)["notes"][0]["lines"] == [
+        "ARP 10.0.8.99 29 s",
+        "Gast-Agent 10.0.8.14 52 s (Abfrage 8)",
+    ]
+    failed = restore_status_card(dict(run, result="failed"))
+    assert failed["word"] == "fehlgeschlagen"

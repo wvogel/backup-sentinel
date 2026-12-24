@@ -768,6 +768,8 @@
   "restore.live_agent_silent": "Gast-Agent meldet keine Adresse",
   "restore.live_agent_reported": "Gast-Agent meldet Adresse",
   "restore.discard_passed": "Bestandenen Lauf löschen: Diese VM hat später im selben Monat erneut bestanden",
+  "restore.note_address": "Adresse",
+  "restore.note_query": "Abfrage {n}",
   "restore.note_agent": "Gast-Agent",
   "restore.note_decimal": ",",
   "restore.note_reported_at": "meldete {ips} {t} nach dem Start (Abfrage {n})",

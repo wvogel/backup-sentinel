@@ -768,6 +768,8 @@
   "restore.live_agent_silent": "Guest agent reports no address",
   "restore.live_agent_reported": "Guest agent reports an address",
   "restore.discard_passed": "Delete passed run: this VM passed again later in the same month",
+  "restore.note_address": "Address",
+  "restore.note_query": "query {n}",
   "restore.note_agent": "Agent",
   "restore.note_decimal": ".",
   "restore.note_reported_at": "reported {ips} {t} after the start (query {n})",

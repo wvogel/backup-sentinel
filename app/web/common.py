@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -145,6 +146,7 @@ def restore_status_card(run: dict) -> dict | None:
         return None
     head = t(f"cluster.result_{status}") if status in ("passed", "limited", "failed") else t(f"restore.result_{status}")
     card: dict = {"status": status, "icon": _CARD_ICONS[status], "head": head, "error": "", "rows": [], "notes": []}
+    card.update(_card_headline(run, status, head))
     if checks.get("error"):
         card["error"] = localize(str(checks["error"]), t)
         return card
@@ -156,14 +158,23 @@ def restore_status_card(run: dict) -> dict | None:
         if "arp" in r:
             found.append(("ARP", "ARP", bool(r.get("arp"))))
         found += [(f":{port}", f"TCP {port}", bool(ok)) for port, ok in (r.get("ports") or {}).items()]
+        # In the order they answered: what answered first stands first, what never answered last.
+        found.sort(key=lambda f: (not f[2], v if isinstance(v := times.get(f[1]), (int, float)) else float("inf")))
         chips = [
             {"label": label, "ok": ok, "since": fmt_since(times.get(key)) if ok else ""} for label, key, ok in found
         ]
-        card["rows"].append({"ip": ip, "chips": chips, "alive": any(ch["ok"] for ch in chips)})
+        card["rows"].append({"ip": ip, "chips": chips, "alive": any(ch["ok"] for ch in chips), "show_ip": True})
     # An address nothing answered on (the fallback beside the guest's real one) says nothing once another
     # answered; with no answer at all the rows stay: they are what was tried.
     if any(row["alive"] for row in card["rows"]):
         card["rows"] = [row for row in card["rows"] if row["alive"]]
+    agent = checks.get(AGENT_NOTE)
+    address, agent = _address_note(agent if isinstance(agent, str) else "")
+    if address:
+        card["notes"].append({"label": t("restore.note_address"), "warn": False, **address})
+        # One address, and the note names it: the row of chips needs no address of its own.
+        if len(card["rows"]) == 1 and address.get("mono") and card["rows"][0]["ip"] == address["lines"][0]:
+            card["rows"][0]["show_ip"] = False
     for key, label, warn in (
         (AGENT_NOTE, t("restore.note_agent"), False),
         (DNS_NOTE, "DNS", False),
@@ -171,10 +182,81 @@ def restore_status_card(run: dict) -> dict | None:
         (EFI_NOTE, "EFI", True),
         (ACTIVITY_NOTE, "VM", False),
     ):
-        said = checks.get(key)
+        said = agent if key == AGENT_NOTE else checks.get(key)
         if isinstance(said, str) and said:
-            card["notes"].append({"label": label, "lines": localize(said, t).split("; "), "warn": warn})
+            # With a "; " in front, so a part that followed the address ("; last answer: …") is still put into words.
+            lines = [x for x in localize("; " + said, t).split("; ") if x]
+            card["notes"].append({"label": label, "lines": lines, "warn": warn})
     return card if card["rows"] or card["notes"] else None
+
+
+_HEARD = re.compile(
+    r"address heard on the sandbox network \(ARP\): (?P<ips>[0-9.:, ()VLAN]+?)(?: (?P<t>\d+(?::\d\d){1,2}|\d+ s) after the start)?$"
+)
+_REPORTED = re.compile(
+    r"reported (?P<ips>[0-9a-f.:, ]+?)(?: (?P<t>\d+(?::\d\d){1,2}|\d+ s) after the start)? \(query (?P<n>\d+)\)$"
+)
+
+
+def _note_seconds(said: str | None) -> float:
+    if not said:
+        return float("inf")
+    if said.endswith(" s"):
+        return float(said[:-2])
+    total = 0
+    for part in said.split(":"):
+        total = total * 60 + int(part)
+    return float(total)
+
+
+def _address_note(note: str) -> tuple[dict | None, str]:
+    """Where the guest's address came from, out of the agent note the worker kept: what was heard on the
+    sandbox network (ARP) and what the guest agent reported, in the order they came. One address from every
+    source: the address, then the sources with their times ({"lines", "mono": True}); else one line per
+    source. Returns that and the rest of the note (what the agent said beyond an address)."""
+    sources: list[tuple[float, str, str, str]] = []
+    rest: list[str] = []
+    for part in note.split("; ") if note else []:
+        heard, reported = _HEARD.match(part), _REPORTED.match(part)
+        if heard:
+            sources.append((_note_seconds(heard["t"]), "ARP", heard["ips"], heard["t"] or ""))
+        elif reported:
+            when = " ".join(x for x in (reported["t"] or "", f"({t('restore.note_query', n=reported['n'])})") if x)
+            sources.append((_note_seconds(reported["t"]), t("restore.note_agent"), reported["ips"], when))
+        else:
+            rest.append(part)
+    if not sources:
+        return None, note
+    sources.sort(key=lambda x: x[0])
+    if len({ips for _, _, ips, _ in sources}) == 1:
+        said = " · ".join(" ".join(x for x in (label, when) if x) for _, label, _, when in sources)
+        return {"lines": [sources[0][2], said], "mono": True}, "; ".join(rest)
+    lines = [" ".join(x for x in (label, ips, when) if x) for _, label, ips, when in sources]
+    return {"lines": lines, "mono": False}, "; ".join(rest)
+
+
+def _card_headline(run: dict, status: str, word: str) -> dict:
+    """The card's headline: the guest ("NAME (100)") and its cluster, and at the right the size, the pace of
+    the data copy (bytes copied by its seconds: the average over the whole restore) and how long the whole
+    test took. `word` (the result in a word) only where the result is not a plain pass; without a name the
+    card keeps the word as its headline."""
+    name = str(run.get("vm_name") or "").strip()
+    if not name:
+        return {}
+    if run.get("vmid_src"):
+        name = f"{name} ({run['vmid_src']})"
+    meta: list[str] = []
+    if run.get("disk_bytes"):
+        meta.append(format_size_disk(run["disk_bytes"]))
+    meta += [p["rate_text"] for p in restore_phase_timings(run) if p.get("rate_text")]
+    if run.get("duration_seconds"):
+        meta.append(_clock(run["duration_seconds"]))
+    return {
+        "name": name,
+        "word": "" if status == "passed" else word,
+        "cluster": str(run.get("cluster_name") or ""),
+        "meta": meta,
+    }
 
 
 def _clock(seconds: float) -> str:

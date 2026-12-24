@@ -804,6 +804,18 @@ window.copyText = copyText;
   }
   // The headline's mark and colour: said by the element (`data-tooltip-tone`), else by what the text says.
   const TONES = { ok: "✓", warn: "!", bad: "✕", info: "i" };
+  // The headline's mark: an outlined circle with the tone's sign, drawn in the tone's colour.
+  const SIGNS = {
+    ok: "M8.4 12.3l2.4 2.4 4.8-5.2",
+    warn: "M12 7.6v5.6M12 16.2v.2",
+    bad: "M9 9l6 6M15 9l-6 6",
+    info: "M12 11v5.4M12 7.8v.2",
+  };
+  function sign(tone) {
+    const mark = el("tip-icon");
+    mark.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="${SIGNS[tone] || SIGNS.info}"/></svg>`;
+    return mark;
+  }
   function toneOf(target, body) {
     const said = target.dataset.tooltipTone;
     if (said in TONES) return said;
@@ -883,7 +895,7 @@ window.copyText = copyText;
     tip.dataset.tone = title ? tone : "";
     if (title) {
       const band = el("tip-head");
-      band.append(el("tip-icon", TONES[tone]), el("tip-title", title));
+      band.append(sign(tone), el("tip-title", title));
       tip.append(band);
     }
     if (body.childNodes.length) tip.append(body);
