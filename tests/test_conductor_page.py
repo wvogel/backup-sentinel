@@ -530,7 +530,8 @@ class ConductorPageTestCase(unittest.TestCase):
         db.set_conductor_cluster(other, default_storage="pbs-x")
         html = self.page(ADMIN)
         tip = "Duplicate VM ID: twin vm/100 (B) uses the same group in pbs-a | store-a. It is pruned by the stricter rule."
-        self.assertIn(f'<span class="conductor-warn" role="img" aria-label="{tip}" data-tooltip="{tip}">',
+        head = "vm100 vm/100 ‖ node-a ‖ "  # the headline in parts: the guest and its node
+        self.assertIn(f'<span class="conductor-warn" role="img" aria-label="{tip}" data-tooltip-title="{head}" data-tooltip="{tip}">',
                       self.row(html, 100))  # fmt: skip
         self.assertNotIn("Duplicate VM ID", self.row(html, 101))
         # the readiness list says the same, as a note (never "missing"), for this cluster's guest only

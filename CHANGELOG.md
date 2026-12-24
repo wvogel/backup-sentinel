@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.74.0] - 2026-12-24
+
+### Changed
+
+- **A guest whose backup is switched off gets no warning for an old verify.** Nothing new comes for a retired guest, so "not verified for 30 days" no longer applies to it; a failed verify still counts.
+- **A running task without a reported progress says nothing about it**: the line "no progress reported yet" is gone.
+- **More tooltips with the headline in parts**: the TLS lock (certificate, host and port, state at the right), and in the guest list the plan's warning sign and its note.
+
 ## [v4.73.0] - 2026-12-24
 
 ### Fixed

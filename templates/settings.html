@@ -9,7 +9,7 @@
 {% macro tls_icon(tls) -%}
 {%- set state = 'changed' if tls.seen_fingerprint else ('ok' if tls.source else 'unknown') %}
 {%- set tip -%}
-{{ t('settings.tls_tip_title') }} · {{ tls.host }}:{{ tls.port }}
+{{ t('settings.tls_tip_title') }} ‖ {{ tls.host }}:{{ tls.port }} ‖ {{ t('settings.tls_state_' ~ state) }}
 {%- if tls.source %}&#10;{{ t('settings.tls_source_' ~ tls.source|replace('-', '_')) }} · {{ tls.pinned_at|datetime_local }}&#10;SHA-256{% for line in tls.fingerprint_lines %}&#10;{{ line }}{% endfor %}{% else %}&#10;{{ t('settings.tls_unknown') }}{% endif %}
 {%- if tls.seen_fingerprint %}&#10;{{ t('settings.tls_changed', time=tls.seen_at|datetime_local) }}{% endif %}
 {%- if not tls_enforced %}&#10;{{ t('settings.tls_report_only') }}{% endif %}

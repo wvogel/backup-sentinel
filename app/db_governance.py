@@ -408,6 +408,10 @@ def _protection_status(row: dict[str, Any], now: datetime) -> tuple[str | None, 
         # share most chunks with the failed one, so "backed up" alone says nothing.
         if failed_at and (not verified_at or failed_at >= verified_at):
             verify_status = "critical"
+        elif row.get("status_backup_kind") == "none":
+            # Backup switched off on purpose (a retired guest): nothing new comes, so a verify growing old is
+            # no warning either. Only a failed one still counts (above).
+            verify_status = "ok" if verified_at else None
         elif not row["last_verified_at"] or now - row["last_verified_at"] > timedelta(days=VERIFY_MAX_AGE_DAYS):
             verify_status = "warning"
         else:

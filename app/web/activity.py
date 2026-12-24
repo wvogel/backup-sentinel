@@ -649,8 +649,6 @@ def _task_body(task: dict[str, Any], now: datetime, name: Namer | None = None, g
         eta = pbs_activity.gc_eta(task)
         if eta:
             details.append(t("activity.eta", when=_when(eta, now)))
-    if not details:
-        details.append(t("activity.no_progress"))
     if task.get("last_seconds"):
         details.append(t("activity.last_duration", duration=format_duration(task["last_seconds"])))
     return [f" • {line}" for line in details]

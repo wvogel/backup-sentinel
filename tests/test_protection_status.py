@@ -39,6 +39,12 @@ class VerifyStatusTests(unittest.TestCase):
     def test_old_successful_verify_is_a_warning(self) -> None:
         self.assertEqual(verify_status(last_verified_at=NOW - timedelta(days=31)), "warning")
 
+    def test_a_guest_with_backup_switched_off_gets_no_warning_for_an_old_verify(self) -> None:
+        off = {"status_backup_kind": "none"}
+        self.assertEqual(verify_status(last_verified_at=NOW - timedelta(days=31), **off), "ok")
+        self.assertIsNone(verify_status(**off))  # never verified, and nothing new comes
+        self.assertEqual(verify_status(verify_failed_at=NOW - timedelta(days=2), **off), "critical")
+
     def test_recent_successful_verify_is_ok(self) -> None:
         self.assertEqual(verify_status(last_verified_at=NOW - timedelta(days=1)), "ok")
 

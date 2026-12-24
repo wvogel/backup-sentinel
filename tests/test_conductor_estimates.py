@@ -150,7 +150,7 @@ def test_a_running_verify_without_a_pace_in_its_log_shows_the_guess_by_size(monk
     assert activity.task_lines(one, NOW, False, guess=activity._guesser(5))[1:] == [" • ≈ done 21:30"]
     late = task | {"started": NOW - timedelta(hours=3)}
     assert "takes longer than estimated" in activity.task_lines(late, NOW, False, guess=activity._guesser(5))[1]
-    assert activity.task_lines(task, NOW, False)[1:] == [" • no progress reported yet"]  # nothing to guess from
+    assert activity.task_lines(task, NOW, False)[1:] == []  # nothing to guess from
 
 
 def test_every_running_verify_and_first_pull_is_guessed_again_by_size(monkeypatch) -> None:

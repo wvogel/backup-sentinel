@@ -1111,7 +1111,6 @@
   "activity.gc_processed": "{pct} %",
   "activity.pull_archive": "zieht {disk} · seit {when}",
   "activity.pull_done": "✓ {disk} · {size} · {rate}",
-  "activity.no_progress": "noch kein Fortschritt gemeldet",
   "activity.last_duration": "letzter Lauf dauerte {duration}",
   "activity.vv_count": "§ Volumes · {done} von {total} geprüft",
   "activity.vv_count_open": "§ Volumes · {done} geprüft",

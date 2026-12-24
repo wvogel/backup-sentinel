@@ -172,7 +172,7 @@ class ViewTests(unittest.TestCase):
         self.assertEqual(lines[4], " • last run took 2 h 10 min")
         self.assertEqual(lines[6], " • Phase 1 (mark used chunks) · 18 % · 2,160 of 12,000 index files")
         self.assertIn("§§ Verify job v-daily · store-a ‖ ", view["tooltip"])
-        self.assertIn("no progress reported yet", view["stores"]["store-b"]["tooltip"])
+        self.assertNotIn("no progress", view["stores"]["store-b"]["tooltip"])  # nothing known: no line for it
 
     def gc(self, **progress):
         return task(
