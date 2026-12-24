@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.77.0] - 2026-12-24
+
+### Added
+- **A running restore test shows when it would end.** In the run tab the test's bar goes on dotted to its
+  expected end, and its tooltip says how far the copy is and the end: counted from the copy's own pace so
+  far plus the time the last tests took after their copy; after the copy from that time alone; at the
+  latest the end of the checks' window. Before the copy has made progress no end is named.
+
 ## [v4.76.1] - 2026-12-24
 
 ### Changed

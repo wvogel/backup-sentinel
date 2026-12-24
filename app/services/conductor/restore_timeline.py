@@ -5,7 +5,8 @@
 
 - "planned": one bar per wait — from a gate row saying "wait" to the run's next gate row, its start, its
   end (dequeued) or now; a row saying "may start" is an instant tick.
-- "ran": one bar per restore run of the cluster's guests in the window (running ones until now).
+- "ran": one bar per restore run of the cluster's guests in the window (running ones until now, with the
+  end they are expected to reach).
 - "rows": the gate's rows in the shape `timeline_view._table` takes, without the scheduled tests that wait
   (dozens at a time for one datastore; what waits its turn is listed for no other task either).
 """
@@ -92,6 +93,56 @@ def _guest_label(run: Mapping[str, Any] | None, group: str) -> tuple[str, str]:
     return (name, group) if name else (group, "")
 
 
+AFTER_COPY = ("finalizing", "network", "booting", "probing")  # the phases of a test after its data is copied
+
+
+def after_copy_seconds(timings: Iterable[Mapping[str, Any]]) -> int | None:
+    """How long a test takes after its copy (network, boot, checks): the median of the tests given
+    (`db_conductor_restore.recent_phase_timings`); None when none of them tells."""
+    took = sorted(
+        sum(v for p in AFTER_COPY if isinstance(v := one.get(p), (int, float)) and not isinstance(v, bool))
+        for one in timings
+        if any(isinstance(one.get(p), (int, float)) for p in AFTER_COPY)
+    )
+    return int(took[len(took) // 2]) if took else None
+
+
+def _mark(run: Mapping[str, Any], phases: Iterable[str]) -> datetime | None:
+    """When the run entered the first of `phases` (its `phase_marks`, [[phase, iso time], ...])."""
+    for mark in run.get("phase_marks") or []:
+        if isinstance(mark, (list, tuple)) and len(mark) == 2 and mark[0] in phases:
+            try:
+                at = datetime.fromisoformat(str(mark[1]))
+            except ValueError:
+                return None
+            return at if at.tzinfo else at.replace(tzinfo=UTC)
+    return None
+
+
+def expected_end(run: Mapping[str, Any], now: datetime, tail: int | None) -> tuple[datetime, str] | None:
+    """When a running test would end, and what that is counted from: "pace" - the copy by its own pace so far
+    (elapsed x rest / done) plus `tail`, the time earlier tests took after their copy; "guess" - after the
+    copy, its end plus `tail`; "latest" - the end of the checks' window, when nothing else tells (the test
+    ends earlier once every check is green). None before the copy has made progress: nothing is measured."""
+    phase = run.get("phase") or "restoring"
+    window = run.get("probe_ends_at")
+    window = window if isinstance(window, datetime) and window > now else None
+    if phase == "restoring":
+        pct = int(run.get("percent") or 0)
+        begun = _mark(run, ("restoring",)) or run.get("started_at")
+        if not isinstance(begun, datetime) or not 0 < pct < 100 or now <= begun:
+            return None
+        copied = now + (now - begun) * (100 - pct) / pct
+        return copied + timedelta(seconds=tail or 0), "pace"
+    if phase not in AFTER_COPY:
+        return None
+    copied = _mark(run, AFTER_COPY)
+    guess = copied + timedelta(seconds=tail) if copied is not None and tail is not None else None
+    if guess is not None and guess > now:
+        return (min(guess, window), "guess") if window else (guess, "guess")
+    return (window, "latest") if window else None
+
+
 def shape(
     rows: Iterable[Mapping[str, Any]],
     runs: Iterable[Mapping[str, Any]],
@@ -101,8 +152,10 @@ def shape(
     names: Mapping[str, str],
     tz: tzinfo,
     guests: Mapping[int, str] | None = None,
+    tail: int | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
-    """The lane's bar sources and the table rows (see the module docstring). A wait ends with the next
+    """The lane's bar sources and the table rows (see the module docstring). `tail`: `after_copy_seconds`,
+    for a running test's expected end. A wait ends with the next
     decision for its run or the run's start or end; a wait whose run was deleted, or is no longer queued,
     ended unseen and is shown at its moment only, never as "still waiting". `guests`: vmid -> name, for the
     rows of a deleted run."""
@@ -214,9 +267,20 @@ def shape(
         grp = f"{kind}/{run['vmid']}"
         guest, group = _guest_label(run, grp)
         ok = None if finished is None else _OK.get(str(run.get("result") or ""))
+        guess = expected_end(run, now, tail) if finished is None else None
+        live: list[str] = []
         if finished is None:
             times = t("conductor.rt_range_running", start=_clock(started, tz, True))
             result = ""
+            phase = t(f"restore.phase_{run.get('phase') or 'restoring'}")
+            pct = int(run.get("percent") or 0)
+            if (run.get("phase") or "restoring") == "restoring" and pct > 0:
+                live.append(t("conductor.rt_restore_state", pct=min(100, pct), phase=phase))
+            else:
+                live.append(t("conductor.rt_restore_phase", phase=phase))
+            if guess is not None:
+                other_day = guess[0].astimezone(tz).date() != now.astimezone(tz).date()
+                live.append(t(f"conductor.rt_restore_end_{guess[1]}", when=_clock(guess[0], tz, other_day)))
         else:
             same = finished.astimezone(tz).date() == started.astimezone(tz).date()
             times = f"{_clock(started, tz, True)} – {_clock(finished, tz, not same)}"
@@ -227,7 +291,7 @@ def shape(
             where = place(names.get(host) or names.get(host.lower()) or host, run["source_datastore"])
         took = format_duration(max(0, int((finished - started).total_seconds()))) if finished is not None else ""
         subject = f"{t('conductor.restore_gate.what')} · {guest}" + (f" {group}" if group else "")
-        lines = [" ‖ ".join((subject, where, took)), times]
+        lines = [" ‖ ".join((subject, where, took)), times, *live]
         if result:
             lines.append(result)
         ran.append(
@@ -237,6 +301,7 @@ def shape(
                 "guest": guest if group else None,
                 "start": started,
                 "end": finished,
+                "expected_end": guess[0] if guess else None,
                 "ok": ok,
                 "ours": False,
                 "tip": "\n".join(lines),
@@ -259,8 +324,10 @@ def load(
     runs = db_conductor_restore.cluster_runs_between(cluster_id, since, until, ids)
     from app.services.conductor import guest_names
 
+    running = any(r.get("started_at") is not None and r.get("finished_at") is None for r in runs)
+    tail = after_copy_seconds(db_conductor_restore.recent_phase_timings()) if running else None
     return shape(
-        rows, runs, since, until, now, names, tz or ZoneInfo(DEFAULT_TIMEZONE), guest_names.of_cluster(cluster_id)
+        rows, runs, since, until, now, names, tz or ZoneInfo(DEFAULT_TIMEZONE), guest_names.of_cluster(cluster_id), tail
     )
 
 

@@ -77,7 +77,8 @@ def cluster_runs_between(cluster_id: int, since: Any, until: Any, ids: list[int]
     with connect() as conn, conn.cursor() as cur:
         cur.execute(
             "SELECT r.id, r.vm_id, v.vmid, v.guest_type, v.name AS vm_name, r.status, r.result, r.trigger,"
-            " r.queued_at, r.started_at, r.finished_at, r.source_pbs, r.source_datastore, r.source_namespace"
+            " r.queued_at, r.started_at, r.finished_at, r.source_pbs, r.source_datastore, r.source_namespace,"
+            " r.phase, r.percent, r.phase_marks, r.probe_ends_at"
             " FROM restore_runs r JOIN vms v ON v.id = r.vm_id WHERE v.cluster_id = %s"
             " AND (r.status = 'queued' OR r.id = ANY(%s) OR (r.started_at IS NOT NULL AND r.started_at < %s"
             " AND (r.finished_at IS NULL OR r.finished_at >= %s)))"
@@ -85,3 +86,15 @@ def cluster_runs_between(cluster_id: int, since: Any, until: Any, ids: list[int]
             (cluster_id, list(ids or []), until, since),
         )
         return [dict(row) for row in cur.fetchall()]
+
+
+def recent_phase_timings(limit: int = 20) -> list[dict[str, Any]]:
+    """The per-phase seconds of the last restore tests that ran to their end (newest first): what a running
+    test's time after its copy is estimated from (restore_timeline.after_copy_seconds)."""
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT phase_timings FROM restore_runs WHERE result IN ('passed', 'limited')"
+            " AND phase_timings ? 'restoring' ORDER BY finished_at DESC NULLS LAST LIMIT %s",
+            (limit,),
+        )
+        return [row["phase_timings"] for row in cur.fetchall() if isinstance(row["phase_timings"], dict)]

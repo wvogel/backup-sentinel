@@ -79,6 +79,51 @@ class Texts(unittest.TestCase):
 
 
 class RestoreLaneTests(Texts):
+    def test_a_running_test_says_how_far_it_is_and_when_it_would_end(self):
+        started = NOW - timedelta(minutes=62)
+        copying = run(started=started, status="running") | {
+            "phase": "restoring",
+            "percent": 25,
+            "phase_marks": [
+                ["helper", (started).isoformat()],
+                ["restoring", (NOW - timedelta(minutes=60)).isoformat()],
+            ],
+            "probe_ends_at": None,
+        }
+        # 60 min for a quarter: three more hours of copy, then what earlier tests took after theirs (10 min)
+        (ran,) = rt.shape([], [copying], SINCE, UNTIL, NOW, NAMES, BERLIN, tail=600)["ran"]
+        self.assertEqual(ran["expected_end"], NOW + timedelta(minutes=190))
+        self.assertEqual(
+            ran["tip"].split("\n")[2:],
+            ["Stand: ⟦25 run⟧ 25 % · Wiederherstellen", "Fertig: ≈ 29.11. 00:10 (hochgerechnet)"],
+        )
+        lane = next(lane for lane in box({"planned": [], "ran": [ran], "rows": []})["lanes"] if lane["id"] == "restore")
+        self.assertTrue(lane["rows"][0]["bars"][0]["guess_w"])  # the rest of it, dotted after the bar
+        # nothing copied yet: nothing measured, no end named
+        idle = copying | {"percent": 0}
+        (ran,) = rt.shape([], [idle], SINCE, UNTIL, NOW, NAMES, BERLIN, tail=600)["ran"]
+        self.assertIsNone(ran["expected_end"])
+        self.assertEqual(ran["tip"].split("\n")[2:], ["Phase: Wiederherstellen"])
+        # after the copy: its end plus what earlier tests took; never later than the checks' window
+        booting = copying | {
+            "phase": "booting",
+            "percent": 100,
+            "phase_marks": copying["phase_marks"] + [["network", (NOW - timedelta(minutes=4)).isoformat()]],
+        }
+        (ran,) = rt.shape([], [booting], SINCE, UNTIL, NOW, NAMES, BERLIN, tail=600)["ran"]
+        self.assertEqual(ran["expected_end"], NOW + timedelta(minutes=6))
+        self.assertEqual(ran["tip"].split("\n")[2:], ["Phase: Hochfahren", "Fertig: ≈ 21:06 (wie die letzten Tests)"])
+        late = booting | {"phase": "probing", "probe_ends_at": NOW + timedelta(minutes=3)}
+        (ran,) = rt.shape([], [late], SINCE, UNTIL, NOW, NAMES, BERLIN, tail=120)["ran"]
+        self.assertEqual(ran["expected_end"], NOW + timedelta(minutes=3))
+        self.assertEqual(ran["tip"].split("\n")[-1], "Fertig: spätestens 21:03")
+
+    def test_the_time_after_the_copy_is_the_median_of_the_tests_that_tell(self):
+        timings = [{"restoring": 900, "network": 20, "booting": 100, "probing": 60}, {"restoring": 50}]
+        timings += [{"restoring": 5, "booting": 30, "probing": None}, {"restoring": 5, "network": 400}]
+        self.assertEqual(rt.after_copy_seconds(timings), 180)
+        self.assertIsNone(rt.after_copy_seconds([{"restoring": 50}]))
+
     def test_a_held_run_draws_a_wait_span_until_it_starts(self):
         wait_at, start_at = NOW - timedelta(hours=2), NOW - timedelta(minutes=50)
         started = start_at + timedelta(minutes=1)
