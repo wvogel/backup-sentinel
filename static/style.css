@@ -154,7 +154,6 @@ aside {
   z-index: 20;
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 12px;
   min-height: 34px;
   width: 100vw;
@@ -246,6 +245,9 @@ aside {
   gap: 8px;
   flex-wrap: wrap;
 }
+/* The main areas stand at the left, beside the name; everything else at the right end. */
+.topnav-areas { flex-wrap: nowrap; margin: 0 auto 0 10px; }
+.topbar-actions { margin-left: auto; }
 
 .logout-link,
 .header-nav-area,
@@ -1107,7 +1109,30 @@ pre {
   border-color: var(--accent);
 }
 
-.settings-tabs { margin-bottom: var(--gap); }
+/* The tabs of a page (cluster, settings): words on a line, the open one in the accent colour with a bar
+   under it. The node filter below keeps its buttons. */
+.settings-tabs { gap: 2px 22px; margin-bottom: var(--gap); border-bottom: 1px solid var(--line); }
+.settings-tabs .node-filter-button,
+.settings-tabs .node-filter-button:hover {
+  margin-bottom: -1px;
+  padding: 4px 1px 7px;
+  color: var(--muted);
+  background: none;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+}
+.settings-tabs .node-filter-button:hover { color: var(--ink); }
+.settings-tabs .node-filter-button.is-active,
+html[data-theme="dark"] .settings-tabs .node-filter-button.is-active {
+  color: var(--accent-fill, var(--accent));
+  background: none;
+  border-bottom-color: currentColor;
+}
+.settings-tabs .node-filter-button.is-active .tab-marker { background: var(--warn); }
+.settings-tabs .node-filter-button.is-active .tab-marker-pve,
+html[data-theme="dark"] .settings-tabs .node-filter-button.is-active .tab-marker-pve { background: var(--warn); color: #141450; }
+.settings-tabs .node-filter-button.is-active .tab-marker-maint { background: none; }
 .settings-tab-panel[hidden] { display: none; }
 /* A tab that needs attention (cluster page): a small dot after its label. */
 .node-filter-button .tab-marker {
@@ -4355,9 +4380,8 @@ html[data-theme="dark"] .space-dialog {
 }
 .vm-section > legend {
   padding: 0 8px;
-  font-size: 0.72rem;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+  font-size: 0.8rem;
+  font-weight: 500;
   color: var(--muted);
 }
 /* A guest's backup settings (its expanded row): the four choices in one row (two, then one, as
@@ -5010,10 +5034,8 @@ fieldset.rhost-graph { height: 58px; width: 100%; }
 }
 .dash-section > legend {
   padding: 0 8px;
-  font-size: 0.72rem;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+  font-size: 0.8rem;
+  font-weight: 500;
   color: var(--muted);
 }
 /* A box whose content starts with its own bordered sub-boxes (settings →

@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.70.0] - 2026-12-24
+
+### Changed
+
+- **The main menu stands at the left, beside the name.** Backup, Restore and Reports follow the name; notifications, settings, language, theme and sign-out stay at the right end.
+- **A page's tabs are words on a line.** The tabs of the cluster page and of the settings are no longer buttons: the open one is in the accent colour with a bar under it. The node filter keeps its buttons.
+- **Box headings are in normal case**, no longer in small capitals.
+
 ## [v4.69.0] - 2026-12-24
 
 ### Changed
