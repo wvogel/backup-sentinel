@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.75.1] - 2026-12-24
+
+### Fixed
+
+- **The PBS mark on the overview no longer repeats the PBS's name** under its tooltip's headline, as on the cluster page since v4.73.0.
+
 ## [v4.75.0] - 2026-12-24
 
 ### Changed
