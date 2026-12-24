@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.76.1] - 2026-12-24
+
+### Changed
+- **The compact plan mark says a guest's own retention like the retention mark does.** Below the backup
+  target, and below the offsite target, stand the guest's own values and the default they replace as two
+  short rows, in place of long sentences that repeated the place.
+
 ## [v4.76.0] - 2026-12-24
 
 ### Changed

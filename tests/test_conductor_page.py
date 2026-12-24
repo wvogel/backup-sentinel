@@ -476,7 +476,7 @@ class ConductorPageTestCase(unittest.TestCase):
         db.set_conductor_namespace("pbs-a.example.de", "store-a", "", {"keep-daily": 14}, None)
         db.upsert_guest_conductor(self.ids[100], c_retention={"keep-daily": 7, "keep-monthly": 2})
         html = self.page(ADMIN)
-        tip = "Own retention: 7 daily · 2 monthly\nDefault pbs-a | store-a: 14 daily"
+        tip = "Own: 7 daily · 2 monthly\nDefault: 14 daily"
         # the mark: the guest and the place in the headline, own and default as rows below
         self.assertEqual(self.marks(html, 100), ["Own: 7 daily · 2 monthly\nDefault: 14 daily"])
         row = self.row(html, 100)
@@ -1054,11 +1054,19 @@ class PlanTooltipLines(unittest.TestCase):
 
         set_language("en")
         self.addCleanup(set_language, "de")
-        self.assertEqual(_plan_tip(self.plan(), None, []), "Backup: pbs-a")
+        self.assertEqual("\n".join(_plan_tip(self.plan(), None, [])), "Backup: pbs-a")
         self.assertEqual(
-            _plan_tip(self.plan(cadence="weekly"), "pbs-c | store-c", []),
+            "\n".join(_plan_tip(self.plan(cadence="weekly"), "pbs-c | store-c", [])),
             "Backup: pbs-a · weekly\nOffsite: pbs-c | store-c",
         )
         set_language("de")
-        self.assertEqual(_plan_tip(self.plan(), "pbs-c | store-c", []), "Backup: pbs-a\nOffsite: pbs-c | store-c")
-        self.assertEqual(_plan_tip(self.plan(backup=False), None, []), "kein Backup")
+        self.assertEqual(
+            "\n".join(_plan_tip(self.plan(), "pbs-c | store-c", [])), "Backup: pbs-a\nOffsite: pbs-c | store-c"
+        )
+        self.assertEqual("\n".join(_plan_tip(self.plan(backup=False), None, [])), "kein Backup")
+        # a retention of the guest's own stands below the place it applies to
+        own, off = {"place": "", "text": "Eigen: 7 tägliche"}, {"place": "", "text": "Eigen: 2 letzte"}
+        self.assertEqual(
+            _plan_tip(self.plan(), "pbs-c | store-c", [], own, off),
+            ["Backup: pbs-a", "Eigen: 7 tägliche", "Offsite: pbs-c | store-c", "Eigen: 2 letzte"],
+        )

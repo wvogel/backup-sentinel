@@ -196,14 +196,12 @@ def _guest_plans(
             conflict = proposed["conflict"] or [proposed["storage"] or "–"]
         offsite = _side(names, route["dst_host"], route["dst_store"], route["dst_ns"]) if route else None
         # A retention of the guest's own is marked as such, also when it equals the default (operator's decision).
-        keep_tip = keep_offsite_tip = keep_mark = keep_offsite_mark = None
+        keep_mark = keep_offsite_mark = None
         if plan.backup and plan.retention_override:
             default = ((keep or {}).get(plan.storage or "") or {}).get(plan.cadence)
-            keep_tip = _keep_tip("conductor.keep_tip", plan.retention_override, default)
             keep_mark = _keep_mark(plan.retention_override, default)
         if plan.backup and route and plan.retention_offsite_override:
             default = ((keep_offsite or {}).get(str(route["id"])) or {}).get(plan.storage or "")
-            keep_offsite_tip = _keep_tip("conductor.keep_tip_offsite", plan.retention_offsite_override, default)
             keep_offsite_mark = _keep_mark(plan.retention_offsite_override, default)
         shared_tip = (shared or {}).get(row["vmid"]) if plan.backup else None
         plans[row["vmid"]] = {
@@ -216,7 +214,7 @@ def _guest_plans(
             "conflict": conflict,
             "muted": not own,
             "tip": "\n".join(
-                x for x in (_plan_tip(plan, offsite, conflict), keep_tip, keep_offsite_tip, shared_tip) if x
+                x for x in (*_plan_tip(plan, offsite, conflict, keep_mark, keep_offsite_mark), shared_tip) if x
             ),
             "keep_mark": keep_mark,
             "keep_offsite_mark": keep_offsite_mark,
@@ -225,14 +223,21 @@ def _guest_plans(
     return plans
 
 
-def _plan_tip(plan: Any, offsite: str | None, conflict: list[str]) -> str:
-    """The whole plan as text (the compact form of the cell shows nothing else): `Backup: <target> · <cadence>`,
-    and on a second line `Offsite: <offsite target>` when the guest has one. Lines are joined by a newline
-    (the tooltip shows them as lines; labels read them separated by ". ")."""
+def _plan_tip(
+    plan: Any,
+    offsite: str | None,
+    conflict: list[str],
+    keep: Mapping[str, str] | None = None,
+    keep_offsite: Mapping[str, str] | None = None,
+) -> list[str]:
+    """The whole plan as lines (the compact form of the cell shows nothing else): `Backup: <target> · <cadence>`,
+    below it the guest's own retention there and the default it replaces (`_keep_mark`, when it has one), then
+    `Offsite: <offsite target>` with the same below. The tooltip shows them as rows "name: value"; labels read
+    them separated by ". "."""
     if conflict:
-        return t("conductor.conflict_tip", storages=", ".join(conflict))
+        return [t("conductor.conflict_tip", storages=", ".join(conflict))]
     if not plan.backup:
-        return t("conductor.no_backup")
+        return [t("conductor.no_backup")]
     parts = [plan.storage or "–"]
     if plan.cadence == "weekly":
         parts.append(t("conductor.weekly"))
@@ -243,9 +248,13 @@ def _plan_tip(plan: Any, offsite: str | None, conflict: list[str]) -> str:
     if plan.problem:
         first += f" · {t('conductor.problem_' + plan.problem)}"
     lines = [first]
+    if keep:
+        lines.append(keep["text"])
     if offsite:
         lines.append(t("conductor.tip_offsite", target=offsite))
-    return "\n".join(lines)
+    if offsite and keep_offsite:
+        lines.append(keep_offsite["text"])
+    return lines
 
 
 def _gc_times() -> dict[tuple[str, str], dict[str, Any]]:
@@ -614,20 +623,10 @@ def keep_words(keep: Mapping[str, int] | None) -> str:
     return " · ".join(f"{keep[k]} {t('conductor.' + k)}" for k in KEEP_KEYS if (keep or {}).get(k))
 
 
-def _keep_tip(key: str, own: Mapping[str, int], default: Mapping[str, Any] | None) -> str:
-    """The tooltip of the mark for a guest's own retention: its values, then the default they replace and
-    where that applies ("PBS | datastore | namespace"); under "do not prune" that they have no effect."""
-    first = t(key, own=keep_words(own))
-    if not default:
-        return first
-    if default["no_prune"]:
-        return f"{first}\n{t('conductor.keep_tip_no_prune', place=default['place'])}"
-    return f"{first}\n{t('conductor.keep_tip_default', place=default['place'], keep=keep_words(default['keep']))}"
-
-
 def _keep_mark(own: Mapping[str, int], default: Mapping[str, Any] | None) -> dict[str, str]:
-    """The same for the mark itself, in parts: `place` for the tooltip's headline ("PBS | datastore |
-    namespace", "" when no default is known), `text` as rows "name: value" (own, then the default)."""
+    """The mark for a guest's own retention, in parts: `place` for the tooltip's headline ("PBS | datastore |
+    namespace", "" when no default is known), `text` as rows "name: value" (own, then the default it replaces;
+    under "do not prune" that the values have no effect)."""
     rows = [t("conductor.keep_own", own=keep_words(own))]
     if default and default["no_prune"]:
         rows.append(t("conductor.keep_no_prune"))
