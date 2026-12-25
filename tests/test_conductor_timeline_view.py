@@ -243,7 +243,7 @@ class PositionTests(ViewTestCase):
             line, {"pve1": {tv.PAD + tv.PITCH}, "pve2": {tv.PAD + 2 * tv.PITCH}, "pve3": {tv.PAD + 3 * tv.PITCH}}
         )
         self.assertEqual([b["y"] for b in bars if b["kind"] == "verify"], [tv.PAD])  # everything else on top
-        self.assertIn("Node pve1", next(b["tip"] for b in bars if b["node"] == "pve1"))
+        self.assertIn("Node: pve1", next(b["tip"] for b in bars if b["node"] == "pve1"))
         # a node's lane (dry run) keeps its plain stacking, and a backup without a known node stays with the rest
         plain = row_bars(build(data(real=[real("backup", start, start + timedelta(hours=1))])), DS, False)
         self.assertEqual([b["y"] for b in plain], [tv.PAD])
@@ -372,8 +372,9 @@ class WordsTests(ViewTestCase):
             tips[1].split("\n"),
             [
                 # the headline in parts: what and whom, from where to where, the estimated duration
-                "Backup · vm100 vm/100 ‖ pve1 → pbs-main | store-a ‖ ≈ 1 h 15 min",
-                "28.11. 15:00 – 16:15 (estimated) · 1 h 15 min",
+                "Backup · vm100 vm/100 ‖  ‖ ≈ 1 h 15 min",
+                "Time: 28.11. 15:00 – 16:15 (estimated)",
+                "Place: pve1 → pbs-main | store-a",
                 "Dry run, nothing is started: The daily backup is due.",
             ],
         )
@@ -395,7 +396,7 @@ class WordsTests(ViewTestCase):
         view = build(data(real=[real("verify", start, start + timedelta(minutes=10), ok=False)]))
         (bar,) = row_bars(view, DS, False)
         self.assertEqual(
-            bar["tip"].split("\n"), ["Verify · vm100 vm/100 ‖  ‖ 10 min", "28.11. 17:00 – 17:10", "failed"]
+            bar["tip"].split("\n"), ["Verify · vm100 vm/100 ‖  ‖ 10 min", "Time: 28.11. 17:00 – 17:10", "failed"]
         )
         self.assertIn("is-failed", bar["cls"])
 
@@ -683,7 +684,7 @@ class EmptyStateTests(ViewTestCase):
         tips = [bar["tip"] for bar in row_bars(view, DS, False)]
         # the place stands in the headline, beside what and whom
         self.assertIn(
-            "‖ pbs-main | store-a | b ‖", next(tip for tip in tips if tip.startswith("Verify")).split("\n")[0]
+            "Place: pbs-main | store-a | b", next(tip for tip in tips if tip.startswith("Verify")).split("\n")
         )
         self.assertFalse(any("pbs-main/store-a" in tip for tip in tips if tip.startswith("GC")), tips)
         where = {job["what"]: job["where"] for job in view["jobs"]}
@@ -1396,7 +1397,7 @@ class NormTests(ViewTestCase):
         self.assertIn("is-foreign", verify["cls"])
         self.assertTrue(verify["foreign"])
         # what and whom stay the headline; "foreign" stands beside it, the sentence below
-        self.assertTrue(verify["tip"].startswith("Verify · vm100 vm/100 ‖ foreign ‖"), verify["tip"])
+        self.assertIn("Not started by Backup Sentinel", verify["tip"].split("\n"), verify["tip"])
         self.assertIn("\nNot started by Backup Sentinel", verify["tip"])
         self.assertNotIn("is-foreign", gc["cls"])
         self.assertNotIn("Backup Sentinel", gc["tip"])
@@ -1618,9 +1619,9 @@ class OneTableTests(unittest.TestCase):
         rows, _ = tv._rows([aborted, self.row(id=2, kind="abort", task_id=None)], [])
         (row,) = rows
         self.assertEqual((row["kind"], row["key"], row["text"]), ("sync", "aborted", ""))
-        self.assertEqual(row["tip"], "Sync · g vm/1 ‖ a | b ‖ \nAbort sent\nEnd of the sync window")
+        self.assertEqual(row["tip"], "Sync · g vm/1 ‖  ‖ \nPlace: a | b\nAbort sent\nEnd of the sync window")
         (manual,) = tv._rows([self.row(outcome="aborted", detail="abort requested - aborting task")], [])[0]
-        self.assertEqual(manual["tip"], "Sync · g vm/1 ‖ a | b ‖ \naborted")
+        self.assertEqual(manual["tip"], "Sync · g vm/1 ‖  ‖ \nPlace: a | b\naborted")
 
     def test_a_held_row_says_why_and_is_never_cut(self) -> None:
         held = self.row(id=0, outcome="held", reason="The window is closed.", state="not started", task_id=None,
@@ -1631,7 +1632,7 @@ class OneTableTests(unittest.TestCase):
         self.assertEqual(more, 5)
         self.assertEqual(
             (rows[-1]["key"], rows[-1]["text"], rows[-1]["tip"]),
-            ("held", "The window is closed.", "Sync · g vm/1 ‖ a | b ‖ \nnot started\nThe window is closed."),
+            ("held", "The window is closed.", "Sync · g vm/1 ‖  ‖ \nPlace: a | b\nnot started\nThe window is closed."),
         )
 
 

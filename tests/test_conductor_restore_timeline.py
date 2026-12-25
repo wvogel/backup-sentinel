@@ -94,7 +94,7 @@ class RestoreLaneTests(Texts):
         (ran,) = rt.shape([], [copying], SINCE, UNTIL, NOW, NAMES, BERLIN, tail=600)["ran"]
         self.assertEqual(ran["expected_end"], NOW + timedelta(minutes=190))
         self.assertEqual(
-            ran["tip"].split("\n")[2:],
+            ran["tip"].split("\n")[3:],
             ["Stand: ⟦25 run⟧ 25 % · Wiederherstellen", "Fertig: ≈ 29.11. 00:10 (hochgerechnet)"],
         )
         lane = next(lane for lane in box({"planned": [], "ran": [ran], "rows": []})["lanes"] if lane["id"] == "restore")
@@ -103,7 +103,7 @@ class RestoreLaneTests(Texts):
         idle = copying | {"percent": 0}
         (ran,) = rt.shape([], [idle], SINCE, UNTIL, NOW, NAMES, BERLIN, tail=600)["ran"]
         self.assertIsNone(ran["expected_end"])
-        self.assertEqual(ran["tip"].split("\n")[2:], ["Phase: Wiederherstellen"])
+        self.assertEqual(ran["tip"].split("\n")[3:], ["Phase: Wiederherstellen"])
         # after the copy: its end plus what earlier tests took; never later than the checks' window
         booting = copying | {
             "phase": "booting",
@@ -112,7 +112,7 @@ class RestoreLaneTests(Texts):
         }
         (ran,) = rt.shape([], [booting], SINCE, UNTIL, NOW, NAMES, BERLIN, tail=600)["ran"]
         self.assertEqual(ran["expected_end"], NOW + timedelta(minutes=6))
-        self.assertEqual(ran["tip"].split("\n")[2:], ["Phase: Hochfahren", "Fertig: ≈ 21:06 (wie die letzten Tests)"])
+        self.assertEqual(ran["tip"].split("\n")[3:], ["Phase: Hochfahren", "Fertig: ≈ 21:06 (wie die letzten Tests)"])
         late = booting | {"phase": "probing", "probe_ends_at": NOW + timedelta(minutes=3)}
         (ran,) = rt.shape([], [late], SINCE, UNTIL, NOW, NAMES, BERLIN, tail=120)["ran"]
         self.assertEqual(ran["expected_end"], NOW + timedelta(minutes=3))

@@ -143,6 +143,12 @@ def expected_end(run: Mapping[str, Any], now: datetime, tail: int | None) -> tup
     return (window, "latest") if window else None
 
 
+def _rows(times: str, where: str) -> list[str]:
+    from app.services.conductor.timeline_view import tip_rows  # that module imports this one
+
+    return tip_rows(times, where)
+
+
 def shape(
     rows: Iterable[Mapping[str, Any]],
     runs: Iterable[Mapping[str, Any]],
@@ -205,9 +211,9 @@ def shape(
             else:
                 other_day = end.astimezone(tz).date() != start.astimezone(tz).date()
                 times = f"{_clock(start, tz, True)} – {_clock(end, tz, other_day)}"
-            # the headline in parts (static/js/common.js): what and whom, from which datastore
-            head = " ‖ ".join((f"{what} · {guest}" + (f" {group}" if group else ""), where, ""))
-            tip = "\n".join([head, times, state, reason])
+            # the headline: what and whom; when and from which datastore stand below (timeline_view.tip_rows)
+            head = " ‖ ".join((f"{what} · {guest}" + (f" {group}" if group else ""), "", ""))
+            tip = "\n".join([head, *_rows(times, where), state, reason])
             if wait and over and run is None:
                 tip += "\n" + t("conductor.restore_gate.run_gone")
             # A scheduled test that waits is no row: dozens of them wait for one datastore at a time, and the
@@ -291,7 +297,7 @@ def shape(
             where = place(names.get(host) or names.get(host.lower()) or host, run["source_datastore"])
         took = format_duration(max(0, int((finished - started).total_seconds()))) if finished is not None else ""
         subject = f"{t('conductor.restore_gate.what')} · {guest}" + (f" {group}" if group else "")
-        lines = [" ‖ ".join((subject, where, took)), times, *live]
+        lines = [" ‖ ".join((subject, "", took)), *_rows(times, where), *live]
         if result:
             lines.append(result)
         ran.append(

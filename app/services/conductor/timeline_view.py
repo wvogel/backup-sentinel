@@ -298,6 +298,16 @@ def _duration(start: datetime, end: datetime) -> str:
     return format_duration(max(0, int((end - start).total_seconds())))
 
 
+def tip_rows(times: str, place: str = "") -> list[str]:
+    """The first rows under every task's headline, the same for each kind: "Zeit: <when>" and "Ort: <where>"
+    (PBS | datastore | namespace; left out where the task has no place). The headline itself names only what
+    and whom, and at the right how long it took."""
+    rows = [t("conductor.rt_row_time", text=times)]
+    if place:
+        rows.append(t("conductor.rt_row_place", place=place))
+    return rows
+
+
 def _mean_rate(size: Any, start: datetime, end: datetime) -> float | None:
     """Bytes per second over a task's whole run; None where nothing was moved or it took no time."""
     seconds = (end - start).total_seconds()
@@ -381,9 +391,13 @@ def _decision(d: Mapping[str, Any], tz: tzinfo, words: _Names) -> dict[str, Any]
             if d["abort_reason"]
             else t("conductor.rt_aborted", time=stopped)
         )
-    # The headline in parts: what and whom, from where to where, and at the right how long it is estimated to take.
-    head = (f"{what} · {guest}" if guest else what, " → ".join(where), "≈ " + _duration(d["start"], d["end"]))
-    lines = [" ‖ ".join(head), times]
+    # The headline: what and whom, and at the right how long it is estimated to take; when and where below.
+    head = (
+        f"{what} · {guest}" if guest else what,
+        "",
+        "" if kind in INSTANT else "≈ " + _duration(d["start"], d["end"]),
+    )
+    lines = [" ‖ ".join(head), *tip_rows(times, " → ".join(where))]
     if d.get("snapshot_time") is not None and not note:  # protect / unprotect: which snapshot (under the reason)
         note = t("conductor.rt_snapshot", time=_clock(d["snapshot_time"], tz, True))
     lines.append(t("conductor.rt_tip_virtual", reason=reason))
@@ -575,22 +589,18 @@ def _active_decision(
         state = _outcome_text(outcome, (log or {}).get("reason") or detail)
     else:
         state = t("conductor.rt_state_done", result=_outcome_text(outcome, detail))
-    lines = [" ‖ ".join((f"{what} · {guest}" if guest else what, " → ".join(where), ""))]
+    took = ""
     if task is not None and not held and kind not in INSTANT:
         end = task["end"]
         if end is None:
-            lines.append(t("conductor.rt_range_running", start=_clock(d["start"], tz, True)))
+            times = t("conductor.rt_range_running", start=_clock(d["start"], tz, True))
         else:
-            lines.append(
-                t(
-                    "conductor.rt_range",
-                    start=_clock(d["start"], tz, True),
-                    end=_clock(end, tz, end.astimezone(tz).date() != d["start"].astimezone(tz).date()),
-                    duration=_duration(d["start"], end),
-                )
-            )
+            other_day = end.astimezone(tz).date() != d["start"].astimezone(tz).date()
+            times = f"{_clock(d['start'], tz, True)} – {_clock(end, tz, other_day)}"
+            took = _duration(d["start"], end)
     else:
-        lines.append(_clock(d["decided_at"], tz, True))
+        times = _clock(d["decided_at"], tz, True)
+    lines = [" ‖ ".join((f"{what} · {guest}" if guest else what, "", took)), *tip_rows(times, " → ".join(where))]
     freed = task_yield(kind, task) if not held and (kind == "gc" or (task or {}).get("end") is not None) else None
     if freed:
         lines += freed["lines"]
@@ -646,14 +656,9 @@ def _real_tip(
     if guest and bar.get("guest_cluster"):  # another cluster's guest on a shared datastore: say whose
         guest = f"{guest} · {bar['guest_cluster']}"
     start, end = bar["start"], bar["end"]
-    # The headline in parts (static/js/common.js): what and whom, where (a foreign task says so there), and at
-    # the right what it wrote and how long it took.
-    where = " · ".join(x for x in (place, t("conductor.rt_foreign_word") if foreign else "") if x)
+    # The headline (static/js/common.js): what and whom, and at the right how long it took. When, where and
+    # what it moved stand below as rows (`tip_rows`), the same for every kind.
     figures = []
-    if kind == "backup" and end is not None and bar.get("written") is not None:  # as its vzdump log counted it
-        figures.append(format_size(int(bar["written"])))
-        if rate := _mean_rate(bar["written"], start, end):  # over the whole run, reading included
-            figures.append(t("conductor.rt_mean", rate=format_rate(rate)))
     timed = (
         end is not None
         and not bar.get("end_unknown")
@@ -661,9 +666,24 @@ def _real_tip(
     )
     if timed:
         figures.append(_duration(start, end))
-    lines = [" ‖ ".join((f"{what} · {guest}" if guest else what, where, " · ".join(figures)))]
     if end is None:
-        lines.append(t("conductor.rt_range_running", start=_clock(start, tz, True)))
+        times = t("conductor.rt_range_running", start=_clock(start, tz, True))
+    elif bar.get("end_unknown"):  # over, its duration not read yet (the log of the whole PVE task)
+        times = t("conductor.rt_range_over", start=_clock(start, tz, True))
+    elif kind in INSTANT and (end - start) < timedelta(minutes=2):
+        times = _clock(start, tz, True)
+    else:
+        same_day = end.astimezone(tz).date() == start.astimezone(tz).date()
+        times = f"{_clock(start, tz, True)} – {_clock(end, tz, not same_day)}"
+    lines = [" ‖ ".join((f"{what} · {guest}" if guest else what, "", " · ".join(figures))), *tip_rows(times, place)]
+    if kind == "backup" and bar.get("node"):  # a datastore's lane has a line per node: say which
+        lines.append(t("conductor.rt_node", node=bar["node"]))
+    if kind == "backup" and end is not None and bar.get("written") is not None:  # as its vzdump log counted it
+        wrote = format_size(int(bar["written"]))
+        if rate := _mean_rate(bar["written"], start, end):  # over the whole run, reading included
+            wrote += f" · {t('conductor.rt_mean', rate=format_rate(rate))}"
+        lines.append(t("conductor.rt_row_written", size=wrote))
+    if end is None:
         if bar.get("live"):
             lines.append(bar["live"])
         lines += bar.get("live_lines") or []
@@ -679,14 +699,6 @@ def _real_tip(
                 lines.append(t("conductor.rt_guess_late" if late else "conductor.rt_guess", end=_clock(guess, tz, True)))  # fmt: skip
         if kind == "sync" and bar.get("guess_basis"):
             lines += pull_basis_lines(bar["guess_basis"])
-    elif bar.get("end_unknown"):  # over, its duration not read yet (the log of the whole PVE task)
-        lines.append(t("conductor.rt_range_over", start=_clock(start, tz, True)))
-    else:
-        same_day = end.astimezone(tz).date() == start.astimezone(tz).date()
-        if kind in INSTANT and (end - start) < timedelta(minutes=2):
-            lines.append(_clock(start, tz, True))
-        else:
-            lines.append(f"{_clock(start, tz, True)} – {_clock(end, tz, not same_day)}")
     if foreign:
         lines.append(t("conductor.rt_foreign_tip"))
     if end is not None and (freed := task_yield(kind, bar)):
@@ -700,8 +712,6 @@ def _real_tip(
         from app.web.activity import verify_done_lines  # what it read, as its tooltip said while it ran
 
         lines += verify_done_lines(bar.get("verify_result"), bar.get("verify_data"))
-    if kind == "backup" and bar.get("node"):  # a datastore's lane has a line per node: say which
-        lines.append(t("conductor.rt_node", node=bar["node"]))
     if bar.get("ours"):
         if own_note:
             lines.append(t("conductor.rt_own_tip"))
@@ -946,10 +956,11 @@ def _verify_live_lines(bar: Mapping[str, Any], tasks: list[dict[str, Any]]) -> l
 
 
 def _real_place(bar: Mapping[str, Any], words: _Names) -> str:
-    """A real task's datastore with its namespace, as a planned bar names it; "" without a namespace."""
-    if not bar.get("ns") or not bar.get("host"):
+    """A real task's datastore (with its namespace, if any), as a planned bar names it; "" where the task
+    names none (a backup on its node's lane)."""
+    if not bar.get("host") or not bar.get("store"):
         return ""
-    return PATH.join(words.store(bar["host"], bar["store"], bar["ns"]))
+    return PATH.join(words.store(bar["host"], bar["store"], bar.get("ns") or ""))
 
 
 def _place(items: list[dict[str, Any]]) -> int:
@@ -1459,8 +1470,9 @@ def _rows(
             tip = f"{tip}\n{retry}" if tip else retry
         if tip:  # the headline in parts: what and whom, and where (the symbol's cell names neither)
             whom = _guest(d["group"], d["guest"]) if d.get("group") else ""
-            head = (f"{d['what']} · {whom}" if whom else d["what"], " → ".join(d["where"] or ()), "")
-            tip = " ‖ ".join(head) + "\n" + tip
+            head = (f"{d['what']} · {whom}" if whom else d["what"], "", "")
+            place = " → ".join(d["where"] or ())
+            tip = "\n".join([" ‖ ".join(head), *([t("conductor.rt_row_place", place=place)] if place else []), tip])
         out.append(
             {
                 "uid": f"d{d['id']}", "id": d["id"], "mode": d["mode"], "at": d["decided_at"], "when": d["when"],

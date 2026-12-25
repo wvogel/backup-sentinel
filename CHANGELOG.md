@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.79.0] - 2026-12-25
+
+### Changed
+- **The run tab's tooltips follow one rule for what stands in the headline.** The headline names what and
+  whom ("Sync · NAME vm/104") and at the right how long it took (a planned task: its estimate). When, where
+  and what was moved stand below as rows, the same for every kind and in this order: time, place
+  ("PBS | datastore | namespace"), node, then "Written" or "Transferred" with the mean rate. A real task
+  on a datastore's lane names its place also without a namespace; a planned task's time no longer repeats
+  its duration.
+
 ## [v4.78.0] - 2026-12-25
 
 ### Added
