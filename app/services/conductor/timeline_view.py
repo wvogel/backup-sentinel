@@ -34,7 +34,7 @@ from app.services.conductor import (
 )
 from app.services.conductor import settings as chain
 from app.services.conductor.planner import PULL_HOLDS
-from app.services.human_format import format_bitrate, format_count, format_size
+from app.services.human_format import format_bitrate, format_count, format_rate, format_size
 
 BACK = timedelta(hours=24)
 WEEK = timedelta(days=7)  # the week view's reach back, loaded on request
@@ -296,6 +296,53 @@ def _where(bar: Mapping[str, Any], words: _Names) -> list[str]:
 
 def _duration(start: datetime, end: datetime) -> str:
     return format_duration(max(0, int((end - start).total_seconds())))
+
+
+def _mean_rate(size: Any, start: datetime, end: datetime) -> float | None:
+    """Bytes per second over a task's whole run; None where nothing was moved or it took no time."""
+    seconds = (end - start).total_seconds()
+    if not size or int(size) <= 0 or seconds < 1:
+        return None
+    return int(size) / seconds
+
+
+def backup_live_line(progress: Mapping[str, Any] | None) -> str:
+    """A running backup's rates as its vzdump log says them right now: "Durchsatz: ↓ 120 MiB/s · ↑ 80 MiB/s"
+    (read from the disk, written to the PBS; one figure where both are the same). "" when the log tells none."""
+    from app.services.vzdump_log import parse_size
+
+    read = parse_size((progress or {}).get("read_label"))
+    write = parse_size((progress or {}).get("write_label"))
+    if read is None or write is None:
+        return ""
+    if format_rate(read) == format_rate(write):
+        rates = t("cluster.running_rw", rate=format_rate(read))
+    else:
+        rates = f"{t('cluster.running_read', rate=format_rate(read))} · {t('cluster.running_write', rate=format_rate(write))}"
+    return t("conductor.rt_rate_now", rates=rates)
+
+
+def _with_live_backups(real: Iterable[Mapping[str, Any]], cluster: Mapping[str, Any]) -> list[Any]:
+    """The real bars, a running backup of this cluster with its rates as last read for the cluster page (the
+    cache only: nothing is waited for here; a stale one is refreshed in the background as on that page)."""
+    real = list(real)
+    if not any(b["kind"] == "backup" and b["end"] is None for b in real):
+        return real
+    try:
+        from app.services.proxmox_progress import running_backup_progress_peek
+
+        nodes = [node["name"] for node in db.list_nodes(cluster["id"])]
+        progress, _complete = running_backup_progress_peek(dict(cluster), nodes)
+    except Exception:
+        return real
+    out = []
+    for bar in real:
+        vmid = str(bar.get("group") or "").rpartition("/")[2]
+        if bar["kind"] == "backup" and bar["end"] is None and vmid.isdigit() and not bar.get("guest_cluster"):
+            if line := backup_live_line((progress or {}).get(int(vmid))):
+                bar = {**bar, "live": line}
+        out.append(bar)
+    return out
 
 
 def _ends(src: Mapping[str, Any]) -> datetime | None:
@@ -605,6 +652,8 @@ def _real_tip(
     figures = []
     if kind == "backup" and end is not None and bar.get("written") is not None:  # as its vzdump log counted it
         figures.append(format_size(int(bar["written"])))
+        if rate := _mean_rate(bar["written"], start, end):  # over the whole run, reading included
+            figures.append(t("conductor.rt_mean", rate=format_rate(rate)))
     timed = (
         end is not None
         and not bar.get("end_unknown")
@@ -641,7 +690,12 @@ def _real_tip(
     if foreign:
         lines.append(t("conductor.rt_foreign_tip"))
     if end is not None and (freed := task_yield(kind, bar)):
-        lines += freed["lines"]
+        rate = _mean_rate(bar.get("pull_bytes"), start, end) if kind == "sync" else None
+        if rate and rate * 8 >= 1_000_000:  # what it fetched over the line, over the whole run (from 1 Mb/s)
+            lines.append(f"{freed['lines'][0]} · {t('conductor.rt_mean', rate=format_bitrate(rate))}")
+            lines += freed["lines"][1:]
+        else:
+            lines += freed["lines"]
     if kind == "verify" and end is not None and (bar.get("verify_result") or bar.get("verify_data")):
         from app.web.activity import verify_done_lines  # what it read, as its tooltip said while it ran
 
@@ -2350,6 +2404,7 @@ def load(cluster: Mapping[str, Any], now: datetime | None = None, back: timedelt
     )
     display = pbs_topology.display_names(connections)
     data["restore"] = restore_timeline.load(cid, since, until, now, display)  # stage 5
+    data["real"] = _with_live_backups(data["real"], cluster)
     return build(data, info, display)
 
 

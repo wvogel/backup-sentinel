@@ -1386,6 +1386,8 @@
   "conductor.rt_restore_end_pace": "Done: ≈ {when} (projected)",
   "conductor.rt_restore_end_guess": "Done: ≈ {when} (like the last tests)",
   "conductor.rt_restore_end_latest": "Done: {when} at the latest",
+  "conductor.rt_mean": "⌀ {rate}",
+  "conductor.rt_rate_now": "Rate: {rates}",
   "conductor.rt_range_running": "{start} – running",
   "conductor.rt_node": "Node {node}",
   "conductor.rt_range_over": "{start} – over (its duration follows with the PVE task's log)",

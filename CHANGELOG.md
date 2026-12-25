@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.78.0] - 2026-12-25
+
+### Added
+- **Backups and syncs show their rate in the run tab's tooltips.** A finished backup names its mean rate
+  beside what it wrote and how long it took; a finished sync beside what it transferred (a line rate, in
+  bits; left out below 1 Mb/s). A running backup shows the read and write rates its log says right now.
+
 ## [v4.77.0] - 2026-12-24
 
 ### Added

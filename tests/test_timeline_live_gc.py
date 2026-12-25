@@ -145,6 +145,21 @@ def test_a_finished_pull_says_what_it_copied() -> None:
     try:
         done = {**bar(), "kind": "sync", "end": NOW, "ok": True, "pull_bytes": 152 * 1024**2}
         assert "Transferred: 152 MiB" in timeline_view._real_tip(done, TZ, now=NOW).split("\n")
+        # with its mean rate over the whole run (a line rate: in bits)
+        hour = {**done, "start": NOW - timedelta(hours=1), "pull_bytes": 45 * 1000**3}
+        assert "Transferred: 42 GiB · ⌀ 100 Mb/s" in timeline_view._real_tip(hour, TZ, now=NOW).split("\n")
+        # a finished backup: what it wrote, its mean rate, how long it took
+        wrote = {**bar(), "kind": "backup", "start": NOW - timedelta(minutes=10), "end": NOW, "ok": True}
+        head = timeline_view._real_tip({**wrote, "written": 60 * 1024**3}, TZ, now=NOW).split("\n")[0]
+        assert head.endswith("‖ 60 GiB · ⌀ 102 MiB/s · 10 min"), head
+        assert "⌀" not in timeline_view._real_tip({**wrote, "written": 0}, TZ, now=NOW)
+        # a running backup: the rates its log says right now
+        live = timeline_view.backup_live_line({"read_label": "120 MiB/s", "write_label": "80 MiB/s"})
+        assert live == "Rate: ↓ 120 MiB/s · ↑ 80 MiB/s", live
+        assert (
+            timeline_view.backup_live_line({"read_label": "90 MiB/s", "write_label": "90 MiB/s"}) == "Rate: ⇅ 90 MiB/s"
+        )
+        assert timeline_view.backup_live_line({}) == ""
         assert timeline_view.task_yield("sync", done)["short"] == "152 MiB"
         assert timeline_view.task_yield("sync", {"pull_bytes": 0})["short"] == "0 B"  # nothing new to pull
         assert timeline_view.task_yield("sync", {"pull_bytes": None}) is None  # its log was not read

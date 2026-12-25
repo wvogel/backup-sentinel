@@ -1386,6 +1386,8 @@
   "conductor.rt_restore_end_pace": "Fertig: ≈ {when} (hochgerechnet)",
   "conductor.rt_restore_end_guess": "Fertig: ≈ {when} (wie die letzten Tests)",
   "conductor.rt_restore_end_latest": "Fertig: spätestens {when}",
+  "conductor.rt_mean": "⌀ {rate}",
+  "conductor.rt_rate_now": "Durchsatz: {rates}",
   "conductor.rt_range_running": "{start} – läuft",
   "conductor.rt_node": "Knoten {node}",
   "conductor.rt_range_over": "{start} – beendet (Dauer folgt mit dem Log des PVE-Tasks)",
