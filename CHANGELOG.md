@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.80.0] - 2026-12-25
+
+### Changed
+- **A running sync's tooltip is laid out in rows like a running verify's.** Below time and place stand
+  "Ran", "Done ≈" (or that it takes longer than estimated), "Total ≈" with what it is counted from, and
+  "Left" by time and by volumes. The volumes follow as a section: its head says how many are still open,
+  their size and whether the pace is measured; each volume that is through has a row with its size and
+  rate, the one being pulled a moving bar and since when.
+
 ## [v4.79.0] - 2026-12-25
 
 ### Changed

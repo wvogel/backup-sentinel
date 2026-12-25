@@ -687,18 +687,20 @@ def _real_tip(
         if bar.get("live"):
             lines.append(bar["live"])
         lines += bar.get("live_lines") or []
-        if kind == "sync" and bar.get("upid") and (state := pbs_activity.pull(bar["upid"])) is not None:
-            lines += pull_live_lines(state, tz, now)
-        if (guess := bar.get("expected_end")) is not None:  # an estimate, drawn dotted after the bar
-            late = now is not None and guess <= now
-            if bar.get("live_lines"):
-                pass  # the volumes' lines carry their own end
-            elif bar.get("by_log"):  # the pace of the task's own log, not earlier runs
-                lines.append(t("activity.eta", when=_clock(guess, tz, True)))
-            else:
-                lines.append(t("conductor.rt_guess_late" if late else "conductor.rt_guess", end=_clock(guess, tz, True)))  # fmt: skip
-        if kind == "sync" and bar.get("guess_basis"):
-            lines += pull_basis_lines(bar["guess_basis"])
+        guess = bar.get("expected_end")  # an estimate, drawn dotted after the bar
+        late = guess is not None and now is not None and guess <= now
+        basis = bar.get("guess_basis") if kind == "sync" else None
+        if basis:  # a pull: its rows carry the end and what it is counted from
+            lines += pull_basis_lines(basis, _clock(guess, tz, True) if guess is not None else "", late)
+        elif guess is None or bar.get("live_lines"):
+            pass  # nothing told, or the volumes' lines carry their own end
+        elif bar.get("by_log"):  # the pace of the task's own log, not earlier runs
+            lines.append(t("activity.eta", when=_clock(guess, tz, True)))
+        else:
+            lines.append(t("conductor.rt_guess_late" if late else "conductor.rt_guess", end=_clock(guess, tz, True)))  # fmt: skip
+        if kind == "sync":  # the volumes last, as a section of rows
+            state = pbs_activity.pull(bar["upid"]) if bar.get("upid") else None
+            lines += pull_live_lines(state, tz, now, basis)
     if foreign:
         lines.append(t("conductor.rt_foreign_tip"))
     if end is not None and (freed := task_yield(kind, bar)):
@@ -810,9 +812,11 @@ def _health_chips(
     return chips
 
 
-def pull_basis_lines(basis: Mapping[str, Any]) -> list[str]:
-    """What a running pull's expected end is counted from, figure by figure: an end that moves between two
-    looks shows here which figure moved (the line's share, the runs counted as done, the disks left)."""
+def pull_basis_lines(basis: Mapping[str, Any], end: str = "", late: bool = False) -> list[str]:
+    """A running pull as rows "name: value", like a running verify: how long it has run, when it would be done
+    (`end`, with what that is counted from; `late`: the estimate is already over), the whole it is counted as,
+    and what is left by time and by the volumes still open. An end that moves between two looks shows here
+    which figure moved."""
 
     def dur(seconds: float) -> str:
         return format_duration(max(0, int(seconds)))
@@ -828,22 +832,14 @@ def pull_basis_lines(basis: Mapping[str, Any]) -> list[str]:
         )
     else:
         how = t("conductor.rt_basis_stored" if source == "stored" else "conductor.rt_basis_last")
-    lines = [t("conductor.rt_basis_total", total=dur(basis["seconds"]), how=how)]
     ran = t("conductor.rt_basis_ran", elapsed=dur(basis["elapsed"]))
     if basis.get("before"):
         ran += t("conductor.rt_basis_before", before=dur(basis["before"]))
-    lines.append(ran)
+    lines = [ran]
+    if end:
+        lines.append(t("activity.eta_guess_late", when=end) if late else t("conductor.rt_basis_end", end=end))
+    lines.append(t("conductor.rt_basis_total", total=dur(basis["seconds"]), how=how))
     if "left_disks" in basis:
-        lines.append(
-            t(
-                "conductor.rt_basis_disks",
-                open=basis["disks_open"],
-                all=basis["disks"],
-                size=format_size(basis["bytes_open"]),
-                there=basis["disks_there"],
-                pace=t("conductor.rt_basis_measured" if basis.get("measured") else "conductor.rt_basis_guessed"),
-            )
-        )
         lines.append(
             t("conductor.rt_basis_left_both", by_time=dur(basis["left_time"]), by_disks=dur(basis["left_disks"]))
         )
@@ -856,22 +852,19 @@ def pull_basis_lines(basis: Mapping[str, Any]) -> list[str]:
     return lines
 
 
-def pull_live_lines(state: Mapping[str, Any], tz: tzinfo, now: datetime | None = None) -> list[str]:
-    """A running pull as its log tells it: the disk being pulled and since when (PBS logs nothing while it
-    pulls one), then each disk that is through with its size and rate."""
-    lines = []
-    if state.get("archive") and not str(state["archive"]).endswith(".blob"):
-        since = state.get("since")
-        # the time alone only where it is today's
-        dated = since is not None and (now is None or since.astimezone(tz).date() != now.astimezone(tz).date())
-        lines.append(
-            t("activity.pull_archive", disk=_disk(state["archive"]), when=_clock(since, tz, dated))
-            if since is not None
-            else _disk(state["archive"])
-        )
-    for done in state.get("done") or ():
+def pull_live_lines(
+    state: Mapping[str, Any] | None,
+    tz: tzinfo,
+    now: datetime | None = None,
+    basis: Mapping[str, Any] | None = None,
+) -> list[str]:
+    """A running pull's volumes as a section of rows: its head says how many are still open, their size and
+    whether the pace is measured (`basis`, the estimate's figures); below it each volume that is through
+    with its size and rate, then the one being pulled and since when (PBS logs nothing while it pulls one)."""
+    rows = []
+    for done in (state or {}).get("done") or ():
         if done["bytes"] >= _PULL_SMALL:
-            lines.append(
+            rows.append(
                 t(
                     "activity.pull_done",
                     disk=_disk(done["archive"]),
@@ -879,7 +872,28 @@ def pull_live_lines(state: Mapping[str, Any], tz: tzinfo, now: datetime | None =
                     rate=format_bitrate(done["rate"]),
                 )
             )
-    return lines
+    if (state or {}).get("archive") and not str(state["archive"]).endswith(".blob"):
+        since = state.get("since")
+        # the time alone only where it is today's
+        dated = since is not None and (now is None or since.astimezone(tz).date() != now.astimezone(tz).date())
+        rows.append(
+            t("activity.pull_archive", disk=_disk(state["archive"]), when=_clock(since, tz, dated))
+            if since is not None
+            else t("activity.pull_archive_plain", disk=_disk(state["archive"]))
+        )
+    note = ""
+    if basis and "left_disks" in basis:
+        parts = [
+            t("conductor.rt_basis_open", open=basis["disks_open"], all=basis["disks"]),
+            format_size(basis["bytes_open"]),
+        ]
+        if basis.get("disks_there"):
+            parts.append(t("conductor.rt_basis_there", there=basis["disks_there"]))
+        parts.append(t("conductor.rt_basis_measured" if basis.get("measured") else "conductor.rt_basis_guessed"))
+        note = " · " + " · ".join(parts)
+    if not rows and not note:
+        return []
+    return [f"§ {t('conductor.rt_basis_volumes')}{note}", *rows]
 
 
 def _with_live_gc(real: Iterable[Mapping[str, Any]], lane_by_id: Mapping[str, Mapping[str, Any]]) -> list[Any]:

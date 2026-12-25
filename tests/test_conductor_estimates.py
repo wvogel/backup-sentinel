@@ -340,11 +340,14 @@ def test_a_running_pull_says_what_its_end_is_counted_from(monkeypatch) -> None:
     assert basis["bytes_open"] == 200 * GB and basis["measured"] is False
     assert basis["left"] == min(basis["left_time"], basis["left_disks"])
     set_language("de")
-    text = tv.pull_basis_lines(basis)
-    assert text[0].startswith("Gesamt ≈ ") and "600 Mb/s" in text[0]
-    assert "in abgebrochenen Läufen" in text[1]
-    assert text[2].startswith("Volumes offen: 2/4") and "schon am Ziel: 2" in text[2] and "geschätzt" in text[2]
-    assert text[3].startswith("Rest nach Zeit ≈ ") and "nach Volumes ≈ " in text[3]
+    text = tv.pull_basis_lines(basis, "26.11. 03:10")
+    assert text[0].startswith("Gelaufen: ") and "in abgebrochenen Läufen" in text[0]
+    assert text[1] == "Fertig: ≈ 26.11. 03:10"
+    assert text[2].startswith("Gesamt: ≈ ") and "600 Mb/s" in text[2]
+    assert tv.pull_basis_lines(basis, "26.11. 03:10", late=True)[1].startswith("Fertig: später als geschätzt")
+    head = tv.pull_live_lines(None, UTC, NOW, basis)
+    assert head == ["§ Volumes · 2 von 4 offen · 200 GiB · 2 schon am Ziel · Tempo geschätzt"], head
+    assert text[3].startswith("Rest: ≈ ") and " nach Zeit · ≈ " in text[3] and text[3].endswith(" nach Volumes")
     # no look at the log: by time alone, and said so
     monkeypatch.setattr(pbs_activity, "pull", lambda upid: None)
     dryrun.running_end(bar, s)
@@ -586,7 +589,7 @@ def test_a_resumed_pull_takes_its_pace_from_the_volumes_the_runs_before_fetched_
     assert basis["left_disks"] == pytest.approx(3 * per_disk)
     set_language("de")
     text = "\n".join(tv.pull_basis_lines(basis) + tv.pull_live_lines(live, UTC, NOW))
-    assert "zieht scsi3 · seit " in text and "gleicht ab" not in text and "nicht aktuell" not in text
+    assert "scsi3: ⟦? run⟧ seit " in text and "gleicht ab" not in text and "nicht aktuell" not in text
 
 
 def test_a_running_verifys_head_carries_its_counter_as_pbs_counts_it() -> None:
