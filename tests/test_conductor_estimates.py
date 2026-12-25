@@ -355,6 +355,46 @@ def test_a_running_pull_says_what_its_end_is_counted_from(monkeypatch) -> None:
     assert "kein Log gelesen" in tv.pull_basis_lines(bar["guess_basis"])[-1]
 
 
+def test_a_volume_that_outruns_the_pace_of_the_ones_before_counts_as_its_upper_bound(monkeypatch) -> None:
+    """Seen live 2026-12-25: a big data disk passed quickly because little of it was new; the pace per byte of
+    its size made the small disk after it a matter of minutes, and it ran on for half an hour under "about
+    1 min left". Once the disk pulled has taken longer than counted, all that is known is its upper bound."""
+    from app.i18n import set_language
+    from app.services import pbs_activity
+    from app.services.conductor import timeline_view as tv
+
+    start = NOW - timedelta(hours=3)
+    big, small = "drive-scsi1.img.fidx", "drive-scsi0.img.fidx"
+    disks = {big: 6000 * GB, small: 150 * GB}
+    s = state([], tasks=(Task("sync", DS_B, "", "vm/100", "", DS_A, start, True),), sync_est_s={GROUP_B: 7 * 3600})
+    bar = {"kind": "sync", "end": None, "group": "vm/100", "host": DS_B[0], "store": DS_B[1], "ns": "",
+           "start": start, "src_host": DS_A[0], "upid": "UPID:pull", "archive_sizes": disks,
+           "archives_there": {big}}  # fmt: skip
+    rate = 10_000_000  # bytes per second over the line
+    done = [{"archive": big, "bytes": 90 * GB, "rate": rate}]  # 90 GiB of 6000 were new
+    took = 90 * GB / rate
+    # two minutes into the small disk: still by the pace of the one before (150/6000 of its time: four minutes)
+    live = {"archive": small, "since": NOW - timedelta(minutes=2), "done": done}
+    monkeypatch.setattr(pbs_activity, "pull", lambda upid: live)
+    dryrun.running_end(bar, s)
+    basis = bar["guess_basis"]
+    assert basis["overrun"] is False and basis["measured"] is True
+    assert basis["left_disks"] == pytest.approx(took * 150 / 6000 - 120)
+    assert basis["disks_there"] == 0  # the disk that is through is not "already there" a second time
+    # half an hour into it: the pace is refuted - at most all of it at the line's rate, less the time spent
+    live["since"] = NOW - timedelta(minutes=30)
+    bar.pop("by_log", None)
+    dryrun.running_end(bar, s)
+    basis = bar["guess_basis"]
+    assert basis["overrun"] is True and basis["measured"] is False and "by_log" not in bar
+    assert basis["left_disks"] == pytest.approx(150 * GB / rate - 1800)
+    assert basis["left"] == min(basis["left_time"], basis["left_disks"])  # the guess by time holds below the bound
+    set_language("de")
+    rest = tv.pull_basis_lines(basis)[-1]
+    assert rest.startswith("Rest: ≈ ") and " · höchstens " in rest and rest.endswith(" nach Volumes"), rest
+    assert tv.pull_live_lines(None, UTC, NOW, basis) == ["§ Volumes · 1 von 2 offen · 150 GiB · Tempo geschätzt"]
+
+
 def test_a_pull_the_state_has_no_estimate_for_counts_its_stored_guess_in_the_open_windows(monkeypatch) -> None:
     """Seen live 2026-12-07: in the ticks whose state had nothing to estimate the pull from, the guess stored at
     its start was shown as it was - 24 h 40 min after the start, straight across the closed day."""

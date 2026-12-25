@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.80.1] - 2026-12-25
+
+### Fixed
+- **A running sync no longer says "about 1 min left" for a volume that runs on.** The rest by volumes
+  is counted at the pace of the volumes that are through, per byte of their size - which holds only while
+  each volume has the same share of new data. A large volume with little new data made the next one a
+  matter of minutes. Once the volume being pulled has taken longer than counted, it now counts as its
+  upper bound (all of it fetched at the rate measured), the row says "at most", and the end is no longer
+  called measured.
+- **A volume that is through is no longer counted as "already there" as well.**
+
 ## [v4.80.0] - 2026-12-25
 
 ### Changed

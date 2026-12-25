@@ -1407,6 +1407,7 @@
   "conductor.rt_basis_before": " · + {before} in aborted runs",
   "conductor.rt_basis_measured": "pace measured",
   "conductor.rt_basis_guessed": "pace guessed",
+  "conductor.rt_basis_left_bound": "Left: ≈ {by_time} by time · {by_disks} at most by volumes",
   "conductor.rt_basis_left_both": "Left: ≈ {by_time} by time · ≈ {by_disks} by volumes",
   "conductor.rt_basis_left_time": "Left: ≈ {by_time} by time · no log read",
   "conductor.rt_basis_shared": "Line: shared with {n} more pulls · + {more}",

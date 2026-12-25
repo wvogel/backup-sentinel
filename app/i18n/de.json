@@ -1407,6 +1407,7 @@
   "conductor.rt_basis_before": " · + {before} in abgebrochenen Läufen",
   "conductor.rt_basis_measured": "Tempo gemessen",
   "conductor.rt_basis_guessed": "Tempo geschätzt",
+  "conductor.rt_basis_left_bound": "Rest: ≈ {by_time} nach Zeit · höchstens {by_disks} nach Volumes",
   "conductor.rt_basis_left_both": "Rest: ≈ {by_time} nach Zeit · ≈ {by_disks} nach Volumes",
   "conductor.rt_basis_left_time": "Rest: ≈ {by_time} nach Zeit · kein Log gelesen",
   "conductor.rt_basis_shared": "Leitung: geteilt mit {n} weiteren Pulls · + {more}",

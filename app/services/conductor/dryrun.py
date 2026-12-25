@@ -301,19 +301,21 @@ def _left_by_disks(
     the pull's own pace - the time its finished disks took (what they fetched over their rate) per byte of
     their size; in a resumed pull only the disks really fetched count, the others pass in no time because
     their chunks are there. Before such a disk is through: at the estimate's pace. The disk pulled now counts
-    less the time spent on it. `basis` takes the disks counted: how many of how many, and their bytes."""
+    less the time spent on it; once it has taken longer than that, it counts as its upper bound (all of it
+    fetched at the rate measured) and the result is no longer "measured" (`basis["overrun"]`). `basis` takes the disks counted: how many of how many, and their bytes."""
     sizes = bar.get("archive_sizes") or {}
     total = sum(sizes.values())
     live = pbs_activity.pull(bar["upid"]) if bar.get("upid") else None
     if not live or total <= 0:
         return None
     done = {d["archive"]: d for d in live.get("done") or ()}
-    took = size = 0.0
+    took = size = fetched = 0.0
     for name, d in done.items():
         if not sizes.get(name) or d["rate"] <= 0 or (resumed and d["bytes"] < MOVED_SHARE * sizes[name]):
             continue
         took += d["bytes"] / d["rate"]
         size += sizes[name]
+        fetched += d["bytes"]
     if resumed and took < PACE_MIN_S:  # no volume fetched whole in this run yet: the pace of the runs before
         for name, e in (bar.get("archives_earlier") or {}).items():
             if e["done"] and e["rate"] > 0 and sizes.get(name) and e["bytes"] >= MOVED_SHARE * sizes[name]:
@@ -326,18 +328,29 @@ def _left_by_disks(
     there = set(bar.get("archives_there") or ()) - {live.get("archive")}
     left = 0.0
     open_n = open_bytes = 0
+    overrun = False
     for name, nominal in sizes.items():
         if name in done or name in there:
             continue
         open_n, open_bytes = open_n + 1, open_bytes + nominal
         need = nominal * pace
         if name == live.get("archive") and since is not None:
-            need = max(0.0, need - (now - since).total_seconds())
+            spent = (now - since).total_seconds()
+            if spent > need and measured and fetched > 0:
+                # The pace is time per byte of a disk's SIZE: it holds only while each disk has the same share
+                # of new data as the ones through. This disk has taken longer than that already (seen live
+                # 2026-12-25: a 6 TiB data disk passed in under three hours because 84 GiB of it were new, so
+                # the 150 GiB system disk after it was counted as four minutes - and ran on for half an hour
+                # under "about 1 min left"). All that is known of it now is its upper bound: every byte of it
+                # fetched at the rate the line gave so far.
+                overrun = True
+                need = nominal / (fetched / took)
+            need = max(0.0, need - spent)
         left += need
     if basis is not None:
         basis |= {"disks": len(sizes), "disks_open": open_n, "bytes_open": open_bytes, "bytes": total,
-                  "disks_there": len(there & set(sizes))}  # fmt: skip
-    return left, measured
+                  "disks_there": len((there & set(sizes)) - set(done)), "overrun": overrun}  # fmt: skip
+    return left, measured and not overrun
 
 
 BESIDE_MIN_S = 300  # a pull beside this one that is over its own estimate (or has none) still takes this long
@@ -400,6 +413,9 @@ def _pull_end(bar: dict[str, Any], key: GroupKey, state: State) -> datetime | No
     if by_disks is not None and by_disks[1]:  # the pull's own pace
         left = by_disks[0]
         bar["by_log"] = True
+    elif by_disks is not None and basis.get("overrun"):
+        # the disks' figure is an upper bound now: the time-based guess holds below it, the bound once that is over
+        left = min(left, by_disks[0]) if left > 0 else by_disks[0]
     elif by_disks is not None:
         left = min(left, by_disks[0])
     if by_disks is not None:

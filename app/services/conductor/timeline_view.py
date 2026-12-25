@@ -840,9 +840,9 @@ def pull_basis_lines(basis: Mapping[str, Any], end: str = "", late: bool = False
         lines.append(t("activity.eta_guess_late", when=end) if late else t("conductor.rt_basis_end", end=end))
     lines.append(t("conductor.rt_basis_total", total=dur(basis["seconds"]), how=how))
     if "left_disks" in basis:
-        lines.append(
-            t("conductor.rt_basis_left_both", by_time=dur(basis["left_time"]), by_disks=dur(basis["left_disks"]))
-        )
+        # the volume being pulled took longer than counted: the volumes' figure is their upper bound
+        key = "conductor.rt_basis_left_bound" if basis.get("overrun") else "conductor.rt_basis_left_both"
+        lines.append(t(key, by_time=dur(basis["left_time"]), by_disks=dur(basis["left_disks"])))
     else:
         lines.append(t("conductor.rt_basis_left_time", by_time=dur(basis["left_time"])))
     if basis.get("beside"):
