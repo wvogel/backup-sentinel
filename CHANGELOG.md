@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.81.2] - 2026-12-26
+
 ### Changed
 - **A sync that finds nothing new writes far less to the database.** Every sync cleared and rewrote the
   storages and locations of all backups, the last backup of all guests and their HA state, whether or not
