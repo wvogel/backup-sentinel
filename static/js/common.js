@@ -875,9 +875,10 @@ window.copyText = copyText;
         inSection = false;
         // A running task's headline ("§§ Verify … ‖ since 09:39"): the rows below are its details.
         const [name, note] = line.slice(3).split(" ‖ ");
-        const task = el("tip-line tip-task");
-        task.append(el("tip-task-name", name));
-        if (note) task.append(el("tip-task-note", note));
+        // A band of its own, as the tooltip's headline is one: what stands under it belongs to this task only.
+        const task = el("tip-line tip-head tip-task");
+        task.append(sign("info"), el("tip-title tip-task-name", name));
+        if (note) task.append(el("tip-meta tip-task-note", note));
         return body.append(task);
       }
       if (line.startsWith("§ ")) {

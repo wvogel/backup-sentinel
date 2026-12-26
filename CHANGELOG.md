@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.81.0] - 2026-12-26
+
+### Changed
+- **A running task in a datastore's tooltip has a headline band of its own.** The line of a running verify
+  or garbage collection ("Verify … · since 01:27") stood as one more row under the datastore's figures.
+  It is now a second band across the whole tooltip, in the colour of a running task and with its duration
+  at the right end, so it is plain that the rows under it belong to this task only. Two tasks at once get
+  one band each.
+
 ## [v4.80.1] - 2026-12-25
 
 ### Fixed
