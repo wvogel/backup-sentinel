@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.81.1] - 2026-12-26
+
+### Fixed
+- **The maintenance light no longer shows a task that ended long ago.** The light at a PBS box and its
+  dialog ("Running now", "Due within the next hour") were built when the page was loaded and never again:
+  a backup of three minutes stayed "running" until the page was reloaded. The open page now asks for the
+  lights every ten seconds and puts the conductor's last state in place - the light, and what the dialog
+  lists, open or not; its forms are left alone. What it shows is as old as the last tick (up to a minute),
+  as the dialog's "as of" says. Without a recent tick the lights are hidden instead of showing an old state.
+
 ## [v4.81.0] - 2026-12-26
 
 ### Changed

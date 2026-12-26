@@ -1,0 +1,11 @@
+{#- The maintenance lights of a cluster's diagram on their own, one section per PBS: what static/js/pbs-light.js
+    puts in place of the page's badges and of the dialogs' state while the page stays open. -#}
+{% from "_conductor_light.html" import badge as light_badge, status as light_status with context %}
+{%- for l in lights.values() %}
+<section data-light="{{ l.id }}">
+  {{ light_badge(l) }}
+  <div data-part="status">{{ light_status(l) }}</div>
+  <p data-part="asof">{{ l.as_of }}</p>
+  <p data-part="free">{{ l.free_line }}</p>
+</section>
+{%- endfor %}

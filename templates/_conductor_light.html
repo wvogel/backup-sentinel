@@ -7,15 +7,9 @@
 </button>
 {% endmacro %}
 
-{% macro dialog(l) %}
-<dialog class="log-dialog light-dialog" id="pbs-light-{{ l.id }}" aria-labelledby="pbs-light-title-{{ l.id }}">
-  <div class="log-dialog-head">
-    <h3 id="pbs-light-title-{{ l.id }}">{{ l.title }}</h3>
-    <button type="button" class="log-dialog-btn" data-close-dialog title="{{ t('common.close') }}" aria-label="{{ t('common.close') }}">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
-    </button>
-  </div>
-  <div class="light-dialog-body">
+{#- What the light says right now: its word, what runs, what is due. The page renews this part by itself
+    (static/js/pbs-light.js, from the lights fragment); the forms beside it stay as they are. -#}
+{% macro status(l) %}
     <p class="light-state topo-light-{{ l.color }}"><span class="topo-light-dot" aria-hidden="true"></span><strong>{{ l.word }}</strong></p>
     {%- for key, lines in (('running', l.running), ('due', l.due)) if lines %}
     <fieldset class="light-box">
@@ -47,11 +41,23 @@
     {%- endfor %}
     {%- for note in l.notes %}<p class="muted">{{ note }}</p>{% endfor %}
     {%- if l.free_from %}<p>{{ l.free_from }}</p>{% endif %}
+{% endmacro %}
+
+{% macro dialog(l) %}
+<dialog class="log-dialog light-dialog" id="pbs-light-{{ l.id }}" aria-labelledby="pbs-light-title-{{ l.id }}">
+  <div class="log-dialog-head">
+    <h3 id="pbs-light-title-{{ l.id }}">{{ l.title }}</h3>
+    <button type="button" class="log-dialog-btn" data-close-dialog title="{{ t('common.close') }}" aria-label="{{ t('common.close') }}">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+    </button>
+  </div>
+  <div class="light-dialog-body">
+    <div class="light-live" data-light-live>{{ status(l) }}</div>
     {%- if l.maintenance %}
     <fieldset class="light-box light-maint is-set">
       <legend>{{ t('light.maint_title') }}</legend>
       <p><strong>{{ l.maintenance.text }}</strong>{% if l.maintenance.by %} <span class="muted">{{ t('switch.by', user=l.maintenance.by) }}</span>{% endif %}</p>
-      <p class="light-free">{{ l.free_line }}</p>
+      <p class="light-free" data-light-free>{{ l.free_line }}</p>
       <p class="muted">{{ t('light.maint_set_hint') }}</p>
       {%- if role == 'admin' %}
       <form action="/conductor/pbs/continue" method="post" class="light-maint-form">
@@ -75,7 +81,7 @@
       </form>
     </fieldset>
     {%- endif %}
-    <p class="muted light-asof">{{ l.as_of }}</p>
+    <p class="muted light-asof" data-light-asof>{{ l.as_of }}</p>
   </div>
 </dialog>
 {% endmacro %}

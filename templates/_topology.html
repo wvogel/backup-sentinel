@@ -6,7 +6,7 @@
 {% from "_conductor_pbs.html" import dialog as conductor_pbs_dialog with context %}
 {% from "_conductor_light.html" import badge as light_badge, dialog as light_dialog with context %}
 {%- set state_icons = {"ok": "✓", "warning": "!", "failed": "✗", "never": "–", "running": "⟳"} %}
-<div class="topology" data-topology aria-label="{{ t('topology.label') }}">
+<div class="topology" data-topology{% if lights and cluster is defined %} data-lights-fragment="/clusters/{{ cluster.slug }}/conductor/lights-fragment"{% endif %} aria-label="{{ t('topology.label') }}">
   <svg class="topology-lines" aria-hidden="true"></svg>
   <div class="topology-col">
     <div class="topo-cluster" data-node="cluster">

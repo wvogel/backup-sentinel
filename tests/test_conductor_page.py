@@ -1038,6 +1038,37 @@ class LightPageTests(unittest.TestCase):
         set_language("de")
         self.assertIn("Nicht unterbrechen", self.dot(self.case.page(ADMIN)))
 
+    def test_the_open_page_is_told_where_to_ask_for_the_lights_again(self) -> None:
+        self.tick(self.running("backup", group="vm/100"))
+        html = self.case.page(VIEWER)
+        self.assertIn('data-lights-fragment="/clusters/a/conductor/lights-fragment"', html)
+        # the part of the dialog that is renewed, apart from its forms
+        self.assertRegex(html, r'<div class="light-live" data-light-live>\s*<p class="light-state topo-light-yellow"')
+        self.assertIn("data-light-asof", html)
+
+    def test_the_fragment_says_the_lights_of_the_last_tick(self) -> None:
+        get = lambda: self.case.client.get("/clusters/a/conductor/lights-fragment", headers=VIEWER)  # noqa: E731
+        self.tick(self.running("backup", group="vm/100"))
+        busy = get()
+        self.assertEqual(busy.status_code, 200)
+        self.assertRegex(busy.text, r'<section data-light="\d+">')
+        self.assertIn("topo-light-yellow", self.dot(busy.text))
+        self.assertIn("<legend>Running now</legend>", busy.text)
+        self.assertNotIn("<form", busy.text)
+        self.assertNotIn("<dialog", busy.text)
+        # the backup has ended: the next tick no longer names it, and neither does the fragment
+        self.tick()
+        free = get()
+        self.assertIn("topo-light-green", self.dot(free.text))
+        self.assertNotIn("Running now", free.text)
+
+    def test_the_fragment_is_empty_without_a_recent_tick(self) -> None:
+        response = self.case.client.get("/clusters/a/conductor/lights-fragment", headers=VIEWER)
+        self.assertEqual(response.status_code, 204)
+        self.assertEqual(
+            self.case.client.get("/clusters/nope/conductor/lights-fragment", headers=VIEWER).status_code, 404
+        )
+
 
 class PlanTooltipLines(unittest.TestCase):
     """The plan cell's tooltip: `Backup: …` and, with an offsite target, `Offsite: …` on a second line;

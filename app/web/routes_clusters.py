@@ -361,6 +361,27 @@ def dry_run_fragment(request: Request, cluster_slug: str, span: str = "") -> HTM
     )
 
 
+@router.get("/clusters/{cluster_slug}/conductor/lights-fragment", response_class=HTMLResponse)
+def lights_fragment(request: Request, cluster_slug: str) -> HTMLResponse:
+    """The maintenance lights of the cluster's diagram on their own (read-only, any role; from the last tick,
+    never a new read): the open page asks for them every few seconds, so a task that has ended leaves the
+    light and its dialog without a reload. 204 without a recent tick."""
+    cluster = db.get_cluster_by_slug(cluster_slug)
+    if not cluster:
+        raise HTTPException(status_code=404, detail="Cluster not found")
+    try:
+        topology = topology_store.load(cluster["id"])
+        lights = conductor_page.lights(topology, proposal_store.pbs_hosts(db.list_pbs_connections()))
+    except Exception:
+        logger.exception("Maintenance lights of cluster %s could not be built", cluster["slug"])
+        lights = {}
+    if not lights:
+        return HTMLResponse("", status_code=204)
+    return templates.TemplateResponse(
+        request, "_conductor_lights_fragment.html", common_context(request) | {"lights": lights, "cluster": cluster}
+    )
+
+
 def _cluster_owns_task(cluster: dict, task: dict) -> bool:
     """Whether an own task belongs to this cluster's Run tab: its own backup, or a task on a datastore of its
     diagram (what the box shows) - from the stored row, never from what the client sends."""
