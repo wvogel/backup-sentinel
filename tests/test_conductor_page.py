@@ -1062,6 +1062,24 @@ class LightPageTests(unittest.TestCase):
         self.assertIn("topo-light-green", self.dot(free.text))
         self.assertNotIn("Running now", free.text)
 
+    def test_a_page_loaded_before_the_first_tick_gets_its_lights_later(self) -> None:
+        # no tick yet (right after a restart): no light, but the place to ask and the box to put it in
+        html = self.case.page(ADMIN)
+        self.assertNotIn('class="topo-light ', html)
+        self.assertIn('data-lights-fragment="/clusters/a/conductor/lights-fragment"', html)
+        slot = re.search(r'data-light-slot="(\d+)"', html)
+        self.assertIsNotNone(slot)
+        self.tick(self.running("backup", group="vm/100"))
+        late = self.case.client.get("/clusters/a/conductor/lights-fragment?dialogs=1", headers=ADMIN)
+        self.assertEqual(late.status_code, 200)
+        self.assertIn(f'<section data-light="{slot.group(1)}">', late.text)
+        self.assertIn(f'<dialog class="log-dialog light-dialog" id="pbs-light-{slot.group(1)}"', late.text)
+        self.assertIn('action="/conductor/pbs/maintenance"', late.text)
+        # a viewer's dialog comes without the form
+        viewer = self.case.client.get("/clusters/a/conductor/lights-fragment?dialogs=1", headers=VIEWER)
+        self.assertIn("<dialog", viewer.text)
+        self.assertNotIn("<form", viewer.text)
+
     def test_the_fragment_is_empty_without_a_recent_tick(self) -> None:
         response = self.case.client.get("/clusters/a/conductor/lights-fragment", headers=VIEWER)
         self.assertEqual(response.status_code, 204)

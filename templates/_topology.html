@@ -6,7 +6,7 @@
 {% from "_conductor_pbs.html" import dialog as conductor_pbs_dialog with context %}
 {% from "_conductor_light.html" import badge as light_badge, dialog as light_dialog with context %}
 {%- set state_icons = {"ok": "✓", "warning": "!", "failed": "✗", "never": "–", "running": "⟳"} %}
-<div class="topology" data-topology{% if lights and cluster is defined %} data-lights-fragment="/clusters/{{ cluster.slug }}/conductor/lights-fragment"{% endif %} aria-label="{{ t('topology.label') }}">
+<div class="topology" data-topology{% if lights is defined and cluster is defined %} data-lights-fragment="/clusters/{{ cluster.slug }}/conductor/lights-fragment"{% endif %} aria-label="{{ t('topology.label') }}">
   <svg class="topology-lines" aria-hidden="true"></svg>
   <div class="topology-col">
     <div class="topo-cluster" data-node="cluster">
@@ -40,7 +40,7 @@
   <div class="topology-col">
     {%- for group in column %}
     <div class="topo-server{% if not group.registered %} is-unregistered{% endif %}">
-      <div class="topo-server-name">
+      <div class="topo-server-name"{% if group.conn_id %} data-light-slot="{{ group.conn_id }}"{% endif %}>
         {%- set own = pbs_connections | selectattr("id", "equalto", group.conn_id) | first %}
         {%- if own %}{{ dots.pbs_icon(own, cluster_id=cluster.id) }}{% else %}
         <svg class="topo-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v6c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/></svg>

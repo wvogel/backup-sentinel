@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.81.3] - 2026-12-26
+
+### Fixed
+- **A page loaded right after a restart gets its maintenance lights without a reload.** Until the
+  conductor's first tick there are no lights, and a cluster page loaded in that minute stayed without them:
+  it had nowhere to ask and nothing to renew. Every cluster page now asks for the lights, and one that has
+  none puts them in once the first tick is there - the light into its PBS box, the dialog with it.
+
 ## [v4.81.2] - 2026-12-26
 
 ### Changed

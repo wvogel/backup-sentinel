@@ -362,7 +362,7 @@ def dry_run_fragment(request: Request, cluster_slug: str, span: str = "") -> HTM
 
 
 @router.get("/clusters/{cluster_slug}/conductor/lights-fragment", response_class=HTMLResponse)
-def lights_fragment(request: Request, cluster_slug: str) -> HTMLResponse:
+def lights_fragment(request: Request, cluster_slug: str, dialogs: bool = False) -> HTMLResponse:
     """The maintenance lights of the cluster's diagram on their own (read-only, any role; from the last tick,
     never a new read): the open page asks for them every few seconds, so a task that has ended leaves the
     light and its dialog without a reload. 204 without a recent tick."""
@@ -378,7 +378,9 @@ def lights_fragment(request: Request, cluster_slug: str) -> HTMLResponse:
     if not lights:
         return HTMLResponse("", status_code=204)
     return templates.TemplateResponse(
-        request, "_conductor_lights_fragment.html", common_context(request) | {"lights": lights, "cluster": cluster}
+        request,
+        "_conductor_lights_fragment.html",
+        common_context(request) | {"lights": lights, "cluster": cluster, "dialogs": dialogs},
     )
 
 
