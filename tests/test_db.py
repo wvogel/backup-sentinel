@@ -132,6 +132,41 @@ class StorageAndDetailTests(DbTestCase):
             cur.execute("SELECT storages FROM backup_events")
             self.assertEqual(cur.fetchone()["storages"], ["pbs-b"])
 
+    def test_a_sync_that_repeats_itself_writes_no_row_again(self) -> None:
+        """Rows are rewritten only when their answer changed (xmin tells a rewrite)."""
+        db.sync_backup_events_for_source(self.cid, "pbs", [_event(100, NOW), _event(101, NOW)])
+        events = [{**_event(100, NOW), "storage": "pbs-a", "location": "rz1"}, {**_event(101, NOW), "storage": "pbs-a"}]
+
+        def state() -> list[tuple]:
+            with db.connect() as conn, conn.cursor() as cur:
+                cur.execute(
+                    "SELECT 'e' AS t, id, xmin::text AS x FROM backup_events"
+                    " UNION ALL SELECT 'v', id, xmin::text FROM vms ORDER BY 1, 2"
+                )
+                return [tuple(row.values()) for row in cur.fetchall()]
+
+        def sync(evts: list[dict], ha: dict) -> None:
+            db.update_backup_event_storages(self.cid, evts)
+            db.update_vm_last_backup_from_events(self.cid)
+            db.update_vm_ha(self.cid, ha)
+
+        sync(events, {100: {"state": "started"}})
+        before = state()
+        sync(events, {100: {"state": "started"}})
+        self.assertEqual(state(), before)
+
+        # ... and what did change still arrives: one storage gone, HA dropped.
+        sync(events[:1], {})
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT v.vmid, be.storages, be.locations, v.ha, v.last_backup_at FROM backup_events be"
+                " JOIN vms v ON v.id = be.vm_id ORDER BY v.vmid"
+            )
+            rows = cur.fetchall()
+        self.assertEqual((rows[0]["storages"], rows[0]["locations"], rows[0]["ha"]), (["pbs-a"], ["rz1"], None))
+        self.assertEqual((rows[1]["storages"], rows[1]["locations"]), (None, None))
+        self.assertEqual(rows[0]["last_backup_at"], NOW)
+
     def test_task_log_details_match_the_nearest_event(self) -> None:
         db.sync_backup_events_for_source(self.cid, "pbs", [_event(100, NOW), _event(100, NOW - timedelta(days=1))])
         runs = [

@@ -409,21 +409,24 @@ def list_known_vmids(cluster_id: int) -> set[int]:
 
 def update_vm_last_backup_from_events(cluster_id: int) -> None:
     with connect() as conn, conn.cursor() as cur:
-        cur.execute("UPDATE vms SET last_backup_at = NULL WHERE cluster_id = %s", (cluster_id,))
+        # One statement, and only for guests whose latest backup changed, so a
+        # sync that found nothing new writes nothing.
         cur.execute(
             """
             UPDATE vms v SET last_backup_at = be.started_at
             FROM (
-                SELECT vm_id, MAX(started_at) AS started_at
-                FROM backup_events be
-                JOIN vms vv ON vv.id = be.vm_id
+                SELECT vv.id AS vm_id, MAX(be.started_at) AS started_at
+                FROM vms vv
+                LEFT JOIN backup_events be
+                  ON be.vm_id = vv.id
+                 AND be.status = 'ok'
+                 AND be.removed_at IS NULL
+                 AND COALESCE(be.size_bytes, 0) > 1
                 WHERE vv.cluster_id = %s
-                  AND be.status = 'ok'
-                  AND be.removed_at IS NULL
-                  AND COALESCE(be.size_bytes, 0) > 1
-                GROUP BY vm_id
+                GROUP BY vv.id
             ) be
             WHERE v.id = be.vm_id
+              AND v.last_backup_at IS DISTINCT FROM be.started_at
             """,
             (cluster_id,),
         )
@@ -890,10 +893,14 @@ def update_cluster_qdevice(cluster_id: int, qdevice: dict[str, str]) -> None:
 def update_vm_ha(cluster_id: int, ha_by_vmid: dict[int, dict[str, Any]]) -> None:
     """Store which guests PVE HA manages (and where they may run); others NULL."""
     with connect() as conn, conn.cursor() as cur:
-        cur.execute("UPDATE vms SET ha = NULL WHERE cluster_id = %s AND ha IS NOT NULL", (cluster_id,))
+        # Written only where it changed (see update_backup_event_storages).
+        cur.execute(
+            "UPDATE vms SET ha = NULL WHERE cluster_id = %s AND ha IS NOT NULL AND vmid <> ALL(%s::int[])",
+            (cluster_id, list(ha_by_vmid)),
+        )
         cur.executemany(
-            "UPDATE vms SET ha = %s::jsonb WHERE cluster_id = %s AND vmid = %s",
-            [(json.dumps(info), cluster_id, vmid) for vmid, info in ha_by_vmid.items()],
+            "UPDATE vms SET ha = %s::jsonb WHERE cluster_id = %s AND vmid = %s AND ha IS DISTINCT FROM %s::jsonb",
+            [(json.dumps(info), cluster_id, vmid, json.dumps(info)) for vmid, info in ha_by_vmid.items()],
         )
         conn.commit()
 
