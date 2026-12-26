@@ -89,5 +89,9 @@ if [ "$build" != "true" ]; then
     echo "ERROR: the container runs $running, not the image of $tag ($pulled)" >&2
     exit 1
   fi
+
+  # Keep only the name ":latest": a prune never takes the last name of an
+  # image in use, but it does take one of two.
+  docker rmi "$repository:$tag" >/dev/null 2>&1 || true
 fi
 echo "Deployed $tag"
