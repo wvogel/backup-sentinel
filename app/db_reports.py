@@ -281,20 +281,33 @@ def update_backup_event_storages(cluster_id: int, events: list[dict[str, Any]]) 
     with connect() as conn, conn.cursor() as cur:
         cur.execute("SELECT id, vmid FROM vms WHERE cluster_id = %s", (cluster_id,))
         vmid_to_id = {row["vmid"]: row["id"] for row in cur.fetchall()}
-        cur.execute(
-            "UPDATE backup_events SET storages = NULL, locations = NULL"
-            " WHERE vm_id = ANY(%s) AND (storages IS NOT NULL OR locations IS NOT NULL)",
-            (list(vmid_to_id.values()),),
-        )
         rows = [
             (sorted(storages), sorted(locations_by_key.get(key, ())), vmid_to_id[key[0]], key[1])
             for key, storages in storages_by_key.items()
             if key[0] in vmid_to_id
         ]
+        # Only rows whose set really changed are written: a sync repeats the
+        # same answer for nearly every backup, and rewriting them all each
+        # time made this table the busiest writer in the database.
+        cur.execute(
+            """
+            UPDATE backup_events SET storages = NULL, locations = NULL
+            WHERE vm_id = ANY(%s)
+              AND (storages IS NOT NULL OR locations IS NOT NULL)
+              AND (vm_id, started_at) NOT IN (
+                  SELECT * FROM unnest(%s::bigint[], %s::timestamptz[])
+              )
+            """,
+            (list(vmid_to_id.values()), [row[2] for row in rows], [row[3] for row in rows]),
+        )
         if rows:
             cur.executemany(
-                "UPDATE backup_events SET storages = %s, locations = %s WHERE vm_id = %s AND started_at = %s",
-                rows,
+                """
+                UPDATE backup_events SET storages = %s::text[], locations = %s::text[]
+                WHERE vm_id = %s AND started_at = %s
+                  AND (storages IS DISTINCT FROM %s::text[] OR locations IS DISTINCT FROM %s::text[])
+                """,
+                [(st, loc, vm_id, started, st, loc) for st, loc, vm_id, started in rows],
             )
         conn.commit()
 
