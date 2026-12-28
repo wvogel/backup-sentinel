@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.81.4] - 2026-12-28
+
+### Fixed
+
+- The run view draws a cluster's maintenance window for an active cluster too: in the time axis and behind every lane that shows the night.
+- Guests held for the same reason are listed together and the reason is named once.
+
 ## [v4.81.3] - 2026-12-26
 
 ### Fixed

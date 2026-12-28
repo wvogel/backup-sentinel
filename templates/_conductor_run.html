@@ -6,7 +6,7 @@
     a bar that is not Backup Sentinel's where Backup Sentinel conducts its kind is drawn as the exception (dashed outline,
     "is-foreign"). The same fragment is served on its own for the refresh (static/js/run-box.js), which also
     zooms and pans the chart (the toolbar; the track column widens, x stays in percent). The cluster's maintenance
-    windows are bands (`run.maint_bands`, percent like the bars) in the axis and behind the node lanes' bars. -#}
+    windows are bands (`run.maint_bands`, percent like the bars) in the axis and behind the bars of every lane that shows the night (`lane.maint`). -#}
 {#- A failed own task's log excerpt (untrusted text: escaped by Jinja, read live via "Ganzes Log" into textContent
     by static/js/run-box.js). `key` keeps the block open across the refresh. -#}
 {%- macro log_details(log, summary, key) -%}
@@ -136,7 +136,7 @@
           {#- One tab stop for the whole chart (static/js/run-box.js: arrow keys move between bars); the text of a bar is its data-tooltip, the script derives its accessible name from it. -#}
           <svg class="rt-svg" width="100%" height="{{ row.height }}" role="group" aria-label="{{ row.label }}">
             {%- for band in lane.bands %}<rect class="rt-window is-{{ band.cls }}" x="{{ band.x }}%" y="{{ band.y }}%" width="{{ band.w }}%" height="{{ band.h }}%" role="img" aria-label="{{ band.title }}: {{ band.tip|replace('\n', ' · ') }}" data-tooltip-title="{{ band.title }}" data-tooltip="{{ band.tip }}"/>{% endfor %}
-            {%- if lane.kind == 'node' %}{% for band in run.maint_bands %}<rect class="rt-maint" x="{{ band.x }}%" y="0" width="{{ band.w }}%" height="100%" role="img" aria-label="{{ band.tip }}" data-tooltip="{{ band.tip }}"/>{% endfor %}{% endif %}
+            {%- if lane.maint %}{% for band in run.maint_bands %}<rect class="rt-maint" x="{{ band.x }}%" y="0" width="{{ band.w }}%" height="100%" role="img" aria-label="{{ band.tip }}" data-tooltip="{{ band.tip }}"/>{% endfor %}{% endif %}
             <use href="#rt-grid"/>
             {#- A tick is a few pixels wide: an unseen, wider line below everything else catches the pointer
                 around it (below, so it takes nothing from a bar beside it). -#}
@@ -204,7 +204,7 @@
   </ul>
 
   {% if run.night %}<p class="rt-night">{{ run.night }}</p>
-  {% for line in run.night_lists %}<p class="rt-night-list">{{ line.label }} {% for g in line.guests %}{{ g.name }} ({{ g.vmid }}) – {{ g.reason }}{% if not loop.last %}; {% endif %}{% endfor %}</p>
+  {% for line in run.night_lists %}<p class="rt-night-list">{{ line.label }} {% for grp in line.groups %}{% for g in grp.guests %}{{ g.name }} ({{ g.vmid }}){% if not loop.last %}, {% endif %}{% endfor %} – {{ grp.reason }}{% if not loop.last %}; {% endif %}{% endfor %}</p>
   {% endfor %}{% endif %}
   {% if run.day %}<p class="rt-night">{{ run.day }}</p>{% endif %}
   {% if run.rows %}

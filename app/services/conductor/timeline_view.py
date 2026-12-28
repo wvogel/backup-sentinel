@@ -1829,12 +1829,25 @@ def load_night(cluster_id: int, settings: Mapping[str, Any], now: datetime) -> d
 
 
 def night_lists(detail: Mapping[str, Any] | None) -> list[dict[str, Any]]:
-    """The lines under the night summary: the open and the failed guests by name with their reason."""
+    """The lines under the night summary: the open and the failed guests by name with their reason. Guests that
+    share a reason stand together and the reason follows once (`groups`, in the order of each reason's first
+    guest): a maintenance window holds every guest of the cluster for the same reason."""
     if not detail:
         return []
-    return [
-        {"label": t(f"conductor.rt_night_{key}"), "guests": detail[key]} for key in ("open", "failed") if detail[key]
-    ]
+    out = []
+    for key in ("open", "failed"):
+        groups: dict[str, list[Any]] = {}
+        for g in detail[key]:
+            groups.setdefault(g["reason"], []).append(g)
+        if groups:
+            out.append(
+                {
+                    "label": t(f"conductor.rt_night_{key}"),
+                    "guests": detail[key],
+                    "groups": [{"reason": reason, "guests": guests} for reason, guests in groups.items()],
+                }
+            )
+    return out
 
 
 def _backup_place(place: str) -> tuple[str, str, str, str]:
@@ -2096,11 +2109,15 @@ def build(
             lane_bands = []  # pulled into by a route that is off: no window of Backup Sentinel's, and no night
         else:
             lane_bands = [band | {"y": "0", "h": "100"} for band in night_bands]
+        # The cluster's maintenance holds its backups: its band lies on every lane that shows the night (a
+        # datastore a route pulls into shows pull windows instead, and those go on during a maintenance).
+        held_lane = not (lane["kind"] == "datastore" and key in info.pull_targets)
         used_bands.update(band["cls"] for band in lane_bands)
         lanes.append(
             {
                 "id": lane["id"],
                 "bands": lane_bands,
+                "maint": held_lane,
                 "kind": lane["kind"],
                 "label": label,
                 "parts": parts,
@@ -2123,7 +2140,7 @@ def build(
         used_kinds.add("restore")
     restore_rows = list(restore.get("rows") or ())
     # --- end restore tests ---
-    bands = maintenance_bands(info.maintenance, since, until, tz) if node_lanes else []
+    bands = maintenance_bands(info.maintenance, since, until, tz)
     notes = _notes(data, info, words, node_lanes, bool(dry_lanes), bool(active_lanes))
     if not decisions and not active_rows and (dry_on or active_lanes):
         notes.insert(0, {"cls": "info", "text": t("conductor.rt_empty_new")})
@@ -2172,7 +2189,8 @@ def build(
         "legend_elsewhere": used_elsewhere,
         "legend_agg": used_agg,
         "legend_guess": used_guess,
-        # the cluster's maintenance windows: a band behind the bars of its node lanes (legend only when drawn)
+        # the cluster's maintenance windows: a band in the axis and behind the bars of the lanes that show the
+        # night (legend only when drawn)
         "maint_bands": bands,
         "legend_maint": bool(bands),
         "legend_night": "night" in used_bands,

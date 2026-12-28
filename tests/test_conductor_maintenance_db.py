@@ -506,6 +506,31 @@ class Pages(ClusterPageCase):
         )
         self.assertNotIn("Cluster maintenance", html)
 
+    def test_the_band_is_drawn_for_an_active_cluster_too(self) -> None:
+        db.set_conductor_cluster(self.cid, mode="active")  # no node lanes then: axis and night lanes carry it
+        db.set_conductor_datastore("pbs-a.example.de", "store-a", mode="active")
+        db.insert_maintenance(self.cid, weekly_fields(1, "22:00", 180, "switch swap"), "alice@example.com", NOW)
+        html = self.client.get("/clusters/a/conductor/run-fragment", headers=ADMIN).text
+        self.assertIn('class="rt-maint is-axis"', html)
+        self.assertIn('class="rt-maint"', html)  # behind a datastore lane that shows the night
+        self.assertIn("Cluster maintenance", html)
+
+    def test_guests_held_for_one_reason_name_it_once(self) -> None:
+        held = "Maintenance until 22:00: switch swap"
+        detail = {
+            "open": [
+                {"name": "vm100", "vmid": 100, "reason": held},
+                {"name": "vm101", "vmid": 101, "reason": "Node pve2 is offline"},
+                {"name": "vm102", "vmid": 102, "reason": held},
+            ],
+            "failed": [],
+        }
+        (line,) = timeline_view.night_lists(detail)
+        self.assertEqual(
+            [(g["reason"], [x["vmid"] for x in g["guests"]]) for g in line["groups"]],
+            [(held, [100, 102]), ("Node pve2 is offline", [101])],
+        )
+
     def test_the_start_page_marks_the_cluster(self) -> None:
         app = FastAPI()
         app.include_router(routes_dashboard.router)
