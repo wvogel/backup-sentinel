@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.81.6] - 2026-12-28
+
+### Changed
+
+- The snapshot of a backup on request is protected right after the backup instead of after the next snapshot listing.
+
 ## [v4.81.5] - 2026-12-28
 
 ### Fixed

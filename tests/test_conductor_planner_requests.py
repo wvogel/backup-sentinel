@@ -153,6 +153,20 @@ def test_a_humans_flag_and_an_unknown_flag_decide_nothing():
     assert protections(pstate(False, RequestProtection(1, until, own=False))) == []  # too late: never protected
 
 
+def test_a_snapshot_the_listing_does_not_show_yet_is_protected_at_once():
+    wanted = RequestProtection(1, NOW + DAY, own=False)
+    older = replace(f.vsnap(AT - DAY), protected=False)
+
+    def unlisted(at, protection):
+        return state([guest(100)], mode="active", snaps={SRC: (older,)}, last_prune={SRC: NOW},
+                     request_protect={(SRC, at): protection}, datastores=[f.ds(last_gc_end=NOW - DAY)])  # fmt: skip
+
+    assert protections(unlisted(AT, wanted)) == [("protect", "vm/100", (AT,), "requested")]
+    assert protections(unlisted(AT, replace(wanted, own=True))) == []  # set already
+    assert protections(unlisted(AT, replace(wanted, until=NOW - HOUR))) == []  # its time is over
+    assert protections(unlisted(NOW - 7 * HOUR, wanted)) == []  # long gone from the listing: not asked for ever
+
+
 def test_no_protection_on_a_datastore_that_is_not_active():
     g = guest(100)
     s = state([g], mode="dry_run", snaps={SRC: (psnap(False),)},

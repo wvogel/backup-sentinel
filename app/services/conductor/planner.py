@@ -111,7 +111,8 @@ night window for a request of run `now`, the back-off after a failure and the at
 aborted for it. `request_holds` names why a request does not start with this plan. The snapshot a request's
 backup made (`State.request_protect`) is protected on its own datastore until its time is over and unprotected
 then - a duty of that datastore's switch; only a protection Backup Sentinel set itself is removed, an unknown
-flag decides nothing. Its group is not pruned between the backup's end and the protect. The copy of such a
+flag decides nothing. The protect is planned as soon as the request knows its snapshot, before the listing
+shows it. Its group is not pruned between the backup's end and the protect. The copy of such a
 snapshot follows by the rule below (protection follows the source); one without a copy is not reported.
 
 Maintenance windows (`Cluster.maintenance`): while one of a cluster's windows holds at `state.now`, the cluster
@@ -155,6 +156,9 @@ UNKNOWN_ESTIMATE_S = 24 * 3600
 
 MAX_PRUNES_PER_DATASTORE = 20
 MAX_PROTECTS_PER_DATASTORE = 20  # protect + unprotect per datastore per plan
+# A request's snapshot the listing does not show yet is protected this long after its backup (see
+# `_request_protection_wanted`); after that only a listed one is.
+PROTECT_UNLISTED_FOR = timedelta(hours=6)
 # A snapshot whose verification failed is not verified again before this many days.
 VERIFY_FAILED_RETRY_DAYS = 7
 
@@ -1590,14 +1594,19 @@ def _protection_wanted(state: State, c: Copy) -> list[tuple[datetime, str]]:
 
 def _request_protection_wanted(state: State) -> list[tuple[GroupKey, datetime, str]]:
     """(group, snapshot time, "protect" | "unprotect") for the snapshots of done requests (see the module
-    docstring): protect while it is listed unprotected, not ours yet and its time is not over; unprotect once
+    docstring): protect while it is listed unprotected (or not listed yet), not ours yet and its time is not
+    over; unprotect once
     it is ours, listed protected, and its time is over or the operator ended it."""
     out = []
     for (key, at), p in sorted(state.request_protect.items(), key=lambda item: (item[0][1], item[0][0])):
         snap = next((s for s in finished(state.snaps.get(key)) if s.time == at), None)
-        if snap is None:
-            continue
         over = p.release_now or state.now >= p.until
+        if snap is None:
+            # not listed yet (the listing lags the backup): protected at once, the executor reads the live flag
+            # before it writes. Only for a fresh snapshot - one gone from the listing is not asked for for ever.
+            if not p.own and not over and timedelta(0) <= state.now - at < PROTECT_UNLISTED_FOR:
+                out.append((key, at, "protect"))
+            continue
         if not p.own and not over and snap.protected is False:
             out.append((key, at, "protect"))
         elif p.own and over and snap.protected is True:
