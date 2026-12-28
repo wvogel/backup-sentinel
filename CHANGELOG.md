@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.81.5] - 2026-12-28
+
+### Fixed
+
+- German wording of the folded protection ticks in the run view ("3× Schutz gesetzt").
+
 ## [v4.81.4] - 2026-12-28
 
 ### Fixed
