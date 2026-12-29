@@ -242,7 +242,7 @@ def sync_cluster_inventory(cluster_id: int, nodes: list[dict[str, Any]], vms: li
                     hw = COALESCE(EXCLUDED.hw, vms.hw),
                     missing_since = NULL,
                     missing_unconfirmed = FALSE
-                RETURNING id
+                RETURNING id, (xmax = 0) AS created
                 """,
                 (
                     cluster_id,
@@ -261,7 +261,19 @@ def sync_cluster_inventory(cluster_id: int, nodes: list[dict[str, Any]], vms: li
                     Jsonb(vm["hw"]) if vm.get("hw") is not None else None,
                 ),
             )
-            vm_id = cur.fetchone()["id"]
+            row = cur.fetchone()
+            vm_id = row["id"]
+            if row["created"] and not vm.get("is_template"):
+                # A guest seen for the first time is restore-tested automatically, once a month (operator
+                # decision 2026-12-29): two new guests stood "restore due" with nothing queued, the switch
+                # being off. Only at its first sync, so what is changed by hand afterwards stays.
+                cur.execute(
+                    "INSERT INTO vm_policies (vm_id, owner_name, criticality, restore_interval_days,"
+                    " restore_required, rpo_hours, notes, auto_restore_enabled, restore_cadence)"
+                    " VALUES (%s, 'unassigned', 'medium', NULL, TRUE, 24, '', TRUE, 'month')"
+                    " ON CONFLICT (vm_id) DO NOTHING",
+                    (vm_id,),
+                )
             # Replace the guest's per-disk breakdown. Only touch it when the sync
             # actually read a config (an empty list may just mean the config
             # fetch failed) so a transient PVE hiccup doesn't wipe known disks.

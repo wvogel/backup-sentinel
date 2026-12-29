@@ -189,8 +189,8 @@ class RestoreDbTestCase(unittest.TestCase):
         with db.connect() as conn, conn.cursor() as cur:
             cur.execute("SELECT * FROM vm_policies WHERE vm_id = %s", (self.vm_id,))
             pol = cur.fetchone()
-        self.assertEqual(pol["restore_cadence"], "half_year")
-        self.assertFalse(pol["auto_restore_enabled"])
+        self.assertEqual(pol["restore_cadence"], "month")  # a guest's first sync: automatic, once a month
+        self.assertTrue(pol["auto_restore_enabled"])
         self.assertEqual(pol["restore_retry_days"], 7)
         self.assertTrue(pol["probe_require_icmp"])
 

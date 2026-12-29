@@ -41,6 +41,30 @@ class ScheduleTest(unittest.TestCase):
             cur.execute("SELECT id FROM vms WHERE cluster_id = %s AND vmid = 100", (self.cid,))
             self.vm_id = cur.fetchone()["id"]
 
+    def _policy(self, vmid: int) -> dict | None:
+        with db.connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT p.auto_restore_enabled, p.restore_cadence FROM vms v JOIN vm_policies p ON p.vm_id = v.id"
+                " WHERE v.cluster_id = %s AND v.vmid = %s",
+                (self.cid, vmid),
+            )
+            return cur.fetchone()
+
+    def test_a_new_guest_is_tested_automatically_once_a_month(self) -> None:
+        self.assertEqual(dict(self._policy(100)), {"auto_restore_enabled": True, "restore_cadence": "month"})
+        self.assertIn(self.vm_id, [r["vm_id"] for r in db_restore.due_auto_restore_candidates()])
+        with db.connect() as conn, conn.cursor() as cur:  # switched off by hand: the next sync leaves it off
+            cur.execute("UPDATE vm_policies SET auto_restore_enabled = FALSE, restore_cadence = 'year'")
+            conn.commit()
+        guests = [
+            {"node_name": "pve1", "vmid": 100, "name": "web", "backup_kind": "daily", "last_backup_at": None},
+            {"node_name": "pve1", "vmid": 900, "name": "tpl", "backup_kind": "none", "last_backup_at": None,
+             "is_template": True},
+        ]  # fmt: skip
+        db.sync_cluster_inventory(self.cid, [{"name": "pve1", "status": "online"}], guests)
+        self.assertEqual(dict(self._policy(100)), {"auto_restore_enabled": False, "restore_cadence": "year"})
+        self.assertIsNone(self._policy(900))  # a template is never restore-tested
+
     def _enable(self, **over) -> None:
         cols = {"owner_name": "x", "criticality": "medium", "rpo_hours": 24, "auto_restore_enabled": True}
         cols.update(over)

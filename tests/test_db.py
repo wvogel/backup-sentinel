@@ -228,6 +228,9 @@ class RestoreClassTests(DbTestCase):
         super().setUp()
         db.sync_backup_events_for_source(self.cid, "pbs", [_event(100, NOW), _event(101, NOW)])
         self.vm100 = self.vm_row(100)["id"]
+        with db.connect() as conn, conn.cursor() as cur:  # guests from before v4.82.0: no settings of their own
+            cur.execute("DELETE FROM vm_policies")
+            conn.commit()
 
     def rows(self) -> dict:
         return {row["vmid"]: row for row in db.vm_governance_rows(self.cid)}

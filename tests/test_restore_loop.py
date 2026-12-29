@@ -67,7 +67,8 @@ class OrchestratorTest(unittest.TestCase):
             self.vm_id = cur.fetchone()["id"]
             cur.execute(
                 "INSERT INTO vm_policies (vm_id, owner_name, criticality, rpo_hours, auto_restore_enabled) "
-                "VALUES (%s, 'x', 'medium', 24, TRUE)",
+                "VALUES (%s, 'x', 'medium', 24, TRUE) ON CONFLICT (vm_id) DO UPDATE SET"
+                " auto_restore_enabled = TRUE, restore_cadence = 'half_year'",
                 (self.vm_id,),
             )
             # The VM's real backup location (as the protection column records it).
@@ -226,7 +227,8 @@ class DrainSkipTest(unittest.TestCase):
                 self.ids[vmid] = vid
                 cur.execute(
                     "INSERT INTO vm_policies (vm_id, owner_name, criticality, rpo_hours, auto_restore_enabled) "
-                    "VALUES (%s, 'x', 'medium', 24, TRUE)",
+                    "VALUES (%s, 'x', 'medium', 24, TRUE) ON CONFLICT (vm_id) DO UPDATE SET"
+                    " auto_restore_enabled = TRUE, restore_cadence = 'half_year'",
                     (vid,),
                 )
             for vid in self.ids.values():

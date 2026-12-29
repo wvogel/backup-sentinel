@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v4.82.0] - 2026-12-29
+
+### Changed
+
+- A guest seen for the first time is restore-tested automatically, once a month. Existing guests and templates keep their settings.
+
 ## [v4.81.6] - 2026-12-28
 
 ### Changed

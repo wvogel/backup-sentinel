@@ -190,7 +190,8 @@ class WorkerTest(unittest.TestCase):
             self.vm_id = cur.fetchone()["id"]
             cur.execute(
                 "INSERT INTO vm_policies (vm_id, owner_name, criticality, rpo_hours, auto_restore_enabled) "
-                "VALUES (%s, 'x', 'medium', 24, TRUE)",
+                "VALUES (%s, 'x', 'medium', 24, TRUE) ON CONFLICT (vm_id) DO UPDATE SET"
+                " auto_restore_enabled = TRUE, restore_cadence = 'half_year'",
                 (self.vm_id,),
             )
             conn.commit()
